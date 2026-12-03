@@ -28,6 +28,19 @@ struct Input {
     output: Option<String>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    /// Fixture flags forwarded to scripts/screenshot.py, e.g. ["--accounts"].
+    #[serde(default)]
+    screenshot_args: Option<Vec<String>>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    auto_crop: Option<bool>,
+    #[serde(default)]
+    attach_to_release: Option<bool>,
 }
 
 #[async_trait]
@@ -43,10 +56,16 @@ impl Tool for DesktopSelfDevTool {
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "required":["action"], "properties": {
             "intent": super::intent_schema_property(),
-            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it."},
+            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","before-after","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it. For UI changes: screenshot a baseline before editing, then before-after composes a side-by-side diff PNG."},
             "instance": {"type":"string", "enum":INSTANCES, "description":"Required if several Desktops run. single-panel hosts all --single-panel windows."},
             "command": {"type":"string", "description":"Test command, run in the Desktop checkout. Default cargo test."},
-            "output": {"type":"string", "description":"Screenshot path under target/. Default desktop-selfdev.png. Uses private Xvfb."},
+            "output": {"type":"string", "description":"Screenshot or before-after PNG path under target/. Default desktop-selfdev.png / desktop-before-after.png. Uses private Xvfb."},
+            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"scripts/screenshot.py fixture flags (--flag or --flag=value) for screenshot/before-after, e.g. [\"--accounts\"]. Use the same flags for baseline and after."},
+            "before": {"type":"string", "description":"before-after: baseline PNG path under target/ from an earlier screenshot."},
+            "after": {"type":"string", "description":"before-after: after PNG under target/. Omit to capture a fresh offline screenshot now."},
+            "title": {"type":"string", "description":"before-after: header title, also the release attachment name."},
+            "auto_crop": {"type":"boolean", "description":"before-after: crop tightly around changed pixels."},
+            "attach_to_release": {"type":"boolean", "description":"before-after: save to changelog/discord/desktop-<title>.png so the next Desktop release announcement attaches it. Commit it after checking with read."},
             "timeout_seconds": {"type":"integer", "minimum":1, "maximum":600, "description":"Default 120. For longer jobs use bash."}
         }})
     }
@@ -62,8 +81,14 @@ impl Tool for DesktopSelfDevTool {
         if input.command.is_some() && input.action != "test" {
             bail!("command is supported only for test");
         }
-        if input.output.is_some() && input.action != "screenshot" {
-            bail!("output is supported only for screenshot");
+        if input.output.is_some() && !matches!(input.action.as_str(), "screenshot" | "before-after")
+        {
+            bail!("output is supported only for screenshot and before-after");
+        }
+        if input.screenshot_args.is_some()
+            && !matches!(input.action.as_str(), "screenshot" | "before-after")
+        {
+            bail!("screenshot_args is supported only for screenshot and before-after");
         }
         match input.action.as_str() {
             #[cfg(unix)]
@@ -78,6 +103,7 @@ impl Tool for DesktopSelfDevTool {
                 let spec = command_spec(&root, &input, "debug", None)?;
                 return run_command(&root, spec, timeout).await;
             }
+            "before-after" | "before_after" => return before_after(&root, &input, timeout).await,
             other => bail!("Unknown desktop_selfdev action: {other}"),
         }
         let endpoint = select_instance(input.instance.as_deref())?;
@@ -178,11 +204,10 @@ fn command_spec(
             {
                 bail!("Screenshot output must be a relative path under target without . or ..");
             }
-            let target = root.join("target");
-            let output = target.join(output);
-            // Refuse existing symlink components, including target, before the script writes.
-            reject_symlink_components(&output)?;
-            ("python3", vec!["scripts/screenshot.py".into(), output.display().to_string()], "Build current debug Desktop and capture a private Xvfb/offline fixture. Independent of the live host, not a capture of its window.".into())
+            let output = target_path(root, output)?;
+            let mut args = vec!["scripts/screenshot.py".into(), output.display().to_string()];
+            args.extend(screenshot_flags(input)?);
+            ("python3", args, "Build current debug Desktop and capture a private Xvfb/offline fixture. Independent of the live host, not a capture of its window.".into())
         }
         "inspect" => {
             let pid = pid.context("No verified Desktop instance for inspection. Start Desktop with --hot-reload first.")?;
@@ -196,6 +221,133 @@ fn command_spec(
         args,
         note,
     })
+}
+
+/// Resolve a relative path under the Desktop checkout's target/, refusing escapes and symlinks.
+fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        bail!("Path must be relative under target without . or ..: {}", relative.display());
+    }
+    let path = root.join("target").join(relative);
+    // Refuse existing symlink components, including target, before anything writes.
+    reject_symlink_components(&path)?;
+    Ok(path)
+}
+
+fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
+    let flags = input.screenshot_args.clone().unwrap_or_default();
+    for flag in &flags {
+        let name = flag.split('=').next().unwrap_or_default();
+        if !name.starts_with("--")
+            || name.len() < 3
+            || !name[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            || name == "--binary"
+        {
+            bail!("Invalid screenshot flag {flag:?}. Use scripts/screenshot.py fixture flags like --accounts.");
+        }
+    }
+    Ok(flags)
+}
+
+fn release_slug(title: &str) -> String {
+    let slug: String = title
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let slug: String = slug.chars().take(60).collect();
+    if slug.is_empty() { "ui-change".into() } else { slug }
+}
+
+/// Desktop analogue of CLI `selfdev before-after`: compose a baseline and a
+/// fresh offline screenshot into one side-by-side diff PNG.
+async fn before_after(root: &Path, input: &Input, timeout: u64) -> Result<ToolOutput> {
+    let before = input
+        .before
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .context("`before` is required: capture a baseline first with action=screenshot before editing")?;
+    let before = target_path(root, Path::new(before.trim()))?;
+    if !before.is_file() {
+        bail!("`before` file not found: {}", before.display());
+    }
+    let mut capture = None;
+    let after = match input.after.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(after) => target_path(root, Path::new(after.trim()))?,
+        None => {
+            let after = target_path(root, Path::new("desktop-selfdev-after.png"))?;
+            let mut args = vec!["scripts/screenshot.py".into(), after.display().to_string()];
+            args.extend(screenshot_flags(input)?);
+            let spec = CommandSpec {
+                program: "python3".into(),
+                args,
+                note: "Capture the after state on a private Xvfb with offline fixtures.".into(),
+            };
+            let (ok, report) = run_command_status(root, spec, timeout).await?;
+            if !ok {
+                return Ok(ToolOutput::new(report));
+            }
+            capture = Some(report);
+            after
+        }
+    };
+    if !after.is_file() {
+        bail!("`after` file not found: {}", after.display());
+    }
+    let attach = input.attach_to_release.unwrap_or(false);
+    let output = if attach {
+        if input.output.is_some() {
+            bail!("output and attach_to_release are mutually exclusive");
+        }
+        let dir = root.join("changelog").join("discord");
+        reject_symlink_components(&dir)?;
+        std::fs::create_dir_all(&dir)?;
+        let slug = release_slug(input.title.as_deref().unwrap_or("ui-change"));
+        dir.join(format!("desktop-{slug}.png"))
+    } else {
+        target_path(root, Path::new(input.output.as_deref().unwrap_or("desktop-before-after.png")))?
+    };
+    let mut args = vec![
+        "scripts/compose_before_after.py".into(),
+        "--before".into(),
+        before.display().to_string(),
+        "--after".into(),
+        after.display().to_string(),
+        "--output".into(),
+        output.display().to_string(),
+    ];
+    if let Some(title) = input.title.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.extend(["--title".into(), title.trim().into()]);
+    }
+    if input.auto_crop == Some(true) {
+        args.push("--auto-crop".into());
+    }
+    let spec = CommandSpec {
+        program: "python3".into(),
+        args,
+        note: "Compose a side-by-side before/after diff PNG.".into(),
+    };
+    let (ok, report) = run_command_status(root, spec, timeout).await?;
+    if !ok {
+        return Ok(ToolOutput::new(report));
+    }
+    let release_note = if attach {
+        " Saved under changelog/discord/: commit and push it after checking, and the next Desktop release announcement attaches it."
+    } else {
+        ""
+    };
+    Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
+        "png": output,
+        "before": before,
+        "after": after,
+        "after_capture": capture,
+        "compose": report,
+        "next": format!("Call read on {} and verify the diff renders cleanly and shows no private data.{release_note}", output.display()),
+    }))?))
 }
 
 fn reject_symlink_components(path: &Path) -> Result<()> {
@@ -488,6 +640,10 @@ impl Drop for ProcessGroup {
 }
 
 async fn run_command(root: &Path, spec: CommandSpec, timeout: u64) -> Result<ToolOutput> {
+    Ok(ToolOutput::new(run_command_status(root, spec, timeout).await?.1))
+}
+
+async fn run_command_status(root: &Path, spec: CommandSpec, timeout: u64) -> Result<(bool, String)> {
     let mut command = tokio::process::Command::new(&spec.program);
     command
         .args(&spec.args)
@@ -528,7 +684,7 @@ async fn run_command(root: &Path, spec: CommandSpec, timeout: u64) -> Result<Too
             root.display()
         ),
     };
-    Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
+    Ok((status.success(), serde_json::to_string_pretty(&json!({
         "program":spec.program,"args":spec.args,"cwd":root,"note":spec.note,
         "success":status.success(),"exit_code":status.code(),"stdout":stdout,"stderr":stderr
     }))?))
