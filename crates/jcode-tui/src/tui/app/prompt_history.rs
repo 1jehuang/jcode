@@ -196,7 +196,16 @@ fn append_snapshot_locked(path: &Path, entries: &[String]) -> Option<(std::fs::F
         crate::logging::warn(&format!("prompt history: backfill failed: {error}"));
         return None;
     }
-    Some((lock, merged))
+    let saved = match read_history(path) {
+        Ok(history) => history,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "prompt history: cannot read saved journal: {error}"
+            ));
+            return None;
+        }
+    };
+    Some((lock, saved))
 }
 
 fn append_locked<'a>(
@@ -211,10 +220,8 @@ fn append_locked<'a>(
     for text in entries {
         let line = serde_json::to_string(text).map_err(std::io::Error::other)?;
         if line.len() >= MAX_PERSISTED_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "prompt exceeds journal byte limit",
-            ));
+            crate::logging::warn("prompt history: skipping entry beyond journal byte limit");
+            continue;
         }
         if maybe_compact(path)? {
             file = std::fs::OpenOptions::new().append(true).open(path)?;
