@@ -295,6 +295,10 @@ pub fn export_account_at(
         }
         TransferProvider::Claude => {
             // Read legacy accounts without invoking the mutating migration loader.
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| TransferError::InvalidStore)?;
+            super::claude::validate_private_field(&value)
+                .map_err(|_| TransferError::InvalidStore)?;
             #[derive(Deserialize)]
             struct Store {
                 #[serde(default)]
@@ -309,7 +313,7 @@ pub fn export_account_at(
                 expires: i64,
             }
             let store: Store =
-                serde_json::from_slice(&bytes).map_err(|_| TransferError::InvalidStore)?;
+                serde_json::from_value(value).map_err(|_| TransferError::InvalidStore)?;
             validate_labels(
                 store
                     .anthropic_accounts
@@ -706,6 +710,9 @@ fn cloud_store(
         serde_json::from_slice(bytes).map_err(|_| TransferError::InvalidStore)?;
     if !value.is_object() {
         return Err(TransferError::InvalidStore);
+    }
+    if provider == TransferProvider::Claude {
+        super::claude::validate_private_field(&value).map_err(|_| TransferError::InvalidStore)?;
     }
     let (accounts, active, _, _) = cloud_keys(provider);
     if let Some(selection) = value.get(active)

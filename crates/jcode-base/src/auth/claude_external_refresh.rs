@@ -130,6 +130,42 @@ impl Source {
     }
 }
 
+fn primary_pin(
+    auth: &JcodeAuthFile,
+    key: &str,
+    original: &ClaudeCredentials,
+) -> Result<Option<jcode_provider_core::AccountPin>> {
+    let source = auth.source_bindings.get(key);
+    let grant = if original.refresh_token.is_empty() {
+        None
+    } else {
+        auth.source_bindings
+            .get(&grant_key(&original.refresh_token)?)
+    };
+    if let (Some(source), Some(grant)) = (source, grant) {
+        anyhow::ensure!(
+            source.record_id == grant.record_id,
+            "Claude source bindings conflict"
+        );
+    }
+    Ok(source.or(grant).cloned())
+}
+
+fn admission_bindings(
+    key: &str,
+    original: &ClaudeCredentials,
+    pin: &jcode_provider_core::AccountPin,
+    admitted_refresh: &str,
+) -> Result<source_store::Bindings> {
+    let mut bindings = source_store::Bindings::from([(key.to_owned(), pin.clone())]);
+    for refresh in [&original.refresh_token, admitted_refresh] {
+        if !refresh.is_empty() {
+            bindings.insert(grant_key(refresh)?, pin.clone());
+        }
+    }
+    Ok(bindings)
+}
+
 pub(super) fn resolve(
     source: Source,
     mut credentials: ClaudeCredentials,
@@ -139,6 +175,18 @@ pub(super) fn resolve(
     source.validate(&original)?;
     let home = crate::storage::jcode_dir()?;
     let _account_lock = crate::auth::account_store::lock_store(&home, "auth.json")?;
+    if let Some(pin) = primary_pin(&load_auth_file()?, &key, &original)? {
+        let saved = crate::auth::account_pins::load_claude(&pin)?.0;
+        return Ok((
+            saved,
+            ClaudeRefreshSource::External(ExternalClaudeRefreshSource {
+                source,
+                key,
+                original,
+                saved_pin: Some(pin),
+            }),
+        ));
+    }
     let _overlay_lock = crate::auth::account_store::lock_store(&home, FILE)?;
     let mut all = rotations()?;
     let stored = all.get(&key).cloned();
@@ -277,7 +325,6 @@ impl ExternalClaudeRefreshSource {
     pub(in crate::auth) fn bind_saved(&self, pin: &jcode_provider_core::AccountPin) -> Result<()> {
         let home = crate::storage::jcode_dir()?;
         let _account_lock = crate::auth::account_store::lock_store(&home, "auth.json")?;
-        let _overlay_lock = crate::auth::account_store::lock_store(&home, FILE)?;
         self.source.validate(&self.original)?;
         anyhow::ensure!(
             source_key(self.source, &self.original)? == self.key,
@@ -298,59 +345,52 @@ impl ExternalClaudeRefreshSource {
                 == 1,
             "Claude external saved grant is ambiguous"
         );
-        let (label, expected) = capture_refresh_pin(pin, &current.refresh_token)?;
-        let mut stored = rotations()?;
-        let mut successor = self.original.clone();
-        if current.refresh_token == self.original.refresh_token {
-            follow_grant(&mut successor, &stored)?;
-        }
-        let initial = if successor.refresh_token != self.original.refresh_token {
-            &successor
-        } else {
-            &current
-        };
-        let mut recovery_tokens = match stored.get(&self.key) {
-            Some(entry) => ClaudeCredentials {
-                access_token: entry.tokens.access_token.clone(),
-                refresh_token: entry.tokens.refresh_token.clone(),
-                expires_at: entry.tokens.expires_at,
-                scopes: entry.tokens.scopes.clone(),
-                subscription_type: None,
-            },
-            None => initial.clone(),
-        };
-        follow_grant(&mut recovery_tokens, &stored)?;
-        let entry = stored.entry(self.key.clone()).or_insert_with(|| Rotation {
-            tokens: OAuthTokens {
-                access_token: initial.access_token.clone(),
-                refresh_token: initial.refresh_token.clone(),
-                expires_at: initial.expires_at,
-                id_token: None,
-                scopes: initial.scopes.clone(),
-            },
-            saved_pin: None,
-        });
-        let recovery = (current.refresh_token == self.original.refresh_token
-            && recovery_tokens.refresh_token != current.refresh_token)
-            .then_some(OAuthTokens {
-                access_token: recovery_tokens.access_token,
-                refresh_token: recovery_tokens.refresh_token,
-                expires_at: recovery_tokens.expires_at,
-                id_token: None,
-                scopes: recovery_tokens.scopes,
-            });
-        if let Some(saved) = &entry.saved_pin {
+        let (_, expected) = capture_refresh_pin(pin, &current.refresh_token)?;
+        let mut auth = load_auth_file()?;
+        let known = primary_pin(&auth, &self.key, &self.original)?;
+        let mut recovered = None;
+        if let Some(saved) = &known {
             anyhow::ensure!(
                 saved.record_id == pin.record_id,
                 "Claude external saved record was replaced"
             );
         } else {
-            entry.saved_pin = Some(pin.clone());
-            // Persist the UUID before redeeming a grant; later rotations only publish auth.json.
-            crate::storage::write_json_secret(&path()?, &stored)?;
+            let _overlay_lock = crate::auth::account_store::lock_store(&home, FILE)?;
+            let stored = rotations()?;
+            let mut successor = self.original.clone();
+            follow_grant(&mut successor, &stored)?;
+            if let Some(entry) = stored.get(&self.key) {
+                if let Some(saved) = &entry.saved_pin {
+                    anyhow::ensure!(
+                        saved.record_id == pin.record_id,
+                        "Claude external saved record was replaced"
+                    );
+                }
+                successor.access_token = entry.tokens.access_token.clone();
+                successor.refresh_token = entry.tokens.refresh_token.clone();
+                successor.expires_at = entry.tokens.expires_at;
+                successor.scopes = entry.tokens.scopes.clone();
+                follow_grant(&mut successor, &stored)?;
+            }
+            if current.refresh_token == self.original.refresh_token
+                && successor.refresh_token != current.refresh_token
+            {
+                let tokens = OAuthTokens {
+                    access_token: successor.access_token,
+                    refresh_token: successor.refresh_token,
+                    expires_at: successor.expires_at,
+                    id_token: None,
+                    scopes: successor.scopes,
+                };
+                recovered = Some(refresh_cas::apply_refresh_account(
+                    &mut auth, &expected, &tokens,
+                )?);
+            }
         }
-        if let Some(tokens) = recovery {
-            commit_captured_refresh(&label, Some(&expected), &current.refresh_token, &tokens)?;
+        let bindings = admission_bindings(&self.key, &self.original, pin, &current.refresh_token)?;
+        source_store::save(&auth, &bindings)?;
+        if let Some(label) = recovered {
+            crate::usage::invalidate_anthropic_usage_auth_failure(&label);
         }
         Ok(())
     }
@@ -389,10 +429,9 @@ impl ExternalClaudeRefreshSource {
 
     pub(in crate::auth) fn preflight_binding(&self) -> Result<()> {
         self.reload()?;
-        let home = crate::storage::jcode_dir()?;
-        let _account = crate::auth::account_store::lock_store(&home, "auth.json")?;
-        let _overlay = crate::auth::account_store::lock_store(&home, FILE)?;
-        crate::storage::write_json_secret(&path()?, &rotations()?)
+        let _account =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        save_auth_file(&load_auth_file()?)
     }
 
     pub(in crate::auth) fn publish_account_admission(
@@ -424,49 +463,11 @@ impl ExternalClaudeRefreshSource {
                 "Claude admission record was replaced"
             );
         }
-        let previous = rotations()?;
-        let mut next = previous.clone();
-        for source in std::iter::once(self.source).chain(sources()) {
-            let mut seen = BTreeSet::new();
-            while let Ok(original) = source.credentials_matching(|original| {
-                source_key(source, original).is_ok_and(|key| !seen.contains(&key))
-                    && (original.refresh_token == self.original.refresh_token || {
-                        let mut current = original.clone();
-                        follow_grant(&mut current, &previous).is_ok()
-                            && current.refresh_token == admitted_refresh
-                    })
-            }) {
-                let key = source_key(source, &original)?;
-                seen.insert(key.clone());
-                source.validate(&original)?;
-                if let Some(saved) = next.get(&key).and_then(|entry| entry.saved_pin.as_ref()) {
-                    anyhow::ensure!(
-                        saved.record_id == pin.record_id,
-                        "Claude admitted source record was replaced"
-                    );
-                }
-                next.insert(
-                    key,
-                    Rotation {
-                        tokens: OAuthTokens {
-                            access_token: original.access_token,
-                            refresh_token: original.refresh_token,
-                            expires_at: original.expires_at,
-                            id_token: None,
-                            scopes: original.scopes,
-                        },
-                        saved_pin: Some(pin.clone()),
-                    },
-                );
-            }
-        }
-        // Register original witnesses before publishing the one authoritative token record.
-        crate::storage::write_json_secret(&path()?, &next)?;
-        if let Err(error) = save_auth_file(auth) {
-            crate::storage::write_json_secret(&path()?, &previous)
-                .context("Could not restore Claude source bindings after failed admission")?;
-            return Err(error);
-        }
+        let bindings = admission_bindings(&self.key, &self.original, &pin, admitted_refresh)?;
+        // The source authority and its only token record share one atomic publication.
+        source_store::save(auth, &bindings)?;
+        #[cfg(test)]
+        source_store::checkpoint(source_store::Phase::SourcePublished)?;
         Ok(())
     }
 
@@ -506,6 +507,19 @@ impl ExternalClaudeRefreshSource {
             !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
             "Claude external refresh returned empty credentials"
         );
+        if let Some(pin) = primary_pin(&load_auth_file()?, &self.key, &self.original)? {
+            anyhow::ensure!(
+                current.refresh_token == expected.refresh_token,
+                "Claude admission grant changed during refresh"
+            );
+            let (label, captured) = capture_refresh_pin(&pin, &expected.refresh_token)?;
+            return commit_captured_refresh(
+                &label,
+                Some(&captured),
+                &expected.refresh_token,
+                tokens,
+            );
+        }
         let mut stored = rotations()?;
         if let Some(entry) = stored.get(&self.key)
             && let Some(pin) = &entry.saved_pin
@@ -552,10 +566,14 @@ impl ExternalClaudeRefreshSource {
         let home = crate::storage::jcode_dir()?;
         let _account = crate::auth::account_store::lock_store(&home, "auth.json")?;
         let _overlay = crate::auth::account_store::lock_store(&home, FILE)?;
-        let Some(pin) = rotations()?
-            .get(&self.key)
-            .and_then(|entry| entry.saved_pin.clone())
-        else {
+        let pin = primary_pin(&load_auth_file()?, &self.key, &self.original)?;
+        let pin = match pin {
+            Some(pin) => Some(pin),
+            None => rotations()?
+                .get(&self.key)
+                .and_then(|entry| entry.saved_pin.clone()),
+        };
+        let Some(pin) = pin else {
             return Ok(false);
         };
         if let Some(claimed) = load_auth_file()?
@@ -689,6 +707,10 @@ fn migrate_grant(
 #[path = "claude_grant_store_tests.rs"]
 mod grant_store_tests;
 
+#[cfg(test)]
+#[path = "claude_publication_tests.rs"]
+mod publication_tests;
+
 fn source_key(source: Source, credentials: &ClaudeCredentials) -> Result<String> {
     Ok(fingerprint(&[
         path()?.as_os_str().as_encoded_bytes(),
@@ -722,20 +744,35 @@ fn sources() -> impl Iterator<Item = Source> {
 pub(in crate::auth) fn prepare_saved_refresh(pin: &jcode_provider_core::AccountPin) -> Result<()> {
     let _lock = crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let credentials = crate::auth::account_pins::load_claude(pin)?.0;
-    let stored = rotations()?;
+    let auth = load_auth_file()?;
+    let stored = if auth
+        .source_bindings
+        .values()
+        .any(|saved| saved.record_id == pin.record_id)
+    {
+        BTreeMap::new()
+    } else {
+        rotations()?
+    };
     let mut proofs = Vec::new();
     for source in sources() {
         let mut bound = BTreeSet::new();
         while let Ok(original) = source.credentials_matching(|original| {
             source_key(source, original).is_ok_and(|key| {
                 !bound.contains(&key)
-                    && match stored.get(&key).and_then(|entry| entry.saved_pin.as_ref()) {
-                        Some(saved) => saved.record_id == pin.record_id,
-                        None => token_matches(
-                            original,
-                            &credentials.access_token,
-                            &credentials.refresh_token,
-                        ),
+                    && match primary_pin(&auth, &key, original) {
+                        Err(_) => true,
+                        Ok(Some(saved)) => saved.record_id == pin.record_id,
+                        Ok(None) => {
+                            match stored.get(&key).and_then(|entry| entry.saved_pin.as_ref()) {
+                                Some(saved) => saved.record_id == pin.record_id,
+                                None => token_matches(
+                                    original,
+                                    &credentials.access_token,
+                                    &credentials.refresh_token,
+                                ),
+                            }
+                        }
                     }
             })
         }) {

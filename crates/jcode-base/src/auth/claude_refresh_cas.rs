@@ -137,6 +137,17 @@ pub(super) fn commit_refresh_account(
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
+    let label = apply_refresh_account(&mut auth, expected, tokens)?;
+    save_auth_file(&auth)?;
+    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    Ok(())
+}
+
+pub(super) fn apply_refresh_account(
+    auth: &mut JcodeAuthFile,
+    expected: &AnthropicAccount,
+    tokens: &crate::auth::oauth::OAuthTokens,
+) -> Result<String> {
     let mut matches = auth.anthropic_accounts.iter_mut().filter(|account| {
         let known_email = |account: &AnthropicAccount| {
             account
@@ -171,7 +182,5 @@ pub(super) fn commit_refresh_account(
     if !tokens.scopes.is_empty() {
         account.scopes = tokens.scopes.clone();
     }
-    save_auth_file(&auth)?;
-    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
-    Ok(())
+    Ok(label)
 }

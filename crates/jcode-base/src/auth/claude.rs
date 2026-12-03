@@ -101,6 +101,10 @@ pub struct JcodeAuthFile {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anthropic: Option<LegacyAnthropicAuth>,
+
+    // Local storage hydrates this separately; generic serde must never transfer proofs.
+    #[serde(skip)]
+    source_bindings: source_store::Bindings,
 }
 
 /// Legacy single-account format (for migration).
@@ -115,6 +119,14 @@ struct LegacyAnthropicAuth {
 }
 
 const ACCOUNT_LABEL_PREFIX: &str = "claude";
+
+#[path = "claude_source_store.rs"]
+mod source_store;
+pub(in crate::auth) use source_store::validate_private_field;
+#[cfg(test)]
+pub(in crate::auth) use source_store::{
+    Phase as SourceWritePhase, TestHook as SourceWriteTestHook,
+};
 
 #[path = "claude_refresh_cas.rs"]
 mod refresh_cas;
@@ -352,8 +364,11 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
 
     crate::storage::harden_secret_file_permissions(&path);
 
-    let mut auth: JcodeAuthFile = crate::storage::read_json(&path)
+    let value: serde_json::Value = crate::storage::read_json(&path)
         .with_context(|| format!("Could not read jcode credentials from {:?}", path))?;
+    let bindings = source_store::bindings(&value)?;
+    let mut auth: JcodeAuthFile = serde_json::from_value(value)?;
+    auth.source_bindings = bindings;
 
     if auth.anthropic_accounts.is_empty()
         && let Some(legacy) = auth.anthropic.take()
@@ -394,18 +409,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
 
 /// Write the jcode auth file (multi-account format).
 pub fn save_auth_file(auth: &JcodeAuthFile) -> Result<()> {
-    let _store_lock =
-        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
-    let auth_path = jcode_path()?;
-
-    let clean = JcodeAuthFile {
-        anthropic_accounts: auth.anthropic_accounts.clone(),
-        active_anthropic_account: auth.active_anthropic_account.clone(),
-        anthropic: None,
-    };
-
-    crate::storage::write_json_secret(&auth_path, &clean)?;
-    Ok(())
+    source_store::save(auth, &source_store::Bindings::new())
 }
 
 /// List all configured Anthropic accounts.

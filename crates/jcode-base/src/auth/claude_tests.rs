@@ -46,6 +46,7 @@ fn jcode_auth_file_roundtrip() {
         }],
         active_anthropic_account: Some("work".to_string()),
         anthropic: None,
+        source_bindings: Default::default(),
     };
 
     let json = serde_json::to_string_pretty(&auth).unwrap();
@@ -174,6 +175,7 @@ fn jcode_auth_file_multi_account() {
         ],
         active_anthropic_account: Some("work".to_string()),
         anthropic: None,
+        source_bindings: Default::default(),
     };
 
     let json = serde_json::to_string(&auth).unwrap();
