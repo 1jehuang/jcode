@@ -845,7 +845,13 @@ async fn default_external_refresh_joins_its_saved_grant_instead_of_another_defau
         .set_credential_mode(AnthropicCredentialMode::OAuth)
         .unwrap();
     assert_eq!(
-        provider.get_oauth_access_token().await.unwrap().0,
+        provider
+            .get_oauth_access_token_with_refresh(|_, _| async {
+                anyhow::bail!("a saved successor must avoid any provider exchange")
+            })
+            .await
+            .unwrap()
+            .0,
         "external-login"
     );
     assert_eq!(
