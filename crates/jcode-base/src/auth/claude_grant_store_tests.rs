@@ -150,3 +150,109 @@ fn grant_authority_is_scoped_to_home_and_claude_provider() {
     crate::env::set_var("JCODE_HOME", original_home);
     assert_eq!(key, grant_key("same-refresh").unwrap());
 }
+
+#[test]
+fn admission_recovers_the_latest_verified_grant_not_a_spent_legacy_entry() {
+    let (_home, source, _, _) = fixture();
+    let original = credentials("a-access", "same-refresh");
+    let legacy_key = source_key(source, &original).unwrap();
+    let stored = BTreeMap::from([(legacy_key.clone(), rotation("first-successor"))]);
+    crate::storage::write_json_secret(&path().unwrap(), &stored).unwrap();
+    let (selected, ClaudeRefreshSource::External(proof)) =
+        resolve(source, original.clone()).unwrap()
+    else {
+        panic!("external witness missing")
+    };
+    assert_eq!(selected.refresh_token, "first-successor");
+    proof
+        .commit(&selected, &rotation("latest-successor").tokens)
+        .unwrap();
+    assert_eq!(
+        rotations().unwrap()[&legacy_key].tokens.refresh_token,
+        "first-successor"
+    );
+    let label = import_native_credentials_into_account_from(original.clone()).unwrap();
+    let (_, ClaudeRefreshSource::External(promoted)) = resolve(source, original).unwrap() else {
+        panic!("external witness missing")
+    };
+    promoted.bind_saved(promoted.saved_pin().unwrap()).unwrap();
+    assert_eq!(
+        load_credentials_for_account(&label).unwrap().refresh_token,
+        "latest-successor"
+    );
+}
+
+#[test]
+fn existing_legacy_binding_follows_its_entry_to_the_latest_verified_successor() {
+    let (_home, source, _, _) = fixture();
+    let original = credentials("a-access", "same-refresh");
+    let legacy_key = source_key(source, &original).unwrap();
+    let stored = BTreeMap::from([(legacy_key.clone(), rotation("first-successor"))]);
+    crate::storage::write_json_secret(&path().unwrap(), &stored).unwrap();
+    let (selected, ClaudeRefreshSource::External(proof)) =
+        resolve(source, original.clone()).unwrap()
+    else {
+        panic!("external witness missing")
+    };
+    proof
+        .commit(&selected, &rotation("latest-successor").tokens)
+        .unwrap();
+    let label = upsert_account(AnthropicAccount {
+        record_id: None,
+        label: "legacy-import".into(),
+        access: original.access_token.clone(),
+        refresh: original.refresh_token.clone(),
+        expires: original.expires_at,
+        email: None,
+        subscription_type: None,
+        scopes: vec![],
+    })
+    .unwrap();
+    let (_, ClaudeRefreshSource::External(promoted)) = resolve(source, original).unwrap() else {
+        panic!("external witness missing")
+    };
+    assert_eq!(
+        rotations().unwrap()[&legacy_key].tokens.refresh_token,
+        "first-successor"
+    );
+    promoted.bind_saved(promoted.saved_pin().unwrap()).unwrap();
+    assert_eq!(
+        load_credentials_for_account(&label).unwrap().refresh_token,
+        "latest-successor"
+    );
+}
+
+#[test]
+fn failed_token_record_publication_restores_the_original_source_binding_map() {
+    let (_home, source, _, _) = fixture();
+    let original = credentials("a-access", "same-refresh");
+    let (_, ClaudeRefreshSource::External(proof)) = resolve(source, original).unwrap() else {
+        panic!("external witness missing")
+    };
+    let before = rotations().unwrap();
+    let account = AnthropicAccount {
+        record_id: Some(uuid::Uuid::new_v4().to_string()),
+        label: "admission".into(),
+        access: "new-access".into(),
+        refresh: "new-refresh".into(),
+        expires: i64::MAX,
+        email: None,
+        subscription_type: None,
+        scopes: vec![],
+    };
+    let mut auth = JcodeAuthFile::default();
+    auth.anthropic_accounts.push(account.clone());
+    let auth_path = crate::storage::jcode_dir().unwrap().join("auth.json");
+    std::fs::create_dir(&auth_path).unwrap();
+    assert!(
+        proof
+            .publish_account_admission(&account, &auth, "same-refresh")
+            .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(rotations().unwrap()).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+    std::fs::remove_dir(auth_path).unwrap();
+    assert_eq!(proof.reload().unwrap().refresh_token, "same-refresh");
+}

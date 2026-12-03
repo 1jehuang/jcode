@@ -6,8 +6,15 @@ pub(super) async fn refresh_claude_pin_tokens_with(
     pin: &jcode_provider_core::AccountPin,
     request: impl std::future::Future<Output = Result<OAuthTokens>>,
 ) -> Result<OAuthTokens> {
+    let source = crate::auth::claude_cli_completion::validation_source()?;
+    if let Some(source) = &source {
+        source.reload()?;
+    }
     let (label, expected) = claude_auth::capture_refresh_pin(pin, refresh_token)?;
     let tokens = request.await?;
+    if let Some(source) = source {
+        source.reload()?;
+    }
     claude_auth::commit_captured_refresh(&label, Some(&expected), refresh_token, &tokens)?;
     Ok(tokens)
 }
@@ -17,16 +24,32 @@ pub(super) async fn refresh_claude_tokens_with(
     label: &str,
     request: impl std::future::Future<Output = Result<OAuthTokens>>,
 ) -> Result<OAuthTokens> {
+    let source = crate::auth::claude_cli_completion::validation_source()?;
+    if let Some(source) = &source {
+        source.preflight_binding()?;
+    }
+    let original = source.as_ref().map(|source| source.reload()).transpose()?;
     let expected = claude_auth::capture_refresh_account(label, refresh_token)?;
     let tokens = request.await?;
+    if let Some(source) = &source {
+        source.reload()?;
+        if expected.is_none()
+            && source.commit_registered_admission(
+                label,
+                original
+                    .as_ref()
+                    .context("Claude validation source snapshot is unavailable")?,
+                &tokens,
+            )?
+        {
+            return Ok(tokens);
+        }
+    }
     claude_auth::commit_captured_refresh(label, expected.as_ref(), refresh_token, &tokens)?;
     Ok(tokens)
 }
 
-pub(super) async fn refresh_selected_with<F, Fut>(
-    refresh_token: &str,
-    request: F,
-) -> Result<OAuthTokens>
+pub async fn refresh_selected_with<F, Fut>(refresh_token: &str, request: F) -> Result<OAuthTokens>
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
@@ -64,45 +87,50 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
 {
-    if let Some(pin) = source.saved_pin() {
-        source.bind_saved(pin)?;
-        let result = source_refresh::refresh_claude_pin_with(
-            Some(pin.clone()),
-            pin.label.clone(),
-            refresh_token.to_owned(),
-            |refresh| async move {
-                let current = source.reload()?;
-                let tokens = request(refresh).await.map_err(|error| {
-                    let mut message = format!("{error:#}");
-                    for secret in [&current.access_token, &current.refresh_token] {
-                        if !secret.is_empty() {
-                            message = message.replace(secret.as_str(), "[redacted]");
-                        }
-                    }
-                    anyhow::anyhow!(message)
-                })?;
-                source.reload()?;
-                Ok(tokens)
-            },
-        )
-        .await?;
-        source.reload()?;
-        return Ok(result);
-    }
     let mut request = Some(request);
+    let mut source = source.clone();
     loop {
-        let before = source.reload()?;
+        let (before, admitted) = source.admit()?;
+        source = admitted;
         let key = source.flight_key(&before.refresh_token)?;
         let pending_request = &mut request;
+        let source = source.clone();
         let result = crate::auth::refresh_coordinator::single_flight(
             key.clone(),
             || None,
             |_| false,
             |_| async move {
                 // Consent/source validation is fallible and must run after taking the flight lock.
-                let current = source.reload()?;
+                let (current, source) = source.admit()?;
                 if source.flight_key(&current.refresh_token)? != key {
                     return Ok(None);
+                }
+                if let Some(pin) = source.saved_pin() {
+                    let request = pending_request
+                        .take()
+                        .context("Claude refresh request was already consumed")?;
+                    let tokens = source_refresh::refresh_claude_record_with(
+                        Some(pin.clone()),
+                        pin.label.clone(),
+                        refresh_token.to_owned(),
+                        |refresh| async {
+                            let current = source.reload()?;
+                            let tokens = request(refresh).await.map_err(|error| {
+                                let mut message = format!("{error:#}");
+                                for secret in [&current.access_token, &current.refresh_token] {
+                                    if !secret.is_empty() {
+                                        message = message.replace(secret.as_str(), "[redacted]");
+                                    }
+                                }
+                                anyhow::anyhow!(message)
+                            })?;
+                            source.reload()?;
+                            Ok(tokens)
+                        },
+                    )
+                    .await?;
+                    source.reload()?;
+                    return Ok(Some(tokens));
                 }
                 anyhow::ensure!(
                     !current.refresh_token.is_empty(),
