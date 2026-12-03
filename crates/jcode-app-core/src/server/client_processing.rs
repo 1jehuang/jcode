@@ -405,6 +405,13 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
+        if let Err(error) = tx.send(ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
+        }) {
+            crate::logging::debug(&format!(
+                "Could not report session release wait for message id={id}: {error}"
+            ));
+        }
         let (completion_report, push_body, push_title, push_dir) = {
             let agent = report_agent.lock().await;
             (
@@ -788,6 +795,9 @@ pub(super) fn queue_soft_interrupt(
     ));
     let queued =
         session_control.queue_soft_interrupt_with_id(content, images, urgent, source, client_id);
+    if queued {
+        crate::wait_registry::notify_user_input(&session_control.session_id);
+    }
     let ack_queued = client_event_tx.send(ServerEvent::Ack { id }).is_ok();
     crate::logging::info(&format!(
         "SERVER_SOFT_INTERRUPT_QUEUE_RESULT id={} session={} queued={} ack_queued={}",
