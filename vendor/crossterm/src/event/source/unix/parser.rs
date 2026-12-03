@@ -205,6 +205,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "bracketed-paste")]
     fn bytewise_paste_and_unicode_preserve_text() {
         let now = Instant::now();
         let mut parser = Parser::default();
