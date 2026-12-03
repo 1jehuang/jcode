@@ -1,6 +1,6 @@
 use super::{
-    append_snapshot_locked, append_submission_locked, backfill_history, cap_history,
-    load_from_path, read_history,
+    MAX_PERSISTED_PROMPTS, append_snapshot_locked, append_submission_locked, backfill_history,
+    cap_history, load_from_path, read_history,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -24,6 +24,30 @@ impl PromptHistoryWrite {
 struct Job {
     write: PromptHistoryWrite,
     persisted: AtomicU64,
+}
+
+const MAX_FAILED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FAILED_JOURNALS: usize = 8;
+// Captured cold loads must not replay entries evicted from retry retention.
+const RETIRED: u64 = u64::MAX;
+
+impl Job {
+    fn retained_bytes(&self) -> usize {
+        let overhead = std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>();
+        match &self.write {
+            PromptHistoryWrite::Submission(path, text) => overhead
+                .saturating_add(path.capacity())
+                .saturating_add(text.capacity()),
+            PromptHistoryWrite::Backfill(path, entries) => entries.iter().fold(
+                overhead.saturating_add(path.capacity()).saturating_add(
+                    entries
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<String>()),
+                ),
+                |bytes, entry| bytes.saturating_add(entry.capacity()),
+            ),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -63,7 +87,12 @@ impl PromptHistoryWriter {
         drop(self.sender.take());
         if let Some(worker) = self.worker.take() {
             match worker.join() {
-                Ok(failed) => self.failed.extend(failed),
+                Ok(failed) => {
+                    let newer = std::mem::take(&mut self.failed);
+                    for job in failed.into_iter().chain(newer) {
+                        Self::retain_failed(&mut self.failed, job);
+                    }
+                }
                 Err(_) => crate::logging::warn(
                     "prompt history: writer failed while draining accepted writes",
                 ),
@@ -101,7 +130,10 @@ impl PromptHistoryWriter {
     ) -> Vec<String> {
         for job in jobs {
             let persisted = job.persisted.load(Ordering::Acquire);
-            if job.write.path() != path || (persisted != 0 && persisted <= covered) {
+            if job.write.path() != path
+                || persisted == RETIRED
+                || (persisted != 0 && persisted <= covered)
+            {
                 continue;
             }
             match &job.write {
@@ -217,6 +249,50 @@ impl PromptHistoryWriter {
         true
     }
 
+    fn retain_failed(failed: &mut Vec<Arc<Job>>, job: Arc<Job>) {
+        failed.push(job);
+        let mut discarded = 0;
+        {
+            let mut journals = std::collections::HashSet::new();
+            for job in failed.iter().rev() {
+                let path = job.write.path();
+                if journals.contains(path) || journals.len() < MAX_FAILED_JOURNALS {
+                    journals.insert(path);
+                } else {
+                    job.persisted.store(RETIRED, Ordering::Release);
+                }
+            }
+        }
+        let (mut bytes, mut count) = (0usize, 0usize);
+        for job in failed.iter().rev() {
+            if job.persisted.load(Ordering::Acquire) == 0 {
+                let size = job.retained_bytes();
+                if count < MAX_PERSISTED_PROMPTS && size <= MAX_FAILED_BYTES - bytes {
+                    bytes += size;
+                    count += 1;
+                } else {
+                    job.persisted.store(RETIRED, Ordering::Release);
+                    // Preserve a contiguous newest tail once its byte budget is exhausted.
+                    if size <= MAX_FAILED_BYTES {
+                        count = MAX_PERSISTED_PROMPTS;
+                    }
+                }
+            }
+        }
+        failed.retain(|job| {
+            let keep = job.persisted.load(Ordering::Acquire) == 0;
+            if !keep {
+                discarded += 1;
+            }
+            keep
+        });
+        if discarded != 0 {
+            crate::logging::warn(
+                "prompt history: evicting older unsaved recall beyond retry limits",
+            );
+        }
+    }
+
     pub(super) fn enqueue(&mut self, write: PromptHistoryWrite) {
         self.pending.retain(|job| job.strong_count() > 0);
         let job = Arc::new(Job {
@@ -245,7 +321,7 @@ impl PromptHistoryWriter {
                         }
                         failed.retain(|prior| prior.persisted.load(Ordering::Acquire) == 0);
                         if blocked || !Self::persist(&job, &revision, &recall) {
-                            failed.push(job);
+                            Self::retain_failed(&mut failed, job);
                         }
                     }
                     failed
@@ -257,17 +333,17 @@ impl PromptHistoryWriter {
                     self.worker = Some(worker);
                 }
                 Err(error) => {
-                    self.failed.push(job);
+                    Self::retain_failed(&mut self.failed, job);
                     crate::logging::warn(&format!("prompt history: cannot start writer: {error}"));
                     return;
                 }
             }
         }
-        // shortcut: blocked/failed writes stay in memory; use a durable spool for crash recovery.
+        // shortcut: queued writes stay in memory; failed retries are bounded, not crash-durable.
         if let Some(sender) = &self.sender
             && let Err(error) = sender.send(job)
         {
-            self.failed.push(error.0);
+            Self::retain_failed(&mut self.failed, error.0);
             crate::logging::warn("prompt history: writer stopped before accepting a write");
             self.finish();
         }
@@ -279,3 +355,7 @@ impl Drop for PromptHistoryWriter {
         self.finish();
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_history_failed_tests.rs"]
+mod failed_tests;
