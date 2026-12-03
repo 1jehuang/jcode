@@ -509,16 +509,13 @@ impl MultiProvider {
         }
 
         // Generic OAuth model changes retain this window's explicit account pin.
-        if selection.runtime_key == RuntimeKey::ClaudeOAuth
-            && selection.api_method == "claude-oauth"
-        {
-            return self.set_model_on_oauth_account(
-                ActiveProvider::Claude,
-                None,
-                &selection.model,
-                None,
-                None,
-            );
+        let oauth_provider = match (&selection.runtime_key, selection.api_method.as_str()) {
+            (RuntimeKey::ClaudeOAuth, "claude-oauth") => Some(ActiveProvider::Claude),
+            (RuntimeKey::OpenAIOAuth, "openai-oauth") => Some(ActiveProvider::OpenAI),
+            _ => None,
+        };
+        if let Some(target) = oauth_provider {
+            return self.set_model_on_oauth_account(target, None, &selection.model, None, None);
         }
 
         // The subscription is a distinct endpoint/auth runtime, not a model

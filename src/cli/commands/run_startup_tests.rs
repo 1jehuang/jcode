@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider::{AccountPin, AccountProviderKind as Kind, CredentialMode};
+use crate::provider::{AccountPin, AccountProviderKind as Kind, CredentialMode, Provider};
 use std::collections::BTreeMap;
 
 struct Home {
@@ -22,6 +22,7 @@ impl Home {
             "JCODE_OPENAI_MODEL",
             "JCODE_RUN_MCP",
             "JCODE_TEST_SESSION",
+            "TMPDIR",
         ] {
             saved.push((key, std::env::var_os(key)));
             crate::env::remove_var(key);
@@ -36,6 +37,9 @@ impl Home {
         }
         crate::env::set_var("JCODE_TEST_SESSION", "1");
         crate::env::set_var("JCODE_RUN_MCP", "0");
+        let tmp = sandbox.root().join("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        crate::env::set_var("TMPDIR", tmp);
         let claude_override = crate::auth::claude::get_active_account_override();
         let openai_override = crate::auth::codex::get_active_account_override();
         crate::auth::claude::set_active_account_override(None);
@@ -316,4 +320,151 @@ fn local_run_accounts_reject_serverless_and_resume_picker_before_auth_reads() {
         assert!(!root.join("auth.json").exists());
         assert!(!root.join("openai-auth.json").exists());
     }
+}
+
+#[test]
+fn generic_openai_oauth_route_retains_the_run_pin_and_its_record_identity() {
+    let _home = Home::new();
+    let default = save(Kind::OpenAi, "route-default");
+    let selected = save(Kind::OpenAi, "route-selected");
+    crate::auth::codex::set_active_account(&default).unwrap();
+    let future = "future-pinned-route-v9";
+    catalog(Kind::OpenAi, &default, future);
+    catalog(Kind::OpenAi, &selected, future);
+    let captured = pin(Kind::OpenAi, &selected);
+    let pins = [("openai".into(), captured.clone())].into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let provider = futures::executor::block_on(crate::cli::provider_init::init_provider_for_run(
+        &crate::cli::provider_init::ProviderChoice::Openai,
+        Some(&format!("openai-oauth:{future}")),
+        false,
+        &pins,
+    ))
+    .unwrap();
+    let mut agent = crate::agent::Agent::new(provider.clone(), crate::tool::Registry::empty());
+    agent.apply_startup_account_pins(&pins, None).unwrap();
+    let route = crate::provider::RouteSelection {
+        runtime_key: crate::provider::RuntimeKey::OpenAIOAuth,
+        api_method: "openai-oauth".into(),
+        model: future.into(),
+        provider_label: "OpenAI".into(),
+        detail: String::new(),
+    };
+    agent.set_route_selection(&route).unwrap();
+    assert_eq!(provider.oauth_account_pin(), Some(captured.clone()));
+    assert_eq!(provider.credential_mode(), CredentialMode::OAuth);
+    assert_eq!(provider.model(), future);
+    assert_eq!(
+        crate::session::Session::load(agent.session_id())
+            .unwrap()
+            .account_pins["openai"],
+        captured
+    );
+    crate::auth::codex::rename_account(&selected, "route-renamed").unwrap();
+    catalog(Kind::OpenAi, "route-renamed", future);
+    agent.set_route_selection(&route).unwrap();
+    let renamed = pin(Kind::OpenAi, "route-renamed");
+    assert_eq!(renamed.record_id, captured.record_id);
+    assert_eq!(provider.oauth_account_pin(), Some(renamed.clone()));
+    let path = crate::session::session_path(agent.session_id()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut replacement = crate::auth::codex::list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|account| account.label == "route-renamed")
+        .unwrap();
+    crate::auth::codex::remove_account("route-renamed").unwrap();
+    replacement.record_id = None;
+    replacement.access_token = "replacement-access".into();
+    replacement.refresh_token = "replacement-refresh".into();
+    let replacement = crate::auth::codex::upsert_account(replacement).unwrap();
+    crate::auth::codex::rename_account(&replacement, "route-renamed").unwrap();
+    assert_ne!(
+        pin(Kind::OpenAi, "route-renamed").record_id,
+        renamed.record_id
+    );
+    assert!(agent.set_route_selection(&route).is_err());
+    assert_eq!(provider.oauth_account_pin(), Some(renamed));
+    assert_eq!(provider.model(), future);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert_eq!(
+        crate::auth::codex::default_account_label().unwrap(),
+        Some(default)
+    );
+    agent.mark_closed();
+}
+
+#[test]
+fn api_only_constructor_and_run_keep_auto_credentials_and_their_future_catalog() {
+    let _home = Home::new();
+    let key = "api-only-constructor-fixture";
+    let future = "future-api-only-run-v9";
+    crate::env::set_var("OPENAI_API_KEY", key);
+    use crate::provider::models::*;
+    persist_openai_model_catalog_for_scope(
+        &openai_catalog_scope_for_credential(false, key),
+        &OpenAIModelCatalog {
+            available_models: vec![future.into()],
+            context_limits: [(future.into(), 96000)].into(),
+            reasoning_efforts: [(future.into(), vec!["low".into(), "high".into()])].into(),
+            service_tiers: [(future.into(), vec!["priority".into()])].into(),
+        },
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    crate::cli::startup::register_external_provider_runtimes();
+    let provider = crate::provider::MultiProvider::with_preference_fast(true);
+    assert_eq!(provider.credential_mode(), CredentialMode::Auto);
+    assert!(
+        provider
+            .available_models_for_switching()
+            .contains(&future.into())
+    );
+    provider.set_model(&format!("openai:{future}")).unwrap();
+    assert_eq!(
+        provider.active_resolved_credential(),
+        Some(jcode_provider_core::ResolvedCredential::ApiKey)
+    );
+    assert!(provider.oauth_account_pin().is_none());
+    for (prefix, mode) in [
+        ("openai", CredentialMode::Auto),
+        ("openai-api", CredentialMode::ApiKey),
+    ] {
+        let mut agent = futures::executor::block_on(init_run_agent(
+            &crate::cli::provider_init::ProviderChoice::Auto,
+            Some(&format!("{prefix}:{future}")),
+            None,
+            false,
+            &BTreeMap::new(),
+        ))
+        .unwrap();
+        let provider = agent.provider_handle();
+        assert_eq!(provider.model(), future);
+        assert_eq!(provider.credential_mode(), mode);
+        assert_eq!(
+            provider.active_resolved_credential(),
+            Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        );
+        assert!(
+            provider
+                .available_models_for_switching()
+                .contains(&future.into())
+        );
+        assert!(
+            provider
+                .set_model(&format!("openai-oauth:{future}"))
+                .is_err()
+        );
+        assert_eq!(provider.model(), future);
+        assert_eq!(provider.credential_mode(), mode);
+        agent.mark_closed();
+    }
+    assert!(crate::auth::codex::list_accounts().unwrap().is_empty());
 }

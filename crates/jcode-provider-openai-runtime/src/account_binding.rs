@@ -55,7 +55,10 @@ impl OpenAIProvider {
             self.browser_only.store(false, AtomicOrdering::Release);
         } else {
             *credentials = if follows_default {
-                match jcode_base::auth::codex::load_default_oauth_credentials() {
+                match load_for_scope(
+                    self.credential_mode_snapshot(),
+                    &jcode_provider_core::AccountScope::Default,
+                ) {
                     Ok(selected) => selected,
                     Err(error) => {
                         jcode_base::logging::debug(&format!(
