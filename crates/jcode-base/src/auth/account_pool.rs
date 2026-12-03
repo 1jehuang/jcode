@@ -737,6 +737,7 @@ mod tests {
 
     #[test]
     fn jcode_subscription_joins_by_default_but_comes_last() {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
         assert!(default_member("jcode", true));
         assert!(default_member("claude:claude-otter", false));
         assert!(!default_member("openai-api", true));
@@ -792,6 +793,7 @@ mod tests {
 
     #[test]
     fn defaults_put_subscriptions_in_and_api_keys_out() {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
         let pool = AccountPool::default();
         let list = accounts(&[
             ("openai:openai-otter", true),
