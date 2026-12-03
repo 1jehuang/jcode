@@ -959,3 +959,124 @@ async fn claude_refresh_cas_external_priority_changes_keep_the_original_login() 
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn external_source_witness_survives_member_reordering_without_crossing_credentials() {
+    use crate::auth::external::ExternalAuthSource;
+    use crate::config::Config;
+    for kind in [ExternalAuthSource::OpenClaw, ExternalAuthSource::Hermes] {
+        for change in [
+            "before",
+            "during",
+            "access",
+            "removed",
+            "revoked",
+            "successors",
+        ] {
+            let fixture = ExternalFixture::new();
+            Config::revoke_external_auth_source_for_path(
+                claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+                &fixture.external,
+            )
+            .unwrap();
+            let mut auth = claude::load_auth_file().unwrap();
+            auth.anthropic_accounts[0].expires = 1;
+            claude::save_auth_file(&auth).unwrap();
+            let entry = if kind == ExternalAuthSource::OpenClaw {
+                serde_json::json!({"type":"oauth", "access":"member-access",
+                    "refresh":"member-refresh", "expires":i64::MAX})
+            } else {
+                serde_json::json!({"auth_type":"oauth_external", "access_token":"member-access",
+                    "refresh_token":"member-refresh", "expires_at_ms":i64::MAX})
+            };
+            let other: serde_json::Value =
+                serde_json::from_str(&entry.to_string().replace("member-", "other-")).unwrap();
+            let original = if kind == ExternalAuthSource::OpenClaw {
+                serde_json::json!({"profiles":{"anthropic:default":entry}})
+            } else {
+                serde_json::json!({"credential_pool":{"anthropic":[entry]}})
+            };
+            let reordered = if kind == ExternalAuthSource::OpenClaw {
+                serde_json::json!({"profiles":{"anthropic:default":other,
+                    "anthropic:secondary":entry}})
+            } else {
+                serde_json::json!({"credential_pool":{"anthropic":[other,entry]}})
+            };
+            let path = if kind == ExternalAuthSource::OpenClaw {
+                fixture
+                    .sandbox
+                    .root()
+                    .join("external/.openclaw/agents/main/agent/auth-profiles.json")
+            } else {
+                kind.path().unwrap()
+            };
+            assert!(path.starts_with(fixture.sandbox.root()));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, original.to_string()).unwrap();
+            Config::allow_external_auth_source_for_path(kind.source_id(), &path).unwrap();
+            let (selected, source) = fixture.source();
+            assert_eq!(selected.refresh_token, "member-refresh");
+            if change == "before" {
+                std::fs::write(&path, reordered.to_string()).unwrap();
+            }
+            let before = auth_bytes();
+            let mut foreign_after = Vec::new();
+            let result = refresh_external_with(&selected.refresh_token, &source, |token| {
+                assert_eq!(token, "member-refresh");
+                async {
+                    let updated = match change {
+                        "access" => reordered
+                            .to_string()
+                            .replace("member-access", "replacement-access"),
+                        "removed" => reordered.to_string().replace("member-", "removed-"),
+                        _ => reordered.to_string(),
+                    };
+                    std::fs::write(&path, updated).unwrap();
+                    if change == "revoked" {
+                        Config::revoke_external_auth_source_for_path(kind.source_id(), &path)
+                            .unwrap();
+                    }
+                    foreign_after = std::fs::read(&path).unwrap();
+                    Ok(fresh_rotation())
+                }
+            })
+            .await;
+            assert_eq!(auth_bytes(), before, "{kind:?} {change}");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                foreign_after,
+                "{kind:?} {change}"
+            );
+            if matches!(change, "before" | "during" | "successors") {
+                assert_eq!(result.unwrap().access_token, "rotated-access");
+                assert_eq!(source.reload().unwrap().access_token, "rotated-access");
+                // Startup still selects the new preferred member, with its own rotation.
+                let (preferred, preferred_source) = fixture.source();
+                assert_eq!(preferred.refresh_token, "other-refresh");
+                if change == "successors" {
+                    let mut successor = fresh_rotation();
+                    successor.access_token = "other-successor-access".into();
+                    successor.refresh_token = "other-successor-refresh".into();
+                    refresh_external_with(
+                        &preferred.refresh_token,
+                        &preferred_source,
+                        |token| async move {
+                            assert_eq!(token, "other-refresh");
+                            Ok(successor)
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(source.reload().unwrap().access_token, "rotated-access");
+                    assert_eq!(
+                        preferred_source.reload().unwrap().access_token,
+                        "other-successor-access"
+                    );
+                }
+            } else {
+                assert!(result.is_err(), "{kind:?} {change}");
+                assert!(!fixture.cache().exists(), "{kind:?} {change}");
+            }
+        }
+    }
+}

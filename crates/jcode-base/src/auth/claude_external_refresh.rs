@@ -63,7 +63,7 @@ impl Source {
         }
     }
 
-    fn read(self) -> Result<ClaudeCredentials> {
+    fn validate(self, original: &ClaudeCredentials) -> Result<()> {
         use crate::config::Config;
         let path = self.path()?;
         let allowed = if self == Self::Native {
@@ -82,23 +82,34 @@ impl Source {
             allowed,
             "Claude external login approval changed; refresh was not saved"
         );
-        match self {
-            Self::Claude(ExternalClaudeAuthSource::ClaudeCode) => load_claude_code_credentials(),
-            Self::Claude(ExternalClaudeAuthSource::OpenCode) => load_opencode_credentials(),
-            Self::Native => load_claude_code_env_credentials()
-                .context("Claude external login changed; refresh was not saved"),
-            Self::Other(source) => {
-                let tokens = crate::auth::external::load_anthropic_oauth_tokens_from_source(source)
-                    .context("Claude external login changed; refresh was not saved")?;
-                Ok(ClaudeCredentials {
-                    access_token: tokens.access_token,
-                    refresh_token: tokens.refresh_token,
-                    expires_at: tokens.expires_at,
-                    scopes: Vec::new(),
-                    subscription_type: Some("max".into()),
-                })
+        let matches = |current: &ClaudeCredentials| {
+            current.access_token == original.access_token
+                && current.refresh_token == original.refresh_token
+        };
+        let unchanged = match self {
+            Self::Claude(ExternalClaudeAuthSource::ClaudeCode) => {
+                matches(&load_claude_code_credentials()?)
             }
-        }
+            Self::Native => load_claude_code_env_credentials()
+                .as_ref()
+                .is_some_and(matches),
+            Self::Claude(ExternalClaudeAuthSource::OpenCode) | Self::Other(_) => {
+                let source = match self {
+                    Self::Other(source) => source,
+                    _ => ExternalAuthSource::OpenCode,
+                };
+                crate::auth::external::find_approved_anthropic_oauth_tokens(source, |tokens| {
+                    tokens.access_token == original.access_token
+                        && tokens.refresh_token == original.refresh_token
+                })
+                .is_some()
+            }
+        };
+        anyhow::ensure!(
+            unchanged,
+            "Claude external login changed; refresh was not saved"
+        );
+        Ok(())
     }
 }
 
@@ -149,14 +160,9 @@ impl ExternalClaudeRefreshSource {
     }
 
     pub(in crate::auth) fn reload(&self) -> Result<ClaudeCredentials> {
-        let raw = self.source.read().map_err(|_| {
+        self.source.validate(&self.original).map_err(|_| {
             anyhow::anyhow!("Claude external login or approval changed; refresh was not saved")
         })?;
-        anyhow::ensure!(
-            raw.access_token == self.original.access_token
-                && raw.refresh_token == self.original.refresh_token,
-            "Claude external login changed; refresh was not saved"
-        );
         let (credentials, current) = resolve(self.source, self.original.clone())?;
         anyhow::ensure!(
             matches!(current, ClaudeRefreshSource::External(current) if current.key == self.key),
