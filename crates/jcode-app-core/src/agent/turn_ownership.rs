@@ -7,6 +7,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 struct TurnState {
     latest: u64,
     active: Option<TurnIdentity>,
+    usage_recovery: Option<crate::protocol::UsageRecoveryCursor>,
 }
 
 /// Read-only runtime identity snapshot, available while the Agent is locked.
@@ -98,6 +99,18 @@ pub(crate) struct TurnPublicationPin {
     _reservation: Arc<Reservation>,
 }
 
+impl TurnPublicationPin {
+    pub(crate) fn usage_recovery_cursor(&self) -> Option<crate::protocol::UsageRecoveryCursor> {
+        self._reservation
+            .observer
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .usage_recovery
+            .clone()
+    }
+}
+
 impl std::fmt::Debug for TurnPublicationPin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("TurnPublicationPin")
@@ -119,6 +132,17 @@ impl TurnLease {
 }
 
 impl TurnOwnership {
+    pub(super) fn record_usage_recovery(&self, cursor: crate::protocol::UsageRecoveryCursor) {
+        let mut state = self
+            .observer
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.active.is_some() {
+            state.usage_recovery = Some(cursor);
+        }
+    }
+
     pub(super) fn observer(&self) -> TurnObserver {
         self.observer.clone()
     }
@@ -149,6 +173,7 @@ impl TurnOwnership {
             turn_id: state.latest,
         };
         state.active = Some(identity.clone());
+        state.usage_recovery = None;
         Ok(TurnLease {
             reservation: Arc::new(Reservation {
                 _guard: guard,
@@ -197,6 +222,39 @@ mod tests {
         assert_eq!(observer.latest_turn_id(), next.identity().turn_id);
         assert!(other.claim().is_err());
         drop(independent);
+    }
+
+    #[test]
+    fn recovery_fence_is_turn_local_and_survives_publication_delay() {
+        let runtime = TurnOwnership::default();
+        let lease = runtime.claim().unwrap();
+        let pin = lease.publication_pin();
+        assert!(pin.usage_recovery_cursor().is_none());
+        let denied = crate::provider::record_provider_rejection_for_account_label(
+            "openai",
+            Some("ownership-recovery-test"),
+            "usage_limit_reached",
+        )
+        .unwrap();
+        runtime.record_usage_recovery(denied.clone());
+        crate::provider::record_provider_unavailable_for_account_label(
+            "claude",
+            Some("ownership-newer-test"),
+            "usage_limit_reached",
+        );
+        assert!(crate::usage::usage_recovery_cursor().sequence > denied.sequence);
+        assert_eq!(pin.usage_recovery_cursor(), Some(denied));
+        drop(lease);
+        assert!(runtime.claim().is_err());
+        drop(pin);
+        assert!(
+            runtime
+                .claim()
+                .unwrap()
+                .publication_pin()
+                .usage_recovery_cursor()
+                .is_none()
+        );
     }
 
     #[test]

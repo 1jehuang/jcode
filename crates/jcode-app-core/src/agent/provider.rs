@@ -95,7 +95,7 @@ impl Agent {
         self.persist_session_best_effort("observed saved account route");
     }
 
-    pub(super) fn record_failed_account_route(&mut self, error: &str) {
+    pub(crate) fn record_failed_account_route(&mut self, error: &str) {
         self.sync_bound_account_route();
         if !jcode_provider_core::classify_failover_error_message(error)
             .should_mark_provider_unavailable()
@@ -134,8 +134,11 @@ impl Agent {
             ("openai" | "claude", _, _) => return,
             (single, _, _) => (single, None),
         };
-        // Every rejection fences probes, even while a prior cooldown is active.
-        crate::provider::record_provider_unavailable_for_account_label(key, label, error);
+        if let Some(cursor) =
+            crate::provider::record_provider_rejection_for_account_label(key, label, error)
+        {
+            self.turn_ownership.record_usage_recovery(cursor);
+        }
     }
 
     pub(super) fn record_model_turn_usage(&mut self, turn_id: &str) {

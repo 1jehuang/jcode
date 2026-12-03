@@ -522,8 +522,8 @@ mod durable_error_tests {
                     } => {
                         if matches!(*event, ServerEvent::Error { .. }) {
                             assert!(
-                                usage_recovery.is_some(),
-                                "live failure needs a daemon recovery fence"
+                                usage_recovery.is_none(),
+                                "unrelated failures cannot invent a quota denial"
                             );
                         }
                         *event

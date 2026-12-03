@@ -14,7 +14,7 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 static DAEMON: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
-/// Fence a failed turn without using the client's or daemon's wall clock.
+/// Current daemon order for diagnostics, not the fence of an already failed turn.
 pub fn usage_recovery_cursor() -> UsageRecoveryCursor {
     let state = STATE.lock().unwrap_or_else(|p| p.into_inner());
     UsageRecoveryCursor {
@@ -29,12 +29,16 @@ pub(super) fn begin_probe() -> (Instant, u64) {
     (Instant::now(), state.sequence)
 }
 
-pub(crate) fn record_denial(key: &str) {
+pub(crate) fn record_denial(key: &str) -> UsageRecoveryCursor {
     let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
     state.sequence += 1;
     let sequence = state.sequence;
     state.denied.insert(key.into(), sequence);
     state.available.remove(key);
+    UsageRecoveryCursor {
+        daemon: DAEMON.clone(),
+        sequence,
+    }
 }
 
 pub(super) fn record_available(provider: &str, label: &str, probe: (Instant, u64)) {
@@ -110,7 +114,12 @@ mod tests {
                 Some(label),
                 "usage_limit_reached",
             );
-            let denied = usage_recovery_cursor();
+            let denied = crate::provider::models::record_provider_rejection_for_account_label(
+                provider,
+                Some(label),
+                "usage_limit_reached",
+            )
+            .expect("the account denial has a stable fence");
             assert!(
                 find().is_none(),
                 "a later denial invalidates a published success"

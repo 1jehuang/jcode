@@ -635,7 +635,8 @@ impl TurnEventChannel {
                 let event = ServerEvent::TurnEvent {
                     identity: identity.clone(),
                     usage_recovery: matches!(&event, ServerEvent::Error { .. })
-                        .then(crate::usage::usage_recovery_cursor),
+                        .then(|| _publication.usage_recovery_cursor())
+                        .flatten(),
                     event: Box::new(event),
                 };
                 if let Err(event) = fanout_session_event_recover(&members, &session_id, event).await
@@ -648,7 +649,8 @@ impl TurnEventChannel {
                 let event = ServerEvent::TurnEvent {
                     identity: identity.clone(),
                     usage_recovery: matches!(&event, ServerEvent::Error { .. })
-                        .then(crate::usage::usage_recovery_cursor),
+                        .then(|| _publication.usage_recovery_cursor())
+                        .flatten(),
                     event: Box::new(event),
                 };
                 if let Err(event) = fanout_session_event_recover(&members, &session_id, event).await

@@ -169,6 +169,7 @@ struct RuntimeProviderUnavailability {
     reason: String,
     recorded_at: Instant,
     observed_at: SystemTime,
+    recovery_cursor: jcode_protocol::UsageRecoveryCursor,
 }
 
 /// Dynamic cache of models actually available for this account (populated from provider APIs).
