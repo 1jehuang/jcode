@@ -595,6 +595,9 @@ async fn approved_external_refresh_keeps_source_and_saved_login() {
     );
 }
 
+#[path = "claude_shared_grant_tests.rs"]
+mod shared_grant;
+
 #[tokio::test]
 async fn external_refresh_refuses_changed_source_consent_and_competing_generation() {
     for change in ["revoke", "replace", "remove", "path", "generation"] {

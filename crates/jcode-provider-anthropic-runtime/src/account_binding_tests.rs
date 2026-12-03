@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "shared_grant_binding_tests.rs"]
+mod shared_grant;
+
 struct AccountSandbox {
     _home: tempfile::TempDir,
     previous_home: Option<std::ffi::OsString>,
