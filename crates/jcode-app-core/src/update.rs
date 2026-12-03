@@ -243,10 +243,13 @@ pub fn fetch_latest_release_blocking() -> Result<GitHubRelease> {
 mod update_preview;
 #[path = "update_stable.rs"]
 mod update_stable;
+#[path = "update_termux.rs"]
+mod update_termux;
 pub use update_preview::{check_for_update_with_channel_blocking, fetch_latest_preview_blocking};
 use update_preview::{
     is_prerelease_tag, prepare_preview_update_blocking, prepare_stable_update_blocking,
 };
+use update_termux::{patch_termux_interpreter_if_needed, running_on_termux};
 
 fn github_api_request(
     client: &reqwest::blocking::Client,
@@ -452,7 +455,7 @@ fn prepare_main_update_blocking() -> Result<PreparedUpdate> {
         current_short, latest_sha
     ));
 
-    if has_cargo() {
+    if main_source_build_allowed() {
         let repo_dir = source_build_repo_dir()?;
         let repo_exists = repo_dir.join(".git").exists();
         let has_previous_build = build::release_binary_path(&repo_dir).exists();
@@ -659,7 +662,7 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
     ));
 
     // Try to build from source
-    if has_cargo() {
+    if main_source_build_allowed() {
         crate::logging::info("Main channel: cargo found, attempting build from source");
         match install_main_source_update_blocking(&latest_sha) {
             Ok(_) => {
@@ -671,7 +674,9 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
             }
         }
     } else {
-        crate::logging::info("Main channel: cargo not found, falling back to latest release");
+        crate::logging::info(
+            "Main channel: source build unavailable (no cargo or Termux), falling back to latest release",
+        );
     }
 
     // Fallback: newest installable stable release, if any.
@@ -680,6 +685,13 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
     }
 
     Ok(None)
+}
+
+/// Main-channel source builds need cargo and a machine that can reasonably
+/// compile jcode. Termux phones have cargo but a full build takes far too
+/// long, so they use the prebuilt linux-aarch64 release instead.
+fn main_source_build_allowed() -> bool {
+    !running_on_termux() && has_cargo()
 }
 
 /// Check if cargo is available on the system
@@ -1127,76 +1139,6 @@ pub fn download_and_install_blocking_with_progress(
 
     Ok(versioned_path)
 }
-
-const TERMUX_PREFIX: &str = "/data/data/com.termux/files/usr";
-
-/// Termux detection matching scripts/install.sh.
-fn is_termux_env(
-    termux_version: Option<&str>,
-    prefix: Option<&str>,
-    prefix_dir_exists: bool,
-) -> bool {
-    termux_version.is_some_and(|v| !v.is_empty())
-        || prefix == Some(TERMUX_PREFIX)
-        || prefix_dir_exists
-}
-
-/// Termux glibc loader path for the given arch, if supported.
-fn termux_glibc_interpreter(os: &str, arch: &str) -> Option<String> {
-    if os != "linux" {
-        return None;
-    }
-    let loader = match arch {
-        "aarch64" | "arm64" => "ld-linux-aarch64.so.1",
-        "x86_64" => "ld-linux-x86-64.so.2",
-        _ => return None,
-    };
-    Some(format!("{TERMUX_PREFIX}/glibc/lib/{loader}"))
-}
-
-fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
-    let termux_version = std::env::var("TERMUX_VERSION").ok();
-    let prefix = std::env::var("PREFIX").ok();
-    if !is_termux_env(
-        termux_version.as_deref(),
-        prefix.as_deref(),
-        Path::new(TERMUX_PREFIX).is_dir(),
-    ) {
-        return Ok(());
-    }
-    let Some(interpreter) = termux_glibc_interpreter(std::env::consts::OS, std::env::consts::ARCH)
-    else {
-        return Ok(());
-    };
-    if !Path::new(&interpreter).exists() {
-        anyhow::bail!(
-            "Termux detected but glibc loader {interpreter} is missing; run 'pkg install glibc' and retry the update"
-        );
-    }
-    let status = std::process::Command::new("patchelf")
-        .arg("--set-interpreter")
-        .arg(&interpreter)
-        .arg(binary)
-        .status();
-    match status {
-        Ok(s) if s.success() => {
-            crate::logging::info(&format!(
-                "update: patched Termux glibc ELF interpreter: {interpreter}"
-            ));
-            Ok(())
-        }
-        Ok(s) => anyhow::bail!(
-            "Failed to patch jcode ELF interpreter for Termux glibc (patchelf exited with {s}); update not applied"
-        ),
-        Err(e) => anyhow::bail!(
-            "Termux detected but patchelf could not be run ({e}); run 'pkg install patchelf' and retry the update"
-        ),
-    }
-}
-
-#[cfg(test)]
-#[path = "update_termux_tests.rs"]
-mod termux_tests;
 
 pub fn check_and_maybe_update(auto_install: bool) -> UpdateCheckResult {
     use crate::bus::{Bus, BusEvent, UpdateStatus};

@@ -1,5 +1,19 @@
 use super::*;
 
+#[derive(Debug)]
+pub(super) struct AnthropicSendFailure;
+
+impl std::fmt::Display for AnthropicSendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Failed to send request to Anthropic API")
+    }
+}
+
+fn needs_http1_retry(error: &anyhow::Error) -> bool {
+    error.is::<AnthropicSendFailure>()
+        && format!("{error:#}").contains("http2 error: keep-alive timed out")
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "stream retry helper needs auth/session/runtime knobs together and is kept local for clarity"
@@ -33,6 +47,7 @@ pub(super) async fn run_stream_with_retries(
     let mut retry_max = MAX_RETRIES;
     let mut first_failure_at: Option<std::time::Instant> = None;
 
+    let mut retry_http1 = false;
     for attempt in 0..TRANSPORT_MAX_RETRIES {
         if attempt > 0 {
             // Exponential backoff with jitter: ~1s, ~2s, ~4s
@@ -70,6 +85,17 @@ pub(super) async fn run_stream_with_retries(
         // guarantees a brand-new TCP+TLS connection.
         let attempt_client = if attempt == 0 {
             client.clone()
+        } else if retry_http1 {
+            match jcode_provider_core::fresh_http1_transport_client() {
+                Ok(client) => client,
+                Err(error) => {
+                    let _ = tx
+                        .send(Err(anyhow::Error::new(error)
+                            .context("Building Anthropic HTTP/1.1 retry client")))
+                        .await;
+                    return;
+                }
+            }
         } else {
             jcode_provider_core::fresh_transport_client()
         };
@@ -315,6 +341,12 @@ pub(super) async fn run_stream_with_retries(
                 let is_transport_fault =
                     jcode_provider_core::is_transient_transport_error(&error_str);
                 if should_retry_transient(&error_str, attempt, since_first_failure) {
+                    if !retry_http1 && needs_http1_retry(&e) {
+                        retry_http1 = true;
+                        jcode_base::logging::info(
+                            "Anthropic HTTP/2 keepalive timed out before headers, retrying this request over HTTP/1.1",
+                        );
+                    }
                     if is_transport_fault {
                         retry_max = TRANSPORT_MAX_RETRIES;
                     }
@@ -377,5 +409,31 @@ pub(super) async fn run_stream_with_retries(
                 e
             )))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod transport_retry_tests {
+    use super::*;
+
+    #[test]
+    fn http1_retry_requires_pre_header_send_and_h2_keepalive_timeout() {
+        let h2_fault =
+            "client error (SendRequest): http2 error: keep-alive timed out: operation timed out";
+        assert!(needs_http1_retry(
+            &anyhow::anyhow!(h2_fault).context(AnthropicSendFailure)
+        ));
+        // A body read or server-supplied error with identical text is not a send failure.
+        assert!(!needs_http1_retry(&anyhow::anyhow!(h2_fault)));
+        for other in [
+            "connection reset",
+            "http2 error: GOAWAY",
+            "Initial response timeout",
+            "keep-alive timed out",
+        ] {
+            assert!(!needs_http1_retry(
+                &anyhow::anyhow!(other).context(AnthropicSendFailure)
+            ));
+        }
     }
 }

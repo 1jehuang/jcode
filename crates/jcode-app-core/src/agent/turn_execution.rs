@@ -1,3 +1,6 @@
+#[path = "tool_unlock.rs"]
+mod tool_unlock;
+
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_println as println};
 
@@ -445,33 +448,6 @@ impl Agent {
         crate::hooks::dispatch_observer(event);
     }
 
-    /// Unlock the tool list so the next API request picks up any new tools.
-    /// Called after MCP reload or when the user explicitly wants new tools.
-    pub fn unlock_tools(&mut self) {
-        if self.locked_tools.is_some() {
-            logging::info("Tool list unlocked — next request will pick up current tools");
-            self.locked_tools = None;
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset();
-        }
-        // Allow the late-MCP-registration recheck to fire once for the next
-        // snapshot (e.g. after an explicit `mcp` reload).
-        self.mcp_late_register_resolved = false;
-    }
-
-    /// Unlock tools if a tool execution may have changed the registry
-    /// (e.g., mcp connect/disconnect/reload)
-    pub(super) fn unlock_tools_if_needed(&mut self, tool_name: &str) {
-        // Only explicit `eager` exposes per-server definitions in the cached
-        // tool list. Every other mode keeps that list fixed (native deferred
-        // loading or the `mcp` search/call surface), so an `mcp`
-        // connect/disconnect must not unlock it: that would be a needless
-        // full prompt-cache miss.
-        if tool_name == "mcp" && self.mcp_tools_mode == crate::config::McpToolsMode::Eager {
-            self.unlock_tools();
-        }
-    }
-
     pub fn is_canary(&self) -> bool {
         self.session.is_canary
     }
@@ -559,6 +535,10 @@ impl Agent {
     /// one-shot late-MCP-discovery check before the first real turn.
     pub(crate) async fn prewarm_provider(&self) {
         self.provider.set_session_id(&self.session.id);
+        self.bind_provider_workspace();
+        if self.provider.owns_agent_loop() {
+            return;
+        }
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -677,12 +657,14 @@ impl Agent {
 
     /// Whether this session exposes MCP tools through provider-native deferred
     /// loading (see [`ToolDefinition::defer_loading`]). Eager mode keeps
-    /// top-level definitions; every other mode prefers the native path when
+    /// top-level definitions. Auto and deferred prefer the native path when
     /// the active provider supports it, and falls back to the fixed
     /// `mcp` search/call surface otherwise.
     pub(crate) fn native_deferred_mcp(&self) -> bool {
-        self.mcp_tools_mode != crate::config::McpToolsMode::Eager
-            && self.provider.supports_deferred_tools()
+        matches!(
+            self.mcp_tools_mode,
+            crate::config::McpToolsMode::Auto | crate::config::McpToolsMode::Deferred
+        ) && self.provider.supports_deferred_tools()
     }
 
     /// Tool list for the native deferred MCP path.
@@ -874,8 +856,8 @@ impl Agent {
         if self.mcp_tools_mode == crate::config::McpToolsMode::Eager || self.native_deferred_mcp() {
             return;
         }
-        self.seed_announced_mcp_tools_from_transcript();
         let current = self.build_filtered_tool_definitions_raw().await;
+        self.seed_announced_mcp_tools_from_transcript(&current);
         let fresh: Vec<ToolDefinition> = current
             .into_iter()
             .filter(|tool| {
@@ -1021,10 +1003,11 @@ impl Agent {
     /// loaded by a tool reference (`mcp connect` / `mcp search` results carry
     /// their schemas) and tools named in earlier announcements (which matters
     /// after a session restore, when the in-memory set starts empty).
-    fn seed_announced_mcp_tools_from_transcript(&mut self) {
+    fn seed_announced_mcp_tools_from_transcript(&mut self, current: &[ToolDefinition]) {
         let start = self
             .announced_mcp_scan_index
             .min(self.session.messages.len());
+        let mut saw_truncated_announcement = false;
         for message in &self.session.messages[start..] {
             for block in &message.content {
                 match block {
@@ -1041,10 +1024,24 @@ impl Agent {
                                 .filter(|name| name.starts_with("mcp__"))
                             {
                                 self.announced_mcp_tools.insert(name.to_string());
+                            } else if line.starts_with("... and ") {
+                                saw_truncated_announcement = true;
                             }
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+        // A prior truncated announcement ("... and N more; use mcp action=search")
+        // already covered all overflow MCP tools present when it was emitted.
+        // On session restore/reload, mark all currently registered MCP tools as
+        // announced so we do not re-announce the overflow 64 tools at a time on
+        // every resume, while still announcing genuinely new servers added later.
+        if saw_truncated_announcement {
+            for tool in current {
+                if tool.name.starts_with("mcp__") {
+                    self.announced_mcp_tools.insert(tool.name.clone());
                 }
             }
         }

@@ -219,8 +219,8 @@ show_thinking = true
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
-#   current - show only the live reasoning; collapse it once the model commits
-#             an assistant message or runs a tool, then show the next one
+#   current - show only the current turn's thinking (anchored in place while
+#             reading, cleared on the next prompt and omitted on reload)
 # When unset, falls back to show_thinking (true => full, false => off).
 reasoning_display = "full"
 
@@ -486,6 +486,8 @@ disable_base_tools = false
 # survives: Claude and OpenAI (gpt-5.4+) load MCP tools natively as deferred
 # definitions; other providers use mcp action=search/call and learn
 # new tools' schemas from the transcript. "deferred" behaves like "auto".
+# "on-demand" always uses mcp action=search/call without advertising
+# per-server definitions, even when native deferred loading is supported.
 # "eager" sends every server tool definition in the tool list; adding a
 # server mid-session then invalidates the whole prompt cache.
 # Env overrides: JCODE_MCP_TOOLS. mcp_tools_token_threshold is ignored and
