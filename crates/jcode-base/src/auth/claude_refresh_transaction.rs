@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 
 pub(super) async fn refresh_claude_pin_tokens_with(
     refresh_token: &str,
@@ -88,62 +89,78 @@ where
         source.reload()?;
         return Ok(result);
     }
-    crate::auth::refresh_coordinator::single_flight(
-        source.flight_key(),
-        || None,
-        |_| false,
-        |_| async move {
-            // Consent/source validation is fallible and must run after taking the flight lock.
-            let current = source.reload()?;
-            anyhow::ensure!(
-                !current.refresh_token.is_empty(),
-                "No refresh token available for approved Claude source"
-            );
-            anyhow::ensure!(
-                current.refresh_token == refresh_token || !source.is_original_generation(&current),
-                "Claude external rotation changed; retry with the current login"
-            );
-            if current.refresh_token != refresh_token
-                && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
-            {
-                return Ok(OAuthTokens {
-                    access_token: current.access_token,
-                    refresh_token: current.refresh_token,
-                    expires_at: current.expires_at,
-                    id_token: None,
-                    scopes: current.scopes,
-                });
-            }
-            let result = async {
-                crate::auth::refresh_state::ensure_refresh_allowed(
+    let mut request = Some(request);
+    loop {
+        let before = source.reload()?;
+        let key = source.flight_key(&before.refresh_token)?;
+        let pending_request = &mut request;
+        let result = crate::auth::refresh_coordinator::single_flight(
+            key.clone(),
+            || None,
+            |_| false,
+            |_| async move {
+                // Consent/source validation is fallible and must run after taking the flight lock.
+                let current = source.reload()?;
+                if source.flight_key(&current.refresh_token)? != key {
+                    return Ok(None);
+                }
+                anyhow::ensure!(
+                    !current.refresh_token.is_empty(),
+                    "No refresh token available for approved Claude source"
+                );
+                anyhow::ensure!(
+                    current.refresh_token == refresh_token
+                        || !source.is_original_generation(&current),
+                    "Claude external rotation changed; retry with the current login"
+                );
+                if current.refresh_token != refresh_token
+                    && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
+                {
+                    return Ok(Some(OAuthTokens {
+                        access_token: current.access_token,
+                        refresh_token: current.refresh_token,
+                        expires_at: current.expires_at,
+                        id_token: None,
+                        scopes: current.scopes,
+                    }));
+                }
+                let result = async {
+                    crate::auth::refresh_state::ensure_refresh_allowed(
+                        "claude",
+                        &current.refresh_token,
+                        "Run `/login claude` to sign in again.",
+                    )?;
+                    let request = pending_request
+                        .take()
+                        .context("Claude refresh request was already consumed")?;
+                    let tokens = request(current.refresh_token.clone())
+                        .await
+                        .map_err(|error| {
+                            let mut message = format!("{error:#}");
+                            for secret in [&current.access_token, &current.refresh_token] {
+                                if !secret.is_empty() {
+                                    message = message.replace(secret.as_str(), "[redacted]");
+                                }
+                            }
+                            anyhow::anyhow!(message)
+                        })?;
+                    source.commit(&current, &tokens)?;
+                    Ok(tokens)
+                }
+                .await;
+                crate::auth::refresh_state::record_refresh_outcome(
                     "claude",
                     &current.refresh_token,
-                    "Run `/login claude` to sign in again.",
-                )?;
-                let tokens = request(current.refresh_token.clone())
-                    .await
-                    .map_err(|error| {
-                        let mut message = format!("{error:#}");
-                        for secret in [&current.access_token, &current.refresh_token] {
-                            if !secret.is_empty() {
-                                message = message.replace(secret.as_str(), "[redacted]");
-                            }
-                        }
-                        anyhow::anyhow!(message)
-                    })?;
-                source.commit(&current, &tokens)?;
-                Ok(tokens)
-            }
-            .await;
-            crate::auth::refresh_state::record_refresh_outcome(
-                "claude",
-                &current.refresh_token,
-                &result,
-            );
-            result
-        },
-    )
-    .await
+                    &result,
+                );
+                result.map(Some)
+            },
+        )
+        .await?;
+        if let Some(tokens) = result {
+            return Ok(tokens);
+        }
+    }
 }
 
 pub(super) async fn refresh_claude_tokens_for_account_with<F, Fut>(
