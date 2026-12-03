@@ -98,12 +98,13 @@ pub(super) fn commit_external_refresh(
         !refresh_token.is_empty() && approved_external_source_holds(refresh_token),
         "Claude external login approval changed while token refresh was pending; refreshed tokens were not saved"
     );
+    let source = crate::auth::claude_cli_completion::validation_source()?;
     let saved_label = crate::auth::account_store::upsert_account(
         super::ACCOUNT_LABEL_PREFIX,
         &mut auth.anthropic_accounts,
         &mut auth.active_anthropic_account,
         AnthropicAccount {
-            record_id: None,
+            record_id: Some(uuid::Uuid::new_v4().to_string()),
             label: label.to_string(),
             access: tokens.access_token.clone(),
             refresh: tokens.refresh_token.clone(),
@@ -115,7 +116,16 @@ pub(super) fn commit_external_refresh(
         |account| account.label.as_str(),
         |account, label| account.label = label,
     );
-    save_auth_file(&auth)?;
+    if let Some(source) = source {
+        let account = auth
+            .anthropic_accounts
+            .iter()
+            .find(|account| account.label == saved_label)
+            .context("Claude validation admission record is unavailable")?;
+        source.publish_account_admission(account, &auth, refresh_token)?;
+    } else {
+        save_auth_file(&auth)?;
+    }
     crate::usage::invalidate_anthropic_usage_auth_failure(&saved_label);
     Ok(())
 }

@@ -253,8 +253,12 @@ pub(super) async fn login_claude_code_flow(
         auth::claude::get_active_account_override(),
         auth::claude::load_auth_file()?.active_anthropic_account,
     );
-    let credentials =
-        auth::claude_cli_completion::with_validation_refreshes(credentials, validation).await?;
+    let credentials = auth::claude_cli_completion::with_validation_refreshes_from_source(
+        credentials,
+        source.clone(),
+        validation,
+    )
+    .await?;
     anyhow::ensure!(
         auth::claude::get_active_account_override() == selection.0,
         "The saved Claude account selection changed during validation. Retry to use this login."

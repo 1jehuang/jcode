@@ -1382,6 +1382,9 @@ mod openai_refresh_cas;
 #[path = "claude_refresh_transaction.rs"]
 mod claude_refresh_cas;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_refresh_cas::refresh_selected_with as refresh_claude_tokens_with_request;
+
 #[path = "oauth_source_refresh.rs"]
 mod source_refresh;
 pub use source_refresh::{refresh_claude_tokens_for_source, refresh_openai_tokens_for_source};

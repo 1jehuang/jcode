@@ -6,7 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 tokio::task_local! {
-    static VALIDATION_TOKENS: Arc<Mutex<claude::ClaudeCredentials>>;
+    static VALIDATION_TOKENS: Arc<Mutex<ValidationGrant>>;
+}
+
+struct ValidationGrant {
+    tokens: claude::ClaudeCredentials,
+    source: Option<claude::ExternalClaudeRefreshSource>,
 }
 
 /// Follow successful refresh commits in this validation and its owned request tasks.
@@ -14,16 +19,50 @@ pub async fn with_validation_refreshes(
     credentials: claude::ClaudeCredentials,
     validation: impl std::future::Future<Output = Result<()>>,
 ) -> Result<claude::ClaudeCredentials> {
+    let source = claude::ExternalClaudeRefreshSource::capture_optional(
+        &credentials.access_token,
+        &credentials.refresh_token,
+    )?;
+    track_validation(credentials, source, validation).await
+}
+
+pub async fn with_validation_refreshes_from_source(
+    credentials: claude::ClaudeCredentials,
+    source: LoginSource,
+    validation: impl std::future::Future<Output = Result<()>>,
+) -> Result<claude::ClaudeCredentials> {
+    source_allowed(&source)?;
+    let proof = claude::ExternalClaudeRefreshSource::capture_login(&credentials, &source)?;
+    track_validation(credentials, proof, validation).await
+}
+
+async fn track_validation(
+    credentials: claude::ClaudeCredentials,
+    source: Option<claude::ExternalClaudeRefreshSource>,
+    validation: impl std::future::Future<Output = Result<()>>,
+) -> Result<claude::ClaudeCredentials> {
+    let credentials = match &source {
+        Some(source) => source.reload()?,
+        None => credentials,
+    };
     VALIDATION_TOKENS
-        .scope(Arc::new(Mutex::new(credentials)), async {
-            validation.await?;
-            VALIDATION_TOKENS.with(|tokens| {
-                tokens
-                    .lock()
-                    .map(|tokens| tokens.clone())
-                    .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))
-            })
-        })
+        .scope(
+            Arc::new(Mutex::new(ValidationGrant {
+                tokens: credentials,
+                source,
+            })),
+            async {
+                validation.await?;
+                VALIDATION_TOKENS.with(|tokens| {
+                    tokens
+                        .lock()
+                        .map(|grant| grant.tokens.clone())
+                        .map_err(|_| {
+                            anyhow::anyhow!("Claude validation refresh proof lock poisoned")
+                        })
+                })
+            },
+        )
         .await
 }
 
@@ -47,8 +86,21 @@ pub(in crate::auth) fn validation_credentials() -> Result<Option<claude::ClaudeC
     let tokens = tokens
         .lock()
         .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))?
+        .tokens
         .clone();
     Ok(Some(tokens))
+}
+
+pub(in crate::auth) fn validation_source() -> Result<Option<claude::ExternalClaudeRefreshSource>> {
+    let Ok(grant) = VALIDATION_TOKENS.try_with(Arc::clone) else {
+        return Ok(None);
+    };
+    let source = grant
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))?
+        .source
+        .clone();
+    Ok(source)
 }
 
 pub(in crate::auth) fn validation_refresh_label() -> Result<Option<String>> {
@@ -79,9 +131,10 @@ pub(in crate::auth) fn follow_validation_refresh(
 ) -> bool {
     matches!(
         VALIDATION_TOKENS.try_with(|tokens| {
-            let Ok(mut tokens) = tokens.lock() else {
+            let Ok(mut grant) = tokens.lock() else {
                 return false;
             };
+            let tokens = &mut grant.tokens;
             if previous_refresh.trim().is_empty() || tokens.refresh_token != previous_refresh {
                 return false;
             }
@@ -234,6 +287,16 @@ pub fn capture(
     source: LoginSource,
     acquired: Option<&CompletedLogin>,
 ) -> Result<CompletedLogin> {
+    source_allowed(&source)?;
+    let proof = claude::ExternalClaudeRefreshSource::capture_login(credentials, &source)?;
+    let current;
+    let credentials = match &proof {
+        Some(proof) => {
+            current = proof.reload()?;
+            &current
+        }
+        None => credentials,
+    };
     let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let auth = claude::load_auth_file()?;
     let mut matches = auth.anthropic_accounts.iter().filter(|account| {
@@ -254,12 +317,17 @@ pub fn capture(
             "Claude login credential source or saved account changed during validation"
         );
     }
-    let file_fingerprint = matches!(source, LoginSource::File(_)).then(|| {
-        acquired.map_or_else(
-            || fingerprint(credentials),
-            |login| login.fingerprint.clone(),
-        )
-    });
+    let file_fingerprint = if matches!(source, LoginSource::File(_)) {
+        Some(match acquired {
+            Some(login) => login
+                .file_fingerprint
+                .clone()
+                .unwrap_or_else(|| login.fingerprint.clone()),
+            None => fingerprint(&claude::load_claude_code_credentials()?),
+        })
+    } else {
+        None
+    };
     let completed = CompletedLogin {
         source,
         fingerprint: fingerprint(credentials),
@@ -276,11 +344,7 @@ pub fn capture(
 }
 
 fn selected_login_matches(completed: &CompletedLogin) -> Result<bool> {
-    let selected = fingerprint(&claude::load_credentials()?);
-    // An unchanged source file may retain priority after this attempt rotates its grant.
-    Ok(selected == completed.fingerprint
-        || (completed.saved_account.is_some()
-            && completed.file_fingerprint.as_deref() == Some(selected.as_str())))
+    Ok(fingerprint(&claude::load_credentials()?) == completed.fingerprint)
 }
 
 fn source_allowed(source: &LoginSource) -> Result<()> {

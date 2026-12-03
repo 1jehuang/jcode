@@ -124,6 +124,7 @@ pub(in crate::auth) use refresh_cas::{
 #[path = "claude_external_refresh.rs"]
 mod external_refresh;
 pub use external_refresh::ExternalClaudeRefreshSource;
+pub(in crate::auth) use external_refresh::grant_flight_key;
 pub(in crate::auth) use external_refresh::prepare_saved_refresh;
 #[path = "claude_credential_source.rs"]
 mod credential_source;
@@ -949,6 +950,27 @@ pub fn import_native_credentials_into_account_from(creds: ClaudeCredentials) -> 
     // from the latest store, skipping holes and arbitrary user labels.
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let source = if native_source_allowed()
+        && load_claude_code_env_credentials().is_some_and(|native| {
+            native.access_token == creds.access_token && native.refresh_token == creds.refresh_token
+        }) {
+        ExternalClaudeRefreshSource::capture_login(
+            &creds,
+            &crate::auth::claude_cli_completion::LoginSource::Native,
+        )?
+    } else {
+        ExternalClaudeRefreshSource::capture_optional(&creds.access_token, &creds.refresh_token)?
+    };
+    if let Some(source) = &source
+        && let Some(pin) = source.saved_pin()
+    {
+        source.bind_saved(pin)?;
+        return crate::auth::account_pins::resolve_claude(pin);
+    }
+    let creds = match &source {
+        Some(source) => source.reload()?,
+        None => creds,
+    };
     let mut auth = load_auth_file()?;
     if let Some(account) = auth.anthropic_accounts.iter().find(|account| {
         account.access == creds.access_token && account.refresh == creds.refresh_token
@@ -981,7 +1003,16 @@ pub fn import_native_credentials_into_account_from(creds: ClaudeCredentials) -> 
     if auth.active_anthropic_account.is_none() {
         auth.active_anthropic_account = Some(label.clone());
     }
-    save_auth_file(&auth)?;
+    if let Some(source) = source {
+        let account = auth
+            .anthropic_accounts
+            .iter()
+            .find(|account| account.label == label)
+            .context("Native admission record is unavailable")?;
+        source.publish_account_admission(account, &auth, &account.refresh)?;
+    } else {
+        save_auth_file(&auth)?;
+    }
     Ok(label)
 }
 
