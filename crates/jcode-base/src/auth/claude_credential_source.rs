@@ -147,19 +147,23 @@ fn load_credentials_with_source_candidate(
         expired_candidates.push(("opencode", resolved));
     }
 
-    if let Some((tokens, source)) = crate::auth::external::load_anthropic_oauth_tokens_with_source()
+    if let Some(resolved) =
+        crate::auth::external::load_anthropic_oauth_tokens_with_source(|tokens, source| {
+            let creds = ClaudeCredentials {
+                access_token: tokens.access_token,
+                refresh_token: tokens.refresh_token,
+                expires_at: tokens.expires_at,
+                scopes: Vec::new(),
+                subscription_type: Some("max".to_string()),
+            };
+            let resolved = with_source(external_refresh::resolve(
+                external_refresh::Source::Other(source),
+                creds,
+            )?);
+            let expires_at = resolved.0.expires_at;
+            Ok((resolved, expires_at))
+        })?
     {
-        let creds = ClaudeCredentials {
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-            expires_at: tokens.expires_at,
-            scopes: Vec::new(),
-            subscription_type: Some("max".to_string()),
-        };
-        let resolved = with_source(external_refresh::resolve(
-            external_refresh::Source::Other(source),
-            creds,
-        )?);
         if resolved.0.expires_at > now_ms {
             return Ok(resolved);
         }
