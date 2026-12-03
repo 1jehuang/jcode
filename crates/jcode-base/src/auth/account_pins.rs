@@ -73,10 +73,6 @@ pub fn resolve_openai(pin: &AccountPin) -> Result<String> {
         && !accounts
             .iter()
             .any(|account| account.record_id.as_ref() == Some(record_id))
-        && !pin
-            .identity
-            .as_deref()
-            .is_some_and(|identity| identity.starts_with("id:"))
     {
         anyhow::bail!("Pinned OpenAI record was removed; select the workspace again");
     }
