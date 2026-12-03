@@ -524,23 +524,18 @@ async fn fake_cli_completion_accepts_its_first_saved_file_refresh() {
     env.set("JCODE_FIXTURE_AUTH_JSON",r#"{"claudeAiOauth":{"accessToken":"fake-cli-access","refreshToken":"fake-cli-refresh","expiresAt":1}}"#);
     let _answer = PromptAnswer::set(true);
     let completed = login_claude_code_flow(async {
-        auth::oauth::save_claude_tokens_for_account(
-            &auth::oauth::OAuthTokens {
-                access_token: "fake-cli-access".into(),
-                refresh_token: "fake-cli-refresh".into(),
-                expires_at: 1,
+        auth::oauth::refresh_claude_tokens_with_request("fake-cli-refresh", |refresh| async move {
+            assert_eq!(refresh, "fake-cli-refresh");
+            Ok(auth::oauth::OAuthTokens {
+                access_token: "file-refreshed-access".into(),
+                refresh_token: "file-refreshed-refresh".into(),
+                expires_at: 4_102_444_800_000,
                 id_token: None,
                 scopes: Vec::new(),
-            },
-            "first-file-login",
-        )?;
-        let label = auth::claude::list_accounts()?.remove(0).label;
-        auth::claude::update_account_tokens(
-            &label,
-            "file-refreshed-access",
-            "file-refreshed-refresh",
-            4_102_444_800_000,
-        )
+            })
+        })
+        .await?;
+        Ok(())
     })
     .await
     .unwrap();
@@ -698,34 +693,26 @@ async fn fake_cli_unexpired_file_refresh_keeps_source_proof_and_rejects_replacem
             .unwrap();
         let result = login_claude_code_flow(async {
             assert!(flow.result()?.is_none());
-            if change != "unobserved-refresh" {
-            auth::oauth::save_claude_tokens_for_account(
-                &auth::oauth::OAuthTokens {
-                    access_token: "fake-cli-access".into(),
-                    refresh_token: "fake-cli-refresh".into(),
-                    expires_at: 4_102_444_800_000,
-                    id_token: None,
-                    scopes: Vec::new(),
-                },
-                "first-file-login",
-            )?;
-            }
-            let label = auth::claude::list_accounts()?.remove(0).label;
             if change == "unobserved-refresh" {
-                let refresh_label = label.clone();
+                let refresh_label = auth::claude::list_accounts()?.remove(0).label;
                 tokio::spawn(async move {
                     auth::claude::update_account_tokens(
                         &refresh_label, "file-refreshed-access", "file-refreshed-refresh", 4_102_444_800_000,
                     )
                 }).await??;
             } else {
-            auth::claude::update_account_tokens(
-                &label,
-                "file-refreshed-access",
-                "file-refreshed-refresh",
-                4_102_444_800_000,
-            )?;
+                auth::oauth::refresh_claude_tokens_with_request("fake-cli-refresh", |refresh| async move {
+                    assert_eq!(refresh, "fake-cli-refresh");
+                    Ok(auth::oauth::OAuthTokens {
+                        access_token: "file-refreshed-access".into(),
+                        refresh_token: "file-refreshed-refresh".into(),
+                        expires_at: 4_102_444_800_000,
+                        id_token: None,
+                        scopes: Vec::new(),
+                    })
+                }).await?;
             }
+            let label = auth::claude::list_accounts()?.remove(0).label;
             match change {
                 "file-replaced" => std::fs::write(&file, r#"{"claudeAiOauth":{"accessToken":"replacement-access","refreshToken":"replacement-refresh","expiresAt":4102444800000}}"#)?,
                 "approval-revoked" => crate::config::Config::revoke_external_auth_source_for_path(
