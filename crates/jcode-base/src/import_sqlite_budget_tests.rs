@@ -425,7 +425,14 @@ fn test_import_opencode_sqlite_session() {
     let db = temp
         .path()
         .join("external/.local/share/opencode/opencode.db");
-    drop(crate::opencode_db::fixture::standard(&db));
+    let fixture = crate::opencode_db::fixture::standard(&db);
+    fixture.text("ses_main", "msg_b", "bad_part", "unused");
+    fixture.text("ses_old", "msg_b", "foreign_part", "FOREIGN");
+    fixture
+        .0
+        .execute("UPDATE part SET data = '{' WHERE id = 'bad_part'", [])
+        .unwrap();
+    drop(fixture);
 
     let imported = import_opencode_session("ses_main").unwrap();
     assert_eq!(imported.id, imported_opencode_session_id("ses_main"));
