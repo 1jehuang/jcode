@@ -175,17 +175,21 @@ pub(super) fn resolve(
     source.validate(&original)?;
     let home = crate::storage::jcode_dir()?;
     let _account_lock = crate::auth::account_store::lock_store(&home, "auth.json")?;
-    if let Some(pin) = primary_pin(&load_auth_file()?, &key, &original)? {
+    let auth = load_auth_file()?;
+    let primary = |pin| -> Result<_> {
         let saved = crate::auth::account_pins::load_claude(&pin)?.0;
-        return Ok((
+        Ok((
             saved,
             ClaudeRefreshSource::External(ExternalClaudeRefreshSource {
                 source,
-                key,
-                original,
+                key: key.clone(),
+                original: original.clone(),
                 saved_pin: Some(pin),
             }),
-        ));
+        ))
+    };
+    if let Some(pin) = primary_pin(&auth, &key, &original)? {
+        return primary(pin);
     }
     let _overlay_lock = crate::auth::account_store::lock_store(&home, FILE)?;
     let mut all = rotations()?;
@@ -208,6 +212,10 @@ pub(super) fn resolve(
     } else if !original.refresh_token.is_empty() {
         migrate_grant(source, &original.refresh_token, &mut all)?;
         follow_grant(&mut credentials, &all)?;
+        // An intermediate grant whose verified chain reaches an admitted grant shares its record.
+        if let Some(pin) = primary_pin(&auth, &key, &credentials)? {
+            return primary(pin);
+        }
     }
     let saved_pin = match stored
         .as_ref()
