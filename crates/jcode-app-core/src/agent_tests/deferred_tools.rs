@@ -482,3 +482,39 @@ async fn an_allowlist_without_the_loader_defers_nothing() {
     let tools = agent.tool_definitions().await;
     assert_eq!(eager_names(&tools), ["bash", "gmail"]);
 }
+
+/// Eager mode rebuilds its locked list once for startup MCP tools; a user
+/// `/mcp` control afterwards must rebuild it again instead of serving the
+/// stale snapshot.
+#[tokio::test]
+async fn eager_locked_tools_follow_user_mcp_controls() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    agent.mcp_tools_mode = crate::config::McpToolsMode::Eager;
+    let has = |tools: &[ToolDefinition], name: &str| tools.iter().any(|t| t.name == name);
+    for name in ["mcp__a__first", "mcp__b__second"] {
+        let _ = agent.tool_definitions().await;
+        agent
+            .registry
+            .register(
+                name.to_string(),
+                Arc::new(FakeMcpTool {
+                    name: name.to_string(),
+                }) as Arc<dyn crate::tool::Tool>,
+            )
+            .await;
+    }
+    let locked = agent.tool_definitions().await;
+    assert!(has(&locked, "mcp__a__first"));
+    assert!(
+        !has(&locked, "mcp__b__second"),
+        "one-shot late rebuild is spent"
+    );
+
+    agent.registry.note_user_mcp_change();
+    let tools = agent.tool_definitions().await;
+    assert!(has(&tools, "mcp__b__second"));
+    assert!(agent.locked_tools.is_some());
+}

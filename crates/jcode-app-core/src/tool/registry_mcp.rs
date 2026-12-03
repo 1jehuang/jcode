@@ -290,6 +290,13 @@ impl Registry {
                     }
                     let build_cpu = crate::server::thread_cpu_ms() - handler_cpu;
                     registry.refresh_connected_mcp_server(tools, &name).await;
+                    // A `/mcp disconnect` that finished before the refresh above
+                    // already unregistered; do not leave its tools behind.
+                    if !mcp_manager.read().await.is_connected(&name).await {
+                        registry.unregister_mcp_server(&name).await;
+                        server_counts.remove(&name);
+                        continue;
+                    }
                     mcp_manager.read().await.activate_channel(&name).await;
                     let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
 

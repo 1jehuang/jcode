@@ -265,6 +265,18 @@ impl McpManager {
 
     /// Connect to a specific server
     pub async fn connect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
+        self.connect_with(name, config, false).await
+    }
+
+    /// Replace this session's connection with a fresh one. A pooled server is
+    /// reopened as a session-owned client so it reloads credentials and tools
+    /// without shutting down other sessions' shared connection.
+    pub async fn reconnect(&self, name: &str, config: &McpServerConfig) -> Result<()> {
+        self.disconnect(name).await?;
+        self.connect_with(name, config, true).await
+    }
+
+    async fn connect_with(&self, name: &str, config: &McpServerConfig, fresh: bool) -> Result<()> {
         let result = async {
             self.check_project_approval(name)?;
             // Partner-discovery provenance: if this server's command matches a
@@ -282,7 +294,7 @@ impl McpManager {
             }
             // A single flight also covers capability discovery: the first child may
             // turn out to be session-owned, so shared callers cannot bypass it.
-            self.connect_owned(name, config).await?;
+            self.connect_owned(name, config, fresh).await?;
             self.check_project_approval(name)
         }
         .await;
@@ -306,7 +318,7 @@ impl McpManager {
         result
     }
 
-    async fn connected(&self, name: &str) -> bool {
+    pub async fn is_connected(&self, name: &str) -> bool {
         self.pool_handles
             .read()
             .await
@@ -321,8 +333,8 @@ impl McpManager {
     }
 
     #[allow(clippy::await_holding_lock)]
-    async fn connect_owned(&self, name: &str, config: &McpServerConfig) -> Result<()> {
-        if self.connected(name).await {
+    async fn connect_owned(&self, name: &str, config: &McpServerConfig, fresh: bool) -> Result<()> {
+        if self.is_connected(name).await {
             return Ok(());
         }
 
@@ -331,7 +343,7 @@ impl McpManager {
             if let Some(sender) = connecting.get(name) {
                 (Some(sender.subscribe()), false, None)
             } else {
-                if self.connected(name).await {
+                if self.is_connected(name).await {
                     return Ok(());
                 }
                 let (sender, _receiver) = watch::channel(None);
@@ -358,7 +370,7 @@ impl McpManager {
         let mut attempt_guard =
             OwnedConnectionAttemptGuard::new(Arc::clone(&self.connecting), name, sender.clone());
         let connection = match (&self.pool, config.shared, self.session_id.as_deref()) {
-            (Some(pool), true, Some(session_id)) => {
+            (Some(pool), true, Some(session_id)) if !fresh => {
                 pool.connect_session(name, config, session_id, self.project_dir.as_deref())
                     .await
             }
@@ -375,7 +387,7 @@ impl McpManager {
             self.check_project_approval(name)?;
             Ok(connection)
         });
-        let result = match connection {
+        let prepared = match connection {
             Ok(super::pool::SessionConnection::Owned(client)) => {
                 let handle = client.handle();
                 let ready = if handle.is_channel_server() {
@@ -389,14 +401,7 @@ impl McpManager {
                 if handle.is_closed() {
                     Err(format!("MCP server '{name}' closed during connection"))
                 } else {
-                    self.owned_clients
-                        .write()
-                        .await
-                        .insert(name.to_owned(), *client);
-                    if ready {
-                        handle.activate_channel();
-                    }
-                    Ok(())
+                    Ok((Some((client, ready)), None))
                 }
             }
             Ok(super::pool::SessionConnection::Shared(_)) => {
@@ -408,13 +413,7 @@ impl McpManager {
                     None => None,
                 };
                 match handle {
-                    Some(handle) => {
-                        self.pool_handles
-                            .write()
-                            .await
-                            .insert(name.to_owned(), handle);
-                        Ok(())
-                    }
+                    Some(handle) => Ok((None, Some(handle))),
                     None => Err(format!(
                         "MCP server '{name}' closed or changed launch configuration during connection; reload before retrying"
                     )),
@@ -422,14 +421,55 @@ impl McpManager {
             }
             Err(error) => Err(format!("{error:#}")),
         };
+        // Install under the attempt lock: `disconnect` removes the attempt
+        // under the same lock, so a late handshake cannot undo it.
         let mut connecting = self.connecting.lock().await;
-
-        if connecting
+        let current = connecting
             .get(name)
-            .is_some_and(|current| current.same_channel(&sender))
-        {
+            .is_some_and(|current| current.same_channel(&sender));
+        let mut discarded = None;
+        let result = match prepared {
+            Ok((client, handle)) if current => {
+                if let Some(handle) = handle {
+                    self.pool_handles
+                        .write()
+                        .await
+                        .insert(name.to_owned(), handle);
+                }
+                if let Some((client, ready)) = client {
+                    let handle = client.handle();
+                    self.owned_clients
+                        .write()
+                        .await
+                        .insert(name.to_owned(), *client);
+                    if ready {
+                        handle.activate_channel();
+                    }
+                }
+                Ok(())
+            }
+            Ok(late) => {
+                discarded = Some(late);
+                Err(format!(
+                    "MCP server '{name}' was disconnected during connection"
+                ))
+            }
+            Err(error) => Err(error),
+        };
+        if current {
             connecting.remove(name);
             let _ = sender.send(Some(result.clone()));
+        }
+        drop(connecting);
+        if let Some((client, handle)) = discarded {
+            if let Some((mut client, _)) = client {
+                client.shutdown().await;
+            }
+            if handle.is_some()
+                && let (Some(pool), Some(session_id)) = (&self.pool, self.session_id.as_deref())
+            {
+                pool.release_handles(session_id, &[name.to_string()]).await;
+            }
         }
         attempt_guard.disarm();
 
@@ -438,20 +478,24 @@ impl McpManager {
 
     /// Disconnect from a server
     pub async fn disconnect(&self, name: &str) -> Result<()> {
-        // Check if it's a pool handle
-        {
-            let mut handles = self.pool_handles.write().await;
-            if handles.remove(name).is_some() {
-                if let (Some(pool), Some(session_id)) = (&self.pool, self.session_id.as_deref()) {
-                    pool.release_handles(session_id, &[name.to_string()]).await;
-                }
-                return Ok(());
+        // Cancel an in-flight handshake under the lock it installs under, so a
+        // late handshake cannot restore the connection afterwards.
+        let (handle, client) = {
+            let mut connecting = self.connecting.lock().await;
+            if let Some(sender) = connecting.remove(name) {
+                let _ = sender.send(Some(Err(format!(
+                    "MCP server '{name}' was disconnected during connection"
+                ))));
             }
+            let handle = self.pool_handles.write().await.remove(name);
+            (handle, self.owned_clients.write().await.remove(name))
+        };
+        if handle.is_some()
+            && let (Some(pool), Some(session_id)) = (&self.pool, self.session_id.as_deref())
+        {
+            pool.release_handles(session_id, &[name.to_string()]).await;
         }
-
-        // Otherwise it's owned
-        let mut clients = self.owned_clients.write().await;
-        if let Some(mut client) = clients.remove(name) {
+        if let Some(mut client) = client {
             client.shutdown().await;
         }
         Ok(())
@@ -1059,6 +1103,133 @@ done
         let starts = std::fs::read_to_string(&count).expect("read start count");
         assert_eq!(starts.lines().count(), 1, "server starts: {starts:?}");
         manager.disconnect_all().await;
+    }
+
+    /// Stdio MCP server that waits `MCP_DELAY` seconds before serving and
+    /// lists the tool named in `MCP_TOOL_FILE`.
+    #[cfg(unix)]
+    fn scripted_server(dir: &std::path::Path, delay: &str, tool: &str) -> McpServerConfig {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("scripted-mcp.sh");
+        let tool_file = dir.join("tool");
+        std::fs::write(&tool_file, tool).expect("write tool name");
+        std::fs::write(
+            &script,
+            r##"#!/bin/sh
+sleep "$MCP_DELAY"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"scripted","version":"0.0.1"}}}'
+      ;;
+    *'"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":'$id',"result":{"tools":[{"name":"'$(cat "$MCP_TOOL_FILE")'","inputSchema":{"type":"object"}}]}}'
+      ;;
+    *'"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+"##,
+        )
+        .expect("write MCP script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make script executable");
+        McpServerConfig {
+            command: script.display().to_string(),
+            args: Vec::new(),
+            env: HashMap::from([
+                ("MCP_DELAY".to_string(), delay.to_string()),
+                ("MCP_TOOL_FILE".to_string(), tool_file.display().to_string()),
+            ]),
+            shared: true,
+            transport: None,
+            url: None,
+            headers: HashMap::new(),
+            enabled: None,
+            disabled: None,
+            timeout_secs: Some(10),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disconnect_during_connect_is_not_undone_by_late_handshake() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = scripted_server(temp.path(), "1", "slow_tool");
+        let manager = Arc::new(McpManager::with_config(empty_config()));
+        let connect = {
+            let manager = Arc::clone(&manager);
+            let config = config.clone();
+            tokio::spawn(async move { manager.connect("slow", &config).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !manager.connecting.lock().await.contains_key("slow") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("connect attempt must start");
+
+        manager.disconnect("slow").await.expect("disconnect");
+        let error = connect
+            .await
+            .expect("connect task join")
+            .expect_err("late handshake must not install the connection");
+        assert!(
+            format!("{error:#}").contains("disconnected during connection"),
+            "{error:#}"
+        );
+        assert!(!manager.is_connected("slow").await);
+        assert!(manager.server_tools("slow").await.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    // The pool and its child resolve the launch directory from the process cwd.
+    #[allow(clippy::await_holding_lock)]
+    async fn reconnect_reloads_tools_instead_of_reusing_pooled_handle() {
+        let _env_lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = scripted_server(temp.path(), "0", "old_tool");
+        let mut pool_config = empty_config();
+        pool_config
+            .servers
+            .insert("pooled".to_string(), config.clone());
+        let pool = Arc::new(SharedMcpPool::new(pool_config));
+        let other = McpManager::with_shared_pool(Arc::clone(&pool), "other".into());
+        let session = McpManager::with_shared_pool(Arc::clone(&pool), "session".into());
+        other
+            .connect("pooled", &config)
+            .await
+            .expect("other connect");
+        session
+            .connect("pooled", &config)
+            .await
+            .expect("session connect");
+        assert!(session.pool_handles.read().await.contains_key("pooled"));
+
+        std::fs::write(temp.path().join("tool"), "new_tool").expect("update tool name");
+        session
+            .reconnect("pooled", &config)
+            .await
+            .expect("session reconnect");
+
+        let names = |tools: Option<Vec<McpToolDef>>| -> Vec<String> {
+            tools
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(names(session.server_tools("pooled").await), ["new_tool"]);
+        assert!(session.owned_clients.read().await.contains_key("pooled"));
+        // The other session's shared connection is untouched.
+        assert_eq!(names(other.server_tools("pooled").await), ["old_tool"]);
+        session.disconnect_all().await;
+        other.disconnect_all().await;
+        pool.disconnect_server("pooled").await;
     }
 }
 

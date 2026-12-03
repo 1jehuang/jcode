@@ -619,6 +619,11 @@ impl Agent {
             self.mcp_late_register_resolved = true;
             return locked;
         }
+        // User `/mcp` controls change the surface outside any turn; mirror the model-driven unlock.
+        let user_changes = self.registry.user_mcp_changes();
+        if std::mem::replace(&mut self.seen_user_mcp_changes, user_changes) != user_changes {
+            self.unlock_tools();
+        }
         if let Some(ref locked) = self.locked_tools {
             if self.mcp_late_register_resolved {
                 return locked.clone();

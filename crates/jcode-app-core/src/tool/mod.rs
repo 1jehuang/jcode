@@ -341,6 +341,8 @@ fn remember_withheld_call(session_id: &str, key: u64) {
 struct McpPolicyIndex {
     current: HashMap<String, (String, String)>,
     history: HashMap<(String, String), HashSet<String>>,
+    /// Bumped by out-of-turn user MCP controls so agents rebuild locked tool lists.
+    user_changes: u64,
 }
 
 type SharedMcpController = Arc<StdRwLock<Option<std::sync::Weak<mcp::McpManagementTool>>>>;
@@ -1187,6 +1189,20 @@ impl Registry {
                 names.insert(crate::mcp::dispatch_name(server, raw));
             }
         }
+    }
+
+    pub(crate) fn note_user_mcp_change(&self) {
+        self.mcp_policy
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_changes += 1;
+    }
+
+    pub(crate) fn user_mcp_changes(&self) -> u64 {
+        self.mcp_policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_changes
     }
 
     fn mcp_alias(&self, server: &str, raw: &str) -> Option<String> {

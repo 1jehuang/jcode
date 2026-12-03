@@ -201,6 +201,8 @@ pub struct Agent {
     /// MCP tools to wait for), this is set so the per-turn registry scan stops.
     /// Reset whenever the tool list is intentionally unlocked.
     mcp_late_register_resolved: bool,
+    /// Last registry count of user `/mcp` controls this agent's tool list reflects.
+    seen_user_mcp_changes: u64,
     /// Before/after token counts from the last context-limit auto-recovery,
     /// consumed when the turn loop announces the compaction to clients.
     last_recovery_compaction: Option<(u64, u64, usize)>,
@@ -371,6 +373,7 @@ impl Agent {
             locked_tools: None,
             response_capability_changed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mcp_late_register_resolved: false,
+            seen_user_mcp_changes: 0,
             last_recovery_compaction: None,
             locked_tools_native_deferred: false,
             announced_mcp_tools: HashSet::new(),

@@ -268,15 +268,12 @@ impl McpManagementTool {
                     data["login_command"] = json!(command);
                     return Ok((data,"Run the displayed command on the MCP host. For SSH, forward its displayed loopback callback port. No browser was opened and no credentials were changed.".into()));
                 }
-                manager.disconnect(name).await?;
-                if action == "reconnect" {
-                    // Report failed reconnects in the refreshed structured state.
-                    if let Err(error) = manager.connect(name, &config).await {
-                        crate::logging::debug(&format!(
-                            "MCP user reconnect failed: {}",
-                            display_text(&format!("{error:#}"), Some(&config))
-                        ));
-                    }
+                // Report failed reconnects in the refreshed structured state.
+                if let Err(error) = manager.reconnect(name, &config).await {
+                    crate::logging::debug(&format!(
+                        "MCP user reconnect failed: {}",
+                        display_text(&format!("{error:#}"), Some(&config))
+                    ));
                 }
                 drop(manager);
                 if let Some(registry) = self.registry.as_ref().and_then(|r| r.upgrade()) {
@@ -293,6 +290,11 @@ impl McpManagementTool {
                 "Usage: mcp [inspect | reconnect <server> | disconnect <server> | authenticate <server> | clear_auth <server> <reviewed-endpoint> | approve_project <root> <digest> | revoke_project <root> <digest>]"
             ),
         };
+        if !matches!(args.first().map(String::as_str), None | Some("inspect"))
+            && let Some(registry) = self.registry.as_ref().and_then(|r| r.upgrade())
+        {
+            registry.note_user_mcp_change();
+        }
         Ok((self.inspect_servers().await?, message))
     }
 }

@@ -313,7 +313,7 @@ impl Dialog {
                     return view;
                 }
                 view.title = "Review whole-project MCP scope".into();
-                view.body = vec![format!("Project: {root}"),format!("Digest: {digest}"),"Scope: every MCP definition in this project snapshot".into(),format!("Definitions: {}",approval["item_count"]),"Configuration values below are redacted; the digest covers the exact snapshot.".into()];
+                view.body = vec![format!("Project: {root}"),format!("Digest: {digest}"),"Scope: every MCP definition in this project snapshot".into(),format!("Definitions: {}",approval["item_count"]),"Secret-looking configuration values below are redacted; the digest covers the exact snapshot.".into()];
                 if let Some(lines) = approval["lines"].as_array() {
                     view.body
                         .extend(lines.iter().filter_map(Value::as_str).map(str::to_owned));
@@ -401,7 +401,7 @@ fn project_route(approval: &Value) -> Option<Route> {
         || root.is_empty()
         || digest.is_empty()
         || approval["item_count"].as_u64().is_none()
-        || approval["redacted"] != true
+        || approval["redacted"].as_bool().is_none()
         || !lines.iter().all(Value::is_string)
     {
         return None;

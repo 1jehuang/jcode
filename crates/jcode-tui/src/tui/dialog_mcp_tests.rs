@@ -93,7 +93,7 @@ fn mcp_changed_scope_invalidates_review_and_malformed_scopes_offer_no_grant() {
     assert!(dialog.take_mcp_action().is_none());
     for (field, value) in [
         ("scope", json!("other")),
-        ("redacted", json!(false)),
+        ("redacted", json!("false")),
         ("lines", json!(["line", 3])),
         ("digest", json!("")),
         ("item_count", json!(null)),
@@ -299,4 +299,32 @@ fn mcp_auth_guidance_rejects_partial_or_browser_enabling_arguments() {
         assert!(body.contains("No valid no-browser"));
         assert!(!body.contains("\"jcode\""));
     }
+}
+
+#[test]
+fn mcp_secret_free_project_review_still_offers_approval() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let previous = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"command":"node","args":["server.js"]}}}"#,
+    )
+    .unwrap();
+    let review = crate::mcp::mcp_scope_review(project.path());
+    match previous {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    let review = review.unwrap().unwrap();
+    assert!(!review.redacted);
+    let approval = json!({"root": project.path().to_str().unwrap(), "digest": review.digest,
+        "scope": "mcp", "item_count": review.item_count, "lines": review.lines,
+        "redacted": review.redacted, "trusted": false});
+    assert!(matches!(
+        project_route(&approval),
+        Some(Route::McpReview(_, _, false))
+    ));
 }
