@@ -2065,7 +2065,7 @@ async fn stream_response(
         stream_idle_timeout,
     )
     .await
-    .context("Failed to send request to Anthropic API")?;
+    .context(stream_retries::AnthropicSendFailure)?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     jcode_base::logging::info(&format!(
