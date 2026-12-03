@@ -57,6 +57,21 @@ pub struct ClaudeCredentials {
     pub subscription_type: Option<String>,
 }
 
+#[derive(Clone)]
+pub enum ClaudeRefreshSource {
+    Account(String),
+    External(ExternalClaudeRefreshSource),
+}
+
+impl ClaudeRefreshSource {
+    pub fn account_label(&self) -> Option<&str> {
+        match self {
+            Self::Account(label) => Some(label),
+            Self::External(_) => None,
+        }
+    }
+}
+
 /// Represents a named Anthropic OAuth account stored in jcode's auth.json.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnthropicAccount {
@@ -101,6 +116,9 @@ const ACCOUNT_LABEL_PREFIX: &str = "claude";
 #[path = "claude_refresh_cas.rs"]
 mod refresh_cas;
 pub(in crate::auth) use refresh_cas::{capture_refresh_account, commit_captured_refresh};
+#[path = "claude_external_refresh.rs"]
+mod external_refresh;
+pub use external_refresh::ExternalClaudeRefreshSource;
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
@@ -604,22 +622,32 @@ pub fn account_identity(account: &AnthropicAccount) -> Option<String> {
 /// Load credentials for the active Anthropic account.
 /// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
 pub fn load_credentials() -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(None)
+    load_credentials_with_source().map(|(credentials, _)| credentials)
+}
+
+/// Capture the approved external source independently of the active saved label.
+pub fn load_credentials_with_source() -> Result<(ClaudeCredentials, ClaudeRefreshSource)> {
+    let (credentials, source) = load_credentials_with_candidate(None)?;
+    Ok((
+        credentials,
+        source.context("Missing Claude refresh source")?,
+    ))
 }
 
 /// Validate source precedence without importing or trusting a native snapshot.
 pub fn load_credentials_with_staged_native(
     credentials: &ClaudeCredentials,
 ) -> Result<ClaudeCredentials> {
-    load_credentials_with_candidate(Some(credentials))
+    load_credentials_with_candidate(Some(credentials)).map(|(credentials, _)| credentials)
 }
 
 fn load_credentials_with_candidate(
     staged_native: Option<&ClaudeCredentials>,
-) -> Result<ClaudeCredentials> {
+) -> Result<(ClaudeCredentials, Option<ClaudeRefreshSource>)> {
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    let mut expired_candidates: Vec<(&str, ClaudeCredentials)> = Vec::new();
+    let mut expired_candidates: Vec<(&str, (ClaudeCredentials, Option<ClaudeRefreshSource>))> =
+        Vec::new();
 
     if claude_code_path()
         .ok()
@@ -635,10 +663,15 @@ fn load_credentials_with_candidate(
         .unwrap_or(false)
         && let Ok(creds) = load_claude_code_credentials()
     {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
+        let resolved = external_refresh::resolve(
+            external_refresh::Source::Claude(ExternalClaudeAuthSource::ClaudeCode),
+            creds,
+        )
+        .map(|(credentials, source)| (credentials, Some(source)))?;
+        if resolved.0.expires_at > now_ms {
+            return Ok(resolved);
         }
-        expired_candidates.push(("claude", creds));
+        expired_candidates.push(("claude", resolved));
     }
 
     // Claude Code's `CLAUDE_CODE_OAUTH_TOKEN` env var. Reading the env var is
@@ -650,21 +683,28 @@ fn load_credentials_with_candidate(
     if (staged_native.is_some() || native_source_allowed())
         && let Some(creds) = load_claude_code_env_credentials()
     {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
+        let resolved = if staged_native.is_some() {
+            (creds, None)
+        } else {
+            let (credentials, source) =
+                external_refresh::resolve(external_refresh::Source::Native, creds)?;
+            (credentials, Some(source))
+        };
+        if resolved.0.expires_at > now_ms {
+            return Ok(resolved);
         }
-        expired_candidates.push(("claude-native", creds));
+        expired_candidates.push(("claude-native", resolved));
     }
 
     let jcode_credentials = match staged_native {
-        Some(credentials) => Ok(credentials.clone()),
-        None => load_jcode_credentials(),
+        Some(credentials) => Ok((credentials.clone(), None)),
+        None => load_jcode_credentials().map(|(credentials, source)| (credentials, Some(source))),
     };
-    if let Ok(creds) = jcode_credentials {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
+    if let Ok(resolved) = jcode_credentials {
+        if resolved.0.expires_at > now_ms {
+            return Ok(resolved);
         }
-        expired_candidates.push(("jcode", creds));
+        expired_candidates.push(("jcode", resolved));
     }
 
     if opencode_path()
@@ -681,13 +721,19 @@ fn load_credentials_with_candidate(
         .unwrap_or(false)
         && let Ok(creds) = load_opencode_credentials()
     {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
+        let resolved = external_refresh::resolve(
+            external_refresh::Source::Claude(ExternalClaudeAuthSource::OpenCode),
+            creds,
+        )
+        .map(|(credentials, source)| (credentials, Some(source)))?;
+        if resolved.0.expires_at > now_ms {
+            return Ok(resolved);
         }
-        expired_candidates.push(("opencode", creds));
+        expired_candidates.push(("opencode", resolved));
     }
 
-    if let Some(tokens) = crate::auth::external::load_anthropic_oauth_tokens() {
+    if let Some((tokens, source)) = crate::auth::external::load_anthropic_oauth_tokens_with_source()
+    {
         let creds = ClaudeCredentials {
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
@@ -695,10 +741,13 @@ fn load_credentials_with_candidate(
             scopes: Vec::new(),
             subscription_type: Some("max".to_string()),
         };
-        if creds.expires_at > now_ms {
-            return Ok(creds);
+        let (credentials, source) =
+            external_refresh::resolve(external_refresh::Source::Other(source), creds)?;
+        let resolved = (credentials, Some(source));
+        if resolved.0.expires_at > now_ms {
+            return Ok(resolved);
         }
-        expired_candidates.push(("external", creds));
+        expired_candidates.push(("external", resolved));
     }
 
     if let Some((_source, creds)) = expired_candidates.into_iter().next() {
@@ -727,7 +776,7 @@ pub fn load_credentials_for_account(label: &str) -> Result<ClaudeCredentials> {
 }
 
 /// Load credentials from the active jcode account (multi-account aware).
-fn load_jcode_credentials() -> Result<ClaudeCredentials> {
+fn load_jcode_credentials() -> Result<(ClaudeCredentials, ClaudeRefreshSource)> {
     let auth = load_auth_file()?;
     if auth.anthropic_accounts.is_empty() {
         anyhow::bail!("No anthropic accounts configured in jcode auth.json");
@@ -744,16 +793,19 @@ fn load_jcode_credentials() -> Result<ClaudeCredentials> {
         .or_else(|| auth.anthropic_accounts.first())
         .context("No anthropic accounts in jcode auth.json")?;
 
-    Ok(ClaudeCredentials {
-        access_token: account.access.clone(),
-        refresh_token: account.refresh.clone(),
-        expires_at: account.expires,
-        scopes: account.scopes.clone(),
-        subscription_type: account
-            .subscription_type
-            .clone()
-            .or_else(|| Some("max".to_string())),
-    })
+    Ok((
+        ClaudeCredentials {
+            access_token: account.access.clone(),
+            refresh_token: account.refresh.clone(),
+            expires_at: account.expires,
+            scopes: account.scopes.clone(),
+            subscription_type: account
+                .subscription_type
+                .clone()
+                .or_else(|| Some("max".to_string())),
+        },
+        ClaudeRefreshSource::Account(account.label.clone()),
+    ))
 }
 
 pub fn load_claude_code_credentials() -> Result<ClaudeCredentials> {
@@ -1063,7 +1115,10 @@ pub fn load_opencode_credentials() -> Result<ClaudeCredentials> {
             subscription_type: Some("max".to_string()),
         })
         .or_else(|| {
-            crate::auth::external::load_anthropic_oauth_tokens().map(|tokens| ClaudeCredentials {
+            crate::auth::external::load_anthropic_oauth_tokens_from_source(
+                crate::auth::external::ExternalAuthSource::OpenCode,
+            )
+            .map(|tokens| ClaudeCredentials {
                 access_token: tokens.access_token,
                 refresh_token: tokens.refresh_token,
                 expires_at: tokens.expires_at,

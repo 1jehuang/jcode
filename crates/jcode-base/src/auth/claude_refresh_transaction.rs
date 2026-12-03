@@ -11,6 +11,131 @@ pub(super) async fn refresh_claude_tokens_with(
     Ok(tokens)
 }
 
+pub(super) async fn refresh_selected_with<F, Fut>(
+    refresh_token: &str,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    let (selected, source) = claude_auth::load_credentials_with_source()?;
+    anyhow::ensure!(
+        !refresh_token.is_empty() && selected.refresh_token == refresh_token,
+        "Claude login changed before token refresh; retry with the current login"
+    );
+    match source {
+        claude_auth::ClaudeRefreshSource::External(source) => {
+            refresh_external_with(refresh_token, &source, request).await
+        }
+        claude_auth::ClaudeRefreshSource::Account(label) => {
+            refresh_claude_tokens_for_account_with(refresh_token, &label, request).await
+        }
+    }
+}
+
+pub(super) async fn refresh_external_with<F, Fut>(
+    refresh_token: &str,
+    source: &claude_auth::ExternalClaudeRefreshSource,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    crate::auth::refresh_coordinator::single_flight(
+        source.flight_key(),
+        || None,
+        |_| false,
+        |_| async move {
+            // Consent/source validation is fallible and must run after taking the flight lock.
+            let current = source.reload()?;
+            let validation_account = if let Some(expected) =
+                crate::auth::claude_cli_completion::validation_credentials()?
+            {
+                anyhow::ensure!(
+                    current.access_token == expected.access_token
+                        && current.refresh_token == expected.refresh_token,
+                    "Claude validation login changed while waiting for refresh"
+                );
+                let mut matches = claude_auth::load_auth_file()?
+                    .anthropic_accounts
+                    .into_iter()
+                    .filter(|account| {
+                        account.access == expected.access_token
+                            && account.refresh == expected.refresh_token
+                    });
+                let account = matches.next();
+                anyhow::ensure!(
+                    matches.next().is_none(),
+                    "Claude validation login matches more than one saved account"
+                );
+                account
+            } else {
+                None
+            };
+            anyhow::ensure!(
+                current.refresh_token == refresh_token || !source.is_original_generation(&current),
+                "Claude external rotation changed; retry with the current login"
+            );
+            if current.refresh_token != refresh_token
+                && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
+            {
+                return Ok(OAuthTokens {
+                    access_token: current.access_token,
+                    refresh_token: current.refresh_token,
+                    expires_at: current.expires_at,
+                    id_token: None,
+                    scopes: current.scopes,
+                });
+            }
+            let result = async {
+                crate::auth::refresh_state::ensure_refresh_allowed(
+                    "claude",
+                    &current.refresh_token,
+                    "Run `/login claude` to sign in again.",
+                )?;
+                let tokens = request(current.refresh_token.clone())
+                    .await
+                    .map_err(|error| {
+                        let mut message = format!("{error:#}");
+                        for secret in [&current.access_token, &current.refresh_token] {
+                            if !secret.is_empty() {
+                                message = message.replace(secret.as_str(), "[redacted]");
+                            }
+                        }
+                        anyhow::anyhow!(message)
+                    })?;
+                source.commit(&current, &tokens)?;
+                if let Some(account) = &validation_account {
+                    claude_auth::commit_captured_refresh(
+                        &account.label,
+                        Some(account),
+                        &current.refresh_token,
+                        &tokens,
+                    )?;
+                } else {
+                    crate::auth::claude_cli_completion::follow_validation_refresh(
+                        &current.refresh_token,
+                        &tokens.access_token,
+                        &tokens.refresh_token,
+                        tokens.expires_at,
+                    );
+                }
+                Ok(tokens)
+            }
+            .await;
+            crate::auth::refresh_state::record_refresh_outcome(
+                "claude",
+                &current.refresh_token,
+                &result,
+            );
+            result
+        },
+    )
+    .await
+}
+
 pub(super) async fn refresh_claude_tokens_for_account_with<F>(
     refresh_token: &str,
     label: &str,

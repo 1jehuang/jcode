@@ -1,15 +1,27 @@
 use super::*;
 impl AnthropicProvider {
-    pub(super) fn oauth_refresh_label(&self) -> Option<String> {
-        self.oauth_account_label()
-            .or_else(auth::claude::active_account_label)
+    pub(super) fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
+        self.load_oauth_credentials_with_source()
+            .map(|(credentials, _)| credentials)
     }
 
-    pub(super) fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
+    pub(super) fn load_oauth_credentials_with_source(
+        &self,
+    ) -> Result<(
+        auth::claude::ClaudeCredentials,
+        auth::claude::ClaudeRefreshSource,
+    )> {
         match self.oauth_account_label() {
-            Some(label) => auth::claude::load_credentials_for_account(&label),
-            None => auth::claude::load_credentials(),
+            Some(label) => Ok((
+                auth::claude::load_credentials_for_account(&label)?,
+                auth::claude::ClaudeRefreshSource::Account(label),
+            )),
+            None => auth::claude::load_credentials_with_source(),
         }
+    }
+
+    pub(super) fn oauth_refresh_label(&self) -> Option<String> {
+        self.oauth_account_label()
     }
 
     pub(super) fn select_verified_oauth_route(

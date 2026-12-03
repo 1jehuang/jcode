@@ -340,6 +340,12 @@ fn validate(completed: &CompletedLogin) -> Result<()> {
         auth.active_anthropic_account == completed.persisted_default,
         "Saved Claude account selection changed after login completed"
     );
+    if completed.saved_account.is_none() {
+        anyhow::ensure!(
+            fingerprint(&claude::load_credentials()?) == completed.fingerprint,
+            "Completed Claude login was replaced; retry sign-in"
+        );
+    }
     if let Some(label) = &completed.saved_account {
         anyhow::ensure!(
             fingerprint(&claude::load_credentials_for_account(label)?) == completed.fingerprint,
