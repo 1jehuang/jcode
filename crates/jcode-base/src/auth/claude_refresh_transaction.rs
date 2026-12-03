@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 pub(super) async fn refresh_claude_tokens_with(
     refresh_token: &str,
     label: &str,
@@ -43,35 +44,61 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
 {
-    crate::auth::refresh_coordinator::single_flight(
-        source.flight_key(),
-        || None,
-        |_| false,
-        |_| async move {
-            // Consent/source validation is fallible and must run after taking the flight lock.
-            let current = source.reload()?;
-            anyhow::ensure!(
-                current.refresh_token == refresh_token || !source.is_original_generation(&current),
-                "Claude external rotation changed; retry with the current login"
-            );
-            if current.refresh_token != refresh_token
-                && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
-            {
-                return Ok(OAuthTokens {
-                    access_token: current.access_token,
-                    refresh_token: current.refresh_token,
-                    expires_at: current.expires_at,
-                    id_token: None,
-                    scopes: current.scopes,
-                });
-            }
-            let result = async {
-                crate::auth::refresh_state::ensure_refresh_allowed(
-                    "claude",
-                    &current.refresh_token,
-                    "Run `/login claude` to sign in again.",
-                )?;
-                let tokens = request(current.refresh_token.clone())
+    let promoted = source.promoted()?;
+    let source = promoted.as_ref().unwrap_or(source);
+    if source.has_saved_grant() {
+        let saved = source.bind_saved()?;
+        let tokens = refresh_saved_with(refresh_token, saved, Some(source), request).await?;
+        source.carry_verified_usage(&tokens.access_token);
+        return Ok(tokens);
+    }
+    let mut request = Some(request);
+    loop {
+        let key = source.flight_key(&source.reload()?.refresh_token)?;
+        let request_slot = &mut request;
+        let mut promotion = None;
+        let promotion_slot = &mut promotion;
+        let tokens = crate::auth::refresh_coordinator::single_flight(
+            key.clone(),
+            || None,
+            |_| false,
+            |_| async move {
+                if let Some(current) = source.promoted()? {
+                    *promotion_slot = Some(current);
+                    return Ok(None);
+                }
+                // Consent/source validation is fallible and must run after taking the flight lock.
+                let current = source.reload()?;
+                if source.flight_key(&current.refresh_token)? != key {
+                    return Ok(None);
+                }
+                anyhow::ensure!(
+                    current.refresh_token == refresh_token
+                        || !source.is_original_generation(&current),
+                    "Claude external rotation changed; retry with the current login"
+                );
+                if current.refresh_token != refresh_token
+                    && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires_at)
+                {
+                    return Ok(Some(OAuthTokens {
+                        access_token: current.access_token,
+                        refresh_token: current.refresh_token,
+                        expires_at: current.expires_at,
+                        id_token: None,
+                        scopes: current.scopes,
+                    }));
+                }
+                let result = async {
+                    crate::auth::refresh_state::ensure_refresh_allowed(
+                        "claude",
+                        &current.refresh_token,
+                        "Run `/login claude` to sign in again.",
+                    )?;
+                    let tokens = request_slot
+                        .take()
+                        .context("Claude refresh request already used")?(
+                        current.refresh_token.clone(),
+                    )
                     .await
                     .map_err(|error| {
                         let mut message = format!("{error:#}");
@@ -82,19 +109,33 @@ where
                         }
                         anyhow::anyhow!(message)
                     })?;
-                source.commit(&current, &tokens)?;
-                Ok(tokens)
-            }
-            .await;
-            crate::auth::refresh_state::record_refresh_outcome(
-                "claude",
-                &current.refresh_token,
-                &result,
-            );
-            result
-        },
-    )
-    .await
+                    source.commit(&current, &tokens)?;
+                    Ok(tokens)
+                }
+                .await;
+                crate::auth::refresh_state::record_refresh_outcome(
+                    "claude",
+                    &current.refresh_token,
+                    &result,
+                );
+                result.map(Some)
+            },
+        )
+        .await?;
+        if let Some(current) = promotion {
+            let saved = current.bind_saved()?;
+            let request = request
+                .take()
+                .context("Claude refresh request already used")?;
+            let tokens = refresh_saved_with(refresh_token, saved, Some(&current), request).await?;
+            current.carry_verified_usage(&tokens.access_token);
+            return Ok(tokens);
+        }
+        if let Some(tokens) = tokens {
+            source.carry_verified_usage(&tokens.access_token);
+            return Ok(tokens);
+        }
+    }
 }
 
 pub(super) async fn refresh_account_with<F, Fut>(
@@ -106,46 +147,67 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<OAuthTokens>>,
 {
-    let observed_refresh = refresh_token.to_string();
-    let label = label.to_string();
-    let result = crate::auth::refresh_coordinator::single_flight(
-        format!("claude:{label}"),
-        {
-            let label = label.clone();
-            move || stored_claude_tokens(&label)
-        },
-        {
-            let observed = observed_refresh.clone();
-            move |stored: &OAuthTokens| {
-                stored.refresh_token != observed
-                    && crate::auth::refresh_coordinator::expiry_is_fresh(stored.expires_at)
+    let saved = claude_auth::prepare_saved_refresh(label)?;
+    refresh_saved_with(refresh_token, saved, None, request).await
+}
+
+async fn refresh_saved_with<F, Fut>(
+    observed: &str,
+    saved: claude_auth::SavedRefresh,
+    source: Option<&claude_auth::ExternalClaudeRefreshSource>,
+    request: F,
+) -> Result<OAuthTokens>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<OAuthTokens>>,
+{
+    crate::auth::refresh_coordinator::single_flight(
+        format!("claude-grant:{}", saved.flight),
+        || None,
+        |_| false,
+        |_| async move {
+            let current = saved.preflight()?;
+            if let Some(source) = source {
+                source.reload()?;
             }
-        },
-        move |stored: Option<OAuthTokens>| async move {
-            // Prefer the newest stored refresh token over the caller's
-            // possibly stale observation.
-            let token = stored
-                .map(|tokens| tokens.refresh_token)
-                .filter(|token| !token.is_empty())
-                .unwrap_or(observed_refresh);
-            // Check the newest stored token under the flight lock, not the
-            // caller's possibly superseded token. Usage polling used to bypass
-            // the terminal-rejection guard and retry invalid_grant forever.
-            crate::auth::refresh_state::ensure_refresh_allowed(
-                "claude",
-                &token,
-                "Run `/login claude` to sign in again.",
-            )?;
-            refresh_claude_tokens_with(&token, &label, request(token.clone())).await
+            if current.refresh != observed
+                && crate::auth::refresh_coordinator::expiry_is_fresh(current.expires)
+            {
+                return Ok(OAuthTokens {
+                    access_token: current.access,
+                    refresh_token: current.refresh,
+                    expires_at: current.expires,
+                    id_token: None,
+                    scopes: current.scopes,
+                });
+            }
+            let result = async {
+                crate::auth::refresh_state::ensure_refresh_allowed(
+                    "claude",
+                    &current.refresh,
+                    "Run `/login claude` to sign in again.",
+                )?;
+                let tokens = request(current.refresh.clone()).await.map_err(|error| {
+                    let mut message = format!("{error:#}");
+                    for secret in [&current.access, &current.refresh] {
+                        if !secret.is_empty() {
+                            message = message.replace(secret.as_str(), "[redacted]");
+                        }
+                    }
+                    anyhow::anyhow!(message)
+                })?;
+                if let Some(source) = source {
+                    source.reload()?;
+                }
+                saved.commit(&current, &tokens, source)?;
+                Ok(tokens)
+            }
+            .await;
+            crate::auth::refresh_state::record_refresh_outcome("claude", &current.refresh, &result);
+            result
         },
     )
-    .await;
-
-    // Shared recorder: permanent rejections become terminal, transient
-    // failures stay retryable. Same policy for every provider.
-    crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
-
-    result
+    .await
 }
 
 #[cfg(test)]

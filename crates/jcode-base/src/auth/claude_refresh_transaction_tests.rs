@@ -563,6 +563,9 @@ fn verified_refresh_retains_quota_and_longest_polling_deadline_without_overwriti
 #[path = "claude_usage_rotation_tests.rs"]
 mod usage_rotation;
 
+#[path = "claude_shared_grant_tests.rs"]
+mod shared_grant;
+
 #[tokio::test]
 async fn external_refresh_refuses_changed_source_consent_and_competing_generation() {
     for change in ["revoke", "replace", "remove", "path", "generation"] {

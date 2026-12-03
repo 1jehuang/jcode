@@ -1,8 +1,8 @@
-//! Purpose: retain source-bound Claude rotations without changing saved or external stores.
+//! Purpose: retain approved Claude sources and coordinate verified grant successors.
 use super::*;
 use crate::auth::external::ExternalAuthSource;
 use crate::auth::oauth::OAuthTokens;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FILE: &str = "claude-external-refresh.json";
 
@@ -13,12 +13,13 @@ pub(super) enum Source {
     Native,
 }
 
-// External stores stay read-only; retain rotations here without changing saved logins.
+// Foreign stores stay read-only; matched saved grants publish through their existing CAS.
 #[derive(Clone)]
 pub struct ExternalClaudeRefreshSource {
     source: Source,
     key: String,
     original: ClaudeCredentials,
+    saved: Option<Box<SavedRefresh>>,
 }
 
 fn path() -> Result<PathBuf> {
@@ -36,7 +37,7 @@ fn rotations() -> Result<BTreeMap<String, OAuthTokens>> {
         .map_err(|_| anyhow::anyhow!("Could not read refreshed external Claude credentials"))
 }
 
-fn fingerprint(parts: &[&[u8]]) -> String {
+pub(super) fn fingerprint(parts: &[&[u8]]) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     for part in parts {
@@ -63,7 +64,10 @@ impl Source {
         }
     }
 
-    fn validate(self, original: &ClaudeCredentials) -> Result<()> {
+    fn credentials_matching(
+        self,
+        matches: impl Fn(&ClaudeCredentials) -> bool,
+    ) -> Result<ClaudeCredentials> {
         use crate::config::Config;
         let path = self.path()?;
         let allowed = if self == Self::Native {
@@ -82,34 +86,39 @@ impl Source {
             allowed,
             "Claude external login approval changed; refresh was not saved"
         );
-        let matches = |current: &ClaudeCredentials| {
-            current.access_token == original.access_token
-                && current.refresh_token == original.refresh_token
-        };
-        let unchanged = match self {
+        let current = match self {
             Self::Claude(ExternalClaudeAuthSource::ClaudeCode) => {
-                matches(&load_claude_code_credentials()?)
+                Some(load_claude_code_credentials()?).filter(&matches)
             }
-            Self::Native => load_claude_code_env_credentials()
-                .as_ref()
-                .is_some_and(matches),
+            Self::Native => load_claude_code_env_credentials().filter(&matches),
             Self::Claude(ExternalClaudeAuthSource::OpenCode) | Self::Other(_) => {
                 let source = match self {
                     Self::Other(source) => source,
                     _ => ExternalAuthSource::OpenCode,
                 };
+                let credentials =
+                    |tokens: crate::auth::external::ExternalOAuthTokens| ClaudeCredentials {
+                        access_token: tokens.access_token,
+                        refresh_token: tokens.refresh_token,
+                        expires_at: tokens.expires_at,
+                        scopes: Vec::new(),
+                        subscription_type: None,
+                    };
                 crate::auth::external::find_approved_anthropic_oauth_tokens(source, |tokens| {
-                    tokens.access_token == original.access_token
-                        && tokens.refresh_token == original.refresh_token
+                    matches(&credentials(tokens.clone()))
                 })
-                .is_some()
+                .map(credentials)
             }
         };
-        anyhow::ensure!(
-            unchanged,
-            "Claude external login changed; refresh was not saved"
-        );
-        Ok(())
+        current.context("Claude external login changed; refresh was not saved")
+    }
+
+    fn validate(self, original: &ClaudeCredentials) -> Result<()> {
+        self.credentials_matching(|current| {
+            current.access_token == original.access_token
+                && current.refresh_token == original.refresh_token
+        })
+        .map(|_| ())
     }
 }
 
@@ -117,34 +126,50 @@ pub(super) fn resolve(
     source: Source,
     mut credentials: ClaudeCredentials,
 ) -> Result<(ClaudeCredentials, ClaudeRefreshSource)> {
-    let file = path()?;
-    let source_path = source.path()?;
-    let key = fingerprint(&[
-        file.as_os_str().as_encoded_bytes(),
-        source.id().as_bytes(),
-        source_path.as_os_str().as_encoded_bytes(),
-        credentials.access_token.as_bytes(),
-        credentials.refresh_token.as_bytes(),
-    ]);
+    let key = source_key(source, &credentials)?;
     let original = credentials.clone();
-    if let Some(tokens) = rotations()?.get(&key) {
-        anyhow::ensure!(
-            !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
-            "Stored external Claude rotation is invalid"
-        );
-        credentials.access_token = tokens.access_token.clone();
-        credentials.refresh_token = tokens.refresh_token.clone();
-        credentials.expires_at = tokens.expires_at;
-        if !tokens.scopes.is_empty() {
-            credentials.scopes = tokens.scopes.clone();
+    let auth = load_auth_file()?;
+    let bound = auth
+        .grant_lineage
+        .as_ref()
+        .is_some_and(|lineage| lineage.links.contains_key(&key));
+    if !bound {
+        let stored = migrate_legacy_grant(&original.refresh_token)?;
+        if let Some(tokens) = stored.get(&key) {
+            anyhow::ensure!(
+                !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
+                "Stored external Claude rotation is invalid"
+            );
+            credentials.access_token = tokens.access_token.clone();
+            credentials.refresh_token = tokens.refresh_token.clone();
+            credentials.expires_at = tokens.expires_at;
+            if !tokens.scopes.is_empty() {
+                credentials.scopes = tokens.scopes.clone();
+            }
         }
+        credentials = overlay_successor(&stored, credentials)?;
     }
+    let saved = grant_lineage::source_account(&auth, &key, &original, &credentials)?;
+    let saved = match saved {
+        Some(account) => {
+            source.validate(&original)?;
+            if bound
+                || credentials.refresh_token == original.refresh_token
+                || account.refresh != original.refresh_token
+            {
+                credentials = grant_lineage::credentials(&account);
+            }
+            Some(Box::new(SavedRefresh::capture(&auth, account)?))
+        }
+        None => None,
+    };
     Ok((
         credentials,
         ClaudeRefreshSource::External(ExternalClaudeRefreshSource {
             source,
             key,
             original,
+            saved,
         }),
     ))
 }
@@ -155,14 +180,79 @@ impl ExternalClaudeRefreshSource {
             && current.refresh_token == self.original.refresh_token
     }
 
-    pub(in crate::auth) fn flight_key(&self) -> String {
-        format!("claude-external:{}", self.key)
+    pub(in crate::auth) fn flight_key(&self, refresh: &str) -> Result<String> {
+        Ok(format!("claude-grant:{}", grant_key(refresh)?))
+    }
+
+    #[cfg(test)]
+    pub(in crate::auth) fn legacy_key_for_test(&self) -> &str {
+        &self.key
+    }
+
+    pub(in crate::auth) fn has_saved_grant(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    pub(in crate::auth) fn promoted(&self) -> Result<Option<Self>> {
+        if self.saved.is_some() {
+            return Ok(None);
+        }
+        self.source.validate(&self.original)?;
+        let (_, ClaudeRefreshSource::External(current)) =
+            resolve(self.source, self.original.clone())?
+        else {
+            anyhow::bail!("Claude source changed")
+        };
+        anyhow::ensure!(current.key == self.key, "Claude source home changed");
+        Ok(current.saved.is_some().then_some(current))
+    }
+
+    pub(in crate::auth) fn carry_verified_usage(&self, access: &str) {
+        crate::usage::carry_anthropic_usage_across_token_refresh(
+            &self.original.access_token,
+            access,
+        );
+    }
+
+    pub(in crate::auth) fn bind_saved(&self) -> Result<SavedRefresh> {
+        let _lock =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        self.source.validate(&self.original)?;
+        let current = self.reload()?;
+        let flight = match grant_lineage::source_flight(&self.key)? {
+            Some(flight) => flight,
+            None => grant_key(if self.original.refresh_token.is_empty() {
+                &current.refresh_token
+            } else {
+                &self.original.refresh_token
+            })?,
+        };
+        let saved = grant_lineage::bind_source(&self.key, &self.original, &current, &flight, None)?;
+        self.source.validate(&self.original)?;
+        Ok(saved)
     }
 
     pub(in crate::auth) fn reload(&self) -> Result<ClaudeCredentials> {
         self.source.validate(&self.original).map_err(|_| {
             anyhow::anyhow!("Claude external login or approval changed; refresh was not saved")
         })?;
+        if let Some(saved) = &self.saved {
+            anyhow::ensure!(
+                source_key(self.source, &self.original)? == self.key,
+                "Claude source home changed"
+            );
+            let current = saved.reload_source(&self.key, &self.original)?;
+            if grant_lineage::source_flight(&self.key)?.is_some() {
+                return Ok(grant_lineage::credentials(&current));
+            }
+            // An unbound old overlay successor is recovered atomically during saved preflight.
+            let (credentials, proof) = resolve(self.source, self.original.clone())?;
+            anyhow::ensure!(
+                matches!(proof,ClaudeRefreshSource::External(proof) if proof.key == self.key && proof.saved.is_some()),
+                "Claude source grant changed"
+            );
+            return Ok(credentials);
+        }
         let (credentials, current) = resolve(self.source, self.original.clone())?;
         anyhow::ensure!(
             matches!(current, ClaudeRefreshSource::External(current) if current.key == self.key),
@@ -176,19 +266,35 @@ impl ExternalClaudeRefreshSource {
         expected: &ClaudeCredentials,
         tokens: &OAuthTokens,
     ) -> Result<()> {
-        let _lock = crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, FILE)?;
+        let home = crate::storage::jcode_dir()?;
+        let _account_lock = crate::auth::account_store::lock_store(&home, "auth.json")?;
+        let _lock = crate::auth::account_store::lock_store(&home, FILE)?;
         let current = self.reload()?;
+        let shared = self.saved.is_some() || self.promoted()?.is_some();
         anyhow::ensure!(
-            current.access_token == expected.access_token
-                && current.refresh_token == expected.refresh_token,
+            current.refresh_token == expected.refresh_token
+                && (shared || current.access_token == expected.access_token),
             "Claude external refresh was superseded; refreshed tokens were not saved"
         );
         anyhow::ensure!(
             !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
             "Claude external refresh returned empty credentials"
         );
+        if shared {
+            grant_lineage::bind_source(
+                &self.key,
+                &self.original,
+                expected,
+                &grant_key(&expected.refresh_token)?,
+                Some((expected, tokens)),
+            )?;
+            return Ok(());
+        }
         let mut stored = rotations()?;
-        stored.insert(self.key.clone(), tokens.clone());
+        stored.insert(
+            format!("grant:{}", grant_key(&expected.refresh_token)?),
+            tokens.clone(),
+        );
         crate::storage::write_json_secret(&path()?, &stored)?;
         crate::usage::carry_anthropic_usage_across_token_refresh(
             &expected.access_token,
@@ -196,4 +302,153 @@ impl ExternalClaudeRefreshSource {
         );
         Ok(())
     }
+}
+
+pub(super) fn grant_key(refresh: &str) -> Result<String> {
+    anyhow::ensure!(!refresh.is_empty(), "No Claude refresh token");
+    Ok(fingerprint(&[
+        path()?.as_os_str().as_encoded_bytes(),
+        b"claude-grant",
+        refresh.as_bytes(),
+    ]))
+}
+
+fn overlay_successor(
+    stored: &BTreeMap<String, OAuthTokens>,
+    mut current: ClaudeCredentials,
+) -> Result<ClaudeCredentials> {
+    if current.refresh_token.is_empty() {
+        return Ok(current);
+    }
+    let mut visited = BTreeSet::new();
+    while let Some(tokens) = stored.get(&format!("grant:{}", grant_key(&current.refresh_token)?)) {
+        anyhow::ensure!(
+            visited.insert(current.refresh_token.clone())
+                && !tokens.access_token.is_empty()
+                && !tokens.refresh_token.is_empty(),
+            "Invalid external Claude grant lineage"
+        );
+        current.access_token = tokens.access_token.clone();
+        current.refresh_token = tokens.refresh_token.clone();
+        current.expires_at = tokens.expires_at;
+        if !tokens.scopes.is_empty() {
+            current.scopes = tokens.scopes.clone();
+        }
+    }
+    Ok(current)
+}
+
+fn source_key(source: Source, credentials: &ClaudeCredentials) -> Result<String> {
+    Ok(fingerprint(&[
+        path()?.as_os_str().as_encoded_bytes(),
+        source.id().as_bytes(),
+        source.path()?.as_os_str().as_encoded_bytes(),
+        credentials.access_token.as_bytes(),
+        credentials.refresh_token.as_bytes(),
+    ]))
+}
+
+fn sources() -> impl Iterator<Item = Source> {
+    [
+        Source::Claude(ExternalClaudeAuthSource::ClaudeCode),
+        Source::Native,
+        Source::Claude(ExternalClaudeAuthSource::OpenCode),
+    ]
+    .into_iter()
+    .chain(
+        crate::auth::external::detected_sources()
+            .into_iter()
+            .filter(|s| *s != ExternalAuthSource::OpenCode)
+            .map(Source::Other),
+    )
+}
+
+fn migrate_legacy_grant(refresh: &str) -> Result<BTreeMap<String, OAuthTokens>> {
+    let mut stored = rotations()?;
+    if refresh.is_empty() || stored.keys().all(|key| key.starts_with("grant:")) {
+        return Ok(stored);
+    }
+    let key = format!("grant:{}", grant_key(refresh)?);
+    if stored.contains_key(&key) {
+        return Ok(stored);
+    }
+    let _lock = crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, FILE)?;
+    stored = rotations()?;
+    if stored.contains_key(&key) {
+        return Ok(stored);
+    }
+    let mut successor: Option<OAuthTokens> = None;
+    let mut witnesses = Vec::new();
+    for source in sources() {
+        let mut seen = BTreeSet::new();
+        while let Ok(original) = source.credentials_matching(|original| {
+            original.refresh_token == refresh
+                && !seen.contains(&(
+                    original.access_token.clone(),
+                    original.refresh_token.clone(),
+                ))
+        }) {
+            seen.insert((
+                original.access_token.clone(),
+                original.refresh_token.clone(),
+            ));
+            if let Some(tokens) = stored.get(&source_key(source, &original)?) {
+                anyhow::ensure!(
+                    !tokens.access_token.is_empty() && !tokens.refresh_token.is_empty(),
+                    "Invalid old external Claude rotation"
+                );
+                anyhow::ensure!(
+                    successor
+                        .as_ref()
+                        .is_none_or(|old| old.access_token == tokens.access_token
+                            && old.refresh_token == tokens.refresh_token),
+                    "Conflicting old external Claude successors"
+                );
+                successor = Some(tokens.clone());
+                witnesses.push((source, original));
+            }
+        }
+    }
+    if let Some(tokens) = successor {
+        for (source, original) in witnesses {
+            source.validate(&original)?;
+        }
+        stored.insert(key, tokens);
+        crate::storage::write_json_secret(&path()?, &stored)?;
+    }
+    Ok(stored)
+}
+
+pub(super) fn prepare_matching_sources(account: &AnthropicAccount) -> Result<()> {
+    for source in sources() {
+        let mut seen = BTreeSet::new();
+        while let Ok(original) = source.credentials_matching(|original| {
+            ((!original.refresh_token.is_empty() && original.refresh_token == account.refresh)
+                || (!original.access_token.is_empty() && original.access_token == account.access))
+                && !seen.contains(&(
+                    original.access_token.clone(),
+                    original.refresh_token.clone(),
+                ))
+        }) {
+            seen.insert((
+                original.access_token.clone(),
+                original.refresh_token.clone(),
+            ));
+            let key = source_key(source, &original)?;
+            let auth = load_auth_file()?;
+            if auth
+                .grant_lineage
+                .as_ref()
+                .and_then(|l| l.links.get(&key))
+                .is_some_and(Option::is_none)
+            {
+                continue;
+            }
+            let (_, ClaudeRefreshSource::External(proof)) = resolve(source, original)? else {
+                anyhow::bail!("Claude source changed")
+            };
+            proof.bind_saved()?;
+        }
+    }
+    Ok(())
 }
