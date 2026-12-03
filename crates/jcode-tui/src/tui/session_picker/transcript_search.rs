@@ -574,6 +574,17 @@ pub(super) struct TranscriptSearch {
     /// Per-token rarity weights, computed by the worker before any rank.
     idf: Arc<std::sync::OnceLock<Vec<u32>>>,
     identities: Arc<std::sync::OnceLock<IdentityRanks>>,
+    /// Results of the same query against the previous session list. Shown
+    /// until the restarted worker reports, so a background list refresh does
+    /// not blank the results the user is already looking at.
+    inherited: Option<Inherited>,
+    inherited_identities: Option<IdentityRanks>,
+}
+
+struct Inherited {
+    query: String,
+    ranks: HashMap<String, SearchRank>,
+    identities: Option<IdentityRanks>,
 }
 
 impl Drop for TranscriptSearch {
@@ -583,6 +594,25 @@ impl Drop for TranscriptSearch {
 }
 
 impl TranscriptSearch {
+    /// Start over for a refreshed session list, keeping this query's results
+    /// visible until the new search reports.
+    pub(super) fn restart_for_refreshed_list(&mut self) {
+        let previous = std::mem::take(self);
+        if previous.query.is_empty() || previous.ranks.is_empty() {
+            return;
+        }
+        let identities = previous
+            .identities
+            .get()
+            .cloned()
+            .or_else(|| previous.inherited_identities.clone());
+        self.inherited = Some(Inherited {
+            query: previous.query.clone(),
+            ranks: previous.ranks.clone(),
+            identities,
+        });
+    }
+
     pub(super) fn reset<'a>(
         &mut self,
         query: &str,
@@ -591,6 +621,10 @@ impl TranscriptSearch {
         if self.query == query {
             return;
         }
+        let inherited = self
+            .inherited
+            .take()
+            .filter(|inherited| inherited.query == query);
         // Reuse every unchanged entry. Only a new or refreshed session copies
         // its metadata index, so typing costs no per-keystroke megabytes.
         let mut previous = std::mem::take(&mut self.corpus).into_iter();
@@ -603,6 +637,10 @@ impl TranscriptSearch {
         *self = Self::default();
         self.corpus = corpus;
         self.query = query.to_string();
+        if let Some(inherited) = inherited {
+            self.ranks = inherited.ranks;
+            self.inherited_identities = inherited.identities;
+        }
         if query.is_empty() {
             return;
         }
@@ -632,6 +670,7 @@ impl TranscriptSearch {
     pub(super) fn identity_rank(&self, id: &str) -> (bool, bool, bool) {
         self.identities
             .get()
+            .or(self.inherited_identities.as_ref())
             .and_then(|identities| identities.get(id).copied())
             .unwrap_or((false, false, false))
     }
