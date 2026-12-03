@@ -115,6 +115,24 @@ async fn eager_mode_ignores_native_deferred_support() {
     assert!(tools.iter().any(|t| t.name == "mcp__srv__tool"));
 }
 
+#[tokio::test]
+async fn on_demand_uses_fixed_surface_on_native_provider() {
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = native_deferred_agent(crate::config::McpToolsMode::OnDemand).await;
+    agent
+        .registry
+        .register(
+            "mcp__srv__tool".into(),
+            Arc::new(FakeMcpTool {
+                name: "tool".into(),
+            }),
+        )
+        .await;
+    let tools = agent.tool_definitions().await;
+    assert!(tools.iter().any(|t| t.name == "mcp" && !t.defer_loading));
+    assert!(!tools.iter().any(|t| t.name.starts_with("mcp__")));
+}
+
 #[test]
 fn tool_reference_metadata_becomes_reference_blocks() {
     let output = ToolOutput::new("found").with_metadata(serde_json::json!({
