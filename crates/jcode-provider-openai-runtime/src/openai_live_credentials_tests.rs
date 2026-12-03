@@ -76,6 +76,17 @@ fn save(label: &str, token: &str, workspace: &str) -> String {
     })
     .unwrap()
 }
+fn rotate(label: &str, token: &str) {
+    codex::update_account_tokens(
+        label,
+        token,
+        &format!("{token}-refresh"),
+        None,
+        None,
+        Some(future_expiry()),
+    )
+    .unwrap();
+}
 fn response(token: &str) -> oauth::OAuthTokens {
     oauth::OAuthTokens {
         access_token: token.into(),
@@ -152,7 +163,7 @@ async fn source_is_reread_after_waiting_for_the_cache_lock() {
         openai_access_token(jcode_provider_core::CredentialMode::Auto, None, &cache).await
     });
     tokio::task::yield_now().await;
-    save(&label, "latest", "work-id");
+    rotate(&label, "latest");
     drop(guard);
     assert_eq!(task.await.unwrap().unwrap(), "latest");
 }
@@ -167,7 +178,7 @@ async fn deferred_reload_reads_latest_file_and_current_binding() {
     let guard = session.credentials.write().await;
     session.reload_credentials_now();
     tokio::task::yield_now().await;
-    save(&second, "latest", "second-id");
+    rotate(&second, "latest");
     *session.oauth_account.write().unwrap() =
         Some(jcode_base::auth::account_pins::openai_pin(&second).unwrap());
     drop(guard);
@@ -311,7 +322,7 @@ async fn persisted_rotation_does_not_skip_a_later_rejection_of_its_own_bearer() 
         "old-refresh",
         None,
         async move {
-            save(&label, "rotated", "work-id");
+            rotate(&label, "rotated");
             Ok(response("rotated"))
         },
     )
@@ -661,7 +672,7 @@ async fn stale_refresh_rechecks_current_binding_after_a_cache_reload() {
                 .await
             });
             started_rx.await.unwrap();
-            save(&label, "new", "work-id");
+            rotate(&label, "new");
             session.reload_credentials_now();
             assert_eq!(session.credentials.read().await.access_token, "new");
             let _key = (scenario == "api")
@@ -710,7 +721,7 @@ async fn stale_refresh_before_entry_rechecks_a_removed_binding() {
     let session = provider();
     session.set_oauth_account(Some(&label)).unwrap();
     let pin = session.oauth_account_pin();
-    save(&label, "new", "work-id");
+    rotate(&label, "new");
     session.reload_credentials_now();
     codex::remove_account(&label).unwrap();
     let result = refresh_and_commit_openai_tokens(
@@ -722,4 +733,50 @@ async fn stale_refresh_before_entry_rechecks_a_removed_binding() {
     )
     .await;
     assert!(result.is_err(), "stale entry reused a removed account");
+}
+
+#[tokio::test]
+async fn restored_retained_pin_keeps_api_billing_and_rejects_reused_label_on_oauth() {
+    for same_workspace in [false, true] {
+        let _env = TestEnv::new();
+        let _key = EnvGuard::set("OPENAI_API_KEY", "fixture-retained-api");
+        let label = save("retained", "original-retained", "original-workspace");
+        let pin = jcode_base::auth::account_pins::openai_pin(&label).unwrap();
+        let session = provider();
+        session.set_oauth_account(None).unwrap();
+        session
+            .set_credential_mode(OpenAICredentialMode::ApiKey)
+            .unwrap();
+        codex::remove_account(&label).unwrap();
+        let replacement_workspace = if same_workspace {
+            "original-workspace"
+        } else {
+            "reused-workspace"
+        };
+        save(&label, "reused-retained", replacement_workspace);
+        // Restore the inactive persisted pin without selecting its removed login.
+        *session.oauth_account.write().unwrap() = Some(pin.clone());
+        assert_eq!(session.oauth_account_pin(), Some(pin.clone()));
+        assert_eq!(session.fork().oauth_account_pin(), Some(pin));
+        assert_eq!(token(&session).await, "fixture-retained-api");
+        assert!(
+            session
+                .set_credential_mode(OpenAICredentialMode::OAuth)
+                .is_err()
+        );
+        assert_eq!(
+            session.credential_mode_snapshot(),
+            OpenAICredentialMode::ApiKey
+        );
+        assert_eq!(token(&session).await, "fixture-retained-api");
+        session.set_oauth_account(Some(&label)).unwrap();
+        session
+            .set_credential_mode(OpenAICredentialMode::OAuth)
+            .unwrap();
+        assert_eq!(token(&session).await, "reused-retained");
+        assert_eq!(
+            session.credentials.read().await.account_id.as_deref(),
+            Some(replacement_workspace)
+        );
+    }
 }

@@ -244,6 +244,36 @@ pub fn runtime_active_override(prefix: &str) -> Option<String> {
         .and_then(|overrides| overrides.get(prefix).cloned())
 }
 
+pub fn rename_runtime_active_override(prefix: &str, old_label: &str, new_label: &str) {
+    let mut overrides = RUNTIME_ACTIVE_OVERRIDES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(selected) = overrides.get_mut(prefix)
+        && selected == old_label
+    {
+        *selected = new_label.to_owned();
+    }
+}
+
+pub fn validate_renamed_account_label(prefix: &str, label: &str) -> Result<()> {
+    anyhow::ensure!(!label.is_empty(), "New account name cannot be empty");
+    anyhow::ensure!(
+        label.len() <= 256 && !label.chars().any(char::is_control) && !label.contains([':', '@']),
+        "Account names must be at most 256 bytes and cannot contain controls, ':' or '@'"
+    );
+    anyhow::ensure!(
+        !matches!(label, "default" | "main")
+            && !label
+                .strip_prefix(prefix)
+                .and_then(|suffix| suffix.strip_prefix('-'))
+                .is_some_and(
+                    |suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                ),
+        "That name is reserved for legacy account migration; choose a custom name"
+    );
+    Ok(())
+}
+
 /// Memorable, provider-independent account names. Keeping this list fixed makes
 /// labels stable across restarts and gives the same ordinal account the same
 /// animal for every provider (for example `claude-otter` and `openai-otter`).
@@ -414,6 +444,35 @@ where
     }
 
     label
+}
+
+pub fn rename_account<T>(
+    accounts: &mut [T],
+    stored_active_label: &mut Option<String>,
+    old_label: &str,
+    new_label: &str,
+    label_of: impl Fn(&T) -> &str,
+    set_label: impl Fn(&mut T, String),
+) -> Result<()> {
+    let index = accounts
+        .iter()
+        .position(|account| label_of(account) == old_label)
+        .ok_or_else(|| anyhow::anyhow!("No account with label '{}' found", old_label))?;
+    if old_label == new_label {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !accounts
+            .iter()
+            .any(|account| label_of(account) == new_label),
+        "An account named '{}' already exists",
+        new_label
+    );
+    set_label(&mut accounts[index], new_label.to_owned());
+    if stored_active_label.as_deref() == Some(old_label) {
+        *stored_active_label = Some(new_label.to_owned());
+    }
+    Ok(())
 }
 
 pub struct RelabelOutcome {
