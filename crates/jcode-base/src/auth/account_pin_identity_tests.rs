@@ -226,13 +226,15 @@ fn openai_email_without_workspace_does_not_replace_a_removed_record() {
 #[test]
 fn cloud_export_keeps_the_captured_record_through_refresh_but_not_relogin() {
     use crate::auth::transfer::TransferProvider;
-    let _home = TestHome::new();
+    let home = TestHome::new();
+    // Transfer rejects symlink ancestors, including macOS's /var temporary path.
+    crate::env::set_var("JCODE_HOME", home._sandbox.root().canonicalize().unwrap());
     let mut first = claude_account("cloud-export", "first-refresh");
     first.email = Some("export@example.test".into());
     let label = claude::upsert_account(first).unwrap();
     let pin = claude_pin(&label).unwrap();
     claude::update_account_tokens(&label, "rotated", "rotated-refresh", i64::MAX).unwrap();
-    assert!(export_cloud_pin(TransferProvider::Claude, &pin).is_ok());
+    export_cloud_pin(TransferProvider::Claude, &pin).unwrap();
     let mut replacement = claude_account(&label, "replacement-refresh");
     replacement.email = Some("export@example.test".into());
     claude::upsert_account(replacement).unwrap();
