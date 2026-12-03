@@ -135,6 +135,10 @@ pub(super) fn commit_refresh_account(
         matches.next().is_none(),
         "Claude refresh login is ambiguous; refreshed tokens were not saved"
     );
+    anyhow::ensure!(
+        account.record_id == expected.record_id,
+        "Claude refresh record was replaced; refreshed tokens were not saved"
+    );
     let label = account.label.clone();
     account.access = tokens.access_token.clone();
     account.refresh = tokens.refresh_token.clone();

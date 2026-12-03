@@ -813,47 +813,11 @@ async fn request_claude_token_refresh(refresh_token: &str) -> Result<OAuthTokens
     Ok(oauth_tokens)
 }
 
-async fn refresh_claude_tokens_inner(
-    refresh_token: &str,
-    label: Option<&str>,
-) -> Result<OAuthTokens> {
-    let label = label.map(ToString::to_string).unwrap_or_else(|| {
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label)
-    });
-    claude_refresh_cas::refresh_claude_tokens_with(
-        refresh_token,
-        &label,
-        request_claude_token_refresh(refresh_token),
-    )
-    .await
-}
-
 /// Refresh Claude OAuth tokens for the active (or primary) stored account.
 pub async fn refresh_claude_tokens(refresh_token: &str) -> Result<OAuthTokens> {
     let label =
         claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label);
     refresh_claude_tokens_for_account(refresh_token, &label).await
-}
-
-/// Stored Claude tokens for `label`, expressed as [`OAuthTokens`].
-fn stored_claude_tokens(label: &str) -> Option<OAuthTokens> {
-    let accounts = match claude_auth::list_accounts() {
-        Ok(accounts) => accounts,
-        Err(error) => {
-            crate::logging::debug(&format!("Cannot reload stored Claude accounts: {error}"));
-            return None;
-        }
-    };
-    let account = accounts
-        .into_iter()
-        .find(|account| account.label == label)?;
-    Some(OAuthTokens {
-        access_token: account.access,
-        refresh_token: account.refresh,
-        expires_at: account.expires,
-        id_token: None,
-        scopes: account.scopes,
-    })
 }
 
 /// Refresh Claude OAuth tokens for a specific account.
@@ -865,46 +829,12 @@ pub async fn refresh_claude_tokens_for_account(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
-    let observed_refresh = refresh_token.to_string();
-    let label = label.to_string();
-    let result = crate::auth::refresh_coordinator::single_flight(
-        format!("claude:{label}"),
-        {
-            let label = label.clone();
-            move || stored_claude_tokens(&label)
-        },
-        {
-            let observed = observed_refresh.clone();
-            move |stored: &OAuthTokens| {
-                stored.refresh_token != observed
-                    && crate::auth::refresh_coordinator::expiry_is_fresh(stored.expires_at)
-            }
-        },
-        move |stored: Option<OAuthTokens>| async move {
-            // Prefer the newest stored refresh token over the caller's
-            // possibly stale observation.
-            let token = stored
-                .map(|tokens| tokens.refresh_token)
-                .filter(|token| !token.is_empty())
-                .unwrap_or(observed_refresh);
-            // Check the newest stored token under the flight lock, not the
-            // caller's possibly superseded token. Usage polling used to bypass
-            // the terminal-rejection guard and retry invalid_grant forever.
-            crate::auth::refresh_state::ensure_refresh_allowed(
-                "claude",
-                &token,
-                "Run `/login claude` to sign in again.",
-            )?;
-            refresh_claude_tokens_inner(&token, Some(&label)).await
-        },
-    )
-    .await;
-
-    // Shared recorder: permanent rejections become terminal, transient
-    // failures stay retryable. Same policy for every provider.
-    crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
-
-    result
+    run_refresh_transaction(Box::pin(source_refresh::refresh_claude_account_with(
+        refresh_token.to_owned(),
+        label.to_owned(),
+        |refresh| async move { request_claude_token_refresh(&refresh).await },
+    )))
+    .await
 }
 
 /// Save OpenAI tokens to auth file
@@ -948,6 +878,7 @@ pub async fn refresh_openai_tokens(refresh_token: &str) -> Result<OAuthTokens> {
 }
 
 /// Stored OpenAI tokens for `label`, expressed as [`OAuthTokens`].
+#[cfg(test)]
 fn stored_openai_tokens(label: &str) -> Option<OAuthTokens> {
     let accounts = match crate::auth::codex::list_accounts() {
         Ok(accounts) => accounts,
@@ -1002,7 +933,7 @@ where
 {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => handle
-            .spawn(transaction)
+            .spawn(crate::auth::claude_cli_completion::inherit_validation_refreshes(transaction))
             .await
             .map_err(|err| anyhow::anyhow!("OAuth token refresh task failed: {err}"))?,
         Err(_) => transaction.await,
@@ -1024,38 +955,14 @@ async fn refresh_openai_tokens_at(
         let Some(label) = label else {
             return refresh_openai_tokens_inner(&token_url, timeout, &observed_refresh, None).await;
         };
-        crate::auth::refresh_coordinator::single_flight(
-            format!("openai:{label}"),
-            {
-                let label = label.clone();
-                move || stored_openai_tokens(&label)
-            },
-            {
-                let observed = observed_refresh.clone();
-                move |stored: &OAuthTokens| {
-                    stored.refresh_token != observed
-                        && crate::auth::refresh_coordinator::expiry_is_fresh(stored.expires_at)
-                }
-            },
-            move |stored: Option<OAuthTokens>| async move {
-                // Prefer the newest stored refresh token over the caller's
-                // possibly stale observation.
-                let token = stored
-                    .map(|tokens| tokens.refresh_token)
-                    .filter(|token| !token.is_empty())
-                    .unwrap_or(observed_refresh);
-                // A long-lived daemon may still remember a rejected token after
-                // /cloud imported a rotated credential. Check the effective
-                // disk token, not the stale caller snapshot, after reloading.
-                crate::auth::refresh_state::ensure_refresh_allowed(
-                    "openai",
-                    &token,
-                    "Run `jcode login --provider openai` to mint a fresh token.",
-                )?;
-                refresh_openai_tokens_inner(&token_url, timeout, &token, Some(&label)).await
-            },
-        )
-        .await
+        let pin = {
+            let _lock = crate::auth::account_store::lock_store(
+                &crate::storage::jcode_dir()?,
+                "openai-auth.json",
+            )?;
+            crate::auth::account_pins::openai_pin(&label)?
+        };
+        source_refresh::refresh_openai_pin_at(pin, observed_refresh, &token_url, timeout).await
     })
     .await
 }
@@ -1432,3 +1339,7 @@ mod openai_refresh_cas;
 
 #[path = "claude_refresh_transaction.rs"]
 mod claude_refresh_cas;
+
+#[path = "oauth_source_refresh.rs"]
+mod source_refresh;
+pub use source_refresh::{refresh_claude_tokens_for_source, refresh_openai_tokens_for_source};

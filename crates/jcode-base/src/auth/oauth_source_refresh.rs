@@ -1,0 +1,213 @@
+//! Follow the credential being served, independently of another window's default.
+use super::*;
+
+pub async fn refresh_claude_tokens_for_source(
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<OAuthTokens> {
+    // Keep token-exchange futures off the foreground provider stack.
+    run_refresh_transaction(Box::pin(refresh_claude_source_with(
+        access_token.to_owned(),
+        refresh_token.to_owned(),
+        |refresh| async move { request_claude_token_refresh(&refresh).await },
+    )))
+    .await
+}
+
+async fn refresh_claude_source_with<F: std::future::Future<Output = Result<OAuthTokens>> + Send>(
+    access: String,
+    observed: String,
+    request: impl FnOnce(String) -> F + Send,
+) -> Result<OAuthTokens> {
+    let (pin, label) = {
+        let _lock =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        let account = claude_auth::list_accounts()?.into_iter().find(|account| {
+            (!access.is_empty() && account.access == access)
+                || (!observed.is_empty() && account.refresh == observed)
+        });
+        match account {
+            Some(account) => (
+                Some(crate::auth::account_pins::claude_pin(&account.label)?),
+                account.label,
+            ),
+            None => (None, claude_auth::next_account_label()?),
+        }
+    };
+    refresh_claude_pin_with(pin, label, observed, request).await
+}
+
+pub(super) async fn refresh_claude_account_with<
+    F: std::future::Future<Output = Result<OAuthTokens>> + Send,
+>(
+    observed: String,
+    label: String,
+    request: impl FnOnce(String) -> F + Send,
+) -> Result<OAuthTokens> {
+    let pin = {
+        let _lock =
+            crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+        if claude_auth::list_accounts()?
+            .iter()
+            .any(|account| account.label == label)
+        {
+            Some(crate::auth::account_pins::claude_pin(&label)?)
+        } else {
+            None
+        }
+    };
+    refresh_claude_pin_with(pin, label, observed, request).await
+}
+
+async fn refresh_claude_pin_with<F: std::future::Future<Output = Result<OAuthTokens>> + Send>(
+    pin: Option<jcode_provider_core::AccountPin>,
+    label: String,
+    observed: String,
+    request: impl FnOnce(String) -> F + Send,
+) -> Result<OAuthTokens> {
+    let key = match &pin {
+        Some(pin) => crate::auth::refresh_coordinator::saved_account_key("claude", pin)?,
+        None => format!("claude:{label}"),
+    };
+    let result = crate::auth::refresh_coordinator::single_flight(
+        key,
+        {
+            let pin = pin.clone();
+            move || {
+                pin.map(|pin| {
+                    crate::auth::account_pins::load_claude(&pin).map(|(creds, _)| OAuthTokens {
+                        access_token: creds.access_token,
+                        refresh_token: creds.refresh_token,
+                        expires_at: creds.expires_at,
+                        id_token: None,
+                        scopes: creds.scopes,
+                    })
+                })
+            }
+        },
+        |stored: &Result<OAuthTokens>| match stored {
+            Ok(tokens) => {
+                tokens.refresh_token != observed
+                    && crate::auth::refresh_coordinator::expiry_is_fresh(tokens.expires_at)
+            }
+            Err(_) => true,
+        },
+        |stored| async {
+            let stored = stored.transpose()?;
+            let refresh = stored
+                .as_ref()
+                .map_or(observed.as_str(), |tokens| tokens.refresh_token.as_str());
+            let label = match &pin {
+                Some(pin) => crate::auth::account_pins::resolve_claude(pin)?,
+                None => label,
+            };
+            crate::auth::refresh_state::ensure_refresh_allowed(
+                "claude",
+                refresh,
+                "Run `/login claude` to sign in again.",
+            )?;
+            claude_refresh_cas::refresh_claude_tokens_with(
+                refresh,
+                &label,
+                request(refresh.to_owned()),
+            )
+            .await
+            .map(Ok)
+        },
+    )
+    .await
+    .and_then(|result| result);
+    crate::auth::refresh_state::record_refresh_outcome("claude", &observed, &result);
+    result
+}
+
+pub async fn refresh_openai_tokens_for_source(
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<OAuthTokens> {
+    run_refresh_transaction(Box::pin(refresh_openai_source_at(
+        access_token.to_owned(),
+        refresh_token.to_owned(),
+        openai::TOKEN_URL,
+        OPENAI_REFRESH_TIMEOUT,
+    )))
+    .await
+}
+
+async fn refresh_openai_source_at(
+    access: String,
+    observed: String,
+    token_url: &str,
+    timeout: Duration,
+) -> Result<OAuthTokens> {
+    let pin = {
+        let _lock = crate::auth::account_store::lock_store(
+            &crate::storage::jcode_dir()?,
+            "openai-auth.json",
+        )?;
+        crate::auth::codex::list_accounts()?
+            .into_iter()
+            .find(|account| {
+                (!access.is_empty() && account.access_token == access)
+                    || (!observed.is_empty() && account.refresh_token == observed)
+            })
+            .map(|account| crate::auth::account_pins::openai_pin(&account.label))
+            .transpose()?
+    };
+    let Some(pin) = pin else {
+        return refresh_openai_tokens_at(token_url, timeout, &observed, None).await;
+    };
+    refresh_openai_pin_at(pin, observed, token_url, timeout).await
+}
+
+pub(super) async fn refresh_openai_pin_at(
+    pin: jcode_provider_core::AccountPin,
+    observed: String,
+    token_url: &str,
+    timeout: Duration,
+) -> Result<OAuthTokens> {
+    crate::auth::refresh_coordinator::single_flight(
+        crate::auth::refresh_coordinator::saved_account_key("openai", &pin)?,
+        {
+            let pin = pin.clone();
+            move || {
+                Some(
+                    crate::auth::account_pins::load_openai(&pin).map(|(creds, _)| OAuthTokens {
+                        access_token: creds.access_token,
+                        refresh_token: creds.refresh_token,
+                        expires_at: creds.expires_at.unwrap_or(0),
+                        id_token: creds.id_token,
+                        scopes: Vec::new(),
+                    }),
+                )
+            }
+        },
+        |stored: &Result<OAuthTokens>| match stored {
+            Ok(tokens) => {
+                tokens.refresh_token != observed
+                    && crate::auth::refresh_coordinator::expiry_is_fresh(tokens.expires_at)
+            }
+            Err(_) => true,
+        },
+        |stored| async {
+            let stored = stored.transpose()?;
+            let refresh = stored
+                .as_ref()
+                .map_or(observed.as_str(), |tokens| tokens.refresh_token.as_str());
+            let label = crate::auth::account_pins::resolve_openai(&pin)?;
+            crate::auth::refresh_state::ensure_refresh_allowed(
+                "openai",
+                refresh,
+                "Run `jcode login --provider openai` to sign in again.",
+            )?;
+            refresh_openai_tokens_inner(token_url, timeout, refresh, Some(&label))
+                .await
+                .map(Ok)
+        },
+    )
+    .await?
+}
+
+#[cfg(test)]
+#[path = "oauth_source_refresh_tests.rs"]
+mod tests;
