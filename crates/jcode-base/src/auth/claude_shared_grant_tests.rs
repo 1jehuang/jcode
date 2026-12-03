@@ -185,9 +185,8 @@ async fn shared_grant_rechecks_source_consent_and_captured_record_before_publica
         assert_eq!(auth_bytes(), after_change, "{change}");
         assert!(source.reload().is_err(), "{change}");
         assert!(
-            !String::from_utf8(std::fs::read(fixture.cache()).unwrap())
-                .unwrap()
-                .contains("rotated-refresh")
+            !fixture.cache().exists(),
+            "saved publication must not duplicate tokens in the optional overlay"
         );
     }
 }
@@ -206,23 +205,16 @@ async fn shared_grant_overlay_failure_is_preflighted_and_successor_stays_in_save
     assert!(!error.to_string().contains("external-source-refresh"));
     assert_eq!(auth_bytes(), before);
     std::fs::remove_dir(fixture.cache()).unwrap();
-    let retained = fixture.cache().with_extension("retained");
     let result = refresh_external_with("external-source-refresh", &source, |_| async {
-        // The UUID binding is durable before the endpoint is entered.
+        let stored: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
         assert!(
-            fixture.cache().is_file(),
-            "matching source UUID must be durable before exchange"
-        );
-        let stored: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(fixture.cache()).unwrap()).unwrap();
-        assert!(
-            stored
+            stored["_claude_source_bindings"]
                 .as_object()
                 .unwrap()
                 .values()
-                .any(|entry| entry["saved_pin"]["record_id"] == pin.record_id.as_deref().unwrap())
+                .any(|entry| entry["record_id"] == pin.record_id.as_deref().unwrap()),
+            "matching source UUID must be durable before exchange"
         );
-        std::fs::rename(fixture.cache(), &retained).unwrap();
         std::fs::create_dir(fixture.cache()).unwrap();
         assert!(crate::storage::write_json_secret(&fixture.cache(), &stored).is_err());
         Ok(fresh_rotation())
@@ -237,16 +229,13 @@ async fn shared_grant_overlay_failure_is_preflighted_and_successor_stays_in_save
             .refresh_token,
         "rotated-refresh"
     );
-    // Unavailable binding storage fails closed; it cannot re-redeem the old grant.
-    assert!(
-        refresh_external_with("external-source-refresh", &source, |_| async {
-            panic!("the spent grant must not be retried while binding storage is unavailable")
-        })
-        .await
-        .is_err()
-    );
-    std::fs::remove_dir(fixture.cache()).unwrap();
-    std::fs::rename(&retained, fixture.cache()).unwrap();
+    // The primary binding survives optional overlay I/O failure after exchange.
+    let joined = refresh_external_with("external-source-refresh", &source, |_| async {
+        panic!("the spent grant must not be retried while optional storage is unavailable")
+    })
+    .await
+    .unwrap();
+    assert_eq!(joined.refresh_token, "rotated-refresh");
     let (selected, reloaded) = fixture.source();
     assert_eq!(selected.refresh_token, "rotated-refresh");
     let joined = refresh_external_with("external-source-refresh", &reloaded, |_| async {
@@ -296,12 +285,15 @@ async fn shared_grant_cancelled_waiter_preserves_the_authoritative_successor() {
         result
     }));
     started_rx.await.unwrap();
-    let binding = std::fs::read(fixture.cache()).unwrap();
+    let binding: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
+    let binding = binding["_claude_source_bindings"].clone();
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     release_tx.send(()).unwrap();
     assert!(done_rx.await.unwrap());
-    assert_eq!(std::fs::read(fixture.cache()).unwrap(), binding);
+    let after: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
+    assert_eq!(after["_claude_source_bindings"], binding);
+    assert!(!fixture.cache().exists());
     assert_eq!(
         crate::auth::account_pins::load_claude(&pin)
             .unwrap()
@@ -385,17 +377,20 @@ async fn shared_grant_persisted_binding_cannot_fall_back_to_a_label_pin() {
     let (fixture, pin, _) = shared_fixture();
     let (_, source) = fixture.source();
     source.bind_saved(&pin).unwrap();
-    let original: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fixture.cache()).unwrap()).unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&auth_bytes()).unwrap();
     for record in [
         serde_json::Value::Null,
         serde_json::json!(uuid::Uuid::new_v4().to_string()),
     ] {
         let mut stored = original.clone();
-        for entry in stored.as_object_mut().unwrap().values_mut() {
-            entry["saved_pin"]["record_id"] = record.clone();
+        for entry in stored["_claude_source_bindings"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            entry["record_id"] = record.clone();
         }
-        std::fs::write(fixture.cache(), serde_json::to_vec(&stored).unwrap()).unwrap();
+        crate::storage::write_json_secret(&claude::jcode_path().unwrap(), &stored).unwrap();
         assert!(claude::load_credentials_with_source().is_err());
     }
 }
