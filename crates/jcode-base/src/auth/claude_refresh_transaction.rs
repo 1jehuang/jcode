@@ -6,21 +6,9 @@ pub(super) async fn refresh_claude_tokens_with(
     request: impl std::future::Future<Output = Result<OAuthTokens>>,
 ) -> Result<OAuthTokens> {
     let expected = claude_auth::capture_refresh_account(label, refresh_token)?;
-    let source = if expected.is_none()
-        && let Some(proof) = crate::auth::claude_cli_completion::validation_credentials()?
-    {
-        let (actual, source) = claude_auth::load_credentials_with_source()?;
-        match source {
-            claude_auth::ClaudeRefreshSource::External(source) => {
-                anyhow::ensure!(
-                    actual.access_token == proof.access_token
-                        && actual.refresh_token == proof.refresh_token,
-                    "Claude validation login changed before refresh"
-                );
-                Some(source)
-            }
-            _ => None,
-        }
+    let source = if expected.is_none() {
+        crate::auth::claude_cli_completion::validation_credentials()?;
+        crate::auth::claude_cli_completion::validation_source()
     } else {
         None
     };

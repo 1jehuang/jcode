@@ -204,3 +204,52 @@ async fn old_opaque_rotation_recovers_current_chain_after_actual_native_import()
     assert_eq!(source.reload().unwrap().refresh_token, "newest-refresh");
     assert_eq!(claude::active_account_label(), active);
 }
+
+#[tokio::test]
+async fn owned_validation_worker_keeps_its_original_source_after_same_pair_path_relocation() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let fixture = ExternalFixture::new();
+    let (original, _) = fixture.source();
+    let before = auth_bytes();
+    let polled = Arc::new(AtomicBool::new(false));
+    let requested = Arc::clone(&polled);
+    let observed = original.refresh_token.clone();
+    let proof = claude_cli_completion::with_validation_refreshes(original.clone(), async {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(claude_cli_completion::inherit_validation_refreshes(
+            async move {
+                gate.await?;
+                refresh_claude_tokens_for_account_with(&observed, "work", |_| async move {
+                    requested.store(true, Ordering::SeqCst);
+                    Ok(fresh_rotation())
+                })
+                .await
+            },
+        ));
+        let other = fixture.sandbox.root().join("other-approved-file");
+        std::fs::create_dir(&other).unwrap();
+        let other_file = other.join(".credentials.json");
+        std::fs::copy(&fixture.external, &other_file).unwrap();
+        crate::config::Config::allow_external_auth_source_for_path(
+            claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+            &other_file,
+        )
+        .unwrap();
+        crate::env::set_var("CLAUDE_CONFIG_DIR", &other);
+        release.send(()).unwrap();
+        let result = worker.await?;
+        assert!(
+            result.is_err(),
+            "same-pair relocation must not replace the original source proof"
+        );
+        assert!(!polled.load(Ordering::SeqCst));
+        assert_eq!(auth_bytes(), before);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(proof.refresh_token, original.refresh_token);
+}

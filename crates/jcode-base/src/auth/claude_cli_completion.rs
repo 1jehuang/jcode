@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 tokio::task_local! {
     static VALIDATION_TOKENS: Arc<Mutex<claude::ClaudeCredentials>>;
+    static VALIDATION_SOURCE: Option<claude::ExternalClaudeRefreshSource>;
 }
 
 /// Follow successful refresh commits in this validation and its owned request tasks.
@@ -14,16 +15,28 @@ pub async fn with_validation_refreshes(
     credentials: claude::ClaudeCredentials,
     validation: impl std::future::Future<Output = Result<()>>,
 ) -> Result<claude::ClaudeCredentials> {
-    VALIDATION_TOKENS
-        .scope(Arc::new(Mutex::new(credentials)), async {
-            validation.await?;
-            VALIDATION_TOKENS.with(|tokens| {
-                tokens
-                    .lock()
-                    .map(|tokens| tokens.clone())
-                    .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))
-            })
-        })
+    let (actual, source) = claude::load_credentials_with_source()?;
+    let source = match source {
+        claude::ClaudeRefreshSource::External(source)
+            if actual.access_token == credentials.access_token
+                && actual.refresh_token == credentials.refresh_token =>
+        {
+            Some(source)
+        }
+        _ => None,
+    };
+    VALIDATION_SOURCE
+        .scope(
+            source,
+            VALIDATION_TOKENS.scope(Arc::new(Mutex::new(credentials)), async {
+                validation.await?;
+                VALIDATION_TOKENS.with(|tokens| {
+                    tokens.lock().map(|tokens| tokens.clone()).map_err(|_| {
+                        anyhow::anyhow!("Claude validation refresh proof lock poisoned")
+                    })
+                })
+            }),
+        )
         .await
 }
 
@@ -32,12 +45,24 @@ pub fn inherit_validation_refreshes<F: std::future::Future>(
     future: F,
 ) -> impl std::future::Future<Output = F::Output> {
     let tokens = VALIDATION_TOKENS.try_with(Arc::clone);
+    let source = validation_source();
     async move {
         match tokens {
-            Ok(tokens) => VALIDATION_TOKENS.scope(tokens, future).await,
+            Ok(tokens) => {
+                VALIDATION_SOURCE
+                    .scope(source, VALIDATION_TOKENS.scope(tokens, future))
+                    .await
+            }
             Err(_) => future.await,
         }
     }
+}
+
+pub(in crate::auth) fn validation_source() -> Option<claude::ExternalClaudeRefreshSource> {
+    let Ok(source) = VALIDATION_SOURCE.try_with(Clone::clone) else {
+        return None;
+    };
+    source
 }
 
 pub(in crate::auth) fn validation_credentials() -> Result<Option<claude::ClaudeCredentials>> {
@@ -48,6 +73,16 @@ pub(in crate::auth) fn validation_credentials() -> Result<Option<claude::ClaudeC
         .lock()
         .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))?
         .clone();
+    if let Some(source) = validation_source() {
+        let current = source
+            .reload()
+            .context("Claude validation login changed while waiting for refresh")?;
+        anyhow::ensure!(
+            current.access_token == tokens.access_token
+                && current.refresh_token == tokens.refresh_token,
+            "Claude validation login changed while waiting for refresh"
+        );
+    }
     Ok(Some(tokens))
 }
 
