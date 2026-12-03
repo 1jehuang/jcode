@@ -303,6 +303,9 @@ fn actual_usage_refresh_follows_its_credential_instead_of_the_saved_default() {
     runtime().block_on(async {
         let (default, source) = seed("usage-refresh-default-control", "usage-refresh-source-control");
         let mut credentials = auth::claude::load_credentials_for_account(&source).unwrap();
+        let refresh_source = auth::claude::ClaudeRefreshSource::Account(
+            auth::account_pins::claude_pin(&source).unwrap(),
+        );
         auth::claude::update_account_tokens(&source, &credentials.access_token, "usage-refreshed-source-refresh", i64::MAX).unwrap();
         credentials.expires_at = chrono::Utc::now().timestamp_millis()+120_000;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +319,7 @@ fn actual_usage_refresh_follows_its_credential_instead_of_the_saved_default() {
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             request
         });
-        let (_, usage) = fetch_usage(credentials, Some(default.clone()), &url).await;
+        let (_, usage) = fetch_usage(credentials, refresh_source, Some(default.clone()), &url).await;
         assert_eq!(usage.unwrap().seven_day, 0.2);
         let request = server.await.unwrap();
         assert!(request.contains("Bearer usage-refresh-source-control"), "usage request borrowed the saved default's bearer");

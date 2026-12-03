@@ -40,6 +40,37 @@ pub fn inherit_validation_refreshes<F: std::future::Future>(
     }
 }
 
+pub(in crate::auth) fn validation_credentials() -> Result<Option<claude::ClaudeCredentials>> {
+    let Ok(tokens) = VALIDATION_TOKENS.try_with(Arc::clone) else {
+        return Ok(None);
+    };
+    let tokens = tokens
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Claude validation refresh proof lock poisoned"))?
+        .clone();
+    Ok(Some(tokens))
+}
+
+pub(in crate::auth) fn validation_refresh_label() -> Result<Option<String>> {
+    let Some(tokens) = validation_credentials()? else {
+        return Ok(None);
+    };
+    let auth = claude::load_auth_file()?;
+    let mut matches = auth.anthropic_accounts.iter().filter(|account| {
+        account.access == tokens.access_token && account.refresh == tokens.refresh_token
+    });
+    let label = matches.next().map(|account| account.label.clone());
+    anyhow::ensure!(
+        matches.next().is_none(),
+        "Claude validation login matches more than one saved account"
+    );
+    // Allocate without saving; refresh CAS must still check approval before committing.
+    Ok(Some(match label {
+        Some(label) => label,
+        None => claude::next_account_label()?,
+    }))
+}
+
 pub(in crate::auth) fn follow_validation_refresh(
     previous_refresh: &str,
     access: &str,

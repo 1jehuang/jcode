@@ -90,7 +90,8 @@ async fn claude_cli_validation_follows_owned_spawned_refreshes_only() {
         inherit_validation_refreshes, with_validation_refreshes,
     };
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    for owned in [true, false] {
+    for mode in ["owned", "transaction", "unowned"] {
+        let owned = mode != "unowned";
         seed();
         let credentials = claude::load_credentials_for_account("work").unwrap();
         let validated = with_validation_refreshes(credentials, async {
@@ -99,7 +100,14 @@ async fn claude_cli_validation_follows_owned_spawned_refreshes_only() {
                     .await
                     .unwrap();
             };
-            if owned {
+            if mode == "transaction" {
+                run_refresh_transaction(async {
+                    refresh.await;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            } else if owned {
                 tokio::spawn(inherit_validation_refreshes(refresh))
                     .await
                     .unwrap();
@@ -134,13 +142,22 @@ fn auth_bytes() -> Vec<u8> {
 #[tokio::test]
 async fn claude_refresh_cas_delayed_replacement_removal_and_ambiguity_preserve_disk() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    for change in ["replacement", "removed", "ambiguous", "reidentified"] {
+    for change in [
+        "replacement",
+        "record-replaced",
+        "removed",
+        "ambiguous",
+        "reidentified",
+    ] {
         seed();
         let mut before = Vec::new();
         let result = refresh_claude_tokens_with("original-refresh", "work", async {
             let mut auth = claude::load_auth_file().unwrap();
             match change {
                 "replacement" => auth.anthropic_accounts[0].refresh = "new-login-refresh".into(),
+                "record-replaced" => {
+                    auth.anthropic_accounts[0].record_id = Some(uuid::Uuid::new_v4().to_string())
+                }
                 "removed" => {
                     auth.anthropic_accounts.clear();
                     auth.active_anthropic_account = None;
@@ -566,3 +583,9 @@ async fn claude_refresh_cas_follows_the_transactional_account_rename_api() {
 }
 #[path = "claude_usage_rotation_tests.rs"]
 mod usage_rotation;
+
+#[path = "claude_external_refresh_tests.rs"]
+mod external_source;
+
+#[path = "claude_validation_refresh_tests.rs"]
+mod validation_refresh;

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "oauth_saved_refresh_tests.rs"]
+mod saved;
+
 async fn hold_flight(
     key: String,
 ) -> (
@@ -57,7 +60,15 @@ async fn source_refresh_revalidates_saved_identity_after_waiting_for_another_fli
                 )
                 .unwrap()
             };
-            let (release, holder) = hold_flight(format!("{provider}:{label}")).await;
+            let pin = if provider == "claude" {
+                crate::auth::account_pins::claude_pin(&label).unwrap()
+            } else {
+                crate::auth::account_pins::openai_pin(&label).unwrap()
+            };
+            let (release, holder) = hold_flight(
+                crate::auth::refresh_coordinator::saved_account_key(provider, &pin).unwrap(),
+            )
+            .await;
             let mut refresh: std::pin::Pin<Box<dyn Future<Output = Result<OAuthTokens>>>> =
                 if provider == "claude" {
                     Box::pin(refresh_claude_source_with(
@@ -84,9 +95,14 @@ async fn source_refresh_revalidates_saved_identity_after_waiting_for_another_fli
             .await;
             let changed = if provider == "claude" {
                 if change == "renamed" {
-                    let mut account = claude_auth::list_accounts().unwrap().remove(0);
-                    account.refresh = "rotated-refresh".into();
-                    claude_auth::upsert_account(account).unwrap();
+                    let account = claude_auth::list_accounts().unwrap().remove(0);
+                    claude_auth::update_account_tokens(
+                        &label,
+                        &account.access,
+                        "rotated-refresh",
+                        account.expires,
+                    )
+                    .unwrap();
                     claude_auth::rename_account(&label, "claude-renamed").unwrap();
                     "claude-renamed"
                 } else {
@@ -98,13 +114,16 @@ async fn source_refresh_revalidates_saved_identity_after_waiting_for_another_fli
                 }
             } else {
                 if change == "renamed" {
-                    let mut auth = crate::auth::codex::load_auth_file().unwrap();
-                    auth.openai_accounts
-                        .iter_mut()
-                        .find(|account| account.label == label)
-                        .unwrap()
-                        .refresh_token = "rotated-refresh".into();
-                    crate::auth::codex::save_auth_file(&auth).unwrap();
+                    let account = crate::auth::codex::list_accounts().unwrap().remove(0);
+                    crate::auth::codex::update_account_tokens(
+                        &label,
+                        &account.access_token,
+                        "rotated-refresh",
+                        account.id_token,
+                        account.account_id,
+                        account.expires_at,
+                    )
+                    .unwrap();
                     crate::auth::codex::rename_account(&label, "openai-renamed").unwrap();
                     "openai-renamed"
                 } else {
@@ -201,11 +220,17 @@ async fn external_source_refresh_does_not_borrow_or_overwrite_the_default() {
             assert_eq!(accounts.len(), 1);
         } else {
             assert_eq!(result.unwrap().access_token, "external-rotated");
-            assert!(
-                accounts
-                    .iter()
-                    .any(|account| account.access == "external-rotated")
+            assert_eq!(
+                accounts.len(),
+                1,
+                "external rotations must not create saved logins"
             );
+            let proof = claude_auth::ExternalClaudeRefreshSource::capture_tokens(
+                "external",
+                "external-refresh",
+            )
+            .unwrap();
+            assert_eq!(proof.reload().unwrap().access_token, "external-rotated");
         }
     }
 }
@@ -253,20 +278,40 @@ async fn external_claude_refresh_cannot_borrow_a_login_that_claimed_its_unused_l
     let _home = crate::auth::account_pins::default_tests::Home::new();
     claude_auth::upsert_account(claude_account("default", "unrelated-default")).unwrap();
     let label = claude_auth::next_account_label().unwrap();
-    let (release, holder) = hold_flight(format!("claude:{label}")).await;
+    let source = crate::auth::external::ExternalAuthSource::Pi;
+    let path = source.path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::json!({"anthropic":{"type":"oauth", "access":"external", "refresh":"external-refresh", "expires":1}}).to_string()).unwrap();
+    crate::auth::external::trust_external_auth_source(source).unwrap();
+    let proof =
+        claude_auth::ExternalClaudeRefreshSource::capture_tokens("external", "external-refresh")
+            .unwrap();
+    let (release, holder) = hold_flight(proof.flight_key()).await;
     let mut refresh = Box::pin(refresh_claude_source_with(
         "external".into(),
         "external-refresh".into(),
-        |_| async { panic!("a newly claimed label must not start another grant's refresh") },
+        |token| async move {
+            assert_eq!(
+                token, "external-refresh",
+                "a saved label must not substitute its refresh grant"
+            );
+            Ok(OAuthTokens {
+                access_token: "private-rotated".into(),
+                refresh_token: "private-rotated-refresh".into(),
+                expires_at: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                id_token: None,
+                scopes: vec![],
+            })
+        },
     ));
     std::future::poll_fn(|cx| match refresh.as_mut().poll(cx) {
         Poll::Pending => Poll::Ready(()),
-        Poll::Ready(_) => panic!("refresh bypassed the held account flight"),
+        Poll::Ready(_) => panic!("refresh bypassed the held source flight"),
     })
     .await;
     claude_auth::upsert_account(claude_account(&label, "replacement")).unwrap();
     release.send(()).unwrap();
-    assert!(refresh.await.is_err());
+    assert_eq!(refresh.await.unwrap().access_token, "private-rotated");
     holder.await.unwrap();
     assert_eq!(
         claude_auth::load_credentials_for_account(&label)
@@ -274,4 +319,6 @@ async fn external_claude_refresh_cannot_borrow_a_login_that_claimed_its_unused_l
             .access_token,
         "replacement"
     );
+    assert_eq!(claude_auth::list_accounts().unwrap().len(), 2);
+    assert_eq!(proof.reload().unwrap().access_token, "private-rotated");
 }

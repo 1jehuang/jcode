@@ -7,9 +7,24 @@ pub(super) fn lock_auth_file() -> Result<crate::auth::account_store::StoreLockGu
 
 // Deliberately not Debug: this snapshot contains the original refresh secret.
 pub(in crate::auth) struct RefreshAccount {
+    record_id: Option<String>,
     refresh_token: String,
     workspace: Option<String>,
     email: Option<String>,
+}
+
+pub(in crate::auth) fn capture_refresh_pin(
+    pin: &jcode_provider_core::AccountPin,
+    refresh_token: &str,
+) -> Result<RefreshAccount> {
+    let _lock = lock_auth_file()?;
+    let label = crate::auth::account_pins::resolve_openai(pin)?;
+    let expected = capture_refresh_account(&label, refresh_token)?;
+    anyhow::ensure!(
+        expected.record_id == pin.record_id,
+        "Saved OpenAI refresh record was replaced before exchange"
+    );
+    Ok(expected)
 }
 
 pub(in crate::auth) fn capture_refresh_account(
@@ -25,6 +40,7 @@ pub(in crate::auth) fn capture_refresh_account(
         .context("OpenAI login changed before token refresh; retry with the current login")?;
     let (workspace, email) = identity_claims(account);
     Ok(RefreshAccount {
+        record_id: account.record_id.clone(),
         refresh_token: account.refresh_token.clone(),
         workspace,
         email,
@@ -62,6 +78,10 @@ fn apply_refresh(
         anyhow::bail!("OpenAI refresh login is ambiguous; refreshed tokens were not saved");
     }
     let account = &mut auth.openai_accounts[index];
+    anyhow::ensure!(
+        account.record_id == expected.record_id,
+        "OpenAI refresh record was replaced; refreshed tokens were not saved"
+    );
     // Do not attach claims from a different workspace to the original login.
     let (original_account_id, _) = identity_claims(account);
     if let Some(id) = tokens.id_token.as_deref().and_then(extract_account_id)

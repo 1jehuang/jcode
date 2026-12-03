@@ -65,6 +65,7 @@ pub(super) async fn get_usage() -> Arc<RwLock<ActiveUsage>> {
 /// Both success and failure retain the credential selected before the request.
 async fn fetch_usage(
     creds: auth::claude::ClaudeCredentials,
+    refresh_source: auth::claude::ClaudeRefreshSource,
     active_label: Option<String>,
     url: &str,
 ) -> (String, Result<UsageData>) {
@@ -75,9 +76,9 @@ async fn fetch_usage(
         }
         let now = chrono::Utc::now().timestamp_millis();
         let access_token = if creds.expires_at < now + 300_000 && !creds.refresh_token.is_empty() {
-            match auth::oauth::refresh_claude_tokens_for_source(
-                &creds.access_token,
+            match auth::oauth::refresh_claude_tokens_from_source(
                 &creds.refresh_token,
+                &refresh_source,
             )
             .await
             {
@@ -105,7 +106,7 @@ async fn fetch_usage(
 }
 
 async fn refresh_usage(usage: Arc<RwLock<ActiveUsage>>, url: &str) {
-    let creds = match auth::claude::load_credentials() {
+    let (creds, refresh_source) = match auth::claude::load_credentials_with_source() {
         Ok(creds) => creds,
         Err(error) => {
             crate::logging::debug(&format!(
@@ -114,7 +115,13 @@ async fn refresh_usage(usage: Arc<RwLock<ActiveUsage>>, url: &str) {
             return;
         }
     };
-    let (key, result) = fetch_usage(creds, auth::claude::active_account_label(), url).await;
+    let (key, result) = fetch_usage(
+        creds,
+        refresh_source,
+        auth::claude::active_account_label(),
+        url,
+    )
+    .await;
     let mut snapshot = usage.write().await;
     let current = current_anthropic_usage_key();
     if current.as_deref() != Some(&key) {

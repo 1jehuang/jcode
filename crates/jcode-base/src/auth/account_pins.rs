@@ -194,6 +194,11 @@ pub fn rebind_cloud_pin(
 
 /// A legacy process-local selection must not fall through after another process renames it.
 pub fn load_default_claude() -> Result<claude::ClaudeCredentials> {
+    load_default_claude_with_source().map(|(credentials, _)| credentials)
+}
+
+pub fn load_default_claude_with_source()
+-> Result<(claude::ClaudeCredentials, claude::ClaudeRefreshSource)> {
     let selected = claude::get_active_account_override();
     let _lock = selected
         .as_ref()
@@ -202,7 +207,7 @@ pub fn load_default_claude() -> Result<claude::ClaudeCredentials> {
     if let Some(label) = selected {
         claude_pin(&label)?;
     }
-    claude::load_credentials()
+    claude::load_credentials_with_source()
 }
 
 pub fn load_default_openai(

@@ -471,6 +471,7 @@ struct CachedCredentials {
     expires_at: i64,
     // The stored access/refresh pair from which this cached token was derived.
     source: (String, String),
+    refresh_source: auth::claude::ClaudeRefreshSource,
 }
 
 /// Direct Anthropic API provider
@@ -980,6 +981,23 @@ impl AnthropicProvider {
 
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
         resolve_oauth_access_token(&self.credentials, &self.oauth_account_scope()).await
+    }
+
+    #[cfg(test)]
+    async fn get_oauth_access_token_with_refresh<F, Fut>(
+        &self,
+        refresh: F,
+    ) -> Result<(String, bool)>
+    where
+        F: FnOnce(String, auth::claude::ClaudeRefreshSource) -> Fut,
+        Fut: std::future::Future<Output = Result<oauth::OAuthTokens>>,
+    {
+        oauth_credentials::resolve_oauth_access_token_with_refresh(
+            &self.credentials,
+            &self.oauth_account_scope(),
+            refresh,
+        )
+        .await
     }
 
     pub(crate) fn set_credential_mode(&self, mode: AnthropicCredentialMode) -> Result<()> {
@@ -1831,6 +1849,8 @@ mod stream_retries;
 use stream_retries::*;
 #[path = "oauth_credentials.rs"]
 mod oauth_credentials;
+#[cfg(test)]
+use oauth_credentials::force_refresh_oauth_token_with_refresh;
 use oauth_credentials::{force_refresh_oauth_token, resolve_oauth_access_token};
 
 /// Stream the response from Anthropic API
