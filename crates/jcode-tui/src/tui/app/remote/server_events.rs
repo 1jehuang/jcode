@@ -437,9 +437,7 @@ fn handle_server_event_inner(
         ServerEvent::ToolStart { id, name } => {
             app.streaming.response_output.tool();
             app.usage_reset.openai_quota_rejected = false;
-            // Tool-call JSON is provider-generated output and is included in output-token
-            // usage. Keep the TPS timer running until the server reports ToolExec; actual
-            // tool execution time is excluded after that point.
+            // Count provider-generated tool-call JSON in TPS until ToolExec.
             app.resume_streaming_tps();
             app.clear_active_experimental_feature_notice();
             remote.handle_tool_start(&id, &name);
@@ -474,9 +472,7 @@ fn handle_server_event_inner(
             // A reconnect can resume during execution, without replaying the
             // ToolStart event that normally marks this response as tool work.
             app.streaming.response_output.tool();
-            // Provider output generation for this tool call is complete, but final usage
-            // snapshots often arrive later. Keep collecting deltas while excluding tool
-            // runtime from the elapsed TPS denominator.
+            // Collect late usage deltas while excluding tool runtime from TPS.
             app.pause_streaming_tps(true);
             let parsed_input = remote.get_tool_input(&id);
             let tool_call = ToolCall {
@@ -497,10 +493,7 @@ fn handle_server_event_inner(
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
-            // ToolExec is the authoritative "a tool is now running" signal. A
-            // late ConnectionPhase/MessageEnd can leave the status on
-            // Streaming after ToolStart, which made long tools such as
-            // `bg wait` render as a post-response step for minutes.
+            // Restore tool status after late ConnectionPhase/MessageEnd events.
             app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
