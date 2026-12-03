@@ -66,7 +66,15 @@ async fn cloud_import_replaces_live_daemon_cached_bearer() {
     let provider =
         OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&label).unwrap());
     provider.set_oauth_account(Some(&label)).unwrap();
-    save_account(&label, "imported-access", "imported-refresh", "same-id");
+    jcode_base::auth::codex::update_account_tokens(
+        &label,
+        "imported-access",
+        "imported-refresh",
+        None,
+        None,
+        Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    )
+    .unwrap();
     let token = openai_access_token(
         provider.credential_mode_snapshot(),
         provider.refresh_account_label(),
@@ -316,12 +324,15 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
 
     // An already-rotated account refresh must join personal's single-flight
     // transaction even though work is now the globally active saved login.
-    save_account(
+    jcode_base::auth::codex::update_account_tokens(
         &personal,
         "personal-access-rotated",
         "personal-refresh-new",
-        "personal-id",
-    );
+        None,
+        None,
+        Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    )
+    .unwrap();
     let token = openai_stream_runtime::force_refresh_openai_token(
         jcode_provider_core::CredentialMode::Auto,
         &provider.credentials,
