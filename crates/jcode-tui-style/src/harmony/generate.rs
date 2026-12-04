@@ -186,6 +186,9 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
         (Role::Border, neutral(dim_l - 0.02)),
         (Role::UserBg, at(0.0, panel_l, 0.25)),
         (Role::SelectionBg, at(0.0, panel_l, 0.45)),
+        (Role::CodeBg, neutral(panel_l)),
+        (Role::Link, at(0.0, step(0.35), 0.7)),
+        (Role::InlineCode, at(0.0, step(0.5), 0.12)),
         // Conventional semantic hues, tinted toward the seed's chroma level.
         // Success, warning, and error are the set users most need to tell
         // apart, and their conventional hues (green, amber, red) all collapse

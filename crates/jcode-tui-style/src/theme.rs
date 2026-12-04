@@ -75,6 +75,18 @@ pub fn border_color() -> Color {
 pub fn selection_bg_color() -> Color {
     crate::palette::role_color(crate::palette::Role::SelectionBg)
 }
+/// Markdown link text.
+pub fn link_color() -> Color {
+    crate::palette::role_color(crate::palette::Role::Link)
+}
+/// Inline `code` span foreground.
+pub fn inline_code_color() -> Color {
+    crate::palette::role_color(crate::palette::Role::InlineCode)
+}
+/// Inline `code` span and code block background.
+pub fn code_bg_color() -> Color {
+    crate::palette::role_color(crate::palette::Role::CodeBg)
+}
 
 // Spinner frames for animated status. Keep these single-cell because the fast
 // spinner-only renderer patches one status cell between full TUI redraws. This

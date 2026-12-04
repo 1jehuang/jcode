@@ -77,6 +77,12 @@ pub enum Role {
     Border,
     /// Selected row background.
     SelectionBg,
+    /// Markdown link text.
+    Link,
+    /// Inline `code` span foreground.
+    InlineCode,
+    /// Inline `code` span and code block background.
+    CodeBg,
 }
 
 /// All roles, in declaration order. Used by `/colors` listings and harmony
@@ -104,6 +110,9 @@ pub const ALL_ROLES: &[Role] = &[
     Role::Info,
     Role::Border,
     Role::SelectionBg,
+    Role::Link,
+    Role::InlineCode,
+    Role::CodeBg,
 ];
 
 impl Role {
@@ -132,6 +141,9 @@ impl Role {
             Role::Info => "info",
             Role::Border => "border",
             Role::SelectionBg => "selection_bg",
+            Role::Link => "link",
+            Role::InlineCode => "inline_code",
+            Role::CodeBg => "code_bg",
         }
     }
 
@@ -169,13 +181,16 @@ impl Role {
             Role::Info => (140, 180, 255),
             Role::Border => (100, 100, 110),
             Role::SelectionBg => (60, 60, 80),
+            Role::Link => (120, 180, 240),
+            Role::InlineCode => (180, 180, 180),
+            Role::CodeBg => (45, 45, 45),
         }
     }
 
     /// Whether this role is used as a background. Backgrounds are graded on
     /// different harmony criteria than foreground text.
     pub const fn is_background(self) -> bool {
-        matches!(self, Role::UserBg | Role::SelectionBg)
+        matches!(self, Role::UserBg | Role::SelectionBg | Role::CodeBg)
     }
 }
 
@@ -841,6 +856,9 @@ mod default_palette_is_frozen {
         (Role::Info, (140, 180, 255)),
         (Role::Border, (100, 100, 110)),
         (Role::SelectionBg, (60, 60, 80)),
+        (Role::Link, (120, 180, 240)),
+        (Role::InlineCode, (180, 180, 180)),
+        (Role::CodeBg, (45, 45, 45)),
     ];
 
     #[test]
