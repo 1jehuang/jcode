@@ -40,6 +40,10 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) autojudge_enabled: Option<bool>,
     #[serde(default)]
+    pub(super) tool_allowlist: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) tool_denylist: Option<Vec<String>>,
+    #[serde(default)]
     pub(super) is_canary: bool,
     #[serde(default)]
     pub(super) testing_build: Option<String>,
