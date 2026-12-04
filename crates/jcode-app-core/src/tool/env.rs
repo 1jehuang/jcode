@@ -121,7 +121,7 @@ impl Tool for EnvTool {
                     env.working_dir
                         .as_ref()
                         .map(|d| format!(" (cwd {})", d.display()))
-                        .unwrap_or_default()
+                        .unwrap_or_else(String::new)
                 )))
             }
             "wait" => {

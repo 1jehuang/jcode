@@ -456,21 +456,13 @@ fn handle_server_event_inner(
                 intent: ToolCall::intent_from_input(&parsed_input),
                 thought_signature: None,
             };
-            if let Some(key) = App::experimental_feature_key_for_tool(&tool_call) {
-                app.note_experimental_feature_use(key);
-            }
-            if tool_call.name == "swarm" {
-                app.maybe_surface_swarm_config_hint();
-            }
+            app.note_tool_exec_features(&tool_call);
             if let Some(tc) = app.streaming_tool_calls.iter_mut().find(|tc| tc.id == id) {
                 tc.input = parsed_input;
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
-            // ToolExec is the authoritative "a tool is now running" signal. A
-            // late ConnectionPhase/MessageEnd can leave the status on
-            // Streaming after ToolStart, which made long tools such as
-            // `bg wait` render as a post-response step for minutes.
+            // ToolExec is authoritative: a late phase event must not leave long tools looking post-response.
             app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw

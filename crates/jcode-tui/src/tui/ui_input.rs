@@ -5,12 +5,12 @@ use suggestion_geometry::{command_suggestion_window_start, command_suggestions_o
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
+#[path = "ui_input/serverless_badge.rs"]
+mod serverless_badge;
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
-pub(super) use status_rendering::build_notification_spans;
-pub(super) use status_rendering::draw_input;
-pub(super) use status_rendering::draw_status;
 pub(super) use status_rendering::last_response_age_for_footer;
+pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -1048,15 +1048,9 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
-    let machine = app.remote_machine();
-    // Serverless sessions get a badge pinned to the left edge so it reads as
-    // a session mode rather than one more fact in the right-aligned line.
-    let serverless = machine
-        .as_deref()
-        .filter(|m| m.to_ascii_lowercase().starts_with("serverless"))
-        .map(str::to_string);
+    let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
-        machine: if serverless.is_some() { None } else { machine },
+        machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
             app.working_dir().as_deref(),
@@ -1082,46 +1076,16 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
     } else {
         Alignment::Right
     };
-    let mut area = area;
-    if let Some(label) = serverless {
-        let badge = overscroll_serverless_badge(&label, area.width as usize / 3);
-        let badge_width = badge.iter().map(|s| s.width()).sum::<usize>() as u16;
-        if badge_width > 0 && badge_width < area.width {
-            frame.render_widget(
-                Paragraph::new(Line::from(badge)),
-                Rect { width: badge_width, ..area },
-            );
-            let gap = badge_width + 2;
-            area = Rect {
-                x: area.x + gap.min(area.width),
-                width: area.width.saturating_sub(gap),
-                ..area
-            };
-        }
-    }
+    let area = match serverless {
+        Some(label) => serverless_badge::render(frame, &label, area),
+        None => area,
+    };
     let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
     if spans.is_empty() {
         return;
     }
     let line = Line::from(spans).alignment(alignment);
     frame.render_widget(Paragraph::new(line), area);
-}
-
-/// Left-pinned "☁ serverless" badge, shortened to just the icon when narrow.
-fn overscroll_serverless_badge(label: &str, max_width: usize) -> Vec<Span<'static>> {
-    let icon = Style::default().fg(rgb(142, 134, 178));
-    let text = Style::default().fg(rgb(162, 154, 194));
-    if max_width < 2 {
-        return Vec::new();
-    }
-    let room = max_width.saturating_sub(2);
-    if room < "serverless".len() {
-        return vec![Span::styled("☁", icon)];
-    }
-    vec![
-        Span::styled("☁ ", icon),
-        Span::styled(overscroll_truncate_label(label, room), text),
-    ]
 }
 
 /// Render only the supplied session facts. Unlike the live adapter this never

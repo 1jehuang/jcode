@@ -130,7 +130,7 @@ pub(super) async fn run_stream_with_retries(
         .await
         {
             Ok(()) => {
-                let _ = attempt_guard.finish().await;
+                attempt_guard.finish().await;
                 return; // Success
             }
             Err(e) => {

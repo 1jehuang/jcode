@@ -151,7 +151,7 @@ const MAX_ZSTD_EXPANSION: usize = 50;
 /// proxied base URL are never assumed to support compressed bodies.
 pub fn endpoint_encoding(url: &str) -> Option<BodyEncoding> {
     let rest = url.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     let path = &rest[host.len()..];
     match host.to_ascii_lowercase().as_str() {
         "api.anthropic.com" if path.starts_with("/v1/messages") => Some(BodyEncoding::Gzip),
