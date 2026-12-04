@@ -21,6 +21,7 @@ fn api_method_is_oauth(api_method: &ModelRouteApiMethod) -> bool {
             | ModelRouteApiMethod::OpenAIOAuth
             | ModelRouteApiMethod::CodeAssistOAuth
             | ModelRouteApiMethod::AntigravityHttps
+            | ModelRouteApiMethod::AntigravityAcp
             | ModelRouteApiMethod::GrokBuild
     )
 }
@@ -493,7 +494,7 @@ pub fn route_pool_key(api_method: &str) -> Option<String> {
         | "" => None,
         "claude-api" | "anthropic-api" | "anthropic-api-key" => Some("anthropic-api".into()),
         "openai-api" | "openai-api-key" => Some("openai-api".into()),
-        "https" => Some("antigravity".into()),
+        "https" | "acp" | "antigravity-acp" => Some("antigravity".into()),
         "code-assist-oauth" => Some("gemini".into()),
         "jcode-subscription" => Some("jcode".into()),
         "grok-build" | "grok-build-acp" => Some("grok-build".into()),
@@ -710,6 +711,11 @@ mod unified_rank_account_tests {
     #[test]
     fn route_pool_key_maps_transport_methods_to_account_pool_keys() {
         assert_eq!(route_pool_key("https").as_deref(), Some("antigravity"));
+        assert_eq!(route_pool_key("acp").as_deref(), Some("antigravity"));
+        assert_eq!(
+            route_pool_key("antigravity-acp").as_deref(),
+            Some("antigravity")
+        );
         assert_eq!(
             route_pool_key("code-assist-oauth").as_deref(),
             Some("gemini")
@@ -765,6 +771,53 @@ mod unified_rank_account_tests {
         assert_eq!(ranked, vec![1]);
 
         // Failing on OpenAI picks priority-0 Antigravity ("https") before priority-1 Claude.
+        let ranked_from_openai = rank_fallback_routes(
+            &routes,
+            "gpt-5.4",
+            "OpenAI",
+            "openai-oauth@openai-otter",
+            FallbackPickOptions {
+                credential_failure: true,
+            },
+            &["antigravity".into(), "claude:claude-otter".into()],
+        );
+        assert_eq!(ranked_from_openai, vec![0, 1]);
+    }
+
+    #[test]
+    fn antigravity_acp_route_respects_pool_priority_and_excludes_sibling_on_quota() {
+        let routes = vec![
+            ModelRoute {
+                model: "gemini-4-neon-high".into(),
+                provider: "Antigravity".into(),
+                api_method: "acp".into(),
+                available: true,
+                detail: "Official agy agent".into(),
+                usage: None,
+                cheapness: None,
+            },
+            ModelRoute {
+                model: "claude-opus-5-5".into(),
+                provider: "Anthropic".into(),
+                api_method: "claude-oauth@claude-otter".into(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+        ];
+        let ranked = rank_fallback_routes(
+            &routes,
+            "gemini-4-neon-low",
+            "Antigravity",
+            "acp",
+            FallbackPickOptions {
+                credential_failure: true,
+            },
+            &["antigravity".into(), "claude:claude-otter".into()],
+        );
+        assert_eq!(ranked, vec![1]);
+
         let ranked_from_openai = rank_fallback_routes(
             &routes,
             "gpt-5.4",

@@ -126,6 +126,8 @@ fn saved_account_model_picker_current_and_default_are_account_specific() {
     assert!(super::remote_catalog_api_method_is_safe(
         "claude-oauth@personal"
     ));
+    assert!(super::remote_catalog_api_method_is_safe("acp"));
+    assert!(!route_supports_reasoning_effort("acp"));
     assert!(!super::remote_catalog_api_method_is_safe(
         "claude-oauth@work:bad"
     ));

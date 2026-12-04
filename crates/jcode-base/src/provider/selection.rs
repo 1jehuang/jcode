@@ -190,7 +190,9 @@ impl MultiProvider {
             ModelRouteApiMethod::Copilot => Some("copilot".to_string()),
             ModelRouteApiMethod::Cursor => Some("cursor".to_string()),
             ModelRouteApiMethod::Bedrock => Some("bedrock".to_string()),
-            ModelRouteApiMethod::AntigravityHttps => Some("antigravity".to_string()),
+            ModelRouteApiMethod::AntigravityHttps | ModelRouteApiMethod::AntigravityAcp => {
+                Some("antigravity".to_string())
+            }
             ModelRouteApiMethod::Other(method)
                 if method == "cli" && provider_display == "Antigravity" =>
             {
@@ -523,7 +525,9 @@ impl MultiProvider {
                 ModelRouteApiMethod::Copilot => return format!("copilot:{model}"),
                 ModelRouteApiMethod::Cursor => return format!("cursor:{model}"),
                 ModelRouteApiMethod::Bedrock => return format!("bedrock:{model}"),
-                ModelRouteApiMethod::AntigravityHttps => return format!("antigravity:{model}"),
+                ModelRouteApiMethod::AntigravityHttps | ModelRouteApiMethod::AntigravityAcp => {
+                    return format!("antigravity:{model}");
+                }
                 ModelRouteApiMethod::OpenAiCompatible { profile_id: None }
                 | ModelRouteApiMethod::CodeAssistOAuth
                 | ModelRouteApiMethod::RemoteCatalog
@@ -960,6 +964,22 @@ mod tests {
         );
         assert_eq!(antigravity.model_spec, "antigravity:gemini-4-neon-low");
         assert_eq!(antigravity.provider_key.as_deref(), Some("antigravity"));
+
+        let antigravity_acp = MultiProvider::default_model_selection_from_route(
+            "gemini-4-carbon",
+            "acp",
+            "Antigravity",
+        );
+        assert_eq!(antigravity_acp.model_spec, "antigravity:gemini-4-carbon");
+        assert_eq!(antigravity_acp.provider_key.as_deref(), Some("antigravity"));
+        assert_eq!(
+            MultiProvider::model_switch_request_for_session_route(
+                "gemini-4-carbon",
+                Some("antigravity"),
+                Some("acp"),
+            ),
+            "antigravity:gemini-4-carbon"
+        );
     }
 
     #[test]

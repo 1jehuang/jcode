@@ -621,6 +621,44 @@ fn test_multi_provider_antigravity_routes_do_not_include_legacy_duplicate_entrie
 }
 
 #[test]
+fn test_multi_provider_antigravity_acp_gemini_route_switches_antigravity_not_gemini() {
+    let provider = MultiProvider {
+        anthropic: RwLock::new(None),
+        openai: RwLock::new(None),
+        copilot_api: RwLock::new(None),
+        antigravity: RwLock::new(Some(test_antigravity_runtime())),
+        gemini: RwLock::new(None),
+        cursor: RwLock::new(None),
+        bedrock: RwLock::new(None),
+        openrouter: RwLock::new(None),
+        openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+        active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
+        active: RwLock::new(ActiveProvider::OpenRouter),
+        startup_notices: RwLock::new(Vec::new()),
+        initial_provider: Some(ActiveProvider::OpenRouter),
+        catalog_scope: next_catalog_scope(),
+        routes_memo: std::sync::Mutex::new(None),
+        post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+
+    let selection = RouteSelection::from_model_route(&ModelRoute {
+        model: "gemini-4-neon-high".to_string(),
+        provider: "Antigravity".to_string(),
+        api_method: "acp".to_string(),
+        available: true,
+        detail: "Official agy agent".to_string(),
+        cheapness: None,
+        usage: None,
+    });
+    provider
+        .set_route_selection(&selection)
+        .expect("Antigravity ACP gemini route must not misroute to Gemini");
+    assert_eq!(provider.active_provider(), ActiveProvider::Antigravity);
+    assert_eq!(provider.model(), "gemini-4-neon-high");
+}
+
+#[test]
 fn test_summarize_model_catalog_refresh_ignores_display_only_age_suffix_changes() {
     let summary = summarize_model_catalog_refresh(
         vec!["anthropic/claude-sonnet-4".to_string()],
