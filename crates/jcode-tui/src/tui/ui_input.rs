@@ -1048,8 +1048,15 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let machine = app.remote_machine();
+    // Serverless sessions get a badge pinned to the left edge so it reads as
+    // a session mode rather than one more fact in the right-aligned line.
+    let serverless = machine
+        .as_deref()
+        .filter(|m| m.to_ascii_lowercase().starts_with("serverless"))
+        .map(str::to_string);
     let facts = OverscrollFacts {
-        machine: app.remote_machine(),
+        machine: if serverless.is_some() { None } else { machine },
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
             app.working_dir().as_deref(),
@@ -1075,12 +1082,46 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
     } else {
         Alignment::Right
     };
+    let mut area = area;
+    if let Some(label) = serverless {
+        let badge = overscroll_serverless_badge(&label, area.width as usize / 3);
+        let badge_width = badge.iter().map(|s| s.width()).sum::<usize>() as u16;
+        if badge_width > 0 && badge_width < area.width {
+            frame.render_widget(
+                Paragraph::new(Line::from(badge)),
+                Rect { width: badge_width, ..area },
+            );
+            let gap = badge_width + 2;
+            area = Rect {
+                x: area.x + gap.min(area.width),
+                width: area.width.saturating_sub(gap),
+                ..area
+            };
+        }
+    }
     let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
     if spans.is_empty() {
         return;
     }
     let line = Line::from(spans).alignment(alignment);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// Left-pinned "☁ serverless" badge, shortened to just the icon when narrow.
+fn overscroll_serverless_badge(label: &str, max_width: usize) -> Vec<Span<'static>> {
+    let icon = Style::default().fg(rgb(142, 134, 178));
+    let text = Style::default().fg(rgb(162, 154, 194));
+    if max_width < 2 {
+        return Vec::new();
+    }
+    let room = max_width.saturating_sub(2);
+    if room < "serverless".len() {
+        return vec![Span::styled("☁", icon)];
+    }
+    vec![
+        Span::styled("☁ ", icon),
+        Span::styled(overscroll_truncate_label(label, room), text),
+    ]
 }
 
 /// Render only the supplied session facts. Unlike the live adapter this never

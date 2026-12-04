@@ -111,6 +111,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     {
         args.serverless = true;
     }
+    if args.serverless && optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
+        // Lets the TUI label the session as serverless in the overscroll line.
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+    }
     if args.serverless && args.socket.is_none() {
         if let Some(ssh_host) = args.serverless_host.as_deref() {
             let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
