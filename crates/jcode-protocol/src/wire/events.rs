@@ -172,6 +172,21 @@ pub enum ServerEvent {
     #[serde(rename = "ack")]
     Ack { id: u64 },
 
+    #[serde(rename = "rewind_checkpoints")]
+    RewindCheckpoints {
+        id: u64,
+        session_id: String,
+        checkpoints: Vec<RewindCheckpoint>,
+    },
+
+    /// Follows replacement History when the conversation was restored.
+    #[serde(rename = "rewind_complete")]
+    RewindComplete {
+        id: u64,
+        session_id: String,
+        result: RewindResult,
+    },
+
     /// Authoritative worker routing after a successful session preference update.
     #[serde(rename = "agent_models_changed")]
     AgentModelsChanged {

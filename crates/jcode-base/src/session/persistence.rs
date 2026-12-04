@@ -9,6 +9,62 @@ use super::storage_paths::{file_len_or_zero, session_journal_path_from_snapshot,
 use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub};
 use crate::storage;
 
+fn rewind_persist_lock(snapshot: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(snapshot).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(snapshot.to_owned(), Arc::downgrade(&lock));
+    lock
+}
+
+fn rewind_pending_path(snapshot: &Path) -> PathBuf {
+    snapshot.with_extension("rewind-pending.json")
+}
+
+/// A rewind snapshot supersedes the entire old append journal. Its durable
+/// intent must survive the interval between replacing the snapshot and deleting
+/// that journal, otherwise replay would resurrect the removed future.
+fn finish_pending_rewind_unlocked(snapshot: &Path) -> Result<()> {
+    let pending = rewind_pending_path(snapshot);
+    let bytes = match std::fs::read(&pending) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let _: Session = serde_json::from_slice(&bytes)?;
+    storage::write_bytes(snapshot, &bytes)?;
+    match std::fs::remove_file(session_journal_path_from_snapshot(snapshot)) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    #[cfg(unix)]
+    if let Some(parent) = snapshot.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    std::fs::remove_file(pending)?;
+    #[cfg(unix)]
+    if let Some(parent) = snapshot.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn finish_pending_rewind(snapshot: &Path) -> Result<()> {
+    let lock = rewind_persist_lock(snapshot);
+    let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+    finish_pending_rewind_unlocked(snapshot)
+}
+
 /// Outcome of replaying one session journal file.
 #[derive(Debug, Default)]
 struct JournalReplayStats {
@@ -385,6 +441,7 @@ impl Session {
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self> {
+        finish_pending_rewind(path)?;
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
@@ -529,6 +586,7 @@ impl Session {
     /// session restore + history bootstrap.
     pub fn load_startup_stub(session_id: &str) -> Result<Self> {
         let path = session_path(session_id)?;
+        finish_pending_rewind(&path)?;
         // `from_slice` over the whole file is several times faster than
         // `from_reader` (which pulls bytes one at a time through io::Read) on
         // multi-MB sessions, and resume reads this on the first-frame path.
@@ -556,6 +614,7 @@ impl Session {
 
     pub fn load_for_remote_startup(session_id: &str) -> Result<Self> {
         let path = session_path(session_id)?;
+        finish_pending_rewind(&path)?;
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(&path);
         let snapshot_start = Instant::now();
@@ -632,12 +691,50 @@ impl Session {
         self.save_inner(true)
     }
 
+    /// Explicit rewind is allowed to remove the first prompt, including leaving
+    /// an empty transcript. Ordinary saves retain their accidental-wipe guard.
+    pub(crate) fn save_rewind(&mut self) -> Result<()> {
+        let _save_guard = SAVES_IN_FLIGHT
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let lock = rewind_persist_lock(&session_path(&self.id)?);
+        let _rewind_guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+        anyhow::ensure!(
+            !self.persist_state.transcript_stripped,
+            "Cannot rewind a transcript-less remote session stub"
+        );
+        anyhow::ensure!(
+            self.migration_lease_block().is_none(),
+            "Session is owned by another machine"
+        );
+        self.updated_at = Utc::now();
+        let path = session_path(&self.id)?;
+        let journal_path = session_journal_path_from_snapshot(&path);
+        self.guard_snapshot_shrink(&path, &journal_path);
+        storage::write_json_secret(&rewind_pending_path(&path), self)?;
+        finish_pending_rewind_unlocked(&path)?;
+        self.reset_persist_state(true);
+        self.after_successful_save();
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_rewind(&self) -> bool {
+        Self::pending_rewind_exists(&self.id)
+    }
+
+    pub(crate) fn pending_rewind_exists(session_id: &str) -> bool {
+        session_path(session_id).is_ok_and(|path| rewind_pending_path(&path).exists())
+    }
+
     fn save_inner(&mut self, force: bool) -> Result<()> {
         // Shutdown waits for this guard so it cannot exit mid-checkpoint.
         let pre_start = Instant::now();
         let _save_guard = SAVES_IN_FLIGHT
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lock = rewind_persist_lock(&session_path(&self.id)?);
+        let _rewind_guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+        finish_pending_rewind_unlocked(&session_path(&self.id)?)?;
         let guard_ms = pre_start.elapsed().as_millis();
         self.refresh_agent_model_overrides()?;
         let overrides_ms = pre_start.elapsed().as_millis() - guard_ms;
@@ -898,17 +995,21 @@ impl Session {
             fields.push(("error", crate::util::format_error_chain(error)));
             crate::logging::event_warn("SESSION_PERSISTENCE", fields);
         } else {
-            super::reload_handoff::remove_reload_handoff(&self.id);
-            crate::mobile_sync::notify_session_persisted(&self.id);
-            if let Err(error) = crate::recent_session_index::upsert_session(self) {
-                crate::logging::warn(&format!(
-                    "Failed to update recent-session metadata for {}: {error}",
-                    self.id
-                ));
-            }
+            self.after_successful_save();
             crate::logging::event_info("SESSION_PERSISTENCE", fields);
         }
         result
+    }
+
+    fn after_successful_save(&self) {
+        super::reload_handoff::remove_reload_handoff(&self.id);
+        crate::mobile_sync::notify_session_persisted(&self.id);
+        if let Err(error) = crate::recent_session_index::upsert_session(self) {
+            crate::logging::warn(&format!(
+                "Failed to update recent-session metadata for {}: {error}",
+                self.id
+            ));
+        }
     }
 }
 
@@ -916,6 +1017,50 @@ impl Session {
 mod tests {
     use super::*;
     use crate::message::{ContentBlock, Role};
+
+    #[test]
+    fn rewind_persistence_serializes_one_session_without_blocking_another() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut first = Session::create(None, None);
+        let mut second = Session::create(None, None);
+        for session in [&mut first, &mut second] {
+            session.add_message(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "private save fixture".into(),
+                    cache_control: None,
+                }],
+            );
+        }
+        let first_path = session_path(&first.id).unwrap();
+        let second_path = session_path(&second.id).unwrap();
+        let lock = rewind_persist_lock(&first_path);
+        let held = lock.lock().unwrap();
+        let (first_tx, first_rx) = std::sync::mpsc::channel();
+        let first_worker = std::thread::spawn(move || first_tx.send(first.save()).unwrap());
+        let first_blocked = first_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err();
+        let (second_tx, second_rx) = std::sync::mpsc::channel();
+        let second_worker = std::thread::spawn(move || second_tx.send(second.save()).unwrap());
+        let second_before_release = second_rx.recv_timeout(std::time::Duration::from_secs(2));
+        drop(held);
+        first_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        first_worker.join().unwrap();
+        second_worker.join().unwrap();
+        assert!(
+            first_blocked,
+            "same-session save must retain transaction exclusion"
+        );
+        second_before_release
+            .expect("unrelated session save blocked on rewind")
+            .unwrap();
+        assert!(first_path.exists());
+        assert!(second_path.exists());
+    }
 
     fn pre_wipe_backups(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)

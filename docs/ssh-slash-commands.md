@@ -73,6 +73,7 @@ A blocked command must not silently execute against the laptop.
 | `/swarm-prompt` | Runtime | View effective host prompt or persist `set global|project <text>`. `edit` displays the host content and command-based editing instructions, never a laptop editor. |
 | `/observe`, `/splitview`, `/split-view` | UI | Client side panels use the rendered remote conversation and tool events. |
 | `/btw` | Wire | Create a daemon-side child session, switch in this terminal, then send the side question after its history loads. |
+| `/tasks` | Wire + UI | Browse observed session shells and managed agents; stop through the daemon. Output unavailable on this client is labelled explicitly; SSH never reads laptop task files. |
 | `/todos`, `/todo` | Wire + UI | Fetch the attached daemon's todo card. No laptop todo-file lookup. |
 | `/ssh` | Blocked | Nested SSH connection setup is not supported. |
 | `/remote` | Runtime | Manage the VM gateway status, pairing and config. Changes may require coordinated server restart, never automatic laptop restart. |
@@ -91,7 +92,7 @@ A blocked command must not silently execute against the laptop.
 | `/cancel` | UI + Wire | Client cancellation flag is consumed by the remote follow-up loop. |
 | `/clear` | Wire + UI | Clear server conversation and discard client rendering/queued state. |
 | `/cls`, `/clear-view` | UI | Clear the rendered view without dropping remote context. |
-| `/rewind` | Wire + UI | History display is client snapshot, rewind N and undo target the daemon. |
+| `/rewind` | Wire + UI | Advertised checkpoint support opens the host-backed selector with immutable targets and restore modes. Older hosts retain client history display; `/rewind N` and `/rewind undo` target the daemon. |
 | `/poke`, `/improve`, `/refactor` | Runtime | Persisted daemon-owned follow-up policy and workflow state. Status/stop controls do not require waiting for an active turn to complete. |
 | `/plan` | Prompt | Plan instruction sent to the VM. Can interrupt an active turn. |
 | `/compact` | Wire | Compaction and session compaction-mode changes happen on the daemon. |

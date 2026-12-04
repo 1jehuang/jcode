@@ -88,7 +88,6 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 1)
         self.assertIn("if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}", workflow)
         self.assertIn("if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}", workflow)
-        self.assertIn("if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'", workflow)
 
     def test_macos_tests_run_on_native_runner_even_without_hosted_credentials(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
@@ -98,6 +97,36 @@ class WorkflowGuardTests(unittest.TestCase):
         for cohort in ('Compile library and binary tests', 'Run stdin-forwarding cohort',
                        'Run provider matrix tests', 'Run e2e tests'):
             self.assertIn(f'- name: {cohort}', build)
+
+    def test_native_linux_build_uses_the_toolchain_linker_without_installing_mold(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  windows-build-test:', 1)[0]
+        self.assertNotIn('- name: Install mold linker', build)
+        step = build.split('      - name: Build\n', 1)[1].split('      - name: ', 1)[0]
+        script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+        script = script.replace('${{ matrix.target }}', 'x86_64-unknown-linux-gnu')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / '.cargo/config.toml'
+            config.parent.mkdir()
+            original = (ROOT / '.cargo/config.toml').read_text()
+            config.write_text(original)
+            rustup = root / 'rustup'
+            rustup.write_text('#!/bin/sh\nprintf "%s/%s\\n" "$STUB_BIN" "$2"\n')
+            rustup.chmod(0o755)
+            cargo = root / 'cargo'
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            cargo.chmod(0o755)
+            env = {**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}',
+                   'STUB_BIN': str(root), 'RUNNER_OS': 'Linux', 'JCODE_API_KEY': '',
+                   'CARGO_BUILD_RUSTC_WRAPPER': ''}
+            result = subprocess.run(['/bin/bash', '-eu', '-c', script],
+                                    cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('build --locked --release --target x86_64-unknown-linux-gnu',
+                          result.stdout)
+            self.assertEqual(config.read_text(), original)
+        self.assertIn('CARGO_BUILD_RUSTC_WRAPPER: ""', workflow)
 
     def test_exact_source_ci_can_be_manually_retried_after_bot_push(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
@@ -135,6 +164,19 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', arm64)
         self.assertNotIn('continue-on-error:', arm64)
         self.assertNotIn('if:', arm64)
+
+    def test_windows_runs_the_hardlink_checkpoint_regression(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        windows = workflow.split('\n  windows-build-test:\n', 1)[1].split(
+            '\n  windows-arm64-check:', 1)[0]
+        step = windows.split('      - name: Run Windows file checkpoint hardlink test\n', 1)[1]
+        step = step.split('      - name: ', 1)[0]
+        self.assertIn('invoke_cargo_with_timeout.ps1', step)
+        self.assertIn("'--target', 'x86_64-pc-windows-msvc'", step)
+        self.assertIn("'-p', 'jcode-base'", step)
+        self.assertIn("'file_history::tests::hardlinks_preserve_edit_behavior_but_disable_restore'", step)
+        self.assertIn("'--exact'", step)
+        self.assertNotIn('continue-on-error:', step)
 
     def test_quality_gates_report_failures_without_weakening_them(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()

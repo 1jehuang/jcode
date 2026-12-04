@@ -23,10 +23,6 @@ use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
-fn allow_runtime_identity_mismatch() -> bool {
-    std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
 const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
 const AUTO_RELOAD_LOOP_WINDOW_SECS: u64 = 30;
 const AUTO_RELOAD_LOOP_MAX_ATTEMPTS: u32 = 2;
@@ -128,7 +124,7 @@ fn should_defer_history_for_runtime_identity(
     should_defer_history_for_runtime_identity_with_allow(
         server_has_update,
         client_detected_stale,
-        allow_runtime_identity_mismatch(),
+        std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some(),
     )
 }
 
@@ -407,9 +403,7 @@ fn handle_server_event_inner(
         ServerEvent::ToolStart { id, name } => {
             app.streaming.response_output.tool();
             app.usage_reset.openai_quota_rejected = false;
-            // Tool-call JSON is provider-generated output and is included in output-token
-            // usage. Keep the TPS timer running until the server reports ToolExec; actual
-            // tool execution time is excluded after that point.
+            // Count provider-generated tool-call JSON in TPS until ToolExec.
             app.resume_streaming_tps();
             app.clear_active_experimental_feature_notice();
             remote.handle_tool_start(&id, &name);
@@ -444,9 +438,7 @@ fn handle_server_event_inner(
             // A reconnect can resume during execution, without replaying the
             // ToolStart event that normally marks this response as tool work.
             app.streaming.response_output.tool();
-            // Provider output generation for this tool call is complete, but final usage
-            // snapshots often arrive later. Keep collecting deltas while excluding tool
-            // runtime from the elapsed TPS denominator.
+            // Collect late usage deltas while excluding tool runtime from TPS.
             app.pause_streaming_tps(true);
             let parsed_input = remote.get_tool_input(&id);
             let tool_call = ToolCall {
@@ -467,10 +459,7 @@ fn handle_server_event_inner(
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
-            // ToolExec is the authoritative "a tool is now running" signal. A
-            // late ConnectionPhase/MessageEnd can leave the status on
-            // Streaming after ToolStart, which made long tools such as
-            // `bg wait` render as a post-response step for minutes.
+            // Restore tool status after late ConnectionPhase/MessageEnd events.
             app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
@@ -926,7 +915,7 @@ fn handle_server_event_inner(
             app.status = ProcessingStatus::Idle;
             app.stream_message_ended = false;
             app.processing_started = None;
-            app.current_message_id = None;
+            app.hold_current_remote_request();
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             let auto_poked = app.schedule_turn_end_followups();
@@ -1061,6 +1050,7 @@ fn handle_server_event_inner(
                 // Turn completed successfully; drop the saved prompt so a later
                 // unrelated failure cannot restore stale text into the input box.
                 app.last_submitted_input = None;
+                app.last_submitted_draft = None;
                 app.processing_started = None;
                 app.replay_processing_started_ms = None;
                 app.replay_elapsed_override = None;
@@ -1229,7 +1219,7 @@ fn handle_server_event_inner(
                 app.stream_message_ended = false;
                 app.processing_started = None;
                 app.clear_visible_turn_started();
-                app.current_message_id = None;
+                app.hold_current_remote_request();
                 remote.clear_pending();
                 remote.reset_call_output_tokens_seen();
                 return false;
@@ -1452,21 +1442,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SessionId { session_id } => {
-            app.jarvis_session_changed(&session_id);
-            if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
-                app.remote_available_service_tiers = None;
-            }
-            remote.set_session_id(session_id.clone());
-            app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
-            crate::set_current_session(&session_id);
-            if app.client_focused() {
-                app.note_client_focus(true);
-            } else {
-                app.note_client_session_only();
-            }
-            app.update_terminal_title();
-            false
+            super::server_event_handlers::handle_session_id(app, remote, session_id)
         }
         ServerEvent::SessionCloseRequested { reason } => {
             app.push_display_message(DisplayMessage::system(format!(
@@ -1558,6 +1534,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::History {
+            id,
             mut messages,
             messages_base_count,
             images_unchanged,
@@ -1598,6 +1575,19 @@ fn handle_server_event_inner(
             side_panel,
             ..
         } => {
+            if !app.prompt_history_switch_accepts(&session_id, Some(id)) {
+                return false;
+            }
+            let checkpoint_history =
+                app.rewind_ui
+                    .restore_request
+                    .as_ref()
+                    .is_some_and(|(request, session, mode)| {
+                        *request == id && session == &session_id && mode.restores_conversation()
+                    });
+            if app.checkpoint_conversation_restore_pending(&session_id) && !checkpoint_history {
+                return false;
+            }
             if let Some(base_count) = messages_base_count {
                 // Delta History: the server verified our advertised prefix and
                 // sent only the messages after it. Rebuild the full list so the
@@ -1760,7 +1750,7 @@ fn handle_server_event_inner(
             remote.set_session_id(session_id.clone());
             app.jarvis_session_changed(&session_id);
             app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
+            app.set_remote_prompt_history_session(&session_id);
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             crate::set_current_session(&session_id);
@@ -1771,6 +1761,7 @@ fn handle_server_event_inner(
             }
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.invalidate_rewind_ui();
                 // Drop the previous session's snapshot and polling deadlines.
                 // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
                 // A resume sends its authoritative todo snapshot before the
@@ -1800,6 +1791,7 @@ fn handle_server_event_inner(
             if session_changed {
                 if !preserve_startup_send {
                     app.rate_limit_pending_message = None;
+                    app.last_submitted_draft = None;
                 }
                 app.rate_limit_reset = None;
                 app.connection_type = None;
@@ -2049,7 +2041,8 @@ fn handle_server_event_inner(
                 }
             }
 
-            let should_apply_history_payload = session_changed || !remote.has_loaded_history();
+            let should_apply_history_payload =
+                session_changed || !remote.has_loaded_history() || checkpoint_history;
             if should_apply_history_payload {
                 let activity = if app.remote_turn_fence.scoped() {
                     app.remote_turn_fence.active.as_ref().map(|_| {
@@ -2087,6 +2080,9 @@ fn handle_server_event_inner(
             }
             history_laps.push(("pre_bootstrap_log", history_lap.elapsed().as_millis()));
             if should_apply_history_payload {
+                if app.conversation_rewind_history_pending(&session_id) {
+                    app.clear_rewind_continuation_state();
+                }
                 crate::logging::info(&format!(
                     "[TIMING] remote bootstrap: history after {}ms (session={}, resumed={}, messages={}, mcp_servers={}, model={})",
                     app.app_started.elapsed().as_millis(),
@@ -2113,6 +2109,7 @@ fn handle_server_event_inner(
                     && messages.is_empty()
                     && !session_changed
                     && !app.display_messages().is_empty()
+                    && !app.conversation_rewind_history_pending(&session_id)
                 {
                     crate::logging::info(
                         "Preserving locally restored display history for metadata-only History bootstrap",
@@ -2122,6 +2119,7 @@ fn handle_server_event_inner(
                     let last_applied =
                         last_applied_history_fingerprint(&app.remote_client_instance_id);
                     if !crate::tui::is_ssh_remote()
+                        && !app.conversation_rewind_history_pending(&session_id)
                         && should_skip_identical_history_payload(
                             session_changed,
                             app.display_messages().is_empty(),
@@ -2188,7 +2186,7 @@ fn handle_server_event_inner(
                             // chunks. The server rejects rewinds while a turn
                             // is processing, so streaming state present at this
                             // point is stale by construction.
-                            if app.pending_remote_rewind_notice.is_some()
+                            if app.conversation_rewind_history_pending(&session_id)
                                 || crate::tui::is_ssh_remote()
                             {
                                 app.stream_buffer.clear();
@@ -2226,24 +2224,10 @@ fn handle_server_event_inner(
                 restore_pending_startup_prompt_echo(app);
                 app.note_runtime_memory_event_force("history_loaded", "remote_history_applied");
                 crate::process_memory::release_retained_heap("client_history_loaded");
-                if let Some(notice) = app.pending_remote_rewind_notice.take() {
-                    let content = if notice.undo {
-                        "✓ Undid rewind. Restored the messages removed by the last rewind."
-                            .to_string()
-                    } else {
-                        format!(
-                            "✓ Rewound to message {}. Removed {} message{}. Undo anytime with /rewind undo.",
-                            notice.message_index.unwrap_or_default(),
-                            notice.changed_messages,
-                            if notice.changed_messages == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        )
-                    };
-                    app.push_display_message(DisplayMessage::system(content));
+                if checkpoint_history {
+                    app.rewind_ui.restore_history_received = true;
                 }
+                app.finish_legacy_rewind_notice();
             } else {
                 crate::logging::info(
                     "Ignoring duplicate History event for active session after local state was restored",

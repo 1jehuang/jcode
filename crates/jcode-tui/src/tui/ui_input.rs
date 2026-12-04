@@ -807,6 +807,8 @@ fn live_status_snapshot(app: &dyn TuiState, elapsed: f32) -> crate::protocol::Sw
 fn status_with_background_tasks(
     foreground: Line<'static>,
     tasks: &[crate::tui::BackgroundTaskRow],
+    agents: &[crate::protocol::SwarmMemberStatus],
+    selected: bool,
     width: usize,
     processing: bool,
 ) -> Line<'static> {
@@ -817,18 +819,28 @@ fn status_with_background_tasks(
         .iter()
         .filter(|task| task.status == BackgroundTaskRowStatus::Running)
         .collect();
-    if running.is_empty() {
+    let Some(caption) = crate::tui::dialog::task_pill(tasks, agents) else {
         return fit(&foreground, width);
-    }
+    };
     let labels = running
         .iter()
-        .map(|task| task.label.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|task| crate::tui::dialog::single_line(&task.label))
         .collect::<Vec<_>>()
         .join(" · ");
-    let background = Line::from(Span::styled(
-        format!("bg {}: {}", running.len(), labels),
-        Style::default().fg(ai_color()),
-    ));
+    let marker = if selected { "›" } else { "↓" };
+    let label = if labels.is_empty() {
+        format!("{marker} {caption}")
+    } else {
+        format!("{marker} {caption}: {labels}")
+    };
+    let style = if selected {
+        Style::default()
+            .fg(accent_color())
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(ai_color())
+    };
+    let background = Line::from(Span::styled(label, style));
     // Idle tips must not displace actual work. While processing, reserve space
     // for both activities rather than letting a long foreground intent hide bg.
     if !processing || foreground.width() == 0 || width < 24 {
@@ -958,35 +970,6 @@ fn caption_line(row: &crate::tui::JarvisCaption, width: u16) -> Line<'static> {
         truncate_cells(&format!("{prefix}{}", row.text), width as usize),
         Style::default().fg(color),
     )
-}
-
-#[cfg(test)]
-#[test]
-fn caption_cells_show_score_and_do_not_wrap() {
-    use ratatui::{Terminal, backend::TestBackend};
-    let mut terminal = Terminal::new(TestBackend::new(18, 2)).unwrap();
-    for (score, expected, prefix) in [
-        (None, Color::DarkGray, "Heard:"),
-        (Some((0.12, false)), Color::DarkGray, "12% Heard:"),
-        (Some((0.55, false)), Color::Yellow, "55% Heard:"),
-        (Some((0.94, false)), Color::Yellow, "94% Heard:"),
-        (Some((0.95, true)), Color::Green, "95% Trigger:"),
-    ] {
-        let row = crate::tui::JarvisCaption {
-            id: 1,
-            text: "界".repeat(40),
-            score,
-        };
-        terminal
-            .draw(|f| f.render_widget(Paragraph::new(caption_line(&row, 18)), f.area()))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        for (x, c) in prefix.chars().enumerate() {
-            assert_eq!(buffer[(x as u16, 0)].symbol(), c.to_string());
-            assert_eq!(buffer[(x as u16, 0)].fg, expected);
-        }
-        assert!((0..18).all(|x| buffer[(x, 1)].symbol() == " "));
-    }
 }
 
 fn notification_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {

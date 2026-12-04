@@ -55,6 +55,7 @@ impl App {
     /// Rechecked at the point of eviction, not just when scheduling a frame.
     fn hibernation_has_work(&self) -> bool {
         self.is_processing()
+            || self.dialog.is_some()
             || self.justrust_status.row().is_some()
             || self.pending_turn
             || self.session_save_pending
@@ -363,6 +364,18 @@ mod tests {
     }
 
     #[test]
+    fn tasks_dialog_remains_live_past_idle_timeout() {
+        let mut app = app();
+        let now = expire_idle_timer(&mut app);
+        app.open_tasks_dialog();
+        assert!(!app.poll_idle_hibernation_at(now, 60));
+        assert!(!app.idle_hibernation.pending);
+        app.dialog = None;
+        let now = expire_idle_timer(&mut app);
+        assert!(app.poll_idle_hibernation_at(now, 60));
+    }
+
+    #[test]
     fn idle_hibernation_respects_timeout_typing_streaming_and_disabled_config() {
         let mut app = app();
         let now = expire_idle_timer(&mut app);
@@ -447,7 +460,13 @@ mod tests {
         assert_eq!(app.pasted_contents, ["expanded paste"]);
         app.handle_key_event(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         assert!(app.hibernation_frame().is_none());
-        assert_eq!(app.input, "draft");
+        assert_eq!(app.input, "draft [image 1]");
+        assert_eq!(app.input_without_owned_image_markers(), "draft");
+        assert_eq!(
+            app.pending_images,
+            [("image/png".into(), "attachment".into())]
+        );
+        assert_eq!(app.pasted_contents, ["expanded paste"]);
         assert_eq!(app.cursor_pos, 3);
         assert_eq!(app.scroll_offset, 17);
         assert!(app.hibernation_notice().is_none());

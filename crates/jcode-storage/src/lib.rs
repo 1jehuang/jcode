@@ -537,6 +537,11 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     write_bytes_inner(path, bytes, true, false)
 }
 
+/// Atomically write secret bytes after restricting the directory and staging file.
+pub fn write_bytes_secret(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_bytes_inner(path, bytes, true, true)
+}
+
 fn write_json_inner<T: Serialize + ?Sized>(
     path: &Path,
     value: &T,

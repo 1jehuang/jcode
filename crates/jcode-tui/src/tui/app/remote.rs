@@ -1,7 +1,7 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 #[path = "remote_scroll_delta.rs"]
-mod scroll_delta;
+pub(super) mod scroll_delta;
 use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
 
 use super::{
@@ -25,7 +25,7 @@ use crossterm::event::{
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
 
-mod input_dispatch;
+pub(super) mod input_dispatch;
 mod key_handling;
 mod latency;
 mod queue_recovery;
@@ -107,6 +107,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             "Could not clear expired cloud resource tools: {error}"
         ));
     }
+    let tasks_redraw = app.refresh_tasks_dialog();
     app.expire_presumed_focus();
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
@@ -119,7 +120,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             .as_ref()
             .is_some_and(|state| state.kind == crate::tui::PickerKind::Model),
     });
-    let mut needs_redraw = crate::tui::periodic_redraw_required(app)
+    let mut needs_redraw = tasks_redraw
+        | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
@@ -312,9 +314,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing {
+    let hold_swarm_navigation = app.hold_swarm_navigation_until_ready(remote.has_loaded_history());
+    if !app.is_processing
+        && app.prompt_history_scope.switch_request.is_none()
+        && !hold_swarm_navigation
+    {
         if let Some(request) = app.take_pending_catchup_resume() {
-            match remote.resume_session(&request.target_session_id).await {
+            match app.resume_session(remote, &request.target_session_id).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&request.target_session_id)
                         .map(|name| name.to_string())
@@ -340,7 +346,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
 
         if let Some(target_session) = app.workspace_client.take_pending_resume_session() {
-            match remote.resume_session(&target_session).await {
+            match app.resume_session(remote, &target_session).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&target_session)
                         .map(|name| name.to_string())
@@ -539,6 +545,9 @@ pub(super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if !app.restore_remote_replay_skill() {
+        return true;
+    }
     app.rate_limit_reset = None;
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
         && !crate::network_retry::is_probably_online().await
@@ -779,7 +788,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -1077,7 +1086,7 @@ where
         Some(Ok(Event::Mouse(mouse))) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
             }
         }
@@ -1230,15 +1239,7 @@ fn restore_unconfirmed_model_switch_prompts(app: &mut App) {
         app.restore_failover_payload(payload);
     }
     if let Some(prepared) = app.pending_prompt_after_model_switch.take() {
-        app.restore_failover_payload(super::FallbackResendPayload {
-            content: prepared.expanded,
-            images: prepared.images,
-            is_system: false,
-            system_reminder: None,
-            auto_retry: false,
-            retry_attempts: 0,
-            raw_input: Some(prepared.raw_input),
-        });
+        input_dispatch::restore_undelivered_prepared_input(app, prepared);
     }
 }
 
@@ -1266,6 +1267,9 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.reset_swarm_navigation_connection();
+    app.reset_tasks_connection();
+    app.invalidate_rewind_ui();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1320,7 +1324,7 @@ pub(super) fn handle_disconnect(
         }
     }
     let recovered_local = recover_local_interleave_to_queue(app, "disconnect");
-    app.current_message_id = None;
+    app.hold_current_remote_request();
     app.last_stream_activity = None;
     app.remote_resume_activity = None;
     let ops = app.stream_buffer.flush();
@@ -1574,7 +1578,7 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
 /// plain Enter, so it behaves exactly as if the user typed it now. One per
 /// call: if it starts a turn, the rest wait for that turn to end.
 async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
-    if app.queued_commands.is_empty() {
+    if app.queued_commands.is_empty() || app.wait_for_prompt_history_switch() {
         return;
     }
     let command = app.queued_commands.remove(0);
@@ -1711,7 +1715,7 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
             app.is_processing = false;
             app.clear_visible_turn_started();
             app.status = ProcessingStatus::Idle;
-            app.current_message_id = None;
+            app.hold_current_remote_request();
             app.processing_started = None;
             app.last_stream_activity = None;
             if !app.streaming.streaming_text.is_empty() {
@@ -1748,10 +1752,6 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
             }
         }
     }
-}
-
-fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
-    app.handle_mouse_event(mouse);
 }
 
 async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
@@ -1857,6 +1857,10 @@ async fn parse_and_inject_key(
 }
 
 fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
+    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening the dialog");
+        return true;
+    }
     let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
 
     if handled {
@@ -1931,6 +1935,10 @@ fn handle_disconnected_key_internal(
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
 
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
+        return Ok(());
+    }
+
+    if app.handle_dialog_key_offline(code, modifiers) {
         return Ok(());
     }
 
@@ -2055,8 +2063,7 @@ fn handle_disconnected_key_internal(
             if app.cursor_pos > 0 {
                 let prev = super::super::core::prev_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
+                app.remove_input_range(prev, app.cursor_pos);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -2065,7 +2072,7 @@ fn handle_disconnected_key_internal(
             if app.cursor_pos < app.input.len() {
                 let next = super::super::core::next_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
+                app.remove_input_range(app.cursor_pos, next);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }

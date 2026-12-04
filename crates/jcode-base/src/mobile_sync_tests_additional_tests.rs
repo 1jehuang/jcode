@@ -1,6 +1,80 @@
 use super::*;
 
 #[tokio::test]
+async fn rewind_persistence_publishes_only_durable_replacements() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = TestEnv::set(&[("JCODE_HOME", home.path().as_os_str())]);
+    let mut session = Session::create(None, None);
+    session.add_message(Role::User, vec![text_block("first prompt".into())]);
+    session.add_message(Role::Assistant, vec![text_block("first answer".into())]);
+    let checkpoint = session.create_rewind_checkpoint("future prompt").unwrap();
+    let input_id = session.add_message(Role::User, vec![text_block("future prompt".into())]);
+    session
+        .bind_rewind_checkpoint(&checkpoint.id, &input_id)
+        .unwrap();
+    session.save().unwrap();
+    let original = session.messages.clone();
+    for operation in 0..3 {
+        let mut stale = crate::recent_session_index::recent(10)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.session_id == session.id)
+            .unwrap();
+        stale.updated_at_ms = 0;
+        crate::recent_session_index::upsert(&stale).unwrap();
+        DIRTY_SESSIONS.lock().unwrap().remove(&session.id);
+        match operation {
+            0 => session.rewind_conversation_to_len(2).unwrap(),
+            1 => session.restore_rewind_messages(original.clone()).unwrap(),
+            _ => {
+                session
+                    .rewind_checkpoint(
+                        &checkpoint.id,
+                        jcode_session_types::RewindMode::ConversationOnly,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let indexed = crate::recent_session_index::recent(10)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.session_id == session.id)
+            .unwrap();
+        assert_eq!(indexed.updated_at_ms, session.updated_at.timestamp_millis());
+        assert!(DIRTY_SESSIONS.lock().unwrap().remove(&session.id));
+        assert_eq!(
+            Session::load(&session.id).unwrap().messages.len(),
+            session.messages.len()
+        );
+    }
+    let mut stale = crate::recent_session_index::recent(10)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.session_id == session.id)
+        .unwrap();
+    stale.updated_at_ms = 0;
+    crate::recent_session_index::upsert(&stale).unwrap();
+    let pending = crate::session::session_path(&session.id)
+        .unwrap()
+        .with_extension("rewind-pending.json");
+    std::fs::create_dir(&pending).unwrap();
+    assert!(session.save_rewind().is_err());
+    assert!(!DIRTY_SESSIONS.lock().unwrap().contains(&session.id));
+    assert_eq!(
+        crate::recent_session_index::recent(10)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.session_id == session.id)
+            .unwrap()
+            .updated_at_ms,
+        0
+    );
+    std::fs::remove_dir(pending).unwrap();
+}
+
+#[tokio::test]
 #[ignore = "manual local filesystem reconciliation benchmark"]
 async fn benchmark_unchanged_reconciliation() {
     let _lock = storage::lock_test_env();

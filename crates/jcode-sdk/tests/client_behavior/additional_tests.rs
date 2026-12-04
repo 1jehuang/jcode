@@ -46,3 +46,6 @@ fn out_of_order_replies_reach_the_right_waiter() {
     let attached = slow.join().expect("thread").expect("attach must succeed");
     assert_eq!(attached.session_id, "slow-session");
 }
+
+#[path = "rewind_tests.rs"]
+mod rewind;

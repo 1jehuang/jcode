@@ -130,3 +130,6 @@ async fn saved_account_observed_binding_is_persisted() {
             .contains("personal")
     );
 }
+
+#[path = "agent_tests/rewind.rs"]
+mod rewind;

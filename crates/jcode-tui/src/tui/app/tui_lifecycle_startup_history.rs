@@ -40,6 +40,7 @@ impl App {
         session.env_snapshots.shrink_to_fit();
         session.memory_injections.shrink_to_fit();
         session.replay_events.shrink_to_fit();
+        self.invalidate_rewind_ui();
         self.session = session;
         // The full deserialized transcript (raw file + Session structs) was a
         // large transient; return the freed arena pages to the OS now instead

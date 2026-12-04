@@ -129,6 +129,18 @@ pub enum Request {
     #[serde(rename = "rewind_undo")]
     RewindUndo { id: u64 },
 
+    /// List stable conversation targets and available file checkpoints.
+    #[serde(rename = "list_rewind_checkpoints")]
+    ListRewindCheckpoints { id: u64 },
+
+    /// Restore the selected session checkpoint, never an arbitrary filesystem path.
+    #[serde(rename = "rewind_checkpoint")]
+    RewindCheckpoint {
+        id: u64,
+        checkpoint_id: String,
+        mode: RewindMode,
+    },
+
     /// Health check
     #[serde(rename = "ping")]
     Ping { id: u64 },

@@ -239,25 +239,12 @@ jobs:
         if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
         run: bash scripts/install_justrust_hosted_ci.sh
 
-      - name: Install mold linker (Linux)
-        if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mold
-
       - name: Build
         shell: bash
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
-          mkdir -p .cargo
-          if [ "$RUNNER_OS" = "Linux" ] && [ -z "${JCODE_API_KEY:-}" ]; then
-            cat > .cargo/config.toml << 'EOF'
-          [target.x86_64-unknown-linux-gnu]
-          linker = "clang"
-          rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-          EOF
-          fi
+          # Stable Rust supplies the Linux linker without a distro mold package.
           # NOTE: intentionally NOT exporting RUSTC_WRAPPER=sccache here. Only this
           # step used sccache while the later `cargo test --no-run` steps did not,
           # so sccache emitted rlibs/rmetas stamped `<unknown rustc version>` that
@@ -578,6 +565,14 @@ jobs:
             -TimeoutSeconds 900 `
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'power_inhibit::tests::windows_', '--', '--nocapture')
 
+      - name: Run Windows file checkpoint hardlink test
+        shell: pwsh
+        run: |
+          & ./scripts/invoke_cargo_with_timeout.ps1 `
+            -Name 'Windows hardlink edit and checkpoint safety test' `
+            -TimeoutSeconds 300 `
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::hardlinks_preserve_edit_behavior_but_disable_restore', '--', '--exact', '--nocapture')
+
       - name: Run Windows search resource safety tests
         shell: pwsh
         run: |
@@ -592,9 +587,9 @@ jobs:
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-app-core', '--no-default-features', '--lib', 'tool::agentgrep::tests::search_cancellation_', '--', '--nocapture')
 
           & ./scripts/invoke_cargo_with_timeout.ps1 `
-            -Name 'Windows adopted background cancellation tests' `
+            -Name 'Windows adopted background and status writer tests' `
             -TimeoutSeconds 300 `
-            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'background::tests::adopted_task_', '--', '--nocapture')
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'adopted_task_', '--', '--nocapture')
 
       - name: Run Windows launcher backup sweep test
         shell: pwsh

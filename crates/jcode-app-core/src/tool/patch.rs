@@ -99,7 +99,7 @@ impl Tool for PatchTool {
             file.verify_unchanged().await?;
         }
         for (patch, file) in patches.iter().zip(prepared) {
-            let (msg, diff) = file.apply(&ctx).await?;
+            let (msg, diff) = file.apply(&ctx, &_locks).await?;
             if diff.is_empty() {
                 results.push(format!("✓ {}: {}", patch.path, msg));
             } else {
@@ -448,14 +448,24 @@ impl PreparedPatch {
         Ok(())
     }
 
-    async fn apply(self, ctx: &ToolContext) -> Result<(String, String)> {
+    async fn apply(
+        self,
+        ctx: &ToolContext,
+        locks: &crate::file_history::FileLocks,
+    ) -> Result<(String, String)> {
         if let Some(new) = &self.new {
             if let Some(parent) = self.path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
-            tokio::fs::write(&self.path, new).await?;
+            crate::file_history::tracked_write(
+                &ctx.session_id,
+                &self.path,
+                new.as_bytes(),
+                locks.clone(),
+            )
+            .await?;
         } else {
-            tokio::fs::remove_file(&self.path).await?;
+            crate::file_history::tracked_remove(&ctx.session_id, &self.path, locks.clone()).await?;
         }
         let old = self.old.as_deref().unwrap_or("");
         let new = self.new.as_deref().unwrap_or("");
