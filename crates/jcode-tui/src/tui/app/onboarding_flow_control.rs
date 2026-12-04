@@ -624,6 +624,7 @@ impl App {
                         SummaryPill::Continue => finished = true,
                         SummaryPill::ImportLess => review.enter_choose_mode(),
                         SummaryPill::Telemetry => review.open_telemetry(),
+                        SummaryPill::Serverless => review.serverless = !review.serverless,
                     },
                     _ => return false,
                 }
@@ -884,10 +885,21 @@ impl App {
     fn onboarding_finish_import_review(&mut self) {
         // Take the candidates and approved indices out of the phase, then clear
         // the import sub-state so the welcome card stops rendering the prompt.
-        let (candidates, approved) = match self.onboarding_import_review_mut() {
-            Some(review) => (review.candidates.clone(), review.approved_indices()),
+        let (candidates, approved, serverless) = match self.onboarding_import_review_mut() {
+            Some(review) => (
+                review.candidates.clone(),
+                review.approved_indices(),
+                review.serverless,
+            ),
             None => return,
         };
+        if !self.onboarding_sim_active() {
+            let mut config = crate::config::Config::load();
+            config.features.serverless = Some(serverless);
+            if let Err(err) = config.save() {
+                crate::logging::warn(&format!("failed to save serverless choice: {err}"));
+            }
+        }
         if let Some(flow) = self.onboarding_flow.as_mut()
             && let OnboardingPhase::Login { ref mut import } = flow.phase
         {

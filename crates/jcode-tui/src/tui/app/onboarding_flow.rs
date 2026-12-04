@@ -148,6 +148,8 @@ pub(crate) struct ImportReview {
     /// `Some` while the "Telemetry settings" sub-page is open, holding the
     /// highlighted level. Committing or pressing Esc returns to the summary.
     pub(crate) telemetry: Option<TelemetrySettings>,
+    /// Whether to run sessions on the serverless Jcode runtime (default on).
+    pub(crate) serverless: bool,
     /// When the screen was first shown, for the single decision countdown.
     pub(crate) shown_at: Instant,
 }
@@ -161,13 +163,16 @@ pub(crate) enum SummaryPill {
     ImportLess,
     /// Open the telemetry settings sub-page.
     Telemetry,
+    /// Toggle the serverless runtime on/off (Space/Enter flips it).
+    Serverless,
 }
 
 impl SummaryPill {
-    const ORDER: [SummaryPill; 3] = [
+    const ORDER: [SummaryPill; 4] = [
         SummaryPill::Continue,
         SummaryPill::ImportLess,
         SummaryPill::Telemetry,
+        SummaryPill::Serverless,
     ];
 
     fn index(self) -> usize {
@@ -205,6 +210,7 @@ impl ImportReview {
             choosing: false,
             summary_pill: SummaryPill::Continue,
             telemetry: None,
+            serverless: true,
             shown_at: Instant::now(),
         })
     }

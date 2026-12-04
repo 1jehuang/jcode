@@ -1180,6 +1180,11 @@ pub struct FeatureConfig {
     pub kv_cache_miss_notices: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
+    /// Run plain interactive sessions on the serverless Jcode runtime.
+    /// `None` means the user never chose (treated as off). Onboarding
+    /// records an explicit choice. `JCODE_SERVERLESS` overrides this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serverless: Option<bool>,
 }
 
 impl Default for FeatureConfig {
@@ -1196,6 +1201,7 @@ impl Default for FeatureConfig {
             persist_memory_injections: false,
             kv_cache_miss_notices: true,
             update_channel: UpdateChannel::default(),
+            serverless: None,
         }
     }
 }

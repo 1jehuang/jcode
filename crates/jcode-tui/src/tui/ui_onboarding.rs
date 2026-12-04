@@ -201,6 +201,16 @@ fn import_summary_pills_line(
     Line::from(spans).alignment(align)
 }
 
+/// Serverless runtime toggle on the import summary. Space/Enter flips it.
+fn serverless_toggle_line(on: bool, focused: bool, align: Alignment) -> Line<'static> {
+    let label = if on {
+        "Serverless jcode runtime: On (recommended)"
+    } else {
+        "Serverless jcode runtime: Disabled (not recommended)"
+    };
+    Line::from(lozenge_pill_spans(label, focused)).alignment(align)
+}
+
 /// The telemetry settings sub-page: a preselected "Continue" pill on top, then
 /// one checkbox per telemetry category with a dim caption. Reached from the
 /// "Telemetry settings" pill on the import summary; Esc returns unchanged.
@@ -617,6 +627,12 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     lines.extend(import_summary_lines(&prompt));
                     lines.push(Line::from(""));
                     lines.push(import_summary_pills_line(prompt.summary_pill, align));
+                    lines.push(Line::from(""));
+                    lines.push(serverless_toggle_line(
+                        prompt.serverless,
+                        prompt.summary_pill == crate::tui::ImportSummaryPill::Serverless,
+                        align,
+                    ));
                 }
                 Some(prompt) => {
                     // Choose mode: a short "Import:" label, the Continue pill,

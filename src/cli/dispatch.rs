@@ -1146,6 +1146,9 @@ fn serverless_default_enabled() -> bool {
             v.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off" | ""
         ),
-        None => false,
+        None => crate::config::Config::load()
+            .features
+            .serverless
+            .unwrap_or(false),
     }
 }
