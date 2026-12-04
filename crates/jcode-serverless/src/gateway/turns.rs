@@ -210,13 +210,55 @@ pub(super) async fn handle_live_turn(
         }
         Err((status, error)) => {
             eprintln!("gateway turn failed ({status}): {error:#}");
-            respond(
-                stream,
-                status,
-                "text/plain",
-                b"turn execution or persistence failed",
-            )
-            .await
+            let body = client_error_body(&format!("{error:#}"));
+            respond(stream, status, "text/plain", body.as_bytes()).await
         }
+    }
+}
+
+/// Build a client-facing error body that carries the upstream cause, with
+/// credential-looking tokens redacted and length bounded.
+fn client_error_body(detail: &str) -> String {
+    const MAX: usize = 600;
+    let redacted: Vec<String> = detail
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            let looks_secret = lower.starts_with("sk-")
+                || lower.starts_with("bearer")
+                || lower.contains("api_key=")
+                || lower.contains("token=")
+                || (word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
+            if looks_secret { "[redacted]".to_string() } else { word.to_string() }
+        })
+        .collect();
+    let mut detail = redacted.join(" ");
+    if detail.len() > MAX {
+        let mut cut = MAX;
+        while !detail.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        detail.truncate(cut);
+        detail.push_str("...");
+    }
+    format!("turn execution or persistence failed: {detail}")
+}
+
+#[cfg(test)]
+mod client_error_body_tests {
+    use super::client_error_body;
+
+    #[test]
+    fn includes_cause_and_redacts_secrets() {
+        let body = client_error_body("upstream 429 rate limited key sk-abc123 Bearer xyz");
+        assert!(body.contains("429 rate limited"));
+        assert!(!body.contains("sk-abc123"));
+        assert!(!body.contains("Bearer"));
+    }
+
+    #[test]
+    fn truncates_long_detail() {
+        let body = client_error_body(&"é".repeat(2000));
+        assert!(body.len() < 700);
     }
 }
