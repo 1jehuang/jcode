@@ -83,7 +83,7 @@ pub fn link_color() -> Color {
 pub fn inline_code_color() -> Color {
     crate::palette::role_color(crate::palette::Role::InlineCode)
 }
-/// Inline `code` span and code block background.
+/// Inline `code` span background.
 pub fn code_bg_color() -> Color {
     crate::palette::role_color(crate::palette::Role::CodeBg)
 }

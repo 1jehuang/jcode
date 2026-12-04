@@ -532,14 +532,11 @@ use jcode_tui_workspace::color_support::rgb;
 const MATH_FOREGROUND: (u8, u8, u8) = (255, 255, 255);
 const MATH_INLINE_FOREGROUND: (u8, u8, u8) = (255, 255, 255);
 
-// code_bg, code_fg and link_fg must equal the defaults of the `code_bg`,
-// `inline_code` and `link` roles in jcode-tui-style's palette so `/colors`
-// can recolor them.
 fn code_bg() -> Color {
-    rgb(45, 45, 45)
+    jcode_tui_style::theme::code_bg_color()
 }
 fn code_fg() -> Color {
-    rgb(180, 180, 180)
+    jcode_tui_style::theme::inline_code_color()
 }
 fn math_fg() -> Color {
     rgb(MATH_FOREGROUND.0, MATH_FOREGROUND.1, MATH_FOREGROUND.2)
@@ -552,7 +549,7 @@ fn math_inline_fg() -> Color {
     )
 }
 fn link_fg() -> Color {
-    rgb(120, 180, 240)
+    jcode_tui_style::theme::link_color()
 }
 fn html_fg() -> Color {
     rgb(140, 140, 150)

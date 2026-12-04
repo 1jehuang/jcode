@@ -12,7 +12,8 @@ pub enum ColorCapability {
 
 static CAPABILITY: OnceLock<ColorCapability> = OnceLock::new();
 
-/// Test-only override for [`color_capability`]. 0 = none, 1 = truecolor.
+/// Test-only override for [`color_capability`]. 0 = none, 1 = truecolor,
+/// 2 = 256-color.
 ///
 /// A `OnceLock` first-init pin is not enough here: in a full test run some
 /// earlier test has usually already initialized `CAPABILITY` from the host
@@ -21,8 +22,10 @@ static CAPABILITY: OnceLock<ColorCapability> = OnceLock::new();
 static CAPABILITY_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn color_capability() -> ColorCapability {
-    if CAPABILITY_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) == 1 {
-        return ColorCapability::TrueColor;
+    match CAPABILITY_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return ColorCapability::TrueColor,
+        2 => return ColorCapability::Color256,
+        _ => {}
     }
     *CAPABILITY.get_or_init(detect_color_capability)
 }
@@ -38,6 +41,23 @@ pub fn color_capability() -> ColorCapability {
 /// and unreachable in production, where nothing calls this.
 pub fn pin_truecolor_for_tests() {
     CAPABILITY_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Test-only: force 256-color output until the next pin. Callers must restore
+/// with [`pin_truecolor_for_tests`] so later tests keep exact RGB output.
+#[cfg(test)]
+pub(crate) fn pin_color256_for_tests() {
+    CAPABILITY_OVERRIDE.store(2, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Quantize a truecolor value for the active terminal. Indexed, named and
+/// `Reset` colors pass through unchanged.
+#[inline]
+pub fn quantize_for_terminal(color: Color) -> Color {
+    match color {
+        Color::Rgb(r, g, b) if !has_truecolor() => Color::Indexed(rgb_to_xterm256(r, g, b)),
+        other => other,
+    }
 }
 
 /// Terminals whose GPU glyph atlas corrupts under heavy per-cell *truecolor*
