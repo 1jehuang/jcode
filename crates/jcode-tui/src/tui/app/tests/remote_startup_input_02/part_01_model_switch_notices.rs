@@ -1,5 +1,14 @@
 use super::*;
 
+/// Regression for issue #427: choosing a model and a reasoning level (e.g.
+/// gpt-5.5 at high) in the remote model picker must stage the chosen effort
+/// alongside the pending model switch. Previously only the model spec was
+/// staged, so the server kept its configured default effort (low) and the
+/// session silently ran gpt-5.5 at low effort.
+
+/// Routes whose runtime cannot apply a reasoning effort (e.g. Copilot) switch
+/// at once without a level step and must not stage a reasoning effort, even
+/// for models that have an effort ladder on other routes.
 #[test]
 fn test_model_picker_plain_selection_stages_no_effort_in_remote_mode() {
     let mut app = create_test_app();
@@ -26,8 +35,12 @@ fn test_model_picker_plain_selection_stages_no_effort_in_remote_mode() {
     let entry_idx = picker
         .entries
         .iter()
-        .position(|m| m.name == "claude-opus-4-8" && m.effort.is_none())
-        .expect("claude-opus-4-8 should be in picker without an effort variant");
+        .position(|m| {
+            m.name == "claude-opus-4-8"
+                && m.active_option()
+                    .is_some_and(|route| route.api_method == "copilot")
+        })
+        .expect("claude-opus-4-8 via Copilot should be in picker");
 
     let filtered_pos = picker
         .filtered
