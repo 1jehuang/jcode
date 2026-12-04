@@ -330,9 +330,10 @@ pub async fn run_interactive_session(
         format!("sess_{ts}")
     });
 
-    // If connecting over plain HTTP (e.g., local/dev gateway), attach a reverse
-    // exec-worker so workspace tools execute on this machine.
-    let worker_task = if gateway_url.starts_with("http://") {
+    // Attach a reverse exec-worker so workspace tools execute on this machine.
+    // It registers as a named execution environment (hostname, or
+    // JCODE_EXEC_ENV_NAME), next to any others such as jcode-cloud.
+    let worker_task = if gateway_url.starts_with("http://") || gateway_url.starts_with("https://") {
         let addr = gateway_url.to_string();
         let sid = session_id.clone();
         let grant = exch.grant.clone();

@@ -286,25 +286,56 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 session,
                 grant,
                 workdir,
+                env_name,
+                persist,
             } => {
                 crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                if let Some(name) = env_name {
+                    crate::env::set_var(crate::tool::remote_exec::ENV_NAME_ENV, name);
+                }
                 if let Some(addr) = connect {
                     let session_id = session
                         .ok_or_else(|| anyhow::anyhow!("--session is required with --connect"))?;
-                    let grant_token = grant
-                        .or_else(|| optional_env("JCODE_TENANT_GRANT"))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--grant (or JCODE_TENANT_GRANT) is required with --connect"
-                            )
-                        })?;
-                    crate::tool::remote_exec::connect_worker_to_gateway(
-                        &addr,
-                        &session_id,
-                        &grant_token,
-                        workdir.as_deref(),
-                    )
-                    .await?;
+                    let explicit_grant = grant.or_else(|| optional_env("JCODE_TENANT_GRANT"));
+                    loop {
+                        // Without an explicit grant, mint one from the signed-in
+                        // Jcode account (same tenant as the session owner).
+                        let grant_token = match &explicit_grant {
+                            Some(g) => g.clone(),
+                            None => {
+                                let token = crate::subscription_catalog::configured_api_key()
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!(
+                                            "--grant (or JCODE_TENANT_GRANT) is required with --connect unless signed in (`jcode account login`)"
+                                        )
+                                    })?;
+                                crate::serverless_client::exchange_grant(
+                                    &addr,
+                                    &token,
+                                    "anthropic",
+                                    Default::default(),
+                                )
+                                .await?
+                                .grant
+                            }
+                        };
+                        let result = crate::tool::remote_exec::connect_worker_to_gateway(
+                            &addr,
+                            &session_id,
+                            &grant_token,
+                            workdir.as_deref(),
+                        )
+                        .await;
+                        if !persist {
+                            result?;
+                            break;
+                        }
+                        match result {
+                            Ok(()) => eprintln!("execution worker disconnected; reconnecting"),
+                            Err(error) => eprintln!("execution worker error: {error:#}; retrying"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    }
                 } else {
                     crate::tool::remote_exec::run_worker_stdio().await?;
                 }
@@ -1111,7 +1142,10 @@ mod dispatch_tests;
 
 fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
-        Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
         None => true,
     }
 }
