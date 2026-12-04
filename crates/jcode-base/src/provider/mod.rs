@@ -238,10 +238,11 @@ pub use self::models::{
     populate_context_limits, populate_context_limits_from_config,
     populate_context_limits_from_config_value, provider_for_model, provider_for_model_with_hint,
     provider_unavailability_detail_for_account, provider_unavailability_detail_for_account_label,
-    record_model_unavailable_for_account, record_provider_unavailable_for_account,
-    record_provider_unavailable_for_account_label, refresh_openai_model_catalog_in_background,
-    resolve_model_capabilities, should_refresh_anthropic_model_catalog,
-    should_refresh_anthropic_model_catalog_for_scope, should_refresh_openai_model_catalog,
+    record_model_unavailable_for_account, record_provider_rejection_for_account_label,
+    record_provider_unavailable_for_account, record_provider_unavailable_for_account_label,
+    refresh_openai_model_catalog_in_background, resolve_model_capabilities,
+    should_refresh_anthropic_model_catalog, should_refresh_anthropic_model_catalog_for_scope,
+    should_refresh_openai_model_catalog,
 };
 pub use self::models::{
     begin_openai_model_catalog_refresh_for_scope, cached_openai_model_ids_for_scope,

@@ -1187,6 +1187,7 @@ impl Agent {
                                 NetworkRecoveryAction::GiveUp => {}
                             }
                         }
+                        self.record_failed_account_route(&message);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,

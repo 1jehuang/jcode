@@ -220,7 +220,7 @@ pub(super) async fn fetch_openai_usage_for_account(
         return provider_report_from_openai_usage_data(display_name, &cached);
     }
 
-    let probe_started = Instant::now();
+    let probe_started = super::recovery::begin_probe();
     let client = crate::provider::shared_http_client();
     let request = || {
         let mut builder = client
@@ -334,11 +334,7 @@ pub(super) async fn fetch_openai_usage_for_account(
             limit.usage_percent.is_finite() && (0.0..99.0).contains(&limit.usage_percent)
         })
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
-            "openai",
-            label,
-            probe_started,
-        );
+        super::recovery::record_available("openai", label, probe_started);
     }
 
     // Read-only detail lookup. Failure must not hide otherwise valid usage.

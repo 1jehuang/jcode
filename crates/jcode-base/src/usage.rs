@@ -25,6 +25,9 @@ mod openai_helpers;
 mod openai_reset;
 pub(crate) use openai_reset::auto_reset_weekly_usage;
 mod provider_fetch;
+mod recovery;
+pub(crate) use recovery::record_denial as record_usage_denial;
+pub use recovery::{confirmed_available_accounts, usage_recovery_cursor};
 mod remote_accounts;
 mod startup_snapshot;
 pub use accessors::*;
@@ -122,7 +125,7 @@ async fn fetch_anthropic_usage_data_uncached(
     url: &str,
 ) -> Result<UsageData> {
     let mut request_log = flight::RequestLog::new(&cache_key);
-    let probe_started = Instant::now();
+    let probe_started = recovery::begin_probe();
     let client = crate::provider::shared_http_client();
     let response = crate::provider::anthropic::apply_oauth_attribution_headers(
         client
@@ -246,11 +249,7 @@ async fn fetch_anthropic_usage_data_uncached(
             .chain(usage.model_scoped.iter().map(|window| window.utilization))
             .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio))
     {
-        crate::provider::models::clear_quota_unavailability_after_probe(
-            "claude",
-            label,
-            probe_started,
-        );
+        recovery::record_available("claude", label, probe_started);
     }
     let usage = disk_cache::store_success_with_reset_status(&cache_key, &usage, Some(reset_status));
     store_anthropic_usage(cache_key, usage.clone());
