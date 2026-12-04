@@ -659,16 +659,17 @@ async fn gateway_drops_worker_from_active_workers_when_connection_closes() {
     let signer = TenantGrantSigner::new(SecretString::new("worker-lifecycle-key"));
     // Mirror the real handler's lifetime contract: stay pending until the
     // upgraded stream reaches EOF.
-    let attach: WorkerAttachHandler = Arc::new(|_ctx, _session_id, mut stream, _workdir| {
-        Box::pin(async move {
-            let mut buf = [0u8; 64];
-            while let Ok(n) = stream.read(&mut buf).await {
-                if n == 0 {
-                    break;
+    let attach: WorkerAttachHandler =
+        Arc::new(|_ctx, _session_id, mut stream, _workdir, _env_name| {
+            Box::pin(async move {
+                let mut buf = [0u8; 64];
+                while let Ok(n) = stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
                 }
-            }
-        })
-    });
+            })
+        });
     let gw = ServerlessGateway::start_with_handlers(
         "127.0.0.1:0".parse().unwrap(),
         dir.path().to_path_buf(),

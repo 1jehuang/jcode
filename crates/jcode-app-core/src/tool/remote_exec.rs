@@ -215,7 +215,8 @@ pub async fn attach_named_session_worker_stream<R, W>(
         .map(|n| sanitize_env_name(&n))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let client = spawn_client_io(reader, writer, None);
+    let (disconnected_tx, disconnected_rx) = oneshot::channel();
+    let client = spawn_client_io(reader, writer, None, Some(disconnected_tx));
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -253,6 +254,7 @@ pub async fn attach_named_session_worker_stream<R, W>(
         pool.insert(session_id, client);
     }
     ENV_CHANGED.notify_waiters();
+    let _ = disconnected_rx.await;
 }
 
 /// Name used for a worker that did not announce one.
