@@ -18,6 +18,8 @@ struct GoogleTokenResponse {
     #[serde(default)]
     refresh_token: Option<String>,
     expires_in: i64,
+    #[serde(default)]
+    id_token: Option<String>,
 }
 
 /// Result of a successful refresh-token grant.
@@ -27,6 +29,8 @@ pub struct RefreshedGoogleToken {
     pub refresh_token: String,
     /// Absolute expiry in unix milliseconds.
     pub expires_at_ms: i64,
+    /// OIDC id token, returned when the grant has the openid/email scope.
+    pub id_token: Option<String>,
 }
 
 /// Exchange a refresh token for a new access token at the Google token
@@ -71,5 +75,6 @@ pub async fn refresh_access_token(
             .refresh_token
             .unwrap_or_else(|| refresh_token.to_string()),
         expires_at_ms: chrono::Utc::now().timestamp_millis() + (token_resp.expires_in * 1000),
+        id_token: token_resp.id_token,
     })
 }

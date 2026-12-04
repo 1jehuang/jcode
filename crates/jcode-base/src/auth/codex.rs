@@ -620,7 +620,7 @@ pub fn extract_subscription_type(token: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn decode_jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
     let payload_b64 = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()).ok()?;
     serde_json::from_slice::<Value>(&decoded).ok()
