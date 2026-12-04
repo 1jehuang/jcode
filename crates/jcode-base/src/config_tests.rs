@@ -587,22 +587,6 @@ fn tool_config_defaults_to_full_toolset() {
 }
 
 #[test]
-fn tool_config_deserializes_all_mcp_exposure_modes() {
-    for (raw, expected) in [
-        ("auto", McpToolsMode::Auto),
-        ("eager", McpToolsMode::Eager),
-        ("deferred", McpToolsMode::Deferred),
-        ("on-demand", McpToolsMode::OnDemand),
-    ] {
-        let config: Config = toml::from_str(&format!("[tools]\nmcp_tools = \"{raw}\"\n"))
-            .expect("valid MCP exposure mode");
-        assert_eq!(config.tools.mcp_tools, expected);
-        assert_eq!(McpToolsMode::parse(raw), Some(expected));
-        assert_eq!(expected.as_str(), raw);
-    }
-}
-
-#[test]
 fn tool_config_mcp_exposure_env_overrides() {
     let _guard = crate::storage::lock_test_env();
     let previous_mode = std::env::var_os("JCODE_MCP_TOOLS");

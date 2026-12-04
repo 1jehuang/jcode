@@ -19,6 +19,7 @@ use std::sync::{
 use std::time::Duration;
 use std::time::Instant;
 
+mod opencode;
 mod text_cache;
 mod word_scores;
 use word_scores::WordScores;
@@ -163,6 +164,7 @@ fn fuzzy_metadata_rank_with_scores(
 pub(super) struct Entry {
     id: String,
     paths: Vec<PathBuf>,
+    opencode_db: Option<(PathBuf, String)>,
     search_index: String,
     title: String,
     short_name: String,
@@ -184,6 +186,7 @@ impl Entry {
         Self {
             id: session.id.clone(),
             paths: transcript_paths(session),
+            opencode_db: opencode::target(session),
             search_index: session.search_index.clone(),
             title: session.title.clone(),
             short_name: session.short_name.clone(),
@@ -220,6 +223,7 @@ impl Entry {
             && old.len() == new.len()
             && old[..probe] == new[..probe]
             && old[old.len() - probe..] == new[new.len() - probe..]
+            && opencode::same_target(&self.opencode_db, session)
             && self.title == session.title
             && self.short_name == session.short_name
             && self.save_label == session.save_label
@@ -746,6 +750,11 @@ fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> {
                 dir.join(format!("{session_id}.journal.jsonl")),
                 dir.join(format!("{session_id}.json")),
             ]
+        }
+        ResumeTarget::OpenCodeSession { session_path, .. }
+            if crate::opencode_db::is_db_path(Path::new(session_path)) =>
+        {
+            Vec::new()
         }
         ResumeTarget::ClaudeCodeSession { session_path, .. }
         | ResumeTarget::CodexSession { session_path, .. }
