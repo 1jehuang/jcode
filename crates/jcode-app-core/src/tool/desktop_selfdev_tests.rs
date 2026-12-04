@@ -337,7 +337,10 @@ fn screenshot_forwards_only_fixture_flags() {
     assert_eq!(&spec.args[2..], ["--accounts", "--release-status=newer"]);
     for bad in ["rm", "--binary=/bin/sh", "--x;y", "-a"] {
         params.screenshot_args = Some(vec![bad.into()]);
-        assert!(command_spec(root.path(), &params, "debug", None).is_err(), "{bad}");
+        assert!(
+            command_spec(root.path(), &params, "debug", None).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -350,7 +353,12 @@ fn release_slug_is_filename_safe() {
 #[tokio::test]
 async fn before_after_requires_baseline_under_target() {
     let root = checkout();
-    for before in [None, Some("../secret.png"), Some("/etc/passwd"), Some("missing.png")] {
+    for before in [
+        None,
+        Some("../secret.png"),
+        Some("/etc/passwd"),
+        Some("missing.png"),
+    ] {
         let mut params = json!({"action":"before-after"});
         if let Some(before) = before {
             params["before"] = json!(before);
@@ -384,7 +392,9 @@ async fn before_after_composes_into_release_attachment() {
         )
         .await
         .unwrap();
-    let png = root.path().join("changelog/discord/desktop-new-sidebar.png");
+    let png = root
+        .path()
+        .join("changelog/discord/desktop-new-sidebar.png");
     let recorded = std::fs::read_to_string(&png).unwrap();
     assert!(recorded.contains("--auto-crop") && recorded.contains("New Sidebar"));
     assert!(out.output.contains("desktop-new-sidebar.png"));
