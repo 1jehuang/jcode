@@ -2624,3 +2624,17 @@ fn edited_restored_prompt_is_kept_when_server_resumes_turn() {
     );
     assert_eq!(app.input, "fix the donut please");
 }
+
+#[test]
+fn reload_notices_collapse_to_single_line() {
+    let mut app = create_test_app();
+    let before = app.display_messages().len();
+    app.push_display_message(DisplayMessage::system("✓ Reconnected successfully.".to_string()));
+    app.push_display_message(DisplayMessage::system("Reload complete - continuing. (3 turns, ~5k tokens)".to_string()));
+    app.push_display_message(DisplayMessage::system(
+        "[auto] Your session was interrupted by a server reload. Continue.".to_string(),
+    ));
+    let msgs = &app.display_messages()[before..];
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].content.starts_with("[auto] Your session was interrupted"));
+}
