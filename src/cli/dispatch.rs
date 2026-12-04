@@ -101,8 +101,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
 
-    // Plain interactive sessions are serverless by default. Opt out with
-    // --no-serverless or JCODE_SERVERLESS=0.
+    // Serverless is opt-in until its onboarding flow is ready for everyone.
+    // Opt in with --serverless or JCODE_SERVERLESS=1.
     if !args.serverless
         && !args.no_serverless
         && args.command.is_none()
@@ -1144,8 +1144,8 @@ fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
         Some(v) => !matches!(
             v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
+            "0" | "false" | "no" | "off" | ""
         ),
-        None => true,
+        None => false,
     }
 }
