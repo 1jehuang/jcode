@@ -827,6 +827,7 @@ async fn owned_manager_reconnects_only_on_next_call_after_session_404() {
     let mut server = fixture.config("http");
     server.shared = false;
     let config = McpConfig {
+        sources: Default::default(),
         servers: HashMap::from([("reconnect".to_string(), server)]),
     };
     let manager = McpManager::with_config(config);
@@ -878,6 +879,7 @@ async fn shared_manager_and_pool_replace_expired_handles_without_replaying_calls
     let _env_guard = crate::storage::lock_test_env();
     let fixture = Fixture::start(Plan::default()).await;
     let config = McpConfig {
+        sources: Default::default(),
         servers: HashMap::from([("reconnect".to_string(), fixture.config("http"))]),
     };
     let project = tempfile::tempdir().unwrap();

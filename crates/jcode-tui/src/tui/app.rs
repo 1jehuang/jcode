@@ -44,8 +44,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, atomic::AtomicBool, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
@@ -96,6 +95,7 @@ mod jarvis;
 mod jarvis_listen;
 mod jarvis_status;
 mod local;
+mod mcp_dialog;
 mod misc_ui;
 mod model_context;
 mod navigation;
@@ -129,6 +129,7 @@ mod voice_input;
 pub(crate) use state_ui_input_helpers::{registered_command_entries, registered_command_names};
 mod binary_watch;
 mod justrust_status;
+mod plugin_dialog;
 mod state_ui_history_marker;
 mod state_ui_maintenance;
 mod state_ui_messages;
@@ -137,6 +138,8 @@ mod state_ui_storage;
 mod subscribe_nudge;
 mod support;
 mod swarm_hint;
+mod swarm_navigation;
+mod tasks_dialog;
 mod terminal_liveness;
 mod terminal_setup_command;
 mod terminal_title;
@@ -1525,6 +1528,9 @@ pub struct App {
     debug_force_inline_gallery: bool,
     // Currently selected agent index in the inline swarm panel (display order).
     swarm_panel_selected: usize,
+    swarm_navigation: swarm_navigation::SwarmNavigation,
+    dialog: Option<crate::tui::dialog::Dialog>,
+    tasks_ui: tasks_dialog::DialogUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.
@@ -1947,9 +1953,9 @@ pub struct App {
     workspace_client: super::workspace_client::WorkspaceClientState,
     /// Reverse prompt-history search overlay state (Ctrl+R). None = closed.
     prompt_history_search: Option<prompt_history::PromptHistorySearchState>,
-    /// Lazily-loaded persisted cross-session prompt history (oldest first,
-    /// deduped). None until first use; see `prompt_history.rs`.
+    /// Active session's independent prompt journal (oldest first, deduped).
     persisted_prompt_history: Option<Vec<String>>,
+    prompt_history_scope: prompt_history::PromptHistoryScope,
 }
 
 /// Inert provider used by runtime modes whose output is supplied by another source.
@@ -2086,37 +2092,6 @@ impl App {
             baseline,
             cache_generation: self.kv_cache.cache_generation,
         });
-    }
-
-    /// Session id the next KV-cache baseline should be tagged with.
-    ///
-    /// A single `App` can stream several sessions over its lifetime (remote
-    /// session switches, local handoffs). The baseline must only be compared
-    /// against requests from the same session, so we capture the active id here.
-    fn kv_cache_session_id(&self) -> Option<String> {
-        if self.is_remote {
-            self.remote_session_id.clone()
-        } else {
-            Some(self.session.id.clone())
-        }
-    }
-
-    /// Return the stored baseline only when it belongs to the active session.
-    ///
-    /// Diffing a request against a baseline captured for a different (often
-    /// larger) session makes the new history look like a broken prefix and
-    /// emits a spurious `harness:_prefix_changed` miss. Treat a foreign baseline
-    /// as absent (warmup) instead.
-    fn kv_cache_baseline_for_current_session(&self) -> Option<KvCacheBaseline> {
-        let baseline = self.kv_cache.kv_cache_baseline.clone()?;
-        let current = self.kv_cache_session_id();
-        if baseline.session_id == current
-            && baseline.cache_generation == self.kv_cache.cache_generation
-        {
-            Some(baseline)
-        } else {
-            None
-        }
     }
 
     fn maybe_push_cold_cache_warning(

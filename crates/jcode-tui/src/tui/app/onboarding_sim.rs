@@ -109,6 +109,7 @@ impl App {
         self.account_picker_overlay = None;
         self.usage_overlay = None;
         self.inline_interactive_state = None;
+        self.close_dialog();
         self.copy_selection_mode = false;
         self.copy_selection_anchor = None;
         self.copy_selection_cursor = None;

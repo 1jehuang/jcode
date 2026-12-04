@@ -4,6 +4,9 @@
 #[path = "mcp_remote_management_tests.rs"]
 mod remote_management_tests;
 
+#[path = "mcp_runtime.rs"]
+mod runtime;
+
 use crate::mcp::{ContentBlock, McpManager, McpServerConfig, dispatch_name};
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;
@@ -826,6 +829,7 @@ impl McpManagementTool {
                 To connect a server, use:\n\
                 {\"action\": \"connect\", \"server\": \"name\", \"command\": \"/path/to/server\", \"args\": []}\n\n\
                 Or add servers to ~/.jcode/mcp.json or .jcode/mcp.json and use {\"action\": \"reload\"}.\n\
+                Project-local command servers must first be approved with `jcode mcp trust`.\n\
                 .claude/mcp.json is also supported for compatibility."
             ).with_title("MCP: No servers"));
         }
@@ -1098,7 +1102,7 @@ impl McpManagementTool {
                 "No servers found in config.\n\n\
                 Add servers to ~/.jcode/mcp.json (global) or .jcode/mcp.json (project):\n\
                 {\n  \"servers\": {\n    \"server-name\": {\n      \"command\": \"/path/to/server\",\n      \"args\": [],\n      \"env\": {},\n      \"shared\": true\n    }\n  }\n}\n\n\
-                .claude/mcp.json is also supported for compatibility."
+                .claude/mcp.json is also supported for compatibility. Project-local command servers must first be approved with `jcode mcp trust`."
             ).with_title("MCP: Empty config"));
         }
 

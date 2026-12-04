@@ -43,6 +43,14 @@ impl App {
             return Ok(());
         }
 
+        if self.handle_dialog_key_offline(code, modifiers) {
+            return Ok(());
+        }
+
+        if self.handle_task_pill_key(code, modifiers) {
+            return Ok(());
+        }
+
         // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
         // show "you just pressed X → does Y". Placed after the modal/overlay
         // handlers so overlay-local keys stay silent. Unknown chords are

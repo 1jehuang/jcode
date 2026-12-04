@@ -95,11 +95,21 @@ pub struct InitializeResult {
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct ServerCapabilities {
     #[serde(default)]
+    pub experimental: std::collections::HashMap<String, Value>,
+    #[serde(default)]
     pub tools: Option<ToolsCapability>,
     #[serde(default)]
     pub resources: Option<ResourcesCapability>,
     #[serde(default)]
     pub prompts: Option<PromptsCapability>,
+}
+
+pub const CLAUDE_CHANNEL_CAPABILITY: &str = "claude/channel";
+
+impl ServerCapabilities {
+    pub fn is_channel_server(&self) -> bool {
+        self.experimental.contains_key(CLAUDE_CHANNEL_CAPABILITY)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -137,6 +147,9 @@ pub struct McpToolDef {
     pub description: Option<String>,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    /// Advisory server metadata, never an authorization grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Value>,
 }
 
 /// tools/list result
@@ -186,7 +199,7 @@ pub struct ResourceContent {
 }
 
 /// MCP server configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct McpServerConfig {
     /// Command for stdio servers. Empty for remote (HTTP/SSE) servers, which
     /// are reached at `url` instead.
@@ -323,6 +336,72 @@ impl McpServerConfig {
         }
     }
 
+    /// Remove configured credential values from user-facing connection diagnostics.
+    pub fn redact_values(&self, text: &str) -> String {
+        let mut text = crate::message::redact_secrets(text);
+        for value in self
+            .env
+            .values()
+            .chain(self.headers.values())
+            .filter(|v| !v.is_empty())
+        {
+            text = text.replace(value, "[redacted]");
+        }
+        let mut previous_secret = false;
+        for arg in &self.args {
+            if previous_secret && !arg.is_empty() {
+                text = text.replace(arg, "[redacted]");
+            }
+            if let Some((flag, value)) = arg.split_once('=')
+                && flag.starts_with('-')
+                && super::trust::key_looks_secret(flag)
+                && !value.is_empty()
+            {
+                text = text.replace(value, "[redacted]");
+            }
+            previous_secret =
+                arg.starts_with('-') && !arg.contains('=') && super::trust::key_looks_secret(arg);
+        }
+        if let Some(raw) = &self.url
+            && !raw.is_empty()
+        {
+            let target = super::oauth::canonical_resource(raw);
+            text = text.replace(
+                raw,
+                if target.is_empty() {
+                    "[invalid URL]"
+                } else {
+                    &target
+                },
+            );
+        }
+        text
+    }
+
+    /// Display a target without OAuth URL secrets or secret command-line flags.
+    pub fn redacted_target(&self) -> String {
+        if self.is_remote() {
+            return self.display_target();
+        }
+        let mut previous_secret = false;
+        let args: Vec<_> = self
+            .args
+            .iter()
+            .map(|arg| {
+                let shown = super::trust::redact_arg(arg, previous_secret);
+                previous_secret = arg.starts_with('-')
+                    && !arg.contains('=')
+                    && super::trust::key_looks_secret(arg);
+                shown
+            })
+            .collect();
+        format!(
+            "{} {:?}",
+            crate::message::redact_secrets(&self.command),
+            args
+        )
+    }
+
     /// Whether this server should be spawned/connected automatically.
     /// Defaults to true. `"disabled": true` (Claude Code style) wins over
     /// `"enabled"` (opencode style) when both are present. Disabled servers
@@ -365,6 +444,9 @@ pub struct McpConfig {
     /// jcode's historical `servers` key.
     #[serde(default, alias = "mcpServers")]
     pub servers: std::collections::HashMap<String, McpServerConfig>,
+    /// Effective config file for inspection; never persisted as configuration.
+    #[serde(skip)]
+    pub sources: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -485,7 +567,7 @@ impl McpConfig {
         warnings
     }
 
-    fn expand_environment_variables(&mut self) {
+    pub(super) fn expand_environment_variables(&mut self) {
         let warnings =
             self.expand_environment_variables_with(|variable| std::env::var(variable).ok());
         for warning in warnings {
@@ -656,7 +738,13 @@ impl McpConfig {
                 std::collections::HashMap<String, McpServerConfig>,
             >(map.clone())
         {
-            config.servers.extend(servers);
+            config.merge_tracked(
+                Self {
+                    servers,
+                    ..Self::default()
+                },
+                "~/.claude.json",
+            );
         }
 
         // Per-project servers under `projects.<abs_path>.mcpServers`.
@@ -670,7 +758,13 @@ impl McpConfig {
                     std::collections::HashMap<String, McpServerConfig>,
                 >(map.clone())
             {
-                Self::merge_servers_preferring_runnable(&mut config.servers, servers);
+                config.merge_tracked(
+                    Self {
+                        servers,
+                        ..Self::default()
+                    },
+                    "~/.claude.json [project]",
+                );
             }
         }
 
@@ -681,14 +775,14 @@ impl McpConfig {
     /// order: `.jcode/mcp.json`, then `.mcp.json` (Claude Code project config),
     /// then `.claude/mcp.json` (legacy compatibility). Later files override
     /// same-named servers from earlier ones.
-    fn load_project_locals(project_root: &std::path::Path) -> Self {
+    pub(super) fn load_project_locals(project_root: &std::path::Path) -> Self {
         let mut merged = Self::default();
         for relative in [".jcode/mcp.json", ".mcp.json", ".claude/mcp.json"] {
             let path = project_root.join(relative);
             if path.exists()
                 && let Ok(config) = Self::load_from_file(&path)
             {
-                Self::merge_servers_preferring_runnable(&mut merged.servers, config.servers);
+                merged.merge_tracked(config, relative);
             }
         }
         merged
@@ -709,15 +803,23 @@ impl McpConfig {
     /// Remote/client sessions run inside a long-lived server whose cwd is
     /// unrelated to the session's project, so the session working directory
     /// must be threaded through explicitly (issue #420).
+    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+        Self::load_for_dir_with_project_approval(project_dir).0
+    }
+
+    // Keep approval provenance from the exact merged snapshot admitted by the loader.
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config merge order explicit"
     )]
-    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+    pub(super) fn load_for_dir_with_project_approval(
+        project_dir: Option<&std::path::Path>,
+    ) -> (Self, Option<super::trust::ProjectMcpReview>) {
         // Codex CLI is a one-time migration. Claude Code remains a live source.
         Self::import_from_codex_once();
 
         let mut merged = Self::default();
+        let mut project_approval = None;
         let claude_mcp_enabled = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
@@ -725,13 +827,14 @@ impl McpConfig {
             let jcode_mcp = jcode_dir.join("mcp.json");
             if jcode_mcp.exists() {
                 if let Ok(config) = Self::load_from_file(&jcode_mcp) {
-                    merged.servers.extend(config.servers);
+                    merged.merge_tracked(config, "~/.jcode/mcp.json");
                 }
             }
         }
 
         // Claude Code user/global config (~/.claude.json): top-level mcpServers
-        // plus per-project entries for the project directory.
+        // plus per-project entries for the project directory. The file itself is
+        // user-owned, so both forms stay on the trusted side of the repo boundary.
         if claude_mcp_enabled
             && let Ok(claude_json) = crate::storage::user_home_path(".claude.json")
         {
@@ -744,7 +847,7 @@ impl McpConfig {
                         "~/.claude.json",
                     ));
                 }
-                Self::merge_servers_preferring_runnable(&mut merged.servers, config.servers);
+                merged.merge_tracked(config, "~/.claude.json");
             }
         }
 
@@ -763,21 +866,76 @@ impl McpConfig {
                         "~/.claude/mcp.json (legacy)",
                     ));
                 }
-                Self::merge_servers_preferring_runnable(&mut merged.servers, config.servers);
+                merged.merge_tracked(config, "~/.claude/mcp.json");
             }
         }
 
-        // Project-local config files, resolved against the project directory.
+        // Project-local config files can execute arbitrary commands as the user.
+        // Expand one complete merge candidate, then fingerprint and execute that
+        // same snapshot. A file or referenced-environment change fails closed.
+        let mut merged_is_expanded = false;
         if let Some(project_root) = project_dir {
-            Self::merge_servers_preferring_runnable(
-                &mut merged.servers,
-                Self::load_project_locals(project_root).servers,
+            let mut project_config = Self::load_project_locals(project_root);
+            // Remote (HTTP/SSE) servers run no local command, so they keep
+            // loading as before. Only command servers go through the gate.
+            let remote_project_servers: std::collections::HashMap<_, _> = project_config
+                .servers
+                .iter()
+                .filter(|(_, server)| !server.is_stdio())
+                .map(|(name, server)| (name.clone(), server.clone()))
+                .collect();
+            merged.merge_tracked(
+                Self {
+                    servers: remote_project_servers,
+                    sources: project_config.sources.clone(),
+                },
+                "project",
             );
+            project_config.servers.retain(|_, server| server.is_stdio());
+            let project_server_names: std::collections::HashSet<_> =
+                project_config.servers.keys().cloned().collect();
+            let mut candidate = merged.clone();
+            candidate.merge_tracked(project_config, "project");
+            candidate.expand_environment_variables();
+            let review_config = Self {
+                servers: candidate
+                    .servers
+                    .iter()
+                    .filter(|(name, server)| {
+                        project_server_names.contains(*name) && server.is_stdio()
+                    })
+                    .map(|(name, server)| (name.clone(), server.clone()))
+                    .collect(),
+                sources: candidate.sources.clone(),
+            };
+            match super::trust::review_project_config(project_root, &review_config) {
+                Ok(Some(review)) if super::trust::project_mcp_is_trusted(&review) => {
+                    project_approval = Some(review);
+                    merged = candidate;
+                    merged_is_expanded = true;
+                }
+                Ok(Some(review)) => {
+                    crate::logging::warn(&format!(
+                        "MCP: blocked {} untrusted project-local server(s) for {:?}; run `jcode trust grant --scope mcp` from that directory to review them",
+                        review.servers.len(),
+                        review.project_root
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "MCP: failed to verify project-local configuration for {:?}; servers remain blocked: {error}",
+                        project_root
+                    ));
+                }
+            }
         }
 
         // Claude Code expands environment references after source precedence is
         // resolved, so remote servers receive already-expanded URLs and headers.
-        merged.expand_environment_variables();
+        if !merged_is_expanded {
+            merged.expand_environment_variables();
+        }
 
         // Drop entries jcode cannot run (unknown transport, or a remote entry
         // without a URL) so they don't fail to connect, but log them so the
@@ -793,7 +951,27 @@ impl McpConfig {
             keep
         });
 
-        merged
+        (merged, project_approval)
+    }
+
+    fn merge_tracked(&mut self, incoming: Self, source: &str) {
+        for (name, config) in &incoming.servers {
+            if !self
+                .servers
+                .get(name)
+                .is_some_and(|current| current.is_stdio() && !config.is_stdio())
+            {
+                self.sources.insert(
+                    name.clone(),
+                    incoming
+                        .sources
+                        .get(name)
+                        .map_or(source, String::as_str)
+                        .to_owned(),
+                );
+            }
+        }
+        Self::merge_servers_preferring_runnable(&mut self.servers, incoming.servers);
     }
 
     /// Merge `incoming` over `existing`, except that a remote (HTTP/SSE) entry

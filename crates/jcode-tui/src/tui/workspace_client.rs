@@ -93,6 +93,16 @@ impl WorkspaceClientState {
         self.pending_resume_session = Some(session_id);
     }
 
+    pub(crate) fn pending_resume_session(&self) -> Option<&str> {
+        self.pending_resume_session.as_deref()
+    }
+
+    pub(crate) fn discard_pending_resume_session(&mut self, session_id: &str) {
+        if self.pending_resume_session.as_deref() == Some(session_id) {
+            self.pending_resume_session = None;
+        }
+    }
+
     pub(crate) fn handle_split_response(&mut self, new_session_id: &str) -> bool {
         if !self.enabled || self.pending_split_target.is_none() {
             self.pending_split_target = None;
