@@ -340,6 +340,13 @@ pub(super) async fn start_processing_message(
     };
     let agent = Arc::clone(agent);
     let report_agent = Arc::clone(&agent);
+    let completion_swarm = crate::server::live_turn::LiveTurnSwarmContext::new(
+        swarm.members,
+        swarm.swarms_by_id,
+        swarm.event_history,
+        swarm.event_counter,
+        swarm.event_tx,
+    );
     let events = super::super::state::TurnEventChannel::new(
         client_session_id.to_string(),
         Arc::clone(swarm.members),
@@ -398,9 +405,13 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
-        let _ = tx.send(ServerEvent::StatusDetail {
+        if let Err(error) = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
-        });
+        }) {
+            crate::logging::debug(&format!(
+                "Could not report session release wait for message id={id}: {error}"
+            ));
+        }
         let (completion_report, push_body, push_title, push_dir) = {
             let agent = report_agent.lock().await;
             (
@@ -504,7 +515,14 @@ pub(super) async fn start_processing_message(
         // Drain before releasing ownership: independently spawned fanout tasks
         // must not deliver an old terminal after a newer turn starts.
         events.finish().await;
+        let released = turn_lease.released();
         drop(turn_lease);
+        crate::server::live_turn::spawn_pending_runtime_messages_after_release(
+            released,
+            push_session_id,
+            report_agent,
+            completion_swarm,
+        );
     });
 }
 
@@ -875,4 +893,63 @@ pub(super) fn move_tool_to_background(
         "SERVER_BACKGROUND_TOOL_RESULT id={} session={} signalled={} ack_queued={}",
         id, session_control.session_id, signalled, ack_queued
     ));
+}
+
+/// Execute only with this runtime's non-cloneable turn reservation.
+pub(in crate::server) async fn process_reserved_message_streaming_mpsc(
+    agent: &mut Agent,
+    lease: &crate::agent::TurnLease,
+    content: &str,
+    images: Vec<(String, String)>,
+    system_reminder: Option<String>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+) -> Result<()> {
+    process_reserved_message_with_role(
+        agent,
+        lease,
+        content,
+        images,
+        system_reminder,
+        event_tx,
+        None,
+    )
+    .await
+}
+
+pub(in crate::server) async fn process_reserved_message_with_role(
+    agent: &mut Agent,
+    lease: &crate::agent::TurnLease,
+    content: &str,
+    images: Vec<(String, String)>,
+    system_reminder: Option<String>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+    display_role: Option<crate::session::StoredDisplayRole>,
+) -> Result<()> {
+    agent.validate_server_turn(lease)?;
+    let session_id = agent.session_id().to_string();
+    let result = agent
+        .run_reserved_streaming_mpsc(
+            lease,
+            content,
+            images,
+            system_reminder,
+            event_tx,
+            display_role,
+        )
+        .await;
+    if result.is_ok() {
+        crate::runtime_memory_log::emit_event(
+            crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
+                "turn_completed",
+                "message_turn_finished",
+            )
+            .with_session_id(session_id)
+            .force_attribution(),
+        );
+        crate::process_memory::release_retained_heap_debounced(
+            "server_turn_completed",
+            std::time::Duration::from_secs(30),
+        );
+    }
+    result
 }

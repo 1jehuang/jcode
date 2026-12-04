@@ -95,11 +95,21 @@ pub struct InitializeResult {
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct ServerCapabilities {
     #[serde(default)]
+    pub experimental: std::collections::HashMap<String, Value>,
+    #[serde(default)]
     pub tools: Option<ToolsCapability>,
     #[serde(default)]
     pub resources: Option<ResourcesCapability>,
     #[serde(default)]
     pub prompts: Option<PromptsCapability>,
+}
+
+pub const CLAUDE_CHANNEL_CAPABILITY: &str = "claude/channel";
+
+impl ServerCapabilities {
+    pub fn is_channel_server(&self) -> bool {
+        self.experimental.contains_key(CLAUDE_CHANNEL_CAPABILITY)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -186,7 +196,7 @@ pub struct ResourceContent {
 }
 
 /// MCP server configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct McpServerConfig {
     /// Command for stdio servers. Empty for remote (HTTP/SSE) servers, which
     /// are reached at `url` instead.

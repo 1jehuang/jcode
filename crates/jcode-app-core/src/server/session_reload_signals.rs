@@ -33,3 +33,51 @@ pub(super) async fn rename_shutdown_signal(
     // generating (issue #732, regression of issue #428).
     crate::turn_cancel_registry::rename_active_turns(old_session_id, new_session_id);
 }
+
+pub(in crate::server) fn restored_session_was_interrupted(
+    session_id: &str,
+    previous_status: &crate::session::SessionStatus,
+    agent: &Agent,
+) -> bool {
+    let last_is_user = agent.messages().last().is_some_and(|message| {
+        message.role == crate::message::Role::User && !message.has_context_display_role()
+    });
+    let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
+    let pending_turn = last_is_user
+        || agent
+            .messages()
+            .last()
+            .is_some_and(last_message_has_pending_tool);
+    let closed_pending_turn_during_reload =
+        matches!(previous_status, crate::session::SessionStatus::Closed)
+            && pending_turn
+            && crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
+
+    if pending_turn && matches!(previous_status, crate::session::SessionStatus::Active) {
+        crate::logging::info(&format!(
+            "Session {} was Active with a pending user message or tool call - treating as interrupted",
+            session_id
+        ));
+    }
+
+    if last_is_reload_interrupted {
+        crate::logging::info(&format!(
+            "Session {} contains reload interruption markers - will auto-resume",
+            session_id
+        ));
+    }
+
+    if closed_pending_turn_during_reload {
+        crate::logging::info(&format!(
+            "Session {} was Closed with a pending user message or tool call during a recent reload - treating as interrupted",
+            session_id
+        ));
+    }
+
+    matches!(
+        previous_status,
+        crate::session::SessionStatus::Crashed { .. }
+    ) || (matches!(previous_status, crate::session::SessionStatus::Active) && pending_turn)
+        || last_is_reload_interrupted
+        || closed_pending_turn_during_reload
+}
