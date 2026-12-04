@@ -2585,3 +2585,42 @@ fn test_server_waiting_for_network_connection_phase_sets_status_and_exempts_stal
 
 #[path = "remote_events_reload_04_additional_tests.rs"]
 mod additional_test_remote_fast_status_tracks_history_tier_including_explicit_off;
+
+#[test]
+fn restored_failed_prompt_is_withdrawn_when_server_resumes_turn() {
+    let mut app = create_test_app();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.last_submitted_input = Some("fix the donut".to_string());
+    app.restore_failed_input_to_box();
+    assert_eq!(app.input, "fix the donut");
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ToolStart {
+            id: "t1".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    assert!(app.input.is_empty(), "resumed turn should withdraw restored prompt");
+    assert_eq!(app.last_submitted_input.as_deref(), Some("fix the donut"));
+}
+
+#[test]
+fn edited_restored_prompt_is_kept_when_server_resumes_turn() {
+    let mut app = create_test_app();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.last_submitted_input = Some("fix the donut".to_string());
+    app.restore_failed_input_to_box();
+    app.input.push_str(" please");
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ToolStart {
+            id: "t1".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(app.input, "fix the donut please");
+}

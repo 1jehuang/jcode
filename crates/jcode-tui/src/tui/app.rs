@@ -105,6 +105,7 @@ pub(crate) mod onboarding_flow;
 mod onboarding_flow_control;
 pub(crate) mod onboarding_graph;
 mod onboarding_repair;
+pub(crate) mod onboarding_serverless;
 mod onboarding_sim;
 mod productivity;
 mod prompt_history;
@@ -1874,6 +1875,10 @@ pub struct App {
     // input box if the turn fails (e.g. "token refresh needed") so the user does not
     // lose what they typed and can resend after recovering.
     last_submitted_input: Option<String>,
+    // Prompt text restored to the input box after a turn error. If the server
+    // later resumes that same turn (e.g. after a reload), the restored copy is
+    // withdrawn so the prompt does not linger in the input line.
+    restored_failed_input: Option<String>,
     // Store reload info to pass to agent after reconnection (remote mode)
     reload_info: Vec<String>,
     // Debug trace for scripted testing
