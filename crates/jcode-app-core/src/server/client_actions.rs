@@ -757,6 +757,7 @@ pub(super) async fn handle_split(
     client_session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    feedback_role: Option<&str>,
 ) {
     let started = Instant::now();
     crate::logging::event_info(
@@ -774,6 +775,7 @@ pub(super) async fn handle_split(
         clone_split_session(
             client_session_id,
             idle_agent.as_ref().map(|agent| agent.session_for_split()),
+            feedback_role,
         )
     };
     let (new_session_id, new_session_name) = match result {
