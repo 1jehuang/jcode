@@ -23,7 +23,7 @@ pub use metrics::{
     ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, ReloadHandler,
     ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary, WorkerSnapshot,
 };
-use metrics::{GatewayMetrics, now_unix_s};
+use metrics::{ActiveWorkerGuard, GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
@@ -794,19 +794,29 @@ async fn handle_request(
             );
             stream.write_all(switch_resp.as_bytes()).await?;
             stream.flush().await?;
-            {
+            let conn_id = {
                 let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
                 m.total_worker_connections += 1;
+                let conn_id = m.next_worker_conn_id;
+                m.next_worker_conn_id = m.next_worker_conn_id.wrapping_add(1);
                 m.active_workers.retain(|w| {
-                    !(w.tenant_id == ctx.tenant_id.as_key() && w.session_id == session_id)
+                    let snapshot = &w.1;
+                    !(snapshot.tenant_id == ctx.tenant_id.as_key()
+                        && snapshot.session_id == session_id)
                 });
-                m.active_workers.push(WorkerSnapshot {
-                    tenant_id: ctx.tenant_id.as_key().to_string(),
-                    session_id: session_id.to_string(),
-                    workdir: workdir_header.clone(),
-                    connected_at_unix_s: now_unix_s(),
-                });
-            }
+                m.active_workers.push((
+                    conn_id,
+                    WorkerSnapshot {
+                        tenant_id: ctx.tenant_id.as_key().to_string(),
+                        session_id: session_id.to_string(),
+                        workdir: workdir_header.clone(),
+                        connected_at_unix_s: now_unix_s(),
+                    },
+                ));
+                conn_id
+            };
+            let _worker_guard = ActiveWorkerGuard::new(Arc::clone(&metrics), conn_id);
+            // The attach future resolves when this worker connection closes.
             attach(
                 ctx,
                 session_id.to_string(),

@@ -180,6 +180,9 @@ pub fn register_session_worker(
 /// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
 /// connection from a local machine behind NAT) as the execution worker for
 /// `session_id`.
+///
+/// Resolves when the attached stream closes, so callers can release any
+/// per-connection bookkeeping at that point.
 pub async fn attach_session_worker_stream<R, W>(
     session_id: impl Into<String>,
     reader: R,
@@ -212,7 +215,8 @@ pub async fn attach_named_session_worker_stream<R, W>(
         .map(|n| sanitize_env_name(&n))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let client = spawn_client_io(reader, writer, None);
+    let (disconnected_tx, disconnected_rx) = oneshot::channel();
+    let client = spawn_client_io(reader, writer, None, Some(disconnected_tx));
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -250,6 +254,7 @@ pub async fn attach_named_session_worker_stream<R, W>(
         pool.insert(session_id, client);
     }
     ENV_CHANGED.notify_waiters();
+    let _ = disconnected_rx.await;
 }
 
 /// Name used for a worker that did not announce one.
@@ -511,6 +516,7 @@ fn spawn_client_io<R, W>(
     reader: R,
     mut writer: W,
     child: Option<tokio::process::Child>,
+    disconnected: Option<oneshot::Sender<()>>,
 ) -> Arc<Client>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -622,6 +628,9 @@ where
         // Dropping the last sender stops the writer and reaps the child. A
         // later call sees the closed channel and starts a fresh worker.
         drop(reader_frames);
+        if let Some(tx) = disconnected {
+            let _ = tx.send(());
+        }
     });
 
     Arc::new(Client {
@@ -670,7 +679,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let client = spawn_client_io(stdout, stdin, Some(child));
+    let client = spawn_client_io(stdout, stdin, Some(child), None);
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }

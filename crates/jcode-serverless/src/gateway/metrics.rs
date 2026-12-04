@@ -279,7 +279,11 @@ pub(super) struct GatewayMetrics {
     pub(super) total_worker_connections: u64,
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
-    pub(super) active_workers: Vec<WorkerSnapshot>,
+    /// Active worker connections, keyed by a gateway-local connection id so a
+    /// reconnect can replace an entry without an older connection's teardown
+    /// removing the newer one.
+    pub(super) active_workers: Vec<(u64, WorkerSnapshot)>,
+    pub(super) next_worker_conn_id: u64,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     pub(super) prev_cpu: Option<(u64, u64)>,
@@ -299,6 +303,7 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
             active_workers: Vec::new(),
+            next_worker_conn_id: 1,
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
@@ -327,7 +332,7 @@ impl GatewayMetrics {
         let host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
-        for w in &self.active_workers {
+        for (_, w) in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
                 id: format!("worker:{}", w.session_id),
                 kind: "exec-worker".to_string(),
@@ -367,12 +372,39 @@ impl GatewayMetrics {
             total_worker_connections: self.total_worker_connections,
             tenants_seen: self.tenants_seen.len(),
             resumed_on_boot: self.resumed_on_boot,
-            active_workers: self.active_workers.clone(),
+            active_workers: self
+                .active_workers
+                .iter()
+                .map(|(_, w)| w.clone())
+                .collect(),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
             vault: Vec::new(),
         }
+    }
+}
+
+/// Removes a worker's `active_workers` entry when its connection handler ends,
+/// whether that is a clean close, an error, or task cancellation.
+pub(super) struct ActiveWorkerGuard {
+    metrics: Arc<StdMutex<GatewayMetrics>>,
+    conn_id: u64,
+}
+
+impl ActiveWorkerGuard {
+    pub(super) fn new(metrics: Arc<StdMutex<GatewayMetrics>>, conn_id: u64) -> Self {
+        Self { metrics, conn_id }
+    }
+}
+
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_workers
+            .retain(|(id, _)| *id != self.conn_id);
     }
 }
 
