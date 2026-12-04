@@ -330,7 +330,7 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
     let (config, client) = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(session_id).with_context(|| {
-            format!("no execution environments are registered for this session")
+            "no execution environments are registered for this session".to_string()
         })?;
         let slot = entry.envs.get(name).with_context(|| {
             format!(

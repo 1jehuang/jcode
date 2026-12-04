@@ -30,7 +30,6 @@ impl App {
                             SummaryPill::Continue => crate::tui::ImportSummaryPill::Continue,
                             SummaryPill::ImportLess => crate::tui::ImportSummaryPill::ImportLess,
                             SummaryPill::Telemetry => crate::tui::ImportSummaryPill::Telemetry,
-                            SummaryPill::Serverless => crate::tui::ImportSummaryPill::Serverless,
                         },
                         telemetry: review.telemetry.map(|t| crate::tui::TelemetryPage {
                             cursor: t.cursor,
@@ -39,7 +38,6 @@ impl App {
                         telemetry_env_forced_off: crate::telemetry::opt_out_forced_by_env(),
                         checked_count: review.checked_count(),
                         seconds_left: review.seconds_remaining(),
-                        serverless: review.serverless,
                     }
                 });
                 OnboardingWelcomeKind::Login {

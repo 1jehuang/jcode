@@ -3751,15 +3751,18 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "socket2",
  "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "toml",
  "url",
  "urlencoding",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.59.0",
 ]
 

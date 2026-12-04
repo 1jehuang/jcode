@@ -242,7 +242,7 @@ fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
 }
 
 fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
-    let flags = input.screenshot_args.clone().unwrap_or_else(Vec::new);
+    let flags = input.screenshot_args.clone().unwrap_or_default();
     for flag in &flags {
         let name = flag.split('=').next().unwrap_or("");
         if !name.starts_with("--")
