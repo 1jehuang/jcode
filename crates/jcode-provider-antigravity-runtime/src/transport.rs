@@ -78,17 +78,30 @@ impl Agent {
             .map(SessionMapping::read)
             .transpose()?
             .flatten();
-        let mut child = command
+        command
             .arg("acp")
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context(
-                "Start official agy acp. Install Antigravity CLI and sign in with agy acp --login",
-            )?;
+            .kill_on_drop(true);
+        // A just-written executable can briefly report ETXTBSY ("Text file
+        // busy") while a concurrent fork still holds its write descriptor
+        // until exec. That window is transient, so retry a few times.
+        let mut attempts = 0;
+        let mut child = loop {
+            match command.spawn() {
+                Err(error) if error.raw_os_error() == Some(26) && attempts < 10 => {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                result => {
+                    break result.context(
+                        "Start official agy acp. Install Antigravity CLI and sign in with agy acp --login",
+                    )?;
+                }
+            }
+        };
         let mut rpc = Rpc::new(
             child.stdout.take().context("ACP stdout missing")?,
             child.stdin.take().context("ACP stdin missing")?,
