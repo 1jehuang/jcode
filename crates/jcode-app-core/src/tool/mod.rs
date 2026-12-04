@@ -34,6 +34,7 @@ pub mod inflight;
 mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
+pub mod env;
 pub mod mcp;
 mod memory;
 mod name_suggestions;

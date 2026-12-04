@@ -81,6 +81,12 @@ pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
         registry.unregister(tool).await;
     }
     registry
+        .register(
+            "env".to_string(),
+            Arc::new(crate::tool::env::EnvTool::new()),
+        )
+        .await;
+    registry
 }
 
 /// Per-tenant BYOK provider that resolves the caller's own credential from the
@@ -366,19 +372,21 @@ pub async fn start_agent_gateway(
     signer: TenantGrantSigner,
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
-    let worker_attach: WorkerAttachHandler = Arc::new(|ctx, session_id, stream, workdir| {
-        Box::pin(async move {
-            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
-            let (read_half, write_half) = stream.into_split();
-            remote_exec::attach_session_worker_stream(
-                scoped,
-                read_half,
-                write_half,
-                workdir.map(PathBuf::from),
-            )
-            .await;
-        })
-    });
+    let worker_attach: WorkerAttachHandler =
+        Arc::new(|ctx, session_id, stream, workdir, env_name| {
+            Box::pin(async move {
+                let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+                let (read_half, write_half) = stream.into_split();
+                remote_exec::attach_named_session_worker_stream(
+                    scoped,
+                    env_name,
+                    read_half,
+                    write_half,
+                    workdir.map(PathBuf::from),
+                )
+                .await;
+            })
+        });
 
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
         let provider_factory = Arc::clone(&provider_factory);

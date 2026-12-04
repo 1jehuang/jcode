@@ -28,6 +28,8 @@ use turns::handle_live_turn;
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
+/// Name of the execution environment a worker provides (e.g. laptop hostname).
+pub const ENV_NAME_HEADER: &str = "x-jcode-env";
 pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
@@ -114,6 +116,7 @@ pub type WorkerAttachHandler = Arc<
             TenantContext,
             String,
             TcpStream,
+            Option<String>,
             Option<String>,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>>
         + Send
@@ -336,6 +339,7 @@ async fn handle_request(
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
     let mut workdir_header: Option<String> = None;
+    let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -376,6 +380,8 @@ async fn handle_request(
                 admin_token_hdr = Some(val.to_string());
             } else if key == "upgrade" {
                 upgrade_proto = Some(val.to_string());
+            } else if key == ENV_NAME_HEADER {
+                env_name_header = Some(val.to_string());
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
@@ -801,7 +807,14 @@ async fn handle_request(
                     connected_at_unix_s: now_unix_s(),
                 });
             }
-            attach(ctx, session_id.to_string(), stream, workdir_header).await;
+            attach(
+                ctx,
+                session_id.to_string(),
+                stream,
+                workdir_header,
+                env_name_header,
+            )
+            .await;
             return Ok(());
         }
         if let Some(session_id) = rest.strip_suffix("/turn") {

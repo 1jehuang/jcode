@@ -32,6 +32,9 @@ pub const WORKER_ENV: &str = "JCODE_EXEC_WORKER";
 /// Working directory inside the execution environment. Replaces the runtime's
 /// own working directory, which usually does not exist there.
 pub const WORKDIR_ENV: &str = "JCODE_EXEC_WORKDIR";
+/// Name a reverse-connected worker announces for its execution environment.
+/// Defaults to the machine hostname.
+pub const ENV_NAME_ENV: &str = "JCODE_EXEC_ENV_NAME";
 
 /// Per-session worker binding (used by multi-session / multi-tenant runtimes
 /// to attach each session to its own sandbox without relying on process-wide env).
@@ -186,24 +189,250 @@ pub async fn attach_session_worker_stream<R, W>(
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
+}
+
+/// Like [`attach_session_worker_stream`], but registers the stream as the
+/// named execution environment `env_name` (for example the user's laptop
+/// hostname or `jcode-cloud`). A session can hold several environments; the
+/// active one receives routed tool calls and the `env` tool switches between
+/// them or waits for one to come back online.
+pub async fn attach_named_session_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    env_name: Option<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let session_id = session_id.into();
+    let name = env_name
+        .map(|n| sanitize_env_name(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
     let client = spawn_client_io(reader, writer, None);
-    {
-        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(
-            session_id.clone(),
-            SessionWorkerConfig {
-                command: String::new(),
-                working_dir,
+    let config = SessionWorkerConfig {
+        command: String::new(),
+        working_dir,
+    };
+    let make_active = {
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.entry(session_id.clone()).or_default();
+        entry.envs.insert(
+            name.clone(),
+            EnvSlot {
+                config: config.clone(),
+                client: Some(Arc::clone(&client)),
+                connected_at: Some(std::time::SystemTime::now()),
             },
         );
+        // Become active when nothing is active, when this is the active env
+        // reconnecting, or when the active env is offline (failover only
+        // happens to an environment that is actually reachable).
+        let take = match entry.active.as_deref() {
+            None => true,
+            Some(active) if active == name => true,
+            Some(active) => !entry.envs.get(active).is_some_and(EnvSlot::online),
+        };
+        if take {
+            entry.active = Some(name.clone());
+        }
+        take
+    };
+    if make_active {
+        {
+            let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(session_id.clone(), config);
+        }
+        let mut pool = CLIENTS.lock().await;
+        pool.insert(session_id, client);
     }
-    let mut pool = CLIENTS.lock().await;
-    pool.insert(session_id, client);
+    ENV_CHANGED.notify_waiters();
+}
+
+/// Name used for a worker that did not announce one.
+pub const DEFAULT_ENV_NAME: &str = "worker";
+/// Name of the in-runtime environment for sessions with no remote worker.
+pub const LOCAL_ENV_NAME: &str = "local";
+
+fn sanitize_env_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect()
+}
+
+struct EnvSlot {
+    config: SessionWorkerConfig,
+    client: Option<Arc<Client>>,
+    connected_at: Option<std::time::SystemTime>,
+}
+
+impl EnvSlot {
+    fn online(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_some_and(|c| c.alive.load(Ordering::Relaxed) && !c.frames.is_closed())
+    }
+}
+
+#[derive(Default)]
+struct SessionEnvs {
+    envs: std::collections::BTreeMap<String, EnvSlot>,
+    active: Option<String>,
+}
+
+/// Named execution environments per session.
+static SESSION_ENVS: std::sync::LazyLock<StdMutex<HashMap<String, SessionEnvs>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Fired whenever any execution environment connects, disconnects or the
+/// active environment changes. `env wait` parks on this, so waiting for an
+/// environment costs no model tokens.
+static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Public view of one execution environment.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EnvStatus {
+    pub name: String,
+    pub online: bool,
+    pub active: bool,
+    pub working_dir: Option<PathBuf>,
+    pub connected_secs_ago: Option<u64>,
+}
+
+/// List the execution environments known for `session_id`.
+pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = envs.get(session_id) else {
+        return Vec::new();
+    };
+    entry
+        .envs
+        .iter()
+        .map(|(name, slot)| EnvStatus {
+            name: name.clone(),
+            online: slot.online(),
+            active: entry.active.as_deref() == Some(name),
+            working_dir: slot.config.working_dir.clone(),
+            connected_secs_ago: slot
+                .connected_at
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs()),
+        })
+        .collect()
+}
+
+/// Make `name` the active execution environment for `session_id`.
+pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
+    let (config, client) = {
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.get_mut(session_id).with_context(|| {
+            format!("no execution environments are registered for this session")
+        })?;
+        let slot = entry.envs.get(name).with_context(|| {
+            format!(
+                "unknown execution environment `{name}`. Known: {}",
+                entry.envs.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        if !slot.online() {
+            anyhow::bail!(
+                "execution environment `{name}` is offline. Use `env wait` with name=`{name}` to wait for it."
+            );
+        }
+        let out = (slot.config.clone(), slot.client.clone());
+        entry.active = Some(name.to_string());
+        out
+    };
+    {
+        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(session_id.to_string(), config);
+    }
+    if let Some(client) = client {
+        CLIENTS.lock().await.insert(session_id.to_string(), client);
+    }
+    ENV_CHANGED.notify_waiters();
+    list_envs(session_id)
+        .into_iter()
+        .find(|e| e.name == name)
+        .context("environment vanished during switch")
+}
+
+/// Outcome of [`wait_for_env`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvWaitOutcome {
+    Online(EnvStatus),
+    TimedOut,
+}
+
+/// Wait without polling until `name` (or, with `None`, any environment) is
+/// online. Returns immediately when it already is.
+pub async fn wait_for_env(
+    session_id: &str,
+    name: Option<&str>,
+    timeout: std::time::Duration,
+) -> EnvWaitOutcome {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let notified = ENV_CHANGED.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(found) = list_envs(session_id)
+            .into_iter()
+            .find(|e| e.online && name.is_none_or(|n| e.name == n))
+        {
+            return EnvWaitOutcome::Online(found);
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return EnvWaitOutcome::TimedOut;
+        }
+    }
+}
+
+/// Short guidance appended to disconnect errors so the agent can pick a
+/// sensible next step instead of retrying blindly.
+fn env_hint(session_id: &str) -> String {
+    let envs = list_envs(session_id);
+    if envs.is_empty() {
+        return String::new();
+    }
+    let others: Vec<String> = envs
+        .iter()
+        .filter(|e| !e.active)
+        .map(|e| {
+            format!(
+                "{} ({})",
+                e.name,
+                if e.online { "online" } else { "offline" }
+            )
+        })
+        .collect();
+    let mut hint = String::from(
+        " The execution environment is offline. Use the `env` tool: action=wait blocks (no tokens used) until it reconnects",
+    );
+    if others.is_empty() {
+        hint.push('.');
+    } else {
+        hint.push_str(&format!(
+            ", or action=switch to another environment: {}.",
+            others.join(", ")
+        ));
+    }
+    hint.push_str(" A command that was in flight may or may not have completed.");
+    hint
 }
 
 /// Remove a session's worker registration and tear down its live worker if any.
 pub async fn unregister_session_worker(session_id: &str) {
+    SESSION_ENVS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+    ENV_CHANGED.notify_waiters();
     {
         let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(session_id);
@@ -247,6 +476,7 @@ type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOu
 
 struct Client {
     frames: mpsc::UnboundedSender<Frame>,
+    alive: Arc<AtomicBool>,
     pending: Pending,
     pending_env: PendingEnv,
     pending_hook: PendingHook,
@@ -290,6 +520,8 @@ where
     let pending: Pending = Arc::default();
     let pending_env: PendingEnv = Arc::default();
     let pending_hook: PendingHook = Arc::default();
+    let alive = Arc::new(AtomicBool::new(true));
+    let reader_alive = Arc::clone(&alive);
     let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
 
     // The writer task owns the optional child, so closing the channel ends the worker.
@@ -380,6 +612,8 @@ where
                 _ => {}
             }
         }
+        reader_alive.store(false, Ordering::Relaxed);
+        ENV_CHANGED.notify_waiters();
         fail_all(
             &reader_pending,
             &reader_env,
@@ -393,6 +627,7 @@ where
 
     Arc::new(Client {
         frames,
+        alive,
         pending,
         pending_env,
         pending_hook,
@@ -414,12 +649,16 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
     let mut pool = CLIENTS.lock().await;
     if let Some(client) = pool.get(&pool_key)
         && !client.frames.is_closed()
+        && client.alive.load(Ordering::Relaxed)
     {
         return Ok((Arc::clone(client), config.working_dir));
     }
     let command = config.command;
     if command.trim().is_empty() {
-        anyhow::bail!("attached execution worker for session `{session_id}` disconnected");
+        anyhow::bail!(
+            "attached execution worker for session `{session_id}` disconnected.{}",
+            env_hint(session_id)
+        );
     }
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")
@@ -551,12 +790,27 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
             tool_call_id: ctx.tool_call_id.clone(),
             working_dir,
         })
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
-    let result = rx
-        .await
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "execution worker disconnected.{}",
+                env_hint(&ctx.session_id)
+            )
+        })?;
+    let result = rx.await.map_err(|_| {
+        anyhow::anyhow!(
+            "execution worker disconnected.{}",
+            env_hint(&ctx.session_id)
+        )
+    })?;
     guard.armed = false;
-    result
+    result.map_err(|e| {
+        let text = e.to_string();
+        if text.contains("execution worker disconnected") {
+            anyhow::anyhow!("{text}.{}", env_hint(&ctx.session_id))
+        } else {
+            e
+        }
+    })
 }
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.
@@ -931,6 +1185,25 @@ pub async fn connect_worker_to_gateway(
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
+    let env_name = std::env::var(ENV_NAME_ENV)
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+        })
+        .or_else(|| std::env::var("HOSTNAME").ok());
+    if let Some(name) = env_name
+        .map(|n| sanitize_env_name(&n))
+        .filter(|n| !n.is_empty())
+    {
+        req.push_str(&format!(
+            "{}: {name}\r\n",
+            jcode_serverless::gateway::ENV_NAME_HEADER
+        ));
+    }
     if let Some(dir) = working_dir {
         req.push_str(&format!(
             "{}: {}\r\n",
