@@ -101,6 +101,16 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
 
+    // Plain interactive sessions are serverless by default. Opt out with
+    // --no-serverless or JCODE_SERVERLESS=0.
+    if !args.serverless
+        && !args.no_serverless
+        && args.command.is_none()
+        && args.socket.is_none()
+        && serverless_default_enabled()
+    {
+        args.serverless = true;
+    }
     if args.serverless && args.socket.is_none() {
         if let Some(ssh_host) = args.serverless_host.as_deref() {
             let sock = ensure_serverless_runtime_tunnel(Some(ssh_host))?;
@@ -1094,3 +1104,10 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+
+fn serverless_default_enabled() -> bool {
+    match optional_env("JCODE_SERVERLESS") {
+        Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+        None => true,
+    }
+}
