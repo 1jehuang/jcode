@@ -23,10 +23,6 @@ use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
-fn allow_runtime_identity_mismatch() -> bool {
-    std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
 const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
 const AUTO_RELOAD_LOOP_WINDOW_SECS: u64 = 30;
 const AUTO_RELOAD_LOOP_MAX_ATTEMPTS: u32 = 2;
@@ -128,7 +124,7 @@ fn should_defer_history_for_runtime_identity(
     should_defer_history_for_runtime_identity_with_allow(
         server_has_update,
         client_detected_stale,
-        allow_runtime_identity_mismatch(),
+        std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some(),
     )
 }
 
@@ -407,9 +403,7 @@ fn handle_server_event_inner(
         ServerEvent::ToolStart { id, name } => {
             app.streaming.response_output.tool();
             app.usage_reset.openai_quota_rejected = false;
-            // Tool-call JSON is provider-generated output and is included in output-token
-            // usage. Keep the TPS timer running until the server reports ToolExec; actual
-            // tool execution time is excluded after that point.
+            // Count provider-generated tool-call JSON in TPS until ToolExec.
             app.resume_streaming_tps();
             app.clear_active_experimental_feature_notice();
             remote.handle_tool_start(&id, &name);
@@ -444,9 +438,7 @@ fn handle_server_event_inner(
             // A reconnect can resume during execution, without replaying the
             // ToolStart event that normally marks this response as tool work.
             app.streaming.response_output.tool();
-            // Provider output generation for this tool call is complete, but final usage
-            // snapshots often arrive later. Keep collecting deltas while excluding tool
-            // runtime from the elapsed TPS denominator.
+            // Collect late usage deltas while excluding tool runtime from TPS.
             app.pause_streaming_tps(true);
             let parsed_input = remote.get_tool_input(&id);
             let tool_call = ToolCall {
@@ -467,10 +459,7 @@ fn handle_server_event_inner(
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
-            // ToolExec is the authoritative "a tool is now running" signal. A
-            // late ConnectionPhase/MessageEnd can leave the status on
-            // Streaming after ToolStart, which made long tools such as
-            // `bg wait` render as a post-response step for minutes.
+            // Restore tool status after late ConnectionPhase/MessageEnd events.
             app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
@@ -1187,17 +1176,11 @@ fn handle_server_event_inner(
                 crate::provider::parse_failover_prompt_message(&message).is_some();
             let is_permanent_refresh_rejection =
                 crate::auth::refresh_state::error_is_permanent_rejection(&message);
-            let is_definitive_exhaustion =
-                jcode_provider_core::is_definitive_usage_exhaustion(&message);
-            let reset_duration =
-                if is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion
-                {
-                    None
-                } else {
-                    retry_after_secs
-                        .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
-                        .or_else(|| parse_rate_limit_error(&message))
-                };
+            let reset_duration = if is_failover_prompt || is_permanent_refresh_rejection {
+                None
+            } else {
+                app_mod::rate_limit_hold(&message, retry_after_secs)
+            };
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
