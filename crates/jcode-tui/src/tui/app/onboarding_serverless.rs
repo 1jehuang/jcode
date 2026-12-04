@@ -388,7 +388,15 @@ impl App {
     /// emailing a code when no such login is available or accepted.
     fn serverless_sign_in_detected(&mut self, email: String, sim: bool) {
         if sim {
-            self.serverless_send_code(email, sim);
+            // Rehearsal: no network and no keys. Mirror the real outcome:
+            // signed straight in when a local login can prove this email.
+            if crate::account_login::has_local_identity_for(&email) {
+                if let Some(page) = self.serverless_page_mut() {
+                    page.slot.put(ServerlessAsync::SignedIn { email });
+                }
+            } else {
+                self.serverless_send_code(email, sim);
+            }
             return;
         }
         self.serverless_spawn(async move {

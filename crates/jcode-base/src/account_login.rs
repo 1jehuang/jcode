@@ -515,3 +515,36 @@ fn id_token_fresh_for(token: &str, email: &str) -> bool {
             .as_str()
             .is_some_and(|e| e.trim().eq_ignore_ascii_case(email))
 }
+
+/// Offline check: whether `sign_in_with_local_identity` has a login it could
+/// try for `email`. Used by onboarding rehearsals, which must not mint keys.
+pub fn has_local_identity_for(email: &str) -> bool {
+    let wanted = email.trim().to_lowercase();
+    let matches = |e: Option<String>| e.is_some_and(|e| e.trim().eq_ignore_ascii_case(&wanted));
+    let codex_cli = crate::storage::user_home_path(".codex/auth.json")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.pointer("/tokens/id_token")?.as_str().map(str::to_owned));
+    codex_cli.is_some_and(|t| id_token_fresh_for(&t, &wanted))
+        || crate::auth::codex::list_accounts()
+            .unwrap_or_default()
+            .iter()
+            .any(|a| {
+                matches(
+                    a.id_token
+                        .as_deref()
+                        .and_then(crate::auth::codex::extract_email),
+                )
+            })
+        || matches(
+            crate::auth::gemini::load_tokens()
+                .ok()
+                .and_then(|t| t.email),
+        )
+        || matches(
+            crate::auth::antigravity::load_tokens()
+                .ok()
+                .and_then(|t| t.email),
+        )
+}
