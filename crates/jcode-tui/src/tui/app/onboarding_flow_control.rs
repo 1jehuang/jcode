@@ -308,6 +308,10 @@ impl App {
         // marker, so there is nothing to write here. Never clear an existing
         // opt-in; re-running onboarding must not change settings the user
         // already chose.
+        if self.onboarding_should_offer_serverless() {
+            self.onboarding_open_serverless();
+            return;
+        }
         self.set_onboarding_phase(OnboardingPhase::ModelSelect);
         self.onboarding_after_model_select();
     }
@@ -476,6 +480,12 @@ impl App {
             },
             Some(OnboardingPhase::ContinuePrompt { .. }) => {
                 self.handle_onboarding_continue_choice_key(code)
+            }
+            Some(OnboardingPhase::Serverless { .. }) => {
+                if self.inline_interactive_state.is_some() {
+                    return false;
+                }
+                self.handle_onboarding_serverless_key(code)
             }
             _ => false,
         }
@@ -1795,6 +1805,9 @@ impl App {
         // no-transcripts path calls `onboarding_finish()` before validating), so
         // gating it on `onboarding_flow_active()` would strand it forever.
         if self.onboarding_tick_model_validation() {
+            changed = true;
+        }
+        if self.onboarding_tick_serverless() {
             changed = true;
         }
         if !self.onboarding_flow_active() {
