@@ -13,6 +13,14 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+#[path = "bg_delivery.rs"]
+mod delivery;
+use delivery::{DeliveryHold, USER_INPUT_WAIT_NOTE, finish_wait_result, user_input_wait_output};
+
+#[cfg(test)]
+#[path = "bg_delivery_tests.rs"]
+mod delivery_tests;
+
 fn default_watch_notify() -> bool {
     true
 }
@@ -341,27 +349,6 @@ fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
     } else {
         (output.to_string(), false)
     }
-}
-
-const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
-
-async fn user_input_wait_output(
-    manager: &background::BackgroundTaskManager,
-    task_id: &str,
-) -> ToolOutput {
-    let task = manager.status(task_id).await;
-    let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
-    if let Some(task) = &task {
-        output.push_str(&format_task_details(task));
-    }
-    ToolOutput::new(output)
-        .with_title(format!("bg wait {}", task_id))
-        .with_metadata(json!({
-            "task_id": task_id,
-            "wait_reason": "user_message",
-            "timed_out": false,
-            "status": task.as_ref().map(|task| status_label(&task.status)),
-        }))
 }
 
 fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static str {
@@ -875,6 +862,10 @@ impl Tool for BgTool {
                     .unwrap_or_else(|| "Waiting for background task".to_string());
                 let wait_guard =
                     blocking.then(|| crate::wait_registry::register(&ctx.session_id, &wait_reason));
+                let hold = DeliveryHold(
+                    (blocking && manager.hold_delivery(&task_id, &ctx.session_id).await)
+                        .then(|| task_id.clone()),
+                );
                 let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
                 let wait_result = tokio::select! {
                     result = manager.wait(
@@ -890,6 +881,7 @@ impl Tool for BgTool {
                     }
                 };
                 drop(wait_guard);
+                let wait_result = finish_wait_result(wait_result, hold.completion());
                 match wait_result {
                     Some(wait_result) => {
                         let task = wait_result.task;
@@ -954,7 +946,8 @@ impl Tool for BgTool {
                             });
                         }
 
-                        Ok(ToolOutput::new(output)
+                        let terminal = is_terminal(&task.status);
+                        let reply = ToolOutput::new(output)
                             .with_title(format!("bg wait {}", task_id))
                             .with_metadata(json!({
                                 "task_id": task.task_id,
@@ -970,7 +963,11 @@ impl Tool for BgTool {
                                 "progress_event": wait_result.progress_event,
                                 "event_record": wait_result.event_record,
                                 "output_preview": preview_meta,
-                            })))
+                            }));
+                        if terminal {
+                            drop(hold.release().await);
+                        }
+                        Ok(reply)
                     }
                     None => Err(anyhow::anyhow!("Task not found: {}", task_id)),
                 }
