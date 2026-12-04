@@ -552,10 +552,12 @@ async fn context_limit_recovery_announces_measured_token_counts() {
     let transcript = serde_json::to_value(&agent.session.messages).unwrap();
     agent.provider_session_id = Some("stale-resume".into());
     agent.session.provider_session_id = agent.provider_session_id.clone();
-    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded"));
-    assert!(!agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded"));
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded", &[]));
+    assert!(
+        !agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded", &[])
+    );
     assert_eq!(agent.provider_session_id.as_deref(), Some("stale-resume"));
-    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded"));
+    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded", &[]));
     assert_eq!(
         serde_json::to_value(&agent.session.messages).unwrap(),
         transcript
