@@ -3694,6 +3694,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-alloc-counter"
+version = "0.1.0"
+
+[[package]]
 name = "jcode-ambient-types"
 version = "0.1.0"
 dependencies = [
@@ -3717,6 +3721,7 @@ dependencies = [
  "futures",
  "global-hotkey",
  "jcode-agent-runtime",
+ "jcode-alloc-counter",
  "jcode-ambient-types",
  "jcode-applet-types",
  "jcode-base",
@@ -3817,6 +3822,7 @@ dependencies = [
  "hex",
  "image",
  "jcode-agent-runtime",
+ "jcode-alloc-counter",
  "jcode-applet-types",
  "jcode-auth-types",
  "jcode-azure-auth",
@@ -3987,6 +3993,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-env",
+ "jcode-sys",
  "libc",
  "open",
  "serde",
@@ -4103,6 +4110,7 @@ name = "jcode-message-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-alloc-counter",
  "serde",
  "serde_json",
 ]
@@ -4183,6 +4191,7 @@ dependencies = [
 name = "jcode-provider-anthropic"
 version = "0.1.0"
 dependencies = [
+ "jcode-alloc-counter",
  "jcode-env",
  "jcode-logging",
  "jcode-message-types",
@@ -4317,6 +4326,7 @@ dependencies = [
  "flate2",
  "futures",
  "httpdate",
+ "jcode-alloc-counter",
  "jcode-env",
  "jcode-logging",
  "jcode-message-types",
@@ -4413,6 +4423,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "jcode-alloc-counter",
  "jcode-base",
  "jcode-env",
  "jcode-message-types",
@@ -4461,6 +4472,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "jcode-alloc-counter",
  "jcode-core",
  "jcode-logging",
  "jcode-message-types",
@@ -4480,6 +4492,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures",
+ "jcode-alloc-counter",
  "jcode-base",
  "jcode-env",
  "jcode-message-types",
@@ -4571,6 +4584,7 @@ dependencies = [
  "jcode-harness-api",
  "jcode-logging",
  "jcode-provider-metadata",
+ "jcode-sys",
  "jcode-todo-policy",
  "jcode-transport",
  "jsonschema",
@@ -4632,8 +4646,9 @@ name = "jcode-session-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-alloc-counter",
  "jcode-message-types",
- "libc",
+ "jcode-sys",
  "memchr",
  "serde",
 ]
@@ -5064,6 +5079,7 @@ dependencies = [
  "jcode-base",
  "jcode-env",
  "jcode-provider-env",
+ "jcode-sys",
  "libc",
  "rand 0.9.3",
  "regex",

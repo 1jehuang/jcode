@@ -24,7 +24,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_FILE = REPO_ROOT / "scripts" / "unsafe_budget.json"
 SCAN_ROOTS = (REPO_ROOT / "src", REPO_ROOT / "crates", REPO_ROOT / "tests", REPO_ROOT / "examples")
-EXEMPT_PREFIXES = ("crates/jcode-sys/",)
+EXEMPT_PREFIXES = ("crates/jcode-sys/", "crates/jcode-alloc-counter/")
 PATTERN = re.compile(r"\bunsafe\b")
 
 

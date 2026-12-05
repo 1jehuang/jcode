@@ -9,6 +9,7 @@ autobins = false
 members = [
     ".",
     "crates/jcode-agent-runtime",
+    "crates/jcode-alloc-counter",
     "crates/jcode-app-core",
     "crates/jcode-sys",
     "crates/jcode-docs-data",
