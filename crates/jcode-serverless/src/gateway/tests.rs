@@ -450,6 +450,37 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     let grant = parsed["grant"].as_str().unwrap();
     assert_eq!(parsed["imported_providers"], 1);
 
+    // The optional manifest must survive the authenticated gateway-to-proxy
+    // exchange, not merely deserialize successfully at either end.
+    let policy_exchange = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &serde_json::json!({
+            "account_token":"jcode-acct-alice","provider":"anthropic",
+            "credentials":{"anthropic":"ALICE_BYOK_KEY"},
+            "routing":{"version":1,"failover_enabled":false,"routes":[{
+                "slot":"anthropic","account_key":"anthropic-api","provider":"anthropic",
+                "priority":2,"auto_switch":false
+            }]}
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(policy_exchange.contains("200 OK"), "{policy_exchange}");
+    let policy = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert!(policy.contains("200 OK"), "{policy}");
+    assert!(!policy.contains("ALICE_BYOK_KEY"));
+    let policy: serde_json::Value =
+        serde_json::from_str(policy.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        policy["routing"]["routes"][0]["account_key"],
+        "anthropic-api"
+    );
+    assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
+    assert_eq!(policy["routing"]["failover_enabled"], false);
+
     // Alice immediately executes a turn using her imported BYOK credential!
     let turn = http_call(
         gw.addr(),

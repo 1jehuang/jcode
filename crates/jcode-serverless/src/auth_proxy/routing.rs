@@ -98,13 +98,8 @@ fn validate_manifest(
         "routing snapshot must describe every credential"
     );
     let mut slots = std::collections::HashSet::new();
-    let mut keys = std::collections::HashSet::new();
     for route in &manifest.routes {
         anyhow::ensure!(slots.insert(&route.slot), "duplicate routing slot");
-        anyhow::ensure!(
-            keys.insert(&route.account_key),
-            "duplicate routing identity"
-        );
         anyhow::ensure!(
             !route.account_key.trim().is_empty(),
             "missing routing identity"
