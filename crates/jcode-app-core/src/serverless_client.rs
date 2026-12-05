@@ -18,7 +18,7 @@ use std::time::Duration;
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GrantExchange {
     pub tenant_id: String,
     pub provider: String,
@@ -34,6 +34,32 @@ pub const SERVERLESS_GRANT_ENV: &str = "JCODE_SERVERLESS_GRANT";
 pub const SERVERLESS_PROVIDER_ENV: &str = "JCODE_SERVERLESS_PROVIDER";
 pub const SERVERLESS_TENANT_ENV: &str = "JCODE_SERVERLESS_TENANT";
 pub const SERVERLESS_STORED_PROVIDERS_ENV: &str = "JCODE_SERVERLESS_STORED_PROVIDERS";
+/// Marks the running process as serverless-backed. `Session::create` reads it
+/// to label new sessions, so it decides serverless-ness for whichever process
+/// *creates* the session — the daemon, not the client that asked for it.
+pub const SERVERLESS_RUNTIME_ENV: &str = "JCODE_SERVERLESS_RUNTIME";
+
+/// Every environment variable that makes a process serverless-backed.
+///
+/// These are process-global and inherited by children, so they have to be
+/// cleared deliberately: a client that opts out, and the shared daemon it may
+/// spawn, must not pick up serverless state from whatever launched them.
+pub const SERVERLESS_SESSION_ENV: &[&str] = &[
+    SERVERLESS_RUNTIME_ENV,
+    SERVERLESS_GRANT_ENV,
+    SERVERLESS_PROVIDER_ENV,
+    SERVERLESS_TENANT_ENV,
+    SERVERLESS_STORED_PROVIDERS_ENV,
+    SERVERLESS_URL_ENV,
+];
+
+/// Drop inherited serverless state from this process, so sessions it creates
+/// (and children it spawns) are plain local sessions.
+pub fn clear_serverless_env() {
+    for key in SERVERLESS_SESSION_ENV {
+        crate::env::remove_var(key);
+    }
+}
 
 /// Exchange the user's Jcode account token + local BYOK auths and populate the
 /// process environment so the full Jcode TUI launches directly against the
@@ -60,7 +86,15 @@ pub async fn bootstrap_serverless_tui_env(
         "openai" | "openai-api" => "openai",
         other => other,
     };
-    let ex = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+    let fingerprint = grant_cache_fingerprint(gateway_url, &account_token, provider, &creds);
+    let ex = match load_cached_grant(&fingerprint, now_unix_s()) {
+        Some(ex) => ex,
+        None => {
+            let ex = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+            store_cached_grant(&fingerprint, &ex, now_unix_s());
+            ex
+        }
+    };
     crate::env::set_var(SERVERLESS_URL_ENV, gateway_url);
     crate::env::set_var(SERVERLESS_GRANT_ENV, &ex.grant);
     crate::env::set_var(SERVERLESS_PROVIDER_ENV, &ex.provider);
@@ -70,6 +104,147 @@ pub async fn bootstrap_serverless_tui_env(
         ex.stored_providers.join(","),
     );
     Ok(ex)
+}
+
+/// Reuse a cached grant only while it has at least this long left, so a
+/// session never starts on a grant about to expire.
+const GRANT_CACHE_MIN_REMAINING_S: u64 = 15 * 60;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CachedGrant {
+    fingerprint: String,
+    expires_at: u64,
+    exchange: GrantExchange,
+}
+
+fn now_unix_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn grant_cache_path() -> Option<std::path::PathBuf> {
+    crate::storage::jcode_dir()
+        .ok()
+        .map(|d| d.join("cloud").join("serverless-grant.json"))
+}
+
+/// Hash of everything the exchange depends on. Any change (other gateway,
+/// account, provider, or a refreshed BYOK credential that must be re-imported
+/// into the vault) misses the cache and forces a fresh exchange.
+fn grant_cache_fingerprint(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    creds: &HashMap<String, String>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [gateway_url.trim_end_matches('/'), account_token, provider] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    let mut keys: Vec<_> = creds.keys().collect();
+    keys.sort();
+    for k in keys {
+        h.update(k.as_bytes());
+        h.update([0]);
+        h.update(creds[k].as_bytes());
+        h.update([0]);
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn cached_grant_if_fresh(
+    cached: CachedGrant,
+    fingerprint: &str,
+    now: u64,
+) -> Option<GrantExchange> {
+    (cached.fingerprint == fingerprint
+        && cached.expires_at > now.saturating_add(GRANT_CACHE_MIN_REMAINING_S))
+    .then_some(cached.exchange)
+}
+
+fn load_cached_grant(fingerprint: &str, now: u64) -> Option<GrantExchange> {
+    let bytes = std::fs::read(grant_cache_path()?).ok()?;
+    let cached: CachedGrant = serde_json::from_slice(&bytes).ok()?;
+    cached_grant_if_fresh(cached, fingerprint, now)
+}
+
+fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
+    let Some(path) = grant_cache_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let cached = CachedGrant {
+        fingerprint: fingerprint.to_string(),
+        expires_at: now.saturating_add(ex.expires_in),
+        exchange: ex.clone(),
+    };
+    if let Err(e) = crate::storage::write_json_secret(&path, &cached) {
+        crate::logging::warn(&format!("could not cache serverless grant: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod grant_cache_tests {
+    use super::*;
+
+    fn ex(expires_in: u64) -> GrantExchange {
+        GrantExchange {
+            tenant_id: "t".into(),
+            provider: "anthropic".into(),
+            grant: "g".into(),
+            expires_in,
+            imported_providers: 0,
+            stored_providers: vec![],
+        }
+    }
+
+    #[test]
+    fn fresh_matching_grant_is_reused() {
+        let c = CachedGrant {
+            fingerprint: "f".into(),
+            expires_at: 1000 + 3600,
+            exchange: ex(3600),
+        };
+        assert!(cached_grant_if_fresh(c, "f", 1000).is_some());
+    }
+
+    #[test]
+    fn nearly_expired_or_mismatched_grant_is_refetched() {
+        let near = CachedGrant {
+            fingerprint: "f".into(),
+            expires_at: 1000 + 60,
+            exchange: ex(3600),
+        };
+        assert!(cached_grant_if_fresh(near, "f", 1000).is_none());
+        let other = CachedGrant {
+            fingerprint: "f".into(),
+            expires_at: 1000 + 3600,
+            exchange: ex(3600),
+        };
+        assert!(cached_grant_if_fresh(other, "g", 1000).is_none());
+    }
+
+    #[test]
+    fn fingerprint_changes_when_a_credential_rotates() {
+        let mut creds = HashMap::new();
+        creds.insert("anthropic".to_string(), "a".to_string());
+        let before = grant_cache_fingerprint("https://x", "tok", "anthropic", &creds);
+        creds.insert("anthropic".to_string(), "b".to_string());
+        assert_ne!(
+            before,
+            grant_cache_fingerprint("https://x", "tok", "anthropic", &creds)
+        );
+        assert_eq!(
+            grant_cache_fingerprint("https://x/", "tok", "anthropic", &creds),
+            grant_cache_fingerprint("https://x", "tok", "anthropic", &creds)
+        );
+    }
 }
 
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
