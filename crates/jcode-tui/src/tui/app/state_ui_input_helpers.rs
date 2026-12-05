@@ -44,6 +44,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/commands", "Alias for /help"),
     RegisteredCommand::public("/model", "List or switch models"),
     RegisteredCommand::public("/models", "Alias for /model"),
+    RegisteredCommand::public("/tasks", "Browse background shells and managed agents"),
     RegisteredCommand::public(
         "/provider-test-coverage",
         "Show live-test evidence for the current provider/model",
@@ -161,6 +162,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
     ),
+    RegisteredCommand::public("/plugin", "Manage local plugin catalogs and installations"),
     RegisteredCommand::public("/id", "Show and copy server, client, and session ID info"),
     RegisteredCommand::public("/version", "Show current version"),
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),

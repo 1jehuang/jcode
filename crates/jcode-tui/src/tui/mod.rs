@@ -40,10 +40,12 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod core;
+pub mod dialog;
 pub(crate) mod fuzzy;
 pub mod herdr;
 mod info_widget_cloud;
 mod info_widget_cloud_directories;
+mod plugin_command;
 // Terminal image display + metadata helpers now live in the dependency-free
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
 // so existing `crate::tui::image` paths keep working.
@@ -781,6 +783,13 @@ pub trait TuiState {
         None
     }
     /// Running and recently completed background tasks for the session.
+    fn dialog(&self) -> Option<&dialog::Dialog> {
+        None
+    }
+    fn task_pill_selected(&self) -> bool {
+        false
+    }
+
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }

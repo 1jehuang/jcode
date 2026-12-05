@@ -2934,13 +2934,22 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         input_ui::wrapped_input_line_count(app, chat_area.width, next_prompt).min(10) as u16;
     // Add 1 line for command suggestions, shell mode hints, or the Ctrl+Enter hint.
     let hint_line_height = input_ui::input_hint_line_height(app);
-    let inline_block_height: u16 = inline_ui_height(app);
+    let dialog_height = app.dialog().map(|dialog| {
+        dialog
+            .desired_height()
+            .min((chat_area.height.saturating_mul(2) / 3).max(3))
+    });
+    let inline_block_height: u16 = if dialog_height.is_some() {
+        0
+    } else {
+        inline_ui_height(app)
+    };
     let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
     let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
-    let input_height = base_input_height + hint_line_height;
+    let input_height = dialog_height.unwrap_or(base_input_height + hint_line_height);
 
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("prepare_messages".to_string());
@@ -3427,13 +3436,18 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         frame.render_widget(Paragraph::new(blocker_lines), chunks[6]);
     }
 
-    let _input_cursor = input_ui::draw_input(
-        frame,
-        app,
-        chunks[7],
-        user_count + pending_count + 1,
-        &mut debug_capture,
-    );
+    let _input_cursor = if let Some(dialog) = app.dialog() {
+        dialog.render(frame, chunks[7]);
+        None
+    } else {
+        Some(input_ui::draw_input(
+            frame,
+            app,
+            chunks[7],
+            user_count + pending_count + 1,
+            &mut debug_capture,
+        ))
+    };
 
     if overscroll_height > 0 {
         input_ui::draw_overscroll_status(frame, app, chunks[8]);

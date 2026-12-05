@@ -1,0 +1,131 @@
+use super::*;
+
+#[test]
+fn prompt_history_inactive_cache_bounds_large_and_empty_sessions() {
+    let mut app = super::super::tests::create_test_app();
+    for index in 0..12 {
+        app.activate_prompt_history(&format!("large-{index}"));
+        app.persisted_prompt_history = Some(vec!["x".repeat(8 * 1024 * 1024)]);
+    }
+    let cached = &app.prompt_history_scope.sessions;
+    let bytes: usize = cached
+        .values()
+        .map(|(history, _)| {
+            history.capacity() * std::mem::size_of::<String>()
+                + history.iter().map(String::capacity).sum::<usize>()
+        })
+        .sum();
+    assert!(bytes <= MAX_PERSISTED_BYTES, "cached {bytes} bytes");
+    for index in 0..100 {
+        app.activate_prompt_history(&format!("empty-{index}"));
+    }
+    assert!(app.prompt_history_scope.sessions.len() <= 8);
+}
+
+#[test]
+fn prompt_history_cached_target_survives_cache_eviction() {
+    let mut app = super::super::tests::create_test_app();
+    app.activate_prompt_history("target");
+    app.persisted_prompt_history = Some(vec!["target prompt".to_string()]);
+    app.activate_prompt_history("cold");
+    app.persisted_prompt_history = Some(vec!["x".repeat(16 * 1024 * 1024)]);
+    app.activate_prompt_history("source");
+    app.persisted_prompt_history = Some(vec!["y".repeat(16 * 1024 * 1024)]);
+    app.input = "unsent draft".to_string();
+    app.cursor_pos = 6;
+    app.activate_prompt_history("target");
+    assert_eq!(
+        app.persisted_prompt_history.as_ref().unwrap(),
+        &["target prompt"]
+    );
+    assert_eq!((&*app.input, app.cursor_pos), ("unsent draft", 6));
+    assert!(app.prompt_history_scope.sessions.len() <= 1);
+}
+
+fn exercise_prompt_history_pending_eviction(backfill: bool) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.jsonl");
+    append_to_path(&path, "known anchor");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let target = path.clone();
+    let worker = std::thread::spawn(move || {
+        let mut app = super::super::tests::create_test_app();
+        app.session.id = "original".into();
+        app.prompt_history_scope.persistence_test_path = Some(target.clone());
+        app.activate_prompt_history("original");
+        app.adopt_prompt_history_display();
+        if backfill {
+            app.replace_display_messages(vec![
+                crate::tui::DisplayMessage::user("missing older"),
+                crate::tui::DisplayMessage::user("known anchor"),
+            ]);
+            app.merged_prompt_history();
+        } else {
+            app.record_prompt_history("missing first");
+            app.record_prompt_history("missing second");
+            app.record_prompt_history("missing first");
+        }
+        // A rewind removed these rows: the transcript cannot repair recall.
+        app.replace_display_messages(Vec::new());
+        app.prompt_history_scope.persistence_test_path = None;
+        for index in 0..12 {
+            app.activate_prompt_history(&format!("other-{index}"));
+        }
+        let evicted = !app.prompt_history_scope.sessions.contains_key("original");
+        app.prompt_history_scope.persistence_test_path = Some(target.clone());
+        app.activate_prompt_history("original");
+        let history = app.merged_prompt_history();
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        let recalled = app.input.clone();
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .unwrap();
+        for ch in "missing".chars() {
+            app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE)
+                .unwrap();
+        }
+        let matches = app.prompt_history_search.as_ref().unwrap().matches.clone();
+        tx.send((evicted, history, recalled, matches, load_from_path(&target)))
+            .unwrap();
+        drop(app);
+    });
+    let observed = rx.recv_timeout(Duration::from_secs(10));
+    drop(lock);
+    worker.join().unwrap();
+    let (evicted, history, recalled, matches, disk_while_locked) = observed.unwrap();
+    assert!(evicted, "regression must exercise a real cache miss");
+    assert_eq!(disk_while_locked, ["known anchor"]);
+    let expected = if backfill {
+        vec!["missing older", "known anchor"]
+    } else {
+        vec!["known anchor", "missing second", "missing first"]
+    };
+    assert_eq!(
+        load_from_path(&path),
+        expected,
+        "accepted writes must drain"
+    );
+    assert_eq!(
+        history, expected,
+        "eviction lost accepted prompt-history writes"
+    );
+    assert_eq!(recalled, *expected.last().unwrap());
+    assert_eq!(matches.len(), if backfill { 1 } else { 2 });
+}
+
+#[test]
+fn prompt_history_pending_submissions_survive_cache_eviction() {
+    exercise_prompt_history_pending_eviction(false);
+}
+
+#[test]
+fn prompt_history_pending_backfill_survives_cache_eviction() {
+    exercise_prompt_history_pending_eviction(true);
+}

@@ -14,6 +14,7 @@ use poll_policy::{
 mod debug_events;
 #[path = "backend_screen.rs"]
 mod screen;
+mod sessions;
 mod ssh_sessions;
 
 pub use debug_events::{DebugEvent, DebugMessage};
@@ -615,6 +616,24 @@ impl RemoteConnection {
             .await
     }
 
+    pub async fn stop_swarm_member(&mut self, target_session: String) -> Result<u64> {
+        let session_id = self
+            .session_id()
+            .ok_or_else(|| anyhow::anyhow!("no session yet"))?
+            .to_string();
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::CommStop {
+            id,
+            session_id,
+            target_session,
+            force: None,
+        })
+        .await?;
+        self.pending_runtime_commands.insert(id);
+        Ok(id)
+    }
+
     /// Execute a daemon-owned command without submitting a conversation turn.
     pub async fn runtime_command(&mut self, command: &str, args: Vec<String>) -> Result<u64> {
         let id = self.next_request_id;
@@ -856,39 +875,6 @@ impl RemoteConnection {
         let id = self.next_request_id;
         self.next_request_id += 1;
         self.send_request(Request::AccountUsage { id }).await
-    }
-
-    /// Resume a specific session by ID
-    pub async fn resume_session(&mut self, session_id: &str) -> Result<()> {
-        if self.session_id.as_deref() != Some(session_id) {
-            let had_cloud_authority = self.cloud_authority.is_some()
-                || self.jarvis_tools_configured
-                || self.local_tools_request.is_some();
-            self.revoke_cloud_authority();
-            if had_cloud_authority {
-                self.clear_local_tools().await?;
-            }
-        }
-        let request = Request::ResumeSession {
-            id: self.next_request_id,
-            session_id: session_id.to_string(),
-            client_instance_id: self.client_instance_id.clone(),
-            client_has_local_history: false,
-            allow_session_takeover: false,
-            client_name: None,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        // An explicit picker/workspace switch must accept the target's History
-        // even when a SessionId event (or reload-time local restore) associated
-        // this connection with the target before History arrived. Otherwise
-        // `has_loaded_history` still describes the source session and the TUI
-        // drops the target replay as a duplicate, leaving an orphan resume with
-        // an empty transcript despite its intact persisted messages (#753).
-        // History application replaces the display vector, so repeated payloads
-        // remain idempotent rather than appending duplicate messages.
-        self.has_loaded_history = false;
-        Ok(())
     }
 
     /// Request a wider compacted-history window for the active session.
