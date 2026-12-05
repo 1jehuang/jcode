@@ -912,12 +912,35 @@ fn resume_invocation_args(session_id: &str, socket: Option<&str>) -> Vec<String>
     {
         return remote_resume_invocation_args(session_id, &host, lease.repo_root.as_deref());
     }
+    local_resume_invocation_args(session_id, socket, current_process_is_serverless())
+}
+
+/// Whether this client runs against the serverless runtime. `--serverless`
+/// sets `JCODE_SERVERLESS_RUNTIME` and `--no-serverless` clears it.
+fn current_process_is_serverless() -> bool {
+    jcode_env::var("JCODE_SERVERLESS_RUNTIME").is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// Spawned windows (fork, review, transfer, ...) keep the parent's runtime.
+/// Without an explicit flag the child falls back to the configured default,
+/// so forking a local session could silently land on serverless.
+fn local_resume_invocation_args(
+    session_id: &str,
+    socket: Option<&str>,
+    serverless: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--fresh-spawn".to_string(),
         "--resume".to_string(),
         session_id.to_string(),
     ];
-    if let Some(socket) = socket.filter(|s| !s.trim().is_empty()) {
+    let socket = socket.filter(|s| !s.trim().is_empty());
+    if !serverless {
+        args.push("--no-serverless".to_string());
+    } else if socket.is_none() {
+        args.push("--serverless".to_string());
+    }
+    if let Some(socket) = socket {
         args.push("--socket".to_string());
         args.push(socket.to_string());
     }
