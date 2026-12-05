@@ -89,6 +89,7 @@ pub async fn bootstrap_serverless_tui_env(
             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
         )
     })?;
+    refresh_local_claude_accounts().await;
     let (creds, vault_keys) = collect_local_byok_credentials_with_keys();
     let norm = provider_arg.trim().to_ascii_lowercase();
     let provider = match norm.as_str() {
@@ -382,6 +383,64 @@ fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
     builder.build().context("failed to build HTTP client")
 }
 
+// Refresh before taking the upload snapshot, including inactive saved accounts.
+// The high-level OAuth API serializes per account, reloads rotated tokens under
+// its lock, guards permanent rejections, and persists successful refreshes.
+const CLAUDE_BOOTSTRAP_REFRESH_MARGIN_MS: i64 = 300_000;
+const CLAUDE_BOOTSTRAP_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn claude_bootstrap_refresh_needed(expires: i64, refresh: &str, now_ms: i64) -> bool {
+    expires <= now_ms.saturating_add(CLAUDE_BOOTSTRAP_REFRESH_MARGIN_MS)
+        && !refresh.trim().is_empty()
+}
+
+async fn refresh_local_claude_accounts() {
+    // Hidden credentials must not trigger network activity either.
+    if provider_hidden(
+        "anthropic",
+        &crate::config::config().provider.hidden_providers,
+    ) {
+        return;
+    }
+    let Ok(accounts) = crate::auth::claude::list_accounts() else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let candidates = accounts.into_iter().filter(|account| {
+        claude_bootstrap_refresh_needed(account.expires, &account.refresh, now_ms)
+    });
+    refresh_bootstrap_accounts(
+        candidates,
+        CLAUDE_BOOTSTRAP_REFRESH_TIMEOUT,
+        |account| async move {
+            crate::auth::oauth::refresh_claude_tokens_for_account(&account.refresh, &account.label)
+                .await
+                .map(|_| ())
+        },
+    )
+    .await;
+}
+
+async fn refresh_bootstrap_accounts<A, F, Fut>(
+    accounts: impl IntoIterator<Item = A>,
+    timeout: Duration,
+    refresh: F,
+) where
+    F: Fn(A) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    // Independent accounts refresh concurrently, so a slow or broken account
+    // cannot consume the startup budget for every other account. Failures never
+    // delete credentials: collection reloads all successful and still-live ones.
+    // Do not log OAuth errors, which can contain credential-bearing responses.
+    futures::future::join_all(
+        accounts
+            .into_iter()
+            .map(|account| tokio::time::timeout(timeout, refresh(account))),
+    )
+    .await;
+}
+
 /// Collect the user's local BYOK provider keys from environment variables and
 /// saved local Jcode OAuth/auth files so they can be imported into the
 /// out-of-process `AuthProxy` vault for this session. Platform inference is
@@ -460,6 +519,7 @@ pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, V
     }
     if !creds.contains_key("anthropic")
         && let Ok(c) = crate::auth::claude::load_credentials()
+        && c.expires_at > chrono::Utc::now().timestamp_millis()
         && !c.access_token.trim().is_empty()
     {
         creds.insert("anthropic".to_string(), c.access_token);
@@ -745,6 +805,7 @@ pub async fn run_interactive_session(
             "No Jcode account token found. Run `jcode account login` first (free accounts supported)."
         )
     })?;
+    refresh_local_claude_accounts().await;
     let creds = collect_local_byok_credentials();
     let provider = if provider.eq_ignore_ascii_case("auto") || provider.trim().is_empty() {
         "anthropic"
@@ -833,6 +894,42 @@ mod tests {
     };
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::Arc;
+
+    #[test]
+    fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
+        let now = 1_000_000;
+        for expires in [0, now - 1, now, now + 299_999, now + 300_000] {
+            assert!(claude_bootstrap_refresh_needed(expires, "refresh", now));
+        }
+        assert!(!claude_bootstrap_refresh_needed(
+            now + 300_001,
+            "refresh",
+            now
+        ));
+        for refresh in ["", " \t"] {
+            assert!(!claude_bootstrap_refresh_needed(now - 1, refresh, now));
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_bootstrap_refresh_isolates_failure_and_bounds_wait() {
+        let completed = std::sync::atomic::AtomicUsize::new(0);
+        refresh_bootstrap_accounts([0, 1, 2], Duration::from_millis(10), |account| {
+            let completed = &completed;
+            async move {
+                match account {
+                    0 => anyhow::bail!("mock rejection"),
+                    1 => std::future::pending::<Result<()>>().await,
+                    _ => {
+                        completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                }
+            }
+        })
+        .await;
+        assert_eq!(completed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn reexec_runtime_mode_is_explicit_even_when_local() {
