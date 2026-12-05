@@ -1465,7 +1465,7 @@ pub async fn init_provider_for_run(
     model: Option<&str>,
     allow_login_bootstrap: bool,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if let Some(provider) = gateway_provider_if_requested()? {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
         return Ok(provider);
     }
     init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
@@ -1477,7 +1477,7 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if let Some(provider) = gateway_provider_if_requested()? {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
         return Ok(provider);
     }
     init_provider_with_options(choice, model, true, false, true).await
@@ -1485,7 +1485,9 @@ pub async fn init_provider_for_serve(
 
 /// Check runtime intent before any local provider or saved route is consulted.
 /// A missing grant is a failed cloud bootstrap, never permission to run locally.
-fn gateway_provider_if_requested() -> Result<Option<Arc<dyn provider::Provider>>> {
+fn gateway_provider_if_requested(
+    model: Option<&str>,
+) -> Result<Option<Arc<dyn provider::Provider>>> {
     let grant = jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV).ok();
     let requested = jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
         .map(|runtime| runtime.trim().eq_ignore_ascii_case("serverless"))
@@ -1502,9 +1504,16 @@ fn gateway_provider_if_requested() -> Result<Option<Arc<dyn provider::Provider>>
             .is_some_and(|grant| !grant.trim().is_empty()),
         "Serverless runtime requires a gateway grant, refusing local provider initialization"
     );
-    Ok(Some(Arc::new(
-        crate::serverless_client::ServerlessGatewayProvider::from_env()?,
-    )))
+    let gateway: Arc<dyn provider::Provider> =
+        Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
+    if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
+        if model != gateway.model() {
+            gateway.set_model(model).with_context(|| format!(
+                "Serverless gateway cannot preserve requested model '{model}'. Exact model/account route forwarding is not supported yet. Keep this session local or start a new serverless session without a model override. No local provider was initialized."
+            ))?;
+        }
+    }
+    Ok(Some(gateway))
 }
 
 pub async fn init_provider_quiet(
