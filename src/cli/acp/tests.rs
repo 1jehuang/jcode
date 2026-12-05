@@ -799,6 +799,162 @@ fn acp_turn_outcome_maps_terminal_limits_and_refusals() {
     assert_eq!(o.stop_reason(false), "end_turn");
 }
 
+fn subagent_member(session_id: &str, status: &str) -> crate::protocol::SwarmMemberStatus {
+    crate::protocol::SwarmMemberStatus {
+        session_id: session_id.to_string(),
+        report_back_to_session_id: Some("session1".to_string()),
+        status: status.to_string(),
+        task_label: Some(format!("task for {session_id}")),
+        friendly_name: None,
+        detail: None,
+        role: None,
+        is_headless: None,
+        live_attachments: None,
+        status_age_secs: None,
+        output_tail: None,
+        todo_progress: None,
+        todo_items: Vec::new(),
+        runtime: Default::default(),
+    }
+}
+
+#[test]
+fn event_mapper_emits_subagent_update_only_when_client_advertises_subagents() {
+    let members = vec![subagent_member("child-1", "running")];
+
+    let mut supported = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    let updates = supported.map_event(ServerEvent::SwarmStatus {
+        members: members.clone(),
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "subagent_update");
+    assert_eq!(updates[0]["sessionId"], "child-1");
+    assert_eq!(updates[0]["state"]["state"], "running");
+    assert_eq!(updates[0]["title"], "task for child-1");
+
+    let mut unsupported = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let updates = unsupported.map_event(ServerEvent::SwarmStatus { members });
+    assert!(
+        updates.is_empty(),
+        "swarm status must stay invisible without the subagents capability"
+    );
+}
+
+#[test]
+fn event_mapper_maps_reasoning_delta_to_agent_thought_chunk() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let updates = mapper.map_event(ServerEvent::ReasoningDelta {
+        text: "weighing options".to_string(),
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {
+                "type": "text",
+                "text": "weighing options",
+            }
+        })]
+    );
+}
+
+#[test]
+fn event_mapper_maps_todos_to_plan_updates() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let payload = json!({
+        "todos": [
+            {"content": "write tests", "status": "completed", "priority": "high"},
+            {"content": "review", "status": "in_progress", "priority": "medium"},
+            {"content": "ship", "status": "pending"},
+            {"content": "abandoned idea", "status": "cancelled"},
+        ]
+    })
+    .to_string();
+    let updates = mapper.map_event(ServerEvent::Todos {
+        session_id: "session1".to_string(),
+        payload,
+        pushes: true,
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "plan",
+            "entries": [
+                {"content": "write tests", "status": "completed", "priority": "high"},
+                {"content": "review", "status": "in_progress", "priority": "medium"},
+                {"content": "ship", "status": "pending", "priority": "medium"},
+            ]
+        })]
+    );
+}
+
+#[test]
+fn event_mapper_tolerates_malformed_todo_payloads() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    for payload in [
+        "not json at all",
+        "{\"todos\": \"not an array\"}",
+        "{\"todos\": []}",
+    ] {
+        let updates = mapper.map_event(ServerEvent::Todos {
+            session_id: "session1".to_string(),
+            payload: payload.to_string(),
+            pushes: true,
+        });
+        assert!(
+            updates.is_empty(),
+            "payload `{payload}` must map to nothing"
+        );
+    }
+}
+
+#[test]
+fn event_mapper_maps_subagent_lifecycle_states() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    for (status, state, stop_reason) in [
+        ("running", "running", None),
+        ("streaming", "running", None),
+        ("thinking", "running", None),
+        ("queued", "running", None),
+        ("running_stale", "running", None),
+        ("ready", "idle", None),
+        ("completed", "idle", Some("end_turn")),
+        ("done", "idle", Some("end_turn")),
+        ("failed", "idle", Some("error")),
+        ("crashed", "idle", Some("error")),
+        ("stopped", "idle", Some("cancelled")),
+        ("closed", "idle", None),
+        ("disconnected", "idle", None),
+        ("hibernating", "unknown", None),
+    ] {
+        let updates = mapper.map_event(ServerEvent::SwarmStatus {
+            members: vec![subagent_member(&format!("member-{status}"), status)],
+        });
+        assert_eq!(updates.len(), 1, "status `{status}` must announce once");
+        assert_eq!(updates[0]["sessionId"], format!("member-{status}"));
+        assert_eq!(updates[0]["state"]["state"], state, "status `{status}`");
+        match stop_reason {
+            Some(reason) => assert_eq!(updates[0]["state"]["stopReason"], reason),
+            None => assert!(updates[0]["state"].get("stopReason").is_none()),
+        }
+    }
+
+    // A repeat broadcast with an unchanged state is deduplicated.
+    let same = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("member-running", "running")],
+    });
+    assert!(same.is_empty(), "unchanged state must not re-emit");
+
+    // A transition emits a state-only patch (no title).
+    let changed = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("member-running", "failed")],
+    });
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["state"]["state"], "idle");
+    assert_eq!(changed[0]["state"]["stopReason"], "error");
+    assert!(changed[0].get("title").is_none());
+}
+
 #[test]
 fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     let mut o = TurnOutcome::default();
