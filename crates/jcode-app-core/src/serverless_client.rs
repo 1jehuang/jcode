@@ -43,6 +43,21 @@ pub const SERVERLESS_VAULT_KEYS_ENV: &str = "JCODE_SERVERLESS_VAULT_KEYS";
 /// *creates* the session — the daemon, not the client that asked for it.
 pub const SERVERLESS_RUNTIME_ENV: &str = "JCODE_SERVERLESS_RUNTIME";
 
+/// Pin a replacement client to the current runtime instead of reapplying the
+/// user's startup default. In particular, `--no-serverless` is not persisted
+/// in the environment, so merely inheriting it loses the opt-out on reload.
+pub fn reexec_runtime_arg() -> &'static str {
+    runtime_arg_for(jcode_env::var(SERVERLESS_RUNTIME_ENV).ok().as_deref())
+}
+
+fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
+    if runtime.is_some_and(|value| !value.trim().is_empty()) {
+        "--serverless"
+    } else {
+        "--no-serverless"
+    }
+}
+
 /// Every environment variable that makes a process serverless-backed.
 ///
 /// These are process-global and inherited by children, so they have to be
@@ -822,6 +837,16 @@ mod tests {
     };
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::Arc;
+
+    #[test]
+    fn reexec_runtime_mode_is_explicit_even_when_local() {
+        for runtime in [None, Some(""), Some(" \t")] {
+            assert_eq!(runtime_arg_for(runtime), "--no-serverless");
+        }
+        for runtime in [Some("serverless"), Some("runtime.jcode.sh")] {
+            assert_eq!(runtime_arg_for(runtime), "--serverless");
+        }
+    }
 
     #[test]
     fn legacy_gateway_recovers_only_explicit_upstream_client_status() {

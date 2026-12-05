@@ -23,6 +23,7 @@ pub fn waiter_command(session_id: &str) -> std::io::Result<std::process::Command
     }
     cmd.arg("--resume")
         .arg(session_id)
+        .arg(crate::serverless_client::reexec_runtime_arg())
         .args(crate::tui::jarvis::reexec_args())
         .env(WAIT_ENV, "1")
         .env("JCODE_RESUMING", "1")
@@ -42,6 +43,29 @@ pub fn run() -> anyhow::Result<()> {
         .env("JCODE_RELOAD_FAST_START", "1");
     let err = crate::platform::replace_process(&mut cmd);
     Err(anyhow::anyhow!("failed to resume after hibernation: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hibernate_waiter_preserves_runtime_mode() {
+        let command = super::waiter_command("hibernate-session").unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--resume", "hibernate-session"])
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg == crate::serverless_client::reexec_runtime_arg())
+        );
+        assert!(command.get_envs().any(|(key, value)| {
+            key == super::WAIT_ENV && value == Some(std::ffi::OsStr::new("1"))
+        }));
+    }
 }
 
 fn draw_notice() {
