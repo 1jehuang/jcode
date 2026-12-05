@@ -156,6 +156,31 @@ async fn failed_checkpoint_write_returns_500_without_executing_and_settles_metri
 }
 
 #[tokio::test]
+async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metrics() {
+    const UPSTREAM_ERROR: &str = "Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit";
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor =
+        Arc::new(|_, _, _| Box::pin(async { Err(anyhow::anyhow!(UPSTREAM_ERROR)) }));
+
+    let (response, metrics) = live_turn(ctx, Some(executor)).await;
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        headers.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "{response}"
+    );
+    assert!(body.contains(UPSTREAM_ERROR), "{body}");
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(metrics.active_turns, 0);
+    assert_eq!(metrics.total_turns, 1);
+    assert_eq!(metrics.failed_turns, 1);
+    assert_eq!(metrics.recent_turns.len(), 1);
+    assert!(!metrics.recent_turns[0].ok);
+    assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
 async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     let root = tempfile::tempdir().unwrap();
     let mut ctx = context(root.path());
