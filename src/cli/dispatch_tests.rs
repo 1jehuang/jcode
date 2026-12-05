@@ -476,14 +476,42 @@ auth = "none"
 #[test]
 fn no_serverless_overrides_serverless_default() {
     // Default on, no flags: opt in.
-    assert!(should_default_to_serverless(false, false, false, false, || true));
+    assert!(should_default_to_serverless(
+        false,
+        false,
+        false,
+        false,
+        || true
+    ));
     // Default on but --no-serverless: stay local, and never consult the default.
-    assert!(!should_default_to_serverless(false, true, false, false, || {
-        panic!("default must not be consulted when --no-serverless is set")
-    }));
+    assert!(!should_default_to_serverless(
+        false,
+        true,
+        false,
+        false,
+        || { panic!("default must not be consulted when --no-serverless is set") }
+    ));
     // Default off: stay local.
-    assert!(!should_default_to_serverless(false, false, false, false, || false));
+    assert!(!should_default_to_serverless(
+        false,
+        false,
+        false,
+        false,
+        || false
+    ));
     // Subcommands and explicit sockets are never redirected.
-    assert!(!should_default_to_serverless(false, false, true, false, || true));
-    assert!(!should_default_to_serverless(false, false, false, true, || true));
+    assert!(!should_default_to_serverless(
+        false,
+        false,
+        true,
+        false,
+        || true
+    ));
+    assert!(!should_default_to_serverless(
+        false,
+        false,
+        false,
+        true,
+        || true
+    ));
 }
