@@ -630,6 +630,24 @@ mod tests {
     }
 
     #[test]
+    fn rapid_mlx_profile_is_local_openai_compatible_without_required_api_key() {
+        assert!(openai_compatible_profiles().contains(&RAPIDMLX_PROFILE));
+        assert_eq!(RAPIDMLX_PROFILE.api_base, "http://127.0.0.1:8000/v1");
+        assert_eq!(RAPIDMLX_PROFILE.api_key_env, "RAPID_MLX_API_KEY");
+        assert_eq!(RAPIDMLX_PROFILE.env_file, "rapid-mlx.env");
+        assert_eq!(RAPIDMLX_PROFILE.default_model, None);
+        const { assert!(!RAPIDMLX_PROFILE.requires_api_key) };
+
+        let provider = resolve_login_provider("rapidmlx").expect("Rapid-MLX alias resolves");
+        assert_eq!(provider.id, "rapid-mlx");
+        assert_eq!(provider.auth_kind, LoginProviderAuthKind::Local);
+        assert_eq!(
+            provider.target,
+            LoginProviderTarget::OpenAiCompatible(RAPIDMLX_PROFILE)
+        );
+    }
+
+    #[test]
     fn ollama_profile_is_local_openai_compatible_without_required_api_key() {
         assert_eq!(OLLAMA_PROFILE.id, "ollama");
         assert_eq!(OLLAMA_PROFILE.api_base, "http://localhost:11434/v1");
