@@ -1186,7 +1186,7 @@ fn active_named_provider_profile_is_configured() -> Option<bool> {
 
 /// Comma-separated env names from `var`, or `None` when it is unset or lists none.
 pub fn env_name_list(var: &str) -> Option<Vec<String>> {
-    let Ok(raw) = std::env::var(var) else {
+    let Ok(raw) = jcode_env::var(var) else {
         return None;
     };
     let names: Vec<String> = raw
