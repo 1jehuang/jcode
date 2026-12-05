@@ -521,7 +521,7 @@ fn no_serverless_overrides_serverless_default() {
 async fn serverless_api_startup_waits_for_owned_daemon() {
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let completed = ready.clone();
-    await_serverless_api_startup(async move {
+    await_serverless_startup(async move {
         tokio::task::yield_now().await;
         completed.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -535,7 +535,7 @@ async fn serverless_api_startup_waits_for_owned_daemon() {
 #[tokio::test]
 async fn serverless_api_startup_propagates_exchange_and_spawn_errors() {
     for message in ["grant exchange failed", "owned daemon startup failed"] {
-        let error = await_serverless_api_startup(async { anyhow::bail!(message) })
+        let error = await_serverless_startup(async { anyhow::bail!(message) })
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), message);
