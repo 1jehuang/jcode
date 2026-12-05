@@ -109,6 +109,15 @@ struct Options {
     no_metadata: bool,
     delay_refresh: bool,
     metadata_trailing_slash: bool,
+    /// MCP 2025-03-26 server: no protected-resource metadata, the issuer is
+    /// the origin and only `/.well-known/oauth-authorization-server` exists.
+    legacy: bool,
+    /// Protected-resource metadata names the origin, a parent of `/mcp`.
+    parent_resource: bool,
+    /// No dynamic registration. Clients must bring a configured client ID.
+    no_registration: bool,
+    /// Token endpoint reports Slack's `token_type: "user"`.
+    user_token_type: bool,
 }
 
 #[derive(Default)]
@@ -298,10 +307,16 @@ fn route(
     let path = url.path();
     let resource = if options.metadata_trailing_slash {
         format!("{origin}/mcp/")
+    } else if options.parent_resource {
+        origin.to_string()
     } else {
         format!("{origin}/mcp")
     };
-    let issuer = format!("{origin}/tenant");
+    let issuer = if options.legacy {
+        origin.to_string()
+    } else {
+        format!("{origin}/tenant")
+    };
     if path == "/mcp" && method == "POST" {
         if state.refresh_count > 0
             && headers.contains(&format!("Bearer access-{}", state.refresh_count))
@@ -310,6 +325,9 @@ fn route(
         }
         let challenge = if options.no_challenge {
             String::new()
+        } else if options.legacy {
+            // Atlassian's challenge: Bearer, but no resource_metadata.
+            "WWW-Authenticate: Bearer realm=\"OAuth\", error=\"invalid_token\"\r\n".to_string()
         } else {
             format!(
                 "WWW-Authenticate: Basic realm=\"ignored\"\r\nWWW-Authenticate: Bearer realm=\"a,b\", resource_metadata = \"{origin}/resource\", scope=\"read\"\r\n"
@@ -318,7 +336,7 @@ fn route(
         return response("401 Unauthorized", &challenge, "{}");
     }
     if path == "/resource" || path == "/.well-known/oauth-protected-resource" {
-        if options.no_metadata {
+        if options.no_metadata || options.legacy {
             return response("404 Not Found", "", "{}");
         }
         if options.metadata_redirect {
@@ -337,22 +355,32 @@ fn route(
     if path == "/.well-known/oauth-authorization-server/tenant"
         || path == "/.well-known/openid-configuration/tenant"
         || path == "/tenant/.well-known/openid-configuration"
+        || (options.legacy && path == "/.well-known/oauth-authorization-server")
     {
         if options.oidc_append_only && path != "/tenant/.well-known/openid-configuration" {
             return response("404 Not Found", "", "{}");
         }
-        return json_response(json!({
+        let mut metadata = json!({
             "issuer": if options.wrong_issuer { format!("{origin}/attacker") } else { issuer },
             "authorization_endpoint": format!("{origin}/authorize"),
             "token_endpoint": format!("{origin}/token"),
             "registration_endpoint": format!("{origin}/register"),
             "scopes_supported": ["excessive-global-scope"],
             "code_challenge_methods_supported": [if options.plain_pkce { "plain" } else { "S256" }],
-            "authorization_response_iss_parameter_supported": true,
+            "authorization_response_iss_parameter_supported": !options.legacy,
             "token_endpoint_auth_methods_supported": ["none"],
-        }));
+        });
+        if options.no_registration {
+            metadata["registration_endpoint"] = Value::Null;
+            metadata["token_endpoint_auth_methods_supported"] = json!(["client_secret_post"]);
+        }
+        return json_response(metadata);
     }
     if path == "/register" && method == "POST" {
+        assert!(
+            !options.no_registration,
+            "configured client must not register"
+        );
         let value: Value = serde_json::from_str(body).unwrap();
         assert_eq!(value["token_endpoint_auth_method"], "none");
         assert_eq!(
@@ -372,7 +400,14 @@ fn route(
         assert_eq!(values.get("client_id").unwrap(), "test-public-client");
         assert_eq!(values.get("response_type").unwrap(), "code");
         assert_eq!(values.get("code_challenge_method").unwrap(), "S256");
-        assert_eq!(values.get("resource").unwrap(), &resource);
+        if options.legacy {
+            assert_eq!(values.get("resource"), None);
+        } else {
+            assert_eq!(values.get("resource").unwrap(), &resource);
+        }
+        if options.no_registration {
+            state.registration_redirect = values.get("redirect_uri").cloned();
+        }
         assert_eq!(
             values.get("redirect_uri"),
             state.registration_redirect.as_ref()
@@ -383,8 +418,10 @@ fn route(
         callback
             .query_pairs_mut()
             .append_pair("code", "one-time-auth-code")
-            .append_pair("state", values.get("state").unwrap())
-            .append_pair("iss", &issuer);
+            .append_pair("state", values.get("state").unwrap());
+        if !options.legacy {
+            callback.query_pairs_mut().append_pair("iss", &issuer);
+        }
         return response("303 See Other", &format!("Location: {callback}\r\n"), "{}");
     }
     if path == "/token" && method == "POST" {
@@ -410,7 +447,11 @@ fn route(
         let values: BTreeMap<_, _> = url::form_urlencoded::parse(body.as_bytes())
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        assert_eq!(values.get("resource").unwrap(), &resource);
+        if options.legacy {
+            assert_eq!(values.get("resource"), None);
+        } else {
+            assert_eq!(values.get("resource").unwrap(), &resource);
+        }
         assert_eq!(values.get("client_id").unwrap(), "test-public-client");
         if values.get("grant_type").map(String::as_str) == Some("authorization_code") {
             assert_eq!(values.get("code").unwrap(), "one-time-auth-code");
@@ -424,8 +465,18 @@ fn route(
                 state.challenge
             );
             state.code_exchanges += 1;
+            let token_type = if options.user_token_type {
+                "user"
+            } else {
+                "Bearer"
+            };
+            // Later logins (other configured servers) get distinct tokens.
+            let access = match state.code_exchanges {
+                1 => "access-0".to_string(),
+                n => format!("access-0-{n}"),
+            };
             return json_response(
-                json!({"access_token":"access-0", "refresh_token":"refresh-0", "token_type":"Bearer", "expires_in":3600, "scope":"read"}),
+                json!({"access_token":access, "refresh_token":"refresh-0", "token_type":token_type, "expires_in":3600, "scope":"read"}),
             );
         }
         assert_eq!(values.get("grant_type").unwrap(), "refresh_token");
@@ -609,75 +660,6 @@ fn metadata_discovery_preserves_issuer_path_and_priority() {
             "https://auth.example/.well-known/oauth-protected-resource",
         ]
     );
-}
-
-fn metadata() -> AuthServerMetadata {
-    serde_json::from_value(json!({
-        "issuer":"https://auth.example", "authorization_endpoint":"https://auth.example/authorize",
-        "token_endpoint":"https://auth.example/token", "code_challenge_methods_supported":["S256"]
-    }))
-    .unwrap()
-}
-
-#[test]
-fn callback_checks_state_before_errors_and_exact_issuer() {
-    let mut meta = metadata();
-    assert_eq!(
-        callback_result("/callback?error=TOP-SECRET&state=wrong", "state", &meta).unwrap(),
-        None
-    );
-    assert_eq!(
-        callback_result("/callback?error=TOP-SECRET", "state", &meta).unwrap(),
-        None
-    );
-    for target in [
-        "/wrong?code=a&state=state",
-        "/callback?code=a&state=state&state=state",
-        "/callback?code=a&code=b&state=state",
-        "/callback?code=&state=state",
-    ] {
-        assert_eq!(callback_result(target, "state", &meta).unwrap(), None);
-    }
-    let error =
-        callback_result("/callback?error=TOP-SECRET&state=state", "state", &meta).unwrap_err();
-    assert!(!format!("{error:#}").contains("TOP-SECRET"));
-    assert_eq!(
-        callback_result("/callback?code=a&state=state", "state", &meta)
-            .unwrap()
-            .as_deref(),
-        Some("a")
-    );
-    assert!(
-        callback_result(
-            "/callback?code=a&state=state&iss=https%3A%2F%2FAUTH.example",
-            "state",
-            &meta
-        )
-        .is_err()
-    );
-    meta.authorization_response_iss_parameter_supported = true;
-    assert!(callback_result("/callback?code=a&state=state", "state", &meta).is_err());
-    assert_eq!(
-        callback_result(
-            "/callback?code=a&state=state&iss=https%3A%2F%2Fauth.example",
-            "state",
-            &meta
-        )
-        .unwrap()
-        .as_deref(),
-        Some("a")
-    );
-}
-
-#[test]
-fn pkce_pair_is_random_s256() {
-    let (verifier, challenge) = pkce_pair();
-    assert_eq!(verifier.len(), 43);
-    assert_eq!(
-        challenge,
-        URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
-    );
-    assert_ne!(verifier, pkce_pair().0);
 }
 
 #[test]
@@ -1159,3 +1141,6 @@ async fn cross_process_lock_contends_and_releases_without_blocking_runtime() {
     drop(acquired);
     second.try_lock().unwrap();
 }
+
+#[path = "oauth_login_tests.rs"]
+mod login_tests;
