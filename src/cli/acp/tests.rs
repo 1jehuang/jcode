@@ -5,6 +5,7 @@ use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use tokio::io::AsyncBufReadExt;
 
 #[cfg(unix)]
 #[tokio::test]
