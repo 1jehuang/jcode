@@ -103,13 +103,22 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.
-    if !args.serverless
-        && !args.no_serverless
-        && args.command.is_none()
-        && args.socket.is_none()
-        && serverless_default_enabled()
-    {
+    if should_default_to_serverless(
+        args.serverless,
+        args.no_serverless,
+        args.command.is_some(),
+        args.socket.is_some(),
+        serverless_default_enabled,
+    ) {
         args.serverless = true;
+    }
+    // Opting out has to clear inherited serverless state, not just skip the
+    // opt-in above. `JCODE_SERVERLESS_*` is process-global and inherited, so a
+    // client launched from a serverless session (or by the companion) still
+    // carries a grant and `JCODE_SERVERLESS_RUNTIME`, and every session it
+    // creates is labelled serverless however the flag was spelled.
+    if args.no_serverless {
+        crate::serverless_client::clear_serverless_env();
     }
     if args.serverless && optional_env("JCODE_SERVERLESS_RUNTIME").is_none() {
         // Lets the TUI label the session as serverless in the overscroll line.
@@ -126,11 +135,13 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .or_else(|| optional_env(crate::serverless_client::SERVERLESS_URL_ENV))
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+            crate::startup_profile::mark("serverless_exchange_start");
             let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
                 &gateway_url,
                 args.provider.as_arg_value(),
             )
             .await?;
+            crate::startup_profile::mark("serverless_exchange_done");
             args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
         }
     }
@@ -1139,6 +1150,19 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
+
+/// Whether a launch should opt into serverless because the user's default
+/// (`features.serverless` or `JCODE_SERVERLESS`) is on. An explicit
+/// `--no-serverless` always wins over the default.
+pub(crate) fn should_default_to_serverless(
+    explicit_serverless: bool,
+    no_serverless: bool,
+    has_command: bool,
+    has_socket: bool,
+    default_enabled: impl FnOnce() -> bool,
+) -> bool {
+    !explicit_serverless && !no_serverless && !has_command && !has_socket && default_enabled()
+}
 
 fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
