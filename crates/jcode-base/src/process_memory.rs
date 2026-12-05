@@ -348,12 +348,12 @@ pub fn set_allocator_decay_ms(dirty_ms: isize, muzzy_ms: isize) -> Result<Alloca
     ));
     #[cfg(feature = "jemalloc")]
     {
-        unsafe {
-            tikv_jemalloc_ctl::raw::write(b"arenas.dirty_decay_ms\0", dirty_ms)
-                .map_err(|e| anyhow!("failed to update arenas.dirty_decay_ms: {}", e))?;
-            tikv_jemalloc_ctl::raw::write(b"arenas.muzzy_decay_ms\0", muzzy_ms)
-                .map_err(|e| anyhow!("failed to update arenas.muzzy_decay_ms: {}", e))?;
-        }
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
+        unsafe { tikv_jemalloc_ctl::raw::write(b"arenas.dirty_decay_ms\0", dirty_ms) }
+            .map_err(|e| anyhow!("failed to update arenas.dirty_decay_ms: {}", e))?;
+        // SAFETY: as above.
+        unsafe { tikv_jemalloc_ctl::raw::write(b"arenas.muzzy_decay_ms\0", muzzy_ms) }
+            .map_err(|e| anyhow!("failed to update arenas.muzzy_decay_ms: {}", e))?;
 
         let arena_count = tikv_jemalloc_ctl::arenas::narenas::read()
             .map_err(|e| anyhow!("failed to read jemalloc arena count: {}", e))?;
@@ -387,6 +387,7 @@ pub fn set_allocator_decay_ms(dirty_ms: isize, muzzy_ms: isize) -> Result<Alloca
 pub fn set_allocator_profiling_active(active: bool) -> Result<()> {
     #[cfg(feature = "jemalloc-prof")]
     {
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.active\0", active)
                 .map_err(|e| anyhow!("failed to update jemalloc prof.active: {}", e))
@@ -417,6 +418,7 @@ pub fn dump_allocator_profile(path: Option<&Path>) -> Result<PathBuf> {
         let c_path = CString::new(output_path.to_string_lossy().as_bytes())
             .map_err(|_| anyhow!("heap profile path contains NUL byte"))?;
 
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.dump\0", c_path.as_ptr())
                 .map_err(|e| anyhow!("failed to dump jemalloc heap profile: {}", e))?;
@@ -439,6 +441,7 @@ pub fn set_allocator_profile_prefix(prefix: &str) -> Result<()> {
     {
         let c_prefix =
             CString::new(prefix).map_err(|_| anyhow!("heap profile prefix contains NUL byte"))?;
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         unsafe {
             tikv_jemalloc_ctl::raw::write(b"prof.prefix\0", c_prefix.as_ptr())
                 .map_err(|e| anyhow!("failed to update jemalloc prof.prefix: {}", e))
@@ -788,18 +791,23 @@ fn jemalloc_tuning_info() -> Option<AllocatorTuningInfo> {
             .map(|value| value as u64),
         arena_count: Some(arena_count as u64),
         initialized_arenas: Some(initialized_arenas),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         dirty_decay_ms: unsafe {
             tikv_jemalloc_ctl::raw::read::<isize>(b"arenas.dirty_decay_ms\0")
         }
         .ok()
         .map(|value| value as i64),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         muzzy_decay_ms: unsafe {
             tikv_jemalloc_ctl::raw::read::<isize>(b"arenas.muzzy_decay_ms\0")
         }
         .ok()
         .map(|value| value as i64),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         retain: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"opt.retain\0") }.ok(),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         tcache_enabled: unsafe { tikv_jemalloc_ctl::raw::read::<bool>(b"opt.tcache\0") }.ok(),
+        // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
         tcache_max_bytes: unsafe { tikv_jemalloc_ctl::raw::read::<usize>(b"arenas.tcache_max\0") }
             .ok()
             .map(|value| value as u64),
@@ -809,6 +817,7 @@ fn jemalloc_tuning_info() -> Option<AllocatorTuningInfo> {
 #[cfg(feature = "jemalloc")]
 fn jemalloc_read_dynamic<T: Copy>(name: &str) -> Result<T> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         tikv_jemalloc_ctl::raw::read(c_name.as_bytes_with_nul())
             .map_err(|e| anyhow!("failed to read jemalloc mallctl {}: {}", name, e))
@@ -818,6 +827,7 @@ fn jemalloc_read_dynamic<T: Copy>(name: &str) -> Result<T> {
 #[cfg(feature = "jemalloc")]
 fn jemalloc_write_dynamic<T>(name: &str, value: T) -> Result<()> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         tikv_jemalloc_ctl::raw::write(c_name.as_bytes_with_nul(), value)
             .map_err(|e| anyhow!("failed to update jemalloc mallctl {}: {}", name, e))
@@ -827,6 +837,7 @@ fn jemalloc_write_dynamic<T>(name: &str, value: T) -> Result<()> {
 #[cfg(feature = "jemalloc")]
 fn jemalloc_void_ctl(name: &str) -> Result<()> {
     let c_name = CString::new(name).map_err(|_| anyhow!("mallctl name contains NUL byte"))?;
+    // SAFETY: mallctl names are NUL-terminated and value types match jemalloc's documented types.
     unsafe {
         let err = tikv_jemalloc_sys::mallctl(
             c_name.as_ptr() as *const c_char,

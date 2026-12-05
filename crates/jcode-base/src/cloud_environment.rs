@@ -355,10 +355,7 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
         let file = file?;
         ensure!(file.metadata()?.is_file(), "invalid private lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) else {
-                break;
-            };
+        while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             ensure!(
                 matches!(
                     error.kind(),

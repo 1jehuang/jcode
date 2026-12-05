@@ -117,10 +117,7 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
             && metadata.mode() & 0o777 == 0o600,
         "Unsafe account store lock ownership, type, links or permissions"
     );
-    loop {
-        let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX) else {
-            break;
-        };
+    while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX) {
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
         }
