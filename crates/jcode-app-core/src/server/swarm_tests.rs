@@ -757,6 +757,89 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
     );
 }
 
+#[tokio::test]
+async fn stopped_member_broadcasts_terminal_status_before_removal() {
+    let (worker, mut worker_rx) = swarm_member("worker", "agent", true);
+    let (parent, parent_rx) = swarm_member("parent", "coordinator", false);
+    let mut worker = worker;
+    worker.report_back_to_session_id = Some("parent".to_string());
+    let swarm_members = Arc::new(RwLock::new(HashMap::from([
+        ("worker".to_string(), worker),
+        ("parent".to_string(), parent),
+    ])));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".to_string(),
+        HashSet::from(["worker".to_string(), "parent".to_string()]),
+    )])));
+    let swarm_coordinators = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".to_string(),
+        "parent".to_string(),
+    )])));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+
+    // The stop path in `handle_comm_stop` runs this exact sequence: mark
+    // stopped, broadcast, then remove. Clients must observe the terminal
+    // status, not a silent vanish from a running snapshot.
+    update_member_status(
+        "worker",
+        "running",
+        None,
+        &swarm_members,
+        &swarms_by_id,
+        None,
+        None,
+        None,
+    )
+    .await;
+    update_member_status(
+        "worker",
+        "stopped",
+        Some("Stopped by coordinator parent".to_string()),
+        &swarm_members,
+        &swarms_by_id,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    let mut saw_stopped = false;
+    // Two members cross the broadcast debounce threshold, so the stopped
+    // snapshot arrives through the 75ms debounced path.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !saw_stopped && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), worker_rx.recv()).await {
+            Ok(Some(ServerEvent::SwarmStatus { members })) => {
+                if let Some(member) = members.iter().find(|m| m.session_id == "worker") {
+                    saw_stopped |= member.status == "stopped";
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_stopped,
+        "worker broadcast a stopped status before removal"
+    );
+
+    // Removal after the broadcast leaves no member behind.
+    {
+        let mut members = swarm_members.write().await;
+        members.remove("worker");
+    }
+    remove_session_from_swarm(
+        "worker",
+        "swarm-1",
+        &swarm_members,
+        &swarms_by_id,
+        &swarm_coordinators,
+        &swarm_plans,
+    )
+    .await;
+    assert!(swarm_members.read().await.get("worker").is_none());
+    drop(parent_rx);
+}
+
 /// Drain the cooperative budget at the old snapshot/send race boundary.
 /// Publication now holds one member guard through synchronous queue delivery,
 /// so a concurrent update cannot put an older snapshot behind the new one.
