@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::MemoryActivitySnapshot;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -845,6 +846,77 @@ fn memory_activity(state: MemoryStateSnapshot) -> ServerEvent {
             pipeline: None,
         },
     }
+}
+
+fn notification_event(scope: Option<&str>, message: &str) -> ServerEvent {
+    ServerEvent::Notification {
+        from_session: "background_task".to_string(),
+        from_name: Some("worker".to_string()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: scope.map(str::to_string),
+            channel: None,
+            tldr: None,
+        },
+        message: message.to_string(),
+    }
+}
+
+#[test]
+fn notification_notice_drops_heading_repeated_in_title() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task** `abc123` · `bash` · ✓ completed · 12.5s · exit 0\n\n```text\nCompiling...\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
+    assert_eq!(updates[0]["title"], "Background task");
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(!description.contains("**Background task**"));
+    assert!(description.starts_with("`abc123` · `bash`"));
+    assert!(description.contains("_Full output:_"));
+}
+
+#[test]
+fn notification_notice_keeps_headings_with_extra_detail() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let stalled = "**Background task stalled** `abc` · `bash` · no output for 30s\n\n_No output captured yet._";
+    let updates = mapper.map_event(notification_event(Some("background_task"), stalled));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(description.contains("**Background task stalled**"));
+
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "**Background task**",
+    ));
+    assert_eq!(updates[0]["description"], "**Background task**");
+}
+
+#[test]
+fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    assert_eq!(
+        mapper
+            .map_event(notification_event(Some("background_activity"), "working"))
+            .len(),
+        1
+    );
+    assert!(
+        mapper
+            .map_event(notification_event(Some("background_activity"), "working"))
+            .is_empty()
+    );
+    let from_name = mapper.map_event(notification_event(None, "hello"));
+    assert_eq!(from_name[0]["title"], "worker");
+
+    let mut fallback = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let updates = fallback.map_event(notification_event(Some("background_task"), "progress"));
+    assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
+    assert!(
+        updates[0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[Jcode:")
+    );
 }
 
 #[test]
