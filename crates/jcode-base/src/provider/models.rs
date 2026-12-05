@@ -561,47 +561,21 @@ pub fn model_availability_for_scope(scope: &str, model: &str) -> AccountModelAva
     }
 }
 
-/// Preferred model order for fallback selection.
-/// If the desired model isn't available, we try these in order.
-const OPENAI_MODEL_PREFERENCE: &[&str] = &[
-    "gpt-6-astra",
-    "gpt-5.6-sol",
-    "gpt-5.6-pro",
-    "gpt-5.6",
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-    "gpt-5.5",
-    "gpt-5.4",
-    "gpt-5.3-codex-spark",
-    "gpt-5.3-codex",
-    "gpt-5.2-codex",
-    "gpt-5.1-codex-max",
-    "gpt-5.1-codex",
-];
-
-/// Get the best available OpenAI model, falling back through the preference list.
-/// Returns None if the dynamic model list hasn't been fetched yet.
+/// Get the best available OpenAI model using the shared flagship preference.
+/// Returns None if no dynamic model list has been fetched yet. Last-good disk
+/// snapshots remain useful while a refresh is pending or offline.
 pub fn get_best_available_openai_model() -> Option<String> {
     get_best_available_openai_model_for_scope(&current_openai_account_scope())
 }
 
 pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> {
-    if !OPENAI_MODEL_CATALOG_SERVICE.is_fresh(scope) {
-        return None;
-    }
-    let models = OPENAI_MODEL_CATALOG_SERVICE.model_ids(scope)?;
-
-    for preferred in OPENAI_MODEL_PREFERENCE {
-        if models.iter().any(|model| model == *preferred)
-            && runtime_model_unavailability(scope, preferred).is_none()
-        {
-            return Some(preferred.to_string());
-        }
-    }
-
-    models
+    let models: Vec<String> = cached_openai_model_ids_for_scope(scope)?
         .into_iter()
-        .find(|model| runtime_model_unavailability(scope, model).is_none())
+        .filter(|model| runtime_model_unavailability(scope, model).is_none())
+        .collect();
+    let candidates: Vec<&str> = models.iter().map(String::as_str).collect();
+    crate::auth::lifecycle::preferred_model_for_provider("openai", &candidates)
+        .or_else(|| models.into_iter().next())
 }
 
 /// Return the context window size in tokens for a given model, if known.

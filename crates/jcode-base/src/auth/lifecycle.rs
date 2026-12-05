@@ -3,6 +3,9 @@ use crate::provider::ModelRoute;
 use crate::provider::activation::{ProviderActivation, RuntimeProviderId};
 use jcode_provider_core::ActiveProvider;
 
+#[path = "model_routing_policy.rs"]
+mod model_routing_policy;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuthActivationRequest {
     pub legacy_provider_hint: Option<String>,
@@ -375,8 +378,15 @@ fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     let openai_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_OPENAI_MODEL);
     let claude_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_CLAUDE_MODEL);
 
-    if normalized == openai_default {
-        return (0, 0);
+    // Future discovered GPT flagships rank ahead of the bundled default,
+    // exactly as they do for provider/account fallback selection.
+    let generation = jcode_provider_core::model_generation_rank(model);
+    let default_generation =
+        jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_OPENAI_MODEL);
+    let newer_gpt = model_routing_policy::parse_gpt_frontier_version(&normalized).is_some()
+        && generation < default_generation;
+    if newer_gpt || normalized == openai_default {
+        return (0, generation);
     }
     // Previous OpenAI flagship profile, then the clean release id some catalogs
     // expose instead of jcode's Sol route. Both still outrank the Claude default.
@@ -715,6 +725,9 @@ fn parse_frontier_version_for_family(
     family: FrontierFamily,
     allow_suffix: bool,
 ) -> Option<Vec<u64>> {
+    if family.prefix == "gpt" && !allow_suffix {
+        return model_routing_policy::parse_gpt_frontier_version(normalized_model);
+    }
     if !normalized_model.starts_with(family.prefix) {
         return None;
     }

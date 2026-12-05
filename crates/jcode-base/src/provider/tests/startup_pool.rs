@@ -688,3 +688,71 @@ fn startup_pool_compatible_aliases_rotate_only_enrolled_saved_logins() {
         }
     }
 }
+
+#[test]
+fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_default() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _guard = runtime.enter();
+        startup_pool_fixture();
+        // Register a fixture that can actually execute the discovered future
+        // routes. The shared static-only stub deliberately rejects unknown ids.
+        external::register_external_provider(external::OPENAI_RUNTIME, || {
+            Arc::new(StubExternalRuntime::new(
+                "openai",
+                "OpenAI",
+                "https",
+                &["gpt-6.1-sol", "gpt-6.2-astra", "gpt-99-mini"],
+            )) as Arc<dyn Provider>
+        });
+
+        for label in ["openai-otter", "openai-fox"] {
+            models::populate_account_models_for_scope(
+                label,
+                vec![
+                    "gpt-6.1-sol".into(),
+                    "gpt-6.2-astra".into(),
+                    "gpt-99-mini".into(),
+                ],
+            );
+        }
+        crate::config::Config::set_default_model(None, None).unwrap();
+        let router = MultiProvider::new_fast();
+        assert_eq!(
+            router.oauth_account_label().as_deref(),
+            Some("openai-otter")
+        );
+        assert_eq!(router.model(), "gpt-6.2-astra");
+        crate::config::Config::set_default_model(Some("gpt-6.1-sol"), Some("openai")).unwrap();
+        let explicit = MultiProvider::new_fast();
+        assert_eq!(explicit.model(), "gpt-6.1-sol");
+    });
+}
+
+#[test]
+fn scoped_openai_best_model_prefers_future_named_flagship_but_not_unavailable_routes() {
+    with_clean_provider_test_env(|| {
+        for (scope, future) in [
+            ("named-future-a", "gpt-6.2-astra"),
+            ("named-future-b", "gpt-42.7-aurora"),
+        ] {
+            models::populate_account_models_for_scope(
+                scope,
+                vec!["gpt-6.1-sol".into(), future.into(), "gpt-99-mini".into()],
+            );
+            assert_eq!(
+                models::get_best_available_openai_model_for_scope(scope).as_deref(),
+                Some(future)
+            );
+            models::record_model_unavailable_for_scope(
+                scope,
+                future,
+                "unsupported for this credential",
+            );
+            assert_eq!(
+                models::get_best_available_openai_model_for_scope(scope).as_deref(),
+                Some("gpt-6.1-sol")
+            );
+        }
+    });
+}

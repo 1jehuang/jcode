@@ -786,7 +786,10 @@ impl OpenAIProvider {
             CHATGPT_WEB_MODEL.to_string()
         } else {
             jcode_env::var("JCODE_OPENAI_MODEL")
-                .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+                .unwrap_or_else(|_| {
+                    jcode_base::provider::get_best_available_openai_model_for_scope(&catalog_scope)
+                        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+                })
                 .trim()
                 .to_string()
         };
