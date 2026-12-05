@@ -3109,7 +3109,7 @@ fn resume_terminal_after_editor() {
 mod interactive_editor_tests;
 
 pub(super) fn handle_agents_command(app: &mut App, trimmed: &str) -> bool {
-    if !trimmed.starts_with("/agents") {
+    if trimmed.split_whitespace().next() != Some("/agents") {
         return false;
     }
 

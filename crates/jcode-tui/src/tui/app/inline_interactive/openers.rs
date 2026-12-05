@@ -10,10 +10,12 @@ use crate::tui::{
 
 impl App {
     pub(crate) fn open_agents_picker(&mut self) {
-        if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
-            self,
-            "Agent model configuration",
-        ) {
+        if !self.is_remote
+            && crate::tui::app::commands_dispatch::ssh_local_action_blocked(
+                self,
+                "Agent model configuration",
+            )
+        {
             return;
         }
         let models = [
@@ -25,7 +27,14 @@ impl App {
         ]
         .into_iter()
         .map(|target| {
-            let configured = if self.agent_models_global_scope {
+            let configured = if crate::tui::is_ssh_remote() {
+                if self.agent_models_global_scope {
+                    None
+                } else {
+                    self.session
+                        .effective_agent_model(agent_model_target_slug(target), None)
+                }
+            } else if self.agent_models_global_scope {
                 load_agent_model_override(target)
             } else {
                 self.session.effective_agent_model(
@@ -334,31 +343,45 @@ impl App {
     }
 
     pub(crate) fn open_agent_model_picker(&mut self, target: AgentModelTarget) {
-        if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
-            self,
-            "Agent model configuration",
-        ) {
+        if !self.is_remote
+            && crate::tui::app::commands_dispatch::ssh_local_action_blocked(
+                self,
+                "Agent model configuration",
+            )
+        {
             return;
         }
+        self.open_model_picker();
+        if !crate::tui::is_ssh_remote() {
+            let load_started = std::time::Instant::now();
+            while self.pending_model_picker_load.is_some()
+                && load_started.elapsed() < std::time::Duration::from_secs(2)
+            {
+                if self.poll_model_picker_load() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.configure_agent_model_picker(target);
+    }
+
+    pub(super) fn configure_agent_model_picker(&mut self, target: AgentModelTarget) {
         let global_scope = self.agent_models_global_scope;
-        let configured = if global_scope {
+        let configured = if crate::tui::is_ssh_remote() {
+            if global_scope {
+                None
+            } else {
+                self.session
+                    .effective_agent_model(agent_model_target_slug(target), None)
+            }
+        } else if global_scope {
             load_agent_model_override(target)
         } else {
             self.session
                 .effective_agent_model(agent_model_target_slug(target), None)
         };
         let inherit_summary = agent_model_default_summary(target, self);
-        self.open_model_picker();
-        let load_started = std::time::Instant::now();
-        while self.pending_model_picker_load.is_some()
-            && load_started.elapsed() < std::time::Duration::from_secs(2)
-        {
-            if self.poll_model_picker_load() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-
         if let Some(ref mut picker) = self.inline_interactive_state {
             if target == AgentModelTarget::Memory {
                 picker.entries.retain(|entry| {
@@ -370,6 +393,12 @@ impl App {
             }
 
             for entry in &mut picker.entries {
+                for option in &mut entry.options {
+                    if option.api_method == "current" {
+                        option.available = false;
+                        option.provider = "server catalog pending".into();
+                    }
+                }
                 let matches_saved = configured.as_deref().map(|saved| {
                     let base = model_entry_base_name(entry);
                     model_entry_saved_spec(entry) == saved || base == saved
@@ -441,7 +470,8 @@ impl App {
                         clear_override: true,
                     },
                     selected_option: 0,
-                    is_current: configured.is_none(),
+                    is_current: configured.is_none()
+                        && !(crate::tui::is_ssh_remote() && global_scope),
                     is_default: false,
                     is_favorite: false,
                     recommended: false,
@@ -494,7 +524,26 @@ impl App {
                 .position(|entry| entry.is_current)
                 .unwrap_or(0);
             picker.column = 0;
-            picker.filter.clear();
+            Self::apply_inline_interactive_filter(picker);
         }
+    }
+
+    pub(super) fn refresh_open_agent_model_picker(&mut self) -> bool {
+        let Some(picker) = self.inline_interactive_state.as_ref() else {
+            return false;
+        };
+        let Some(view) = super::agent_models_picker_view(picker) else {
+            return false;
+        };
+        let filter = picker.filter.clone();
+        match view {
+            super::AgentModelsPickerView::Targets => self.open_agents_picker(),
+            super::AgentModelsPickerView::Models(target) => self.open_agent_model_picker(target),
+        }
+        if let Some(picker) = self.inline_interactive_state.as_mut() {
+            picker.filter = filter;
+            Self::apply_inline_interactive_filter(picker);
+        }
+        true
     }
 }

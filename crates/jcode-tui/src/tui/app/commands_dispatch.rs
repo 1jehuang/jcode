@@ -346,7 +346,13 @@ mod tests {
         use crate::tui::app::{input, tests::create_test_app};
         let mut app = create_test_app();
         app.is_remote = true;
-        for command in ["/config init", "/logout", "/save test", "/reload"] {
+        for command in [
+            "/config init",
+            "/logout",
+            "/save test",
+            "/reload",
+            "/agents",
+        ] {
             assert!(super::dispatch_local_command(&mut app, command));
             assert!(
                 app.display_messages
@@ -365,11 +371,23 @@ mod tests {
         app.open_active_sessions_picker();
         app.open_catchup_picker();
         app.open_login_picker_inline();
-        app.open_agents_picker();
         app.handle_new_terminal_hotkey();
         assert!(app.session_picker_overlay.is_none());
         assert!(app.pending_session_picker_load.is_none());
         assert!(app.inline_interactive_state.is_none());
+        app.open_agents_picker();
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "connected SSH has a wire-backed agent picker"
+        );
+        app.inline_interactive_state = None;
+        app.is_remote = false;
+        app.open_agents_picker();
+        assert!(
+            app.inline_interactive_state.is_none(),
+            "local SSH fallback stays blocked"
+        );
+        app.is_remote = true;
         // The fork hotkey is served by the remote daemon, so it stays usable.
         app.toggle_next_prompt_new_session_routing();
         assert!(app.route_next_prompt_to_new_session);
