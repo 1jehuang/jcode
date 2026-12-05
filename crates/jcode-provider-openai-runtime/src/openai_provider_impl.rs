@@ -997,10 +997,8 @@ impl Provider for OpenAIProvider {
 
     fn available_efforts(&self) -> Vec<&'static str> {
         let model = jcode_provider_core::model_id::canonical(&self.model());
-        // Platform-API-only GPT Pro models never appear in the Codex catalog,
-        // so their ladders are pinned from live Responses API behavior:
-        // gpt-5-pro accepts only `high`; newer pro generations accept
-        // medium/high/xhigh.
+        // API-only Pro models are absent from the Codex catalog. gpt-5-pro
+        // supports only high; later generations support medium/high/xhigh.
         if jcode_provider_core::is_openai_api_only_pro_model(&model) {
             return if model.starts_with("gpt-5-pro") {
                 vec!["high", "swarm"]
@@ -1018,6 +1016,7 @@ impl Provider for OpenAIProvider {
                 .iter()
                 .filter_map(|effort| jcode_provider_core::canonical_reasoning_effort(effort))
                 .collect();
+            jcode_provider_core::reasoning::sort_reasoning_efforts(&mut efforts);
             efforts.push("swarm");
             return efforts;
         }
