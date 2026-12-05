@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod conversation;
+mod routing_capability;
 mod routing_manifest;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
@@ -111,7 +112,16 @@ pub async fn bootstrap_serverless_tui_env(
     let fingerprint =
         routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing);
     let ex = match load_cached_grant(&fingerprint, now_unix_s()) {
-        Some(ex) => ex,
+        Some(ex) => {
+            // A downgrade or load-balanced legacy gateway must not revive an
+            // otherwise fresh grant with unsafe account-routing semantics.
+            routing_capability::require_routing_capability(
+                &build_http_client(gateway_url)?,
+                gateway_url,
+            )
+            .await?;
+            ex
+        }
         None => {
             let ex = exchange_grant_with_routing(
                 gateway_url,
@@ -817,6 +827,9 @@ pub async fn exchange_grant_with_routing(
     routing: Option<jcode_provider_core::VaultRoutingManifest>,
 ) -> Result<GrantExchange> {
     let client = build_http_client(gateway_url)?;
+    if routing.is_some() {
+        routing_capability::require_routing_capability(&client, gateway_url).await?;
+    }
     let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
     let mut body = serde_json::json!({
         "account_token": account_token,

@@ -219,6 +219,19 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move {
+                if include_routing {
+                    let (mut health_socket, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let mut buffer = [0; 4096];
+                        let n = health_socket.read(&mut buffer).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&buffer[..n]);
+                    }
+                    assert!(request.starts_with(b"GET /health "));
+                    let health = r#"{"capabilities":["account_routing.v1"]}"#;
+                    health_socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{health}", health.len()).as_bytes()).await.unwrap();
+                }
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let body = loop {
