@@ -251,8 +251,9 @@ macro_rules! semantic_state {
                 }
                 Self::parse(&raw).ok_or_else(|| {
                     D::Error::custom(format!(
-                        concat!("invalid ", stringify!($name), " state: {}"),
-                        raw
+                        concat!("invalid ", stringify!($name), " state: {}; canonical values: {}"),
+                        raw,
+                        [$($label),+].join(", ")
                     ))
                 })
             }
@@ -944,6 +945,17 @@ mod semantic_state_tests {
         assert!(serde_json::from_str::<ConfidenceState>("\"85\"").is_err());
         assert!(serde_json::from_str::<IntentUnderstanding>("\"complete\"").is_err());
         assert!(serde_json::from_str::<IntentUnderstanding>("97").is_err());
+    }
+
+    #[test]
+    fn invalid_confidence_reports_the_accepted_states() {
+        let error = serde_json::from_str::<ConfidenceState>("\"high\"")
+            .unwrap_err()
+            .to_string();
+        for value in ["speculative", "plausible", "validated", "verified"] {
+            assert!(error.contains(value), "missing {value} in {error}");
+            assert!(ConfidenceState::parse(value).is_some());
+        }
     }
 
     #[test]
