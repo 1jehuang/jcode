@@ -135,6 +135,7 @@ mod state_ui_maintenance;
 mod state_ui_messages;
 mod state_ui_runtime;
 mod state_ui_storage;
+mod status_line;
 mod subscribe_nudge;
 mod support;
 mod swarm_hint;
@@ -1009,6 +1010,7 @@ pub struct App {
     /// Pauses auto-scroll when user scrolls up during streaming
     auto_scroll_paused: bool,
     active_skill: Option<String>,
+    status_line: crate::tui::status_line_command::StatusLineState,
     is_processing: bool,
     // Live streaming/turn progress (text, per-turn tokens, TPS tracking).
     streaming: StreamingProgress,

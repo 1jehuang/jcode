@@ -99,6 +99,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.flush_pending_resize_redraw();
+    needs_redraw |= app.poll_status_line();
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();

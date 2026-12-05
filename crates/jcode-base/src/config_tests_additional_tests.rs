@@ -110,3 +110,45 @@ fn swarm_spawn_mode_defaults_to_inline() {
         SwarmSpawnMode::Inline
     );
 }
+
+#[test]
+fn status_line_keys_parse_from_toml_and_bad_values_keep_the_file() {
+    let config = toml::from_str::<Config>(
+        "[display]\ncentered = true\nstatus_line_command = \"statusline.py --plain\"\nstatus_line_timeout_ms = 400\nstatus_line_refresh_ms = 2500\nstatus_line_max_rows = 1\n",
+    )
+    .expect("status line config parses");
+    assert_eq!(
+        config.display.status_line_command(),
+        Some("statusline.py --plain")
+    );
+    assert_eq!(config.display.status_line_timeout().as_millis(), 400);
+    assert_eq!(config.display.status_line_max_rows(), 1);
+    assert_eq!(
+        config.display.status_line_refresh(),
+        Some(std::time::Duration::from_millis(2500))
+    );
+
+    let bad = toml::from_str::<Config>(
+        "[display]\ncentered = true\nstatus_line_command = 7\nstatus_line_timeout_ms = \"soon\"\nstatus_line_refresh_ms = -1\nstatus_line_max_rows = -2\n",
+    )
+    .expect("wrong-typed status line keys must not discard the file");
+    assert!(bad.display.centered);
+    assert_eq!(bad.display.status_line_command(), None);
+    assert_eq!(bad.display.status_line_timeout().as_millis(), 1000);
+    assert_eq!(bad.display.status_line_max_rows(), 2);
+    assert_eq!(bad.display.status_line_refresh(), None);
+
+    let zero = toml::from_str::<Config>(
+        "[display]\ncentered = true\nstatus_line_refresh_ms = 0\nstatus_line_command = \"x\"\n",
+    )
+    .expect("a zero refresh must not discard the file");
+    assert!(zero.display.centered);
+    assert_eq!(zero.display.status_line_command(), Some("x"));
+    assert_eq!(
+        zero.display.status_line_refresh(),
+        Some(std::time::Duration::from_secs(1))
+    );
+
+    let absent = toml::from_str::<Config>("[display]\ncentered = true\n").unwrap();
+    assert_eq!(absent.display.status_line_command(), None);
+}
