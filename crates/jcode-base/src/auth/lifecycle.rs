@@ -637,8 +637,9 @@ fn strip_trailing_bedrock_version(id: &str) -> Option<String> {
 /// or `gpt`) plus an ordered version vector parsed from the trailing numeric
 /// components, used to compare releases within a family.
 ///
-/// Only *pure* flagship ids parse successfully: ids carrying a cheaper or
-/// specialized tier word (`mini`, `nano`, `haiku`, `flash`, `codex`, `pro`,
+/// Only general flagship ids parse successfully, including named GPT profiles.
+/// Ids carrying a cheaper or specialized tier word (`mini`, `nano`, `haiku`,
+/// `flash`, `codex`, `pro`,
 /// `chat`, ...) are rejected so a new cheap/specialized model never auto-promotes
 /// over the flagship.
 struct FrontierModel {
@@ -652,8 +653,9 @@ struct FrontierModel {
 /// because they share a (possibly higher) version number.
 ///
 /// NOTE: this list is used for families whose flagship id is *bare* (no tier
-/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Families like Gemini, whose flagship
-/// id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
+/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Named GPT profiles have a separate
+/// production eligibility policy in `model_routing_policy`. Families like Gemini,
+/// whose flagship id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
 /// (see [`frontier_families`]).
 const NON_FLAGSHIP_TIER_WORDS: &[&str] = &[
     "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "instant", "codex", "pro", "chat",
@@ -718,8 +720,9 @@ fn frontier_families(activation: &AuthActivationResult) -> &'static [FrontierFam
 /// Parse a model version within one known frontier family. Curated defaults may
 /// carry a quality-profile suffix such as `gpt-5.6-sol`; when `allow_suffix` is
 /// true, the leading numeric release is still used as the promotion baseline.
-/// Live promotion candidates remain strict, so cheap/specialized variants never
-/// self-promote merely because they contain a higher version number.
+/// Live GPT candidates may carry a named general profile; other families stay
+/// numeric-only. Cheap/specialized variants never self-promote merely because
+/// they contain a higher version number.
 fn parse_frontier_version_for_family(
     normalized_model: &str,
     family: FrontierFamily,
