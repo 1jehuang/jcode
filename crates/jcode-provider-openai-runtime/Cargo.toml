@@ -40,3 +40,6 @@ jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The migrated openai tests use jcode-base's test-env sandbox.
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[lints]
+workspace = true

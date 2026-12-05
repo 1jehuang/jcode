@@ -167,3 +167,6 @@ jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runti
 # Paused-time (auto-advancing virtual clock) tests for the background stall watchdog.
 tokio = { version = "1", features = ["test-util"] }
 
+
+[lints]
+workspace = true

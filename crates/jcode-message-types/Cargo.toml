@@ -11,3 +11,6 @@ serde_json = "1"
 
 [dev-dependencies]
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+
+[lints]
+workspace = true

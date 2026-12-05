@@ -154,3 +154,6 @@ global-hotkey = "0.7"
 # events, cursor positioning, display bounds). `highsierra` enables the
 # CGEventCreateScrollWheelEvent2 binding used for scroll.
 core-graphics = { version = "0.23", features = ["highsierra"] }
+
+[lints]
+workspace = true

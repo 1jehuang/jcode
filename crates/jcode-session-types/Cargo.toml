@@ -15,3 +15,6 @@ jcode-sys = { path = "../jcode-sys" }
 
 [dev-dependencies]
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+
+[lints]
+workspace = true
