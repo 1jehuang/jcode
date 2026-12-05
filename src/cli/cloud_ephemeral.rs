@@ -94,7 +94,7 @@ pub(super) fn ssh_args(id: &str) -> Result<Vec<String>> {
     cloud_managed::create_private_dir(&dir)?;
     let key = dir.join("id_ed25519");
     if !key.exists() {
-        let result = Command::new("ssh-keygen")
+        let result = jcode_env::command("ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -286,7 +286,7 @@ pub(crate) fn run_cli(action: CloudEphemeralCommand) -> Result<()> {
             session,
         } => {
             ssh_args(&id)?;
-            let mut child = Command::new(std::env::current_exe()?);
+            let mut child = jcode_env::command(std::env::current_exe()?);
             child.args([
                 "--no-update",
                 "--no-selfdev",
@@ -314,7 +314,7 @@ pub(crate) fn run_cli(action: CloudEphemeralCommand) -> Result<()> {
         C::Exec { id, command } => {
             let shell = remote_command(&command)?;
             wait_ready(&id)?;
-            let status = Command::new("ssh")
+            let status = jcode_env::command("ssh")
                 .args(ssh_args(&id)?)
                 .args([
                     "-T",

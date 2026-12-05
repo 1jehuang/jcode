@@ -288,7 +288,7 @@ pub fn register_external_provider_runtimes() {
             let provider = std::sync::Arc::new(
                 jcode_provider_copilot_runtime::CopilotApiProvider::new().ok()?,
             );
-            let eager_tier_detection = std::env::var("JCODE_NON_INTERACTIVE").is_err();
+            let eager_tier_detection = jcode_env::var("JCODE_NON_INTERACTIVE").is_err();
             if eager_tier_detection && tokio::runtime::Handle::try_current().is_ok() {
                 let p_clone = std::sync::Arc::clone(&provider);
                 tokio::spawn(async move {

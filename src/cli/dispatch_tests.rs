@@ -5,7 +5,7 @@ use crate::transport::Listener;
 fn optional_configuration_env_distinguishes_absence_and_values() {
     let _lock = crate::storage::lock_test_env();
     const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_CONFIGURATION";
-    let previous = std::env::var_os(KEY);
+    let previous = jcode_env::var_os(KEY);
     crate::env::remove_var(KEY);
     let absent = optional_env(KEY);
     crate::env::set_var(KEY, "configured");
@@ -28,7 +28,7 @@ fn optional_configuration_env_rejects_invalid_unicode() {
     use std::os::unix::ffi::OsStringExt;
     let _lock = crate::storage::lock_test_env();
     const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_UNICODE";
-    let previous = std::env::var_os(KEY);
+    let previous = jcode_env::var_os(KEY);
     crate::env::set_var(KEY, std::ffi::OsString::from_vec(vec![0xff]));
     let invalid = optional_env(KEY);
     if let Some(previous) = previous {
@@ -42,7 +42,7 @@ fn optional_configuration_env_rejects_invalid_unicode() {
 #[test]
 fn only_file_controlled_debug_clients_need_parent_lifetime_binding() {
     let _lock = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_DEBUG_CMD_PATH");
+    let previous = jcode_env::var_os("JCODE_DEBUG_CMD_PATH");
     crate::env::remove_var("JCODE_DEBUG_CMD_PATH");
     assert!(!is_file_controlled_debug_client());
 
@@ -145,8 +145,8 @@ impl ReloadTestEnv {
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let socket_path = temp.path().join("jcode.sock");
-        let prev_socket = std::env::var_os("JCODE_SOCKET");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_socket = jcode_env::var_os("JCODE_SOCKET");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::server::set_socket_path(socket_path.to_str().expect("utf8 socket path"));
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
         // Keep tempdir alive for the duration of the test helper.

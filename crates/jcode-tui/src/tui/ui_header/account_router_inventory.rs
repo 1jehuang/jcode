@@ -13,7 +13,7 @@ pub(super) fn inventory_lines(
     use jcode_provider_core::ActiveProvider;
     let mut entries = Vec::new();
     let mut quota_rows = std::collections::BTreeMap::new();
-    let runtime = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+    let runtime = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
     let current_provider = jcode_provider_core::parse_provider_hint(provider_name);
     // Preserve the stored login order for defaulted members. Explicit pool
     // positions below take precedence across providers, including API keys.
@@ -123,7 +123,7 @@ pub(super) fn inventory_lines(
         (
             "gemini",
             "gemini",
-            if std::env::var_os("GOOGLE_CLOUD_PROJECT").is_some() {
+            if jcode_env::var_os("GOOGLE_CLOUD_PROJECT").is_some() {
                 auth.gemini
             } else {
                 AuthState::NotConfigured
@@ -230,18 +230,18 @@ pub(super) fn inventory_lines(
             Style::default().fg(dim_color()),
         )));
     }
-    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+    if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
     {
-        let host = std::env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+        let host = jcode_env::var(crate::serverless_client::SERVERLESS_URL_ENV)
             .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
         let host = host
             .strip_prefix("https://")
             .or_else(|| host.strip_prefix("http://"))
             .unwrap_or(&host)
             .to_string();
-        let stored = std::env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
+        let stored = jcode_env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
             .unwrap_or_else(|error| {
                 if matches!(error, std::env::VarError::NotUnicode(_)) {
                     crate::logging::debug("Stored serverless provider list is not Unicode");

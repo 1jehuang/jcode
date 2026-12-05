@@ -51,7 +51,7 @@ impl RecorderCommand {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = jcode_env::command(&self.program);
         command
             .args(&self.args)
             .stdin(Stdio::null())
@@ -170,7 +170,7 @@ fn known_recorders() -> Vec<RecorderCommand> {
 }
 
 fn on_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = jcode_env::var_os("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| {

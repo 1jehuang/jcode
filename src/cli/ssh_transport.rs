@@ -227,7 +227,7 @@ impl SshOptions {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new("ssh");
+        let mut command = jcode_env::tokio_command("ssh");
         let mut managed_config = false;
         if let Some(id) = super::cloud_ephemeral::host_id(&self.host) {
             // The caller validates/prepares this private config before connecting.
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn managed_mux_only_borrows_existing_master_and_enables_compression() {
         for managed in [false, true] {
-            let mut command = Command::new("ssh");
+            let mut command = jcode_env::tokio_command("ssh");
             configure_transport(&mut command, managed);
             let args: Vec<_> = command
                 .as_std()
@@ -810,7 +810,7 @@ mod tests {
     }
 
     fn shell(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::tokio_command("/bin/sh");
         command.arg("-c").arg(script);
         command
     }

@@ -59,7 +59,7 @@ async fn check_session() -> zbus::Result<bool> {
     let path = match path {
         Ok(path) => path,
         Err(_) => {
-            let Ok(id) = std::env::var("XDG_SESSION_ID") else {
+            let Ok(id) = jcode_env::var("XDG_SESSION_ID") else {
                 return Ok(false);
             };
             if id.is_empty() {

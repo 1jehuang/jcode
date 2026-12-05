@@ -26,7 +26,7 @@ mod debug_parent;
 use debug_parent::*;
 /// Optional configuration may be absent, but invalid Unicode is diagnostic.
 fn optional_env(key: &str) -> Option<String> {
-    match std::env::var(key) {
+    match jcode_env::var(key) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => {
@@ -385,14 +385,15 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     .context("invalid gateway bind address")?;
                 let storage_root = storage_root
                     .or_else(|| {
-                        std::env::var_os("JCODE_GATEWAY_STORAGE_ROOT").map(std::path::PathBuf::from)
+                        jcode_env::var_os("JCODE_GATEWAY_STORAGE_ROOT")
+                            .map(std::path::PathBuf::from)
                     })
                     .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/jcode-serverless"));
                 let proxy_endpoint = auth_proxy
                     .or_else(|| optional_env("JCODE_AUTH_PROXY_URL"))
                     .unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
                 let signing_key = crate::serverless::SecretString::new(
-                    std::env::var("JCODE_PROXY_SIGNING_KEY")
+                    jcode_env::var("JCODE_PROXY_SIGNING_KEY")
                         .context("JCODE_PROXY_SIGNING_KEY is required")?,
                 );
                 let signer = crate::serverless::auth_proxy::TenantGrantSigner::new(signing_key);
@@ -737,8 +738,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }) => {
             let coverage_path = coverage_file.as_deref().map(std::path::Path::new);
             let colorize = std::io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none()
-                && std::env::var_os("JCODE_NO_COLOR").is_none();
+                && jcode_env::var_os("NO_COLOR").is_none()
+                && jcode_env::var_os("JCODE_NO_COLOR").is_none();
             if let Some(provider) = provider_query {
                 let model = model_query
                     .or_else(|| args.model.clone())
@@ -856,10 +857,10 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/jeremy".to_string());
+        let home = jcode_env::var("HOME").unwrap_or_else(|_| "/home/jeremy".to_string());
         let bridge = std::path::PathBuf::from(&home).join(".local/bin/jcode-local-exec-bridge.py");
         if bridge.exists() {
-            if let Err(error) = std::process::Command::new("python3")
+            if let Err(error) = jcode_env::command("python3")
                 .arg(&bridge)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -889,7 +890,7 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
             .or(env_host.as_deref())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_HOST);
-        let status = std::process::Command::new("ssh")
+        let status = jcode_env::command("ssh")
             .args([
                 "-fN",
                 "-o",
@@ -1027,7 +1028,7 @@ async fn run_default_command(args: Args) -> Result<()> {
     // server check/spawn below. Safe only because nothing has entered raw mode
     // or started reading stdin yet, and it is skipped for exec handoffs where
     // the inherited terminal is already live.
-    if std::env::var_os("JCODE_RESUMING").is_none() {
+    if jcode_env::var_os("JCODE_RESUMING").is_none() {
         crate::tui::theme_detect::prewarm_theme_mode();
     }
     let mut server_running = if args.fresh_spawn {
@@ -1041,7 +1042,7 @@ async fn run_default_command(args: Args) -> Result<()> {
         server_running = wait_for_existing_reload_server("client startup").await;
     }
 
-    if !server_running && std::env::var("JCODE_RESUMING").is_ok() {
+    if !server_running && jcode_env::var("JCODE_RESUMING").is_ok() {
         server_running = wait_for_resuming_server(
             "client startup without reload marker",
             std::time::Duration::from_secs(5),
@@ -1106,7 +1107,7 @@ async fn run_default_command(args: Args) -> Result<()> {
     }
 
     startup_profile::mark("pre_tui_client");
-    if std::env::var("JCODE_RESUMING").is_err() && server_running {
+    if jcode_env::var("JCODE_RESUMING").is_err() && server_running {
         output::stderr_info("Connecting to server...");
     }
     tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {

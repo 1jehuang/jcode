@@ -459,7 +459,7 @@ static USER_OPENROUTER_MODEL: OnceLock<Option<String>> = OnceLock::new();
 /// that skip startup (unit tests, embedded flows) never consult the snapshot.
 pub fn capture_user_openrouter_model_env() {
     let _ = USER_OPENROUTER_MODEL.set(
-        std::env::var("JCODE_OPENROUTER_MODEL")
+        jcode_env::var("JCODE_OPENROUTER_MODEL")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
@@ -737,7 +737,7 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
     // An exec-based daemon reload inherits this one-shot, non-secret snapshot
     // from its predecessor. Consuming it avoids repeating credential discovery
     // on the reload critical path while ensuring later processes cannot reuse it.
-    let auth_status = std::env::var("JCODE_RELOAD_AUTH_STATUS")
+    let auth_status = jcode_env::var("JCODE_RELOAD_AUTH_STATUS")
         .ok()
         .and_then(|snapshot| {
             crate::env::remove_var("JCODE_RELOAD_AUTH_STATUS");
@@ -821,7 +821,7 @@ fn direct_api_key_configured_for_env(env_key: &str) -> bool {
     if env_key.is_empty() {
         return false;
     }
-    if std::env::var(env_key)
+    if jcode_env::var(env_key)
         .ok()
         .map(|key| !key.trim().is_empty())
         .unwrap_or(false)
@@ -1315,8 +1315,8 @@ pub(super) fn disable_subscription_runtime_mode() {
 }
 
 fn disable_subscription_runtime_mode_preserving_active_provider_profile() {
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some()
-        || std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some()
+        || jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
     {
         crate::env::remove_var(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     } else {
@@ -1327,7 +1327,7 @@ fn disable_subscription_runtime_mode_preserving_active_provider_profile() {
 pub fn apply_login_provider_profile_env(provider: LoginProviderDescriptor) {
     // #712: the arms below clear an explicitly selected named profile, which
     // made auth-test probe (and false-negative) the generic compatible slot.
-    if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
+    if jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
         return;
     }
     match provider.target {
@@ -1474,7 +1474,7 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if std::env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+    if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
     {
@@ -1539,15 +1539,15 @@ async fn init_provider_with_model_policy(
 
     let model = model.or_else(|| env_model_for_choice(choice));
 
-    if let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
+    if let Ok(profile_name) = jcode_env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
     {
         crate::provider_catalog::apply_named_provider_profile_env(profile_name.trim())?;
         crate::env::set_var("JCODE_PROVIDER_PROFILE_ACTIVE", "1");
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
     {
         if let Some(profile) = profile_for_choice(choice) {
             apply_openai_compatible_profile_env(Some(profile));
@@ -1857,13 +1857,13 @@ async fn init_provider_with_model_policy(
                 crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
                 Arc::new(multi)
             } else {
-                let non_interactive = std::env::var("JCODE_NON_INTERACTIVE").is_ok();
+                let non_interactive = jcode_env::var("JCODE_NON_INTERACTIVE").is_ok();
                 // Both Desktop and TUI clients authenticate through the running
                 // daemon. Keep request-time auth checks, but let the control plane
                 // start with an empty provider. Other CLI entry points retain their
                 // guard unless the interactive TUI explicitly opts in.
                 if allow_deferred_auth
-                    || std::env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some()
+                    || jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some()
                 {
                     crate::logging::info(
                         "No credentials configured; booting deferred-auth MultiProvider for client onboarding",
@@ -1899,8 +1899,8 @@ async fn init_provider_with_model_policy(
         })?;
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
         && model.is_none()
         && let Some(profile) = profile_for_choice(choice)
         && let Some(default_model) = resolved_profile_default_model(profile)

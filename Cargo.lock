@@ -3642,6 +3642,7 @@ dependencies = [
  "jcode-build-meta",
  "jcode-companion",
  "jcode-docs-data",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-harness-api-server",
  "jcode-provider-anthropic-runtime",
@@ -3725,6 +3726,7 @@ dependencies = [
  "jcode-command-risk",
  "jcode-core",
  "jcode-docs-data",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-import-core",
  "jcode-message-types",
@@ -3825,6 +3827,7 @@ dependencies = [
  "jcode-config-types",
  "jcode-core",
  "jcode-embedding",
+ "jcode-env",
  "jcode-gateway-types",
  "jcode-import-core",
  "jcode-logging",
@@ -3893,6 +3896,9 @@ dependencies = [
 [[package]]
 name = "jcode-build-meta"
 version = "0.1.0"
+dependencies = [
+ "jcode-env",
+]
 
 [[package]]
 name = "jcode-build-support"
@@ -3901,6 +3907,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "jcode-core",
+ "jcode-env",
  "jcode-selfdev-types",
  "jcode-storage",
  "serde",
@@ -3922,6 +3929,7 @@ dependencies = [
 name = "jcode-command-risk"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "tempfile",
 ]
 
@@ -3942,13 +3950,14 @@ dependencies = [
  "jcode-base",
  "jcode-build-support",
  "jcode-desktop-open",
+ "jcode-env",
+ "jcode-sys",
  "jcode-transport",
  "jcode-voice",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3964,12 +3973,12 @@ name = "jcode-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-env",
  "jcode-sys",
  "libc",
  "rand 0.9.3",
  "unicode-properties",
  "unicode-segmentation",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3977,6 +3986,7 @@ name = "jcode-desktop-open"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
  "libc",
  "open",
  "serde",
@@ -3994,10 +4004,19 @@ name = "jcode-embedding"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
  "reqwest 0.12.28",
  "tokenizers",
  "tract-hir",
  "tract-onnx",
+]
+
+[[package]]
+name = "jcode-env"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "tokio",
 ]
 
 [[package]]
@@ -4016,6 +4035,7 @@ name = "jcode-harness-api"
 version = "0.1.0"
 dependencies = [
  "jcode-applet-types",
+ "jcode-env",
  "jcode-session-types",
  "jcode-side-panel-types",
  "jcode-todo-policy",
@@ -4031,6 +4051,7 @@ dependencies = [
  "anyhow",
  "jcode-background-types",
  "jcode-base",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-session-types",
  "jcode-sys",
@@ -4061,6 +4082,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "jcode-core",
+ "jcode-env",
  "jcode-storage",
  "serde_json",
  "tokio",
@@ -4161,6 +4183,7 @@ dependencies = [
 name = "jcode-provider-anthropic"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
@@ -4178,6 +4201,7 @@ dependencies = [
  "chrono",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-anthropic",
  "jcode-provider-core",
@@ -4195,6 +4219,7 @@ name = "jcode-provider-antigravity"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-env",
  "jcode-provider-gemini",
  "jcode-schema-dialect",
  "serde",
@@ -4208,6 +4233,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-antigravity",
  "jcode-provider-core",
@@ -4234,6 +4260,7 @@ dependencies = [
  "chrono",
  "futures",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
@@ -4266,6 +4293,7 @@ dependencies = [
  "dirs",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-copilot",
  "jcode-provider-core",
@@ -4289,6 +4317,7 @@ dependencies = [
  "flate2",
  "futures",
  "httpdate",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
@@ -4315,6 +4344,7 @@ dependencies = [
  "h2",
  "http 1.4.0",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "reqwest 0.12.28",
@@ -4335,6 +4365,7 @@ dependencies = [
  "anyhow",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-provider-anthropic-runtime",
  "jcode-provider-antigravity-runtime",
  "jcode-provider-copilot-runtime",
@@ -4355,6 +4386,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-provider-metadata",
  "jcode-storage",
@@ -4366,6 +4398,7 @@ name = "jcode-provider-gemini"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
  "jcode-message-types",
  "jcode-schema-dialect",
  "serde",
@@ -4381,6 +4414,7 @@ dependencies = [
  "bytes",
  "chrono",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-anthropic",
  "jcode-provider-antigravity",
@@ -4447,6 +4481,7 @@ dependencies = [
  "dirs",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-openai",
@@ -4471,6 +4506,7 @@ dependencies = [
  "dirs",
  "futures",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
@@ -4488,6 +4524,7 @@ dependencies = [
  "bytes",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-metadata",
@@ -4517,6 +4554,7 @@ name = "jcode-schema-dialect"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "jcode-env",
  "jcode-schema-dialect",
  "serde",
  "serde_json",
@@ -4529,6 +4567,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-applet-types",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-logging",
  "jcode-provider-metadata",
@@ -4554,6 +4593,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "jcode-env",
  "serde",
  "tempfile",
  "toml",
@@ -4565,6 +4605,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
+ "jcode-env",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4579,6 +4620,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm 0.28.1",
+ "jcode-env",
  "jcode-serverless",
  "ratatui 0.29.0",
  "serde_json",
@@ -4606,14 +4648,15 @@ dependencies = [
  "jcode-build-meta",
  "jcode-config-types",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-storage",
+ "jcode-sys",
  "jcode-terminal-launch",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4630,6 +4673,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "jcode-core",
+ "jcode-env",
  "jcode-sys",
  "libc",
  "rand 0.9.3",
@@ -4671,6 +4715,7 @@ dependencies = [
  "chrono",
  "jcode-build-meta",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-provider-core",
  "jcode-selfdev-types",
@@ -4691,6 +4736,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm 0.29.0",
+ "jcode-env",
 ]
 
 [[package]]
@@ -4699,6 +4745,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "jcode-env",
 ]
 
 [[package]]
@@ -4707,6 +4754,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossterm 0.29.0",
+ "jcode-env",
  "libc",
  "qrcode",
 ]
@@ -4749,6 +4797,7 @@ name = "jcode-transport"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "jcode-sys",
  "sha2 0.10.9",
  "tokio",
  "windows-sys 0.59.0",
@@ -4775,6 +4824,7 @@ dependencies = [
  "jcode-companion",
  "jcode-config-types",
  "jcode-core",
+ "jcode-env",
  "jcode-fuzzy",
  "jcode-logging",
  "jcode-productivity-core",
@@ -4847,6 +4897,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "image",
+ "jcode-env",
  "jcode-render-core",
  "jcode-tui-mermaid",
  "jcode-tui-workspace",
@@ -4870,6 +4921,7 @@ dependencies = [
  "crossterm 0.29.0",
  "dirs",
  "image",
+ "jcode-env",
  "jcode-plan",
  "jcode-tui-workspace",
  "mermaid-rs-renderer",
@@ -4933,6 +4985,7 @@ dependencies = [
 name = "jcode-tui-style"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "jcode-logging",
  "ratatui 0.30.0",
 ]
@@ -4964,6 +5017,7 @@ name = "jcode-tui-visual-debug"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "jcode-env",
  "jcode-logging",
  "ratatui 0.30.0",
  "regex",
@@ -4975,6 +5029,7 @@ dependencies = [
 name = "jcode-tui-workspace"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "ratatui 0.30.0",
 ]
 
@@ -5006,6 +5061,7 @@ dependencies = [
  "cpal",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-provider-env",
  "libc",
  "rand 0.9.3",

@@ -17,7 +17,7 @@ struct EnvVarGuard {
 #[cfg(target_os = "linux")]
 impl EnvVarGuard {
     fn set<K: AsRef<std::ffi::OsStr>>(key: &'static str, value: K) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
@@ -40,7 +40,7 @@ struct ChildGuard(std::process::Child);
 #[cfg(target_os = "linux")]
 impl ChildGuard {
     fn spawn_named(name: &str) -> Self {
-        let child = std::process::Command::new("python3")
+        let child = jcode_env::command("python3")
                 .args([
                     "-c",
                     "import ctypes, sys, time; libc = ctypes.CDLL(None); libc.prctl(15, sys.argv[1].encode(), 0, 0, 0); time.sleep(30)",
@@ -158,7 +158,7 @@ fn normalize_session_short_name_strips_wrapping_punctuation() {
 #[test]
 fn remember_and_read_last_focused_session() {
     let _guard = jcode_base::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("tempdir");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
 
@@ -198,7 +198,7 @@ fn focused_jcode_session_uses_niri_window_title_when_process_name_is_generic() {
         "🦢 jcode/cliff Swan [self-dev]",
     );
 
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = jcode_env::var_os("PATH").unwrap_or_default();
     let mut path = OsString::from(bin_dir.as_os_str());
     path.push(":");
     path.push(prev_path);
@@ -232,7 +232,7 @@ fn focused_cli_session_uses_client_registry_for_task_titled_windows() {
         focused_process.pid(),
         "🌐 Let MCP tools be added mid-session · work ~8m58s",
     );
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = jcode_env::var_os("PATH").unwrap_or_default();
     let mut path = OsString::from(bin_dir.as_os_str());
     path.push(":");
     path.push(prev_path);
@@ -257,7 +257,7 @@ fn focused_cli_session_ignores_unrelated_windows() {
     let focused_process = ChildGuard::spawn_named("firefox");
     let bin_dir = temp.path().join("bin");
     install_fake_niri(&bin_dir, focused_process.pid(), "Mozilla Firefox");
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = jcode_env::var_os("PATH").unwrap_or_default();
     let mut path = OsString::from(bin_dir.as_os_str());
     path.push(":");
     path.push(prev_path);
@@ -331,7 +331,7 @@ fn focused_cli_window_invalidates_cache_when_last_focused_changes() {
     // filters out `std::process::id()`), with two child processes inside it.
     let pids_file = temp.path().join("child_pids");
     let parent = ChildGuard(
-        std::process::Command::new("python3")
+        jcode_env::command("python3")
             .args([
                 "-c",
                 "import subprocess, sys, time\n\
@@ -374,7 +374,7 @@ fn focused_cli_window_invalidates_cache_when_last_focused_changes() {
 
     let bin_dir = temp.path().join("bin");
     install_fake_niri(&bin_dir, parent.pid(), "🌐 Shared kitty");
-    let prev_path = std::env::var_os("PATH").unwrap_or_default();
+    let prev_path = jcode_env::var_os("PATH").unwrap_or_default();
     let mut path = OsString::from(bin_dir.as_os_str());
     path.push(":");
     path.push(prev_path);

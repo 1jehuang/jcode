@@ -11,9 +11,7 @@ async fn maybe_run_auth_test_smoke(
         // Cursor native agent transport is text-only (no tool calls over
         // agent.v1.AgentService/Run), so skip the tool smoke with an
         // explanation instead of hanging waiting for a tool call.
-        if matches!(kind, AuthTestSmokeKind::Tool)
-            && matches!(target, AuthTestTarget::Cursor)
-        {
+        if matches!(kind, AuthTestSmokeKind::Tool) && matches!(target, AuthTestTarget::Cursor) {
             report.push_step(
                 kind.step_name(),
                 true,
@@ -809,7 +807,7 @@ fn persist_auth_test_live_verification_event(
 
 fn auth_test_coverage_provider_identity(report: &AuthTestProviderReport) -> (String, String) {
     if report.provider == "openai-compatible"
-        && let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        && let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
     {
         let profile_name = profile_name.trim();
         if !profile_name.is_empty() {

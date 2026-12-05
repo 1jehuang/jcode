@@ -75,13 +75,13 @@ impl TestEnvGuard {
         // No telemetry: a concurrency lease finishing at runtime shutdown otherwise recreates
         // telemetry_concurrency_v2/ after the TempDir is removed, leaking one dir per test.
         std::fs::write(temp_home.path().join("no_telemetry"), b"")?;
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
-        let prev_test_session = std::env::var_os("JCODE_TEST_SESSION");
-        let prev_debug_control = std::env::var_os("JCODE_DEBUG_CONTROL");
-        let prev_runtime_provider = std::env::var_os("JCODE_RUNTIME_PROVIDER");
-        let prev_active_provider = std::env::var_os("JCODE_ACTIVE_PROVIDER");
-        let prev_openrouter_cache_namespace = std::env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        let prev_test_session = jcode_env::var_os("JCODE_TEST_SESSION");
+        let prev_debug_control = jcode_env::var_os("JCODE_DEBUG_CONTROL");
+        let prev_runtime_provider = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
+        let prev_active_provider = jcode_env::var_os("JCODE_ACTIVE_PROVIDER");
+        let prev_openrouter_cache_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
         let runtime_dir = temp_home.path().join("runtime");
         std::fs::create_dir_all(&runtime_dir)?;
 
@@ -173,7 +173,7 @@ pub(crate) struct EnvVarGuard {
 
 impl EnvVarGuard {
     pub(crate) fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(name);
+        let prev = jcode_env::var_os(name);
         jcode::env::set_var(name, value);
         Self { name, prev }
     }
@@ -623,7 +623,7 @@ pub(crate) async fn run_unix_transport_scenario() -> Result<TransportScenarioRes
                 let state = debug_run_command(debug_socket_path.clone(), "state", None)
                     .await
                     .unwrap_or_else(|e| format!("<state error: {e}>"));
-                let logs = std::env::var_os("JCODE_HOME")
+                let logs = jcode_env::var_os("JCODE_HOME")
                     .and_then(|home| latest_log_excerpt(std::path::Path::new(&home)));
                 let seen = message_events
                     .iter()

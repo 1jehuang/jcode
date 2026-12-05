@@ -766,7 +766,7 @@ mod tests {
         let _restore = Restore(
             ["JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|key| (key, std::env::var(key).ok()))
+                .map(|key| (key, jcode_env::var(key).ok()))
                 .collect(),
         );
         jcode_base::env::remove_var("JCODE_API_KEY");

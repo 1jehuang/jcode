@@ -840,8 +840,8 @@ fn render_system_message_centered_mode_left_aligns_with_padding() {
 #[test]
 fn render_system_message_uses_width_stable_titles_on_kitty() {
     let _guard = system_glyph_env_lock();
-    let prev_term_program = std::env::var("TERM_PROGRAM").ok();
-    let prev_term = std::env::var("TERM").ok();
+    let prev_term_program = jcode_env::var("TERM_PROGRAM").ok();
+    let prev_term = jcode_env::var("TERM").ok();
     crate::env::set_var("TERM_PROGRAM", "kitty");
     crate::env::set_var("TERM", "xterm-kitty");
 

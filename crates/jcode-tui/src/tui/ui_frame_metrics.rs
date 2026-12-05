@@ -459,7 +459,7 @@ pub(crate) fn wall_clock_ms() -> u64 {
 fn slow_frame_threshold_ms() -> f64 {
     static THRESHOLD_MS: OnceLock<f64> = OnceLock::new();
     *THRESHOLD_MS.get_or_init(|| {
-        std::env::var("JCODE_TUI_SLOW_FRAME_MS")
+        jcode_env::var("JCODE_TUI_SLOW_FRAME_MS")
             .ok()
             .and_then(|raw| raw.trim().parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
@@ -477,7 +477,7 @@ fn flicker_detection_enabled() -> bool {
     {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
-            std::env::var("JCODE_TUI_FLICKER_DETECTION")
+            jcode_env::var("JCODE_TUI_FLICKER_DETECTION")
                 .ok()
                 .map(|raw| {
                     matches!(
@@ -1150,7 +1150,7 @@ fn flicker_event_label(kind: &str) -> &str {
 
 fn abbreviate_flicker_log_path(path: &std::path::Path) -> String {
     let rendered = path.display().to_string();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let home = home.display().to_string();
         if rendered == home {
             return "~".to_string();

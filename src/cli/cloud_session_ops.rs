@@ -89,7 +89,7 @@ pub(super) fn fork(
 
 fn target() -> super::Target {
     super::Target {
-        transport: match std::env::var("JCODE_CLOUD_TRANSPORT") {
+        transport: match jcode_env::var("JCODE_CLOUD_TRANSPORT") {
             Ok(value) => Some(value).filter(|v| !v.trim().is_empty()),
             Err(std::env::VarError::NotPresent) => None,
             Err(std::env::VarError::NotUnicode(_)) => {
@@ -389,7 +389,7 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
             .mode(0o600)
             .open(directory.join("run.log"))?;
         log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::command("/bin/sh");
         command
             .arg("-c")
             .arg(SUPERVISOR)
@@ -511,7 +511,7 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let exit = dir.path().join("exit status");
         let prompt = "$(touch should-not-exist); 'quoted'\nnext line";
-        let out = Command::new("/bin/sh")
+        let out = jcode_env::command("/bin/sh")
             .arg("-c")
             .arg(SUPERVISOR)
             .arg("fixture")

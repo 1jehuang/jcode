@@ -43,8 +43,8 @@ use unicode_width::UnicodeWidthStr;
 const MAX_INLINE_DIFF_LINES: usize = 12;
 
 fn prefer_width_stable_system_glyphs() -> bool {
-    std::env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("kitty"))
-        || std::env::var("TERM").is_ok_and(|value| value.to_ascii_lowercase().contains("kitty"))
+    jcode_env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("kitty"))
+        || jcode_env::var("TERM").is_ok_and(|value| value.to_ascii_lowercase().contains("kitty"))
 }
 
 fn width_stable_system_title<'a>(normal: &'a str, stable: &'a str) -> &'a str {

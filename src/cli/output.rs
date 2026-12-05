@@ -9,7 +9,7 @@ pub fn set_quiet_enabled(enabled: bool) {
 }
 
 pub fn quiet_enabled() -> bool {
-    std::env::var(QUIET_ENV)
+    jcode_env::var(QUIET_ENV)
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }

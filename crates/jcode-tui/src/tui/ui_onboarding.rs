@@ -49,25 +49,25 @@ fn rounded_pill_caps_supported() -> bool {
         if cfg!(test) {
             return true;
         }
-        if let Ok(raw) = std::env::var("JCODE_ROUNDED_PILLS") {
+        if let Ok(raw) = jcode_env::var("JCODE_ROUNDED_PILLS") {
             match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => return true,
                 "0" | "false" | "no" | "off" => return false,
                 _ => {}
             }
         }
-        if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+        if let Ok(tp) = jcode_env::var("TERM_PROGRAM") {
             let tp = tp.to_ascii_lowercase();
             if tp == "ghostty" || tp == "apple_terminal" || tp == "vscode" {
                 return false;
             }
         }
-        if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-            || std::env::var("GHOSTTY_BIN_DIR").is_ok()
+        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
         {
             return false;
         }
-        if let Ok(term) = std::env::var("TERM")
+        if let Ok(term) = jcode_env::var("TERM")
             && term.to_ascii_lowercase().contains("ghostty")
         {
             return false;

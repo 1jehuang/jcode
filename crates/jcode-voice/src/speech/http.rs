@@ -193,7 +193,7 @@ mod tests {
                 options(url),
                 Arc::new(move |_| {
                     spawned.send(()).unwrap();
-                    Command::new("cat")
+                    jcode_env::command("cat")
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
                         .spawn()
@@ -298,7 +298,7 @@ mod tests {
     #[ignore = "requires local Piper service and audible output"]
     fn real_local_piper_api_playback() {
         let endpoint =
-            std::env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
+            jcode_env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
         let player = SpeechPlayer::with_http(&endpoint, "piper-jarvis", "jarvis", None).unwrap();
         player
             .enqueue(
@@ -327,7 +327,7 @@ mod tests {
         let player = create_with_player(
             options(url),
             Arc::new(move |_| {
-                Command::new("cat")
+                jcode_env::command("cat")
                     .stdin(Stdio::piped())
                     .stdout(file.try_clone().unwrap())
                     .spawn()
@@ -381,7 +381,7 @@ fn create_player(options: Options) -> Result<SpeechPlayer, SpeechError> {
     create_with_player(
         options,
         Arc::new(move |_| {
-            Command::new(executable)
+            jcode_env::command(executable)
                 .arg("-")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())

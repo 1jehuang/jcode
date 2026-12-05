@@ -75,7 +75,7 @@ fn session_menu_item_title_is_icon_only_without_meaningful_title() {
 #[test]
 fn session_menu_item_title_loads_persisted_todo_title() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::tempdir().expect("create temporary JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -125,7 +125,7 @@ fn session_menu_item_title_loads_persisted_todo_title() {
 #[test]
 fn menu_presence_includes_only_user_root_sessions() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::tempdir().expect("create temporary JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -316,7 +316,7 @@ const PASSWD_PROBE_ENV: &str = "JCODE_MENUBAR_PASSWD_PROBE";
 #[cfg(unix)]
 #[test]
 fn passwd_home_probe_child() {
-    if std::env::var_os(PASSWD_PROBE_ENV).is_none() {
+    if jcode_env::var_os(PASSWD_PROBE_ENV).is_none() {
         return;
     }
     let home = passwd_home_dir().expect("passwd home");
@@ -343,7 +343,7 @@ fn passwd_home_matches_getpwuid_and_ignores_home_env() {
     // own HOME is never mutated (tests run in parallel).
     let fake_home = tempfile::tempdir().unwrap();
     assert_ne!(fake_home.path(), expected.as_path());
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "cli::commands::menubar::tests::passwd_home_probe_child",

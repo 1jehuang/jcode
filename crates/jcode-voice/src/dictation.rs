@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use tokio::time::{Duration, timeout};
 
@@ -69,7 +69,7 @@ pub async fn run_command(command: &str, timeout_secs: u64) -> Result<String> {
 }
 
 pub fn type_text(text: &str) -> Result<()> {
-    let status = Command::new("wtype")
+    let status = jcode_env::command("wtype")
         .arg("--")
         .arg(text)
         .status()
@@ -280,7 +280,7 @@ pub fn send_voice_activity_blocking(
 /// Mirrors the server's socket naming (`JCODE_SOCKET`, else the runtime dir).
 #[cfg(unix)]
 fn debug_socket_path() -> std::path::PathBuf {
-    let main = std::env::var_os("JCODE_SOCKET")
+    let main = jcode_env::var_os("JCODE_SOCKET")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| jcode_base::storage::runtime_dir().join("jcode.sock"));
     let name = main
@@ -349,7 +349,7 @@ fn focused_window_niri_socket() -> Option<Option<NiriFocusedWindow>> {
 
 #[cfg(unix)]
 fn focused_window_niri_socket() -> Option<Option<NiriFocusedWindow>> {
-    let path = std::env::var_os("NIRI_SOCKET")?;
+    let path = jcode_env::var_os("NIRI_SOCKET")?;
     match focused_window_niri_socket_at(&path) {
         Ok(window) => Some(window),
         Err(error) => {
@@ -444,7 +444,7 @@ fn focused_window_niri() -> Result<Option<NiriFocusedWindow>> {
     if let Some(window) = focused_window_niri_socket() {
         return Ok(window);
     }
-    let output = Command::new("niri")
+    let output = jcode_env::command("niri")
         .args(["msg", "-j", "focused-window"])
         .output();
 
@@ -736,14 +736,14 @@ fn parse_ppid(status: &str) -> Option<u32> {
 fn shell_command(command: &str) -> tokio::process::Command {
     #[cfg(windows)]
     {
-        let mut cmd = tokio::process::Command::new("cmd");
+        let mut cmd = jcode_env::tokio_command("cmd");
         cmd.arg("/C").arg(command);
         cmd
     }
 
     #[cfg(not(windows))]
     {
-        let mut cmd = tokio::process::Command::new("sh");
+        let mut cmd = jcode_env::tokio_command("sh");
         cmd.arg("-lc").arg(command);
         cmd
     }

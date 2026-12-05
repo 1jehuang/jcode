@@ -62,7 +62,7 @@ pub(crate) fn ssh_args() -> Result<Vec<String>> {
     create_private_dir(&dir)?;
     let key = key_path()?;
     if !key.exists() {
-        let output = Command::new("ssh-keygen")
+        let output = jcode_env::command("ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -110,7 +110,7 @@ pub(super) fn proxy_executable(exe: PathBuf) -> PathBuf {
     if trimmed.is_file() {
         return trimmed;
     }
-    let launcher = dirs::home_dir().map(|h| h.join(".local/bin/jcode"));
+    let launcher = jcode_env::home_dir().map(|h| h.join(".local/bin/jcode"));
     match launcher {
         Some(launcher) if launcher.is_file() => launcher,
         _ => trimmed,
@@ -554,7 +554,7 @@ pub(crate) fn prepare_script(home: &str) -> Result<String> {
 }
 
 pub(crate) fn prepare_script_with_candidate(home: &str, candidate: Option<&str>) -> Result<String> {
-    let override_tag = std::env::var("JCODE_CLOUD_RELEASE").ok();
+    let override_tag = jcode_env::var("JCODE_CLOUD_RELEASE").ok();
     let target = release_target(
         jcode_build_meta::is_release_build(),
         jcode_build_meta::semver(),
@@ -986,7 +986,7 @@ mod tests {
         let _restore = RestoreEnv(
             ["JCODE_HOME", "JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|name| (name, std::env::var_os(name)))
+                .map(|name| (name, jcode_env::var_os(name)))
                 .collect(),
         );
         crate::env::set_var("JCODE_HOME", home.path());

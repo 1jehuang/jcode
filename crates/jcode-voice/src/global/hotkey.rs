@@ -661,7 +661,7 @@ impl Listener {
                 ));
             }
         }
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        let runtime = jcode_env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR missing"))?;
         let runtime = PathBuf::from(runtime);
         if !runtime.is_absolute() {

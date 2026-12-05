@@ -148,7 +148,7 @@ fn normalize_dir(dir: &str) -> String {
 }
 
 fn dir_is_home(dir: &str) -> bool {
-    dirs::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
+    jcode_env::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
 }
 
 /// Shared `.git` directory of the repository containing `dir`, resolving
@@ -2097,7 +2097,7 @@ impl SessionPicker {
         });
         match dir {
             Some(dir) => {
-                let shown = match dirs::home_dir().map(|h| h.display().to_string()) {
+                let shown = match jcode_env::home_dir().map(|h| h.display().to_string()) {
                     Some(home) if dir == home => "~ (home)".to_string(),
                     Some(home) => match dir.strip_prefix(&home) {
                         Some(rest) if rest.starts_with('/') => format!("~{rest}"),

@@ -11,13 +11,13 @@
 pub const WAIT_ENV: &str = "JCODE_HIBERNATE_WAIT";
 
 pub fn is_invocation() -> bool {
-    std::env::var_os(WAIT_ENV).is_some()
+    jcode_env::var_os(WAIT_ENV).is_some()
 }
 
 /// Build the waiter command for `session_id` from the current invocation.
 pub fn waiter_command(session_id: &str) -> std::io::Result<std::process::Command> {
     let exe = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = jcode_env::command(exe);
     if jcode_selfdev_types::client_selfdev_requested() {
         cmd.arg("self-dev");
     }
@@ -36,7 +36,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut args = std::env::args_os();
     let exe = std::env::current_exe()?;
     let _argv0 = args.next();
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = jcode_env::command(&exe);
     cmd.args(args)
         .env_remove(WAIT_ENV)
         .env("JCODE_RELOAD_FAST_START", "1");

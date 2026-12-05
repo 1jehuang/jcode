@@ -1,6 +1,6 @@
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn is_file_controlled_debug_client() -> bool {
-    std::env::var_os("JCODE_DEBUG_CMD_PATH").is_some()
+    jcode_env::var_os("JCODE_DEBUG_CMD_PATH").is_some()
 }
 
 #[cfg(target_os = "linux")]

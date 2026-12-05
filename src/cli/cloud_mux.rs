@@ -28,7 +28,7 @@ const KEEPALIVE: [&str; 4] = [
 ];
 
 fn base(config: &[String]) -> Command {
-    let mut command = Command::new("ssh");
+    let mut command = jcode_env::command("ssh");
     command
         .args(config)
         .args(["-o", "BatchMode=yes"])
