@@ -79,32 +79,7 @@ impl SessionPicker {
             height: u16::from(panel.height > banner_rows),
             ..panel
         };
-        let query = if self.search_query.is_empty() && !self.search_active {
-            Line::from(vec![
-                Span::styled(" / ", Style::default().fg(rgb(186, 139, 255))),
-                Span::styled("Search sessions", Style::default().fg(rgb(130, 130, 145))),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled(" 🔍 ", Style::default().fg(rgb(186, 139, 255))),
-                Span::styled(
-                    self.search_query.clone(),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    if self.search_active { "▎" } else { "" },
-                    Style::default().fg(rgb(186, 139, 255)),
-                ),
-            ])
-        };
-        let query =
-            jcode_tui_render::truncate_line_with_ellipsis_to_width(&query, search.width as usize);
-        frame.render_widget(
-            Paragraph::new(query).style(Style::default().bg(rgb(25, 25, 30))),
-            search,
-        );
+        self.render_search_bar(frame, search);
         let controls_height = banner_rows + search.height;
         let list = Rect {
             y: panel.y + controls_height,
