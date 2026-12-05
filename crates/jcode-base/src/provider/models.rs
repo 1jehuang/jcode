@@ -435,6 +435,24 @@ fn finish_known_openai_model_ids(mut models: Vec<String>) -> Vec<String> {
     models
 }
 
+/// Whether a model-access error describes a temporary failure to verify
+/// access (retry the same model) rather than a definitive denial. Such errors
+/// must never be recorded as unavailability or trigger a model fallback.
+/// Expects lowercase input.
+pub fn is_transient_model_access_message(lower: &str) -> bool {
+    const TRANSIENT_HINTS: &[&str] = &[
+        "unable to verify",
+        "could not verify",
+        "couldn't verify",
+        "failed to verify",
+        "please retry",
+        "try again",
+        "temporarily",
+        "right now",
+    ];
+    TRANSIENT_HINTS.iter().any(|hint| lower.contains(hint))
+}
+
 fn runtime_model_unavailability(scope: &str, model: &str) -> Option<RuntimeModelUnavailability> {
     let model = normalize_model_id(model);
     if model.is_empty() {
@@ -493,7 +511,9 @@ pub fn model_availability_for_scope(scope: &str, model: &str) -> AccountModelAva
         };
     }
 
-    if let Some(runtime) = runtime_model_unavailability(scope, model) {
+    if let Some(runtime) = runtime_model_unavailability(scope, model)
+        && !is_transient_model_access_message(&runtime.reason.to_ascii_lowercase())
+    {
         return AccountModelAvailability {
             state: AccountModelAvailabilityState::Unavailable,
             reason: Some(runtime.reason),
