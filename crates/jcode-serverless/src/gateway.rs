@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+mod cancellation;
 mod metrics;
 mod turns;
 pub use metrics::{
@@ -49,8 +50,11 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
+pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
@@ -58,6 +62,8 @@ pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
+    CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
     CAP_OUTPUT_CHUNK_V1,
     CAP_PROBE_ENV_V1,
@@ -362,6 +368,7 @@ async fn handle_request(
     let mut workdir_header: Option<String> = None;
     let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
+    let mut turn_id_header: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -407,6 +414,8 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 capabilities_header = Some(val.to_string());
+            } else if key == TURN_ID_HEADER {
+                turn_id_header = Some(val.to_string());
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -756,6 +765,19 @@ async fn handle_request(
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session_id, tail)) = rest.split_once("/turns/") {
+            if let Some(turn_id) = tail.strip_suffix("/cancel") {
+                return cancellation::handle_cancel(
+                    &mut stream,
+                    &ctx,
+                    method,
+                    session_id,
+                    turn_id,
+                    &metrics,
+                )
+                .await;
+            }
+        }
         if let Some(session_id) = rest.strip_suffix("/worker") {
             if method != "POST" {
                 return respond(
@@ -895,6 +917,7 @@ async fn handle_request(
                 &ctx,
                 session_id,
                 &body,
+                turn_id_header.as_deref(),
                 handlers.turn_executor,
                 metrics,
             )

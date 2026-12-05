@@ -138,6 +138,11 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
         .await
         .unwrap();
     let saved = load_transcript(&ctx, "session").unwrap();
+    let baseline = saved.relay_history.as_ref().unwrap();
+    assert_eq!(baseline.len(), 5);
+    assert_eq!(baseline[3], native["current_message"]);
+    assert_eq!(baseline[4]["role"], "assistant");
+    assert_eq!(baseline[4]["content"][0]["text"], "native answer");
     assert_eq!(serde_json::to_value(saved.context).unwrap(), native);
     assert_eq!(saved.turns[0].response, "native answer");
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
@@ -174,6 +179,7 @@ async fn live_turn(
             &ctx,
             "session",
             br#"{"prompt":"hello"}"#,
+            None,
             executor,
             task_metrics,
         )

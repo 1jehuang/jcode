@@ -12,6 +12,10 @@ pub(super) struct StoredTranscript {
     pub(super) turns: Vec<StoredTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) context: Option<TurnContext>,
+    /// The client's view omits tool rounds executed inside the gateway. Match
+    /// this baseline before extending authoritative native history next turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_history: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -49,6 +53,20 @@ fn store_result(
     mut transcript: StoredTranscript,
     result: TurnResult,
 ) -> Result<usize> {
+    transcript.relay_history = checkpoint.context.as_ref().map(|context| {
+        let mut history = context.history.clone();
+        history.push(context.current_message.clone().unwrap_or_else(|| {
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": checkpoint.prompt}],
+            })
+        }));
+        history.push(serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": result.response}],
+        }));
+        history
+    });
     transcript.context = result.context;
     transcript.turns.push(StoredTurn {
         prompt: checkpoint.prompt.clone(),
@@ -105,6 +123,10 @@ async fn execute_turn(
     if let Some(executor) = executor {
         return executor(ctx.clone(), session_id.to_string(), req.clone()).await;
     }
+    anyhow::ensure!(
+        req.context.is_none(),
+        "native conversation context requires an agent executor"
+    );
     let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
         bail!("missing auth proxy transport");
     };
@@ -141,6 +163,7 @@ pub(super) async fn handle_live_turn(
     ctx: &TenantContext,
     session_id: &str,
     body: &[u8],
+    turn_id: Option<&str>,
     executor: Option<TurnExecutor>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
@@ -153,6 +176,28 @@ pub(super) async fn handle_live_turn(
         )
         .await;
     };
+    if turn_id.is_some_and(|id| !valid_session_id(id)) {
+        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn id").await;
+    }
+    let cancellations = Arc::clone(
+        &metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancellations,
+    );
+    let mut active =
+        match cancellations.register(ctx.tenant_id.as_key(), session_id, turn_id.unwrap_or("")) {
+            Ok(active) => active,
+            Err(_) => {
+                return respond(
+                    stream,
+                    "409 Conflict",
+                    "text/plain",
+                    b"session already has an active turn",
+                )
+                .await;
+            }
+        };
     let started = Instant::now();
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,9 +217,21 @@ pub(super) async fn handle_live_turn(
         let transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
-        let result = execute_turn(ctx, session_id, &req, executor)
-            .await
-            .map_err(|error| (upstream_failure_status(&error), error))?;
+        let result = tokio::select! {
+            biased;
+            _ = active.signal.wait_for(|cancelled| *cancelled) => {
+                // Do not recover an explicitly stopped turn after a restart.
+                store_checkpoint(ctx, &TurnCheckpoint {
+                    in_flight: false,
+                    updated_at_unix_s: now_unix_s(),
+                    ..checkpoint.clone()
+                }).map_err(|error| ("500 Internal Server Error", error))?;
+                return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
+            }
+            result = execute_turn(ctx, session_id, &req, executor) => {
+                result.map_err(|error| (upstream_failure_status(&error), error))?
+            }
+        };
         let response = result.response.clone();
         let count = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;

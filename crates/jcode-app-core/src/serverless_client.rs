@@ -15,6 +15,9 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
+mod cancellation;
+pub mod conversation;
+
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
 
@@ -304,34 +307,21 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
-        use crate::message::{ContentBlock, Role, StreamEvent};
-        let prompt = messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role, Role::User))
-            .map(|m| {
-                m.content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .ok_or_else(|| anyhow::anyhow!("serverless turn requires a user message"))?;
+        use crate::message::StreamEvent;
+        let (prompt, context) = conversation::prepare_turn(messages, _system)?;
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let sid = self
             .execution
             .ensure_ready(&self.gateway_url, &self.grant)
             .await?;
-        let reply = send_turn(
+        let reply = send_turn_with_context(
             &self.gateway_url,
             &sid,
             &self.grant,
             &self.provider_name,
             &prompt,
+            Some(context),
         )
         .await?;
         let events: Vec<Result<StreamEvent>> = vec![
@@ -670,8 +660,11 @@ mod account_slot_tests {
         crate::env::remove_var("ANTHROPIC_API_KEY");
         let config = crate::storage::app_config_dir().unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(config.join("anthropic.env"), "ANTHROPIC_API_KEY=saved-key\n")
-            .unwrap();
+        std::fs::write(
+            config.join("anthropic.env"),
+            "ANTHROPIC_API_KEY=saved-key\n",
+        )
+        .unwrap();
         let anthropic = || {
             local_byok_api_keys()
                 .into_iter()
@@ -786,18 +779,43 @@ pub async fn send_turn(
     provider: &str,
     prompt: &str,
 ) -> Result<String> {
+    send_turn_with_context(gateway_url, session_id, grant, provider, prompt, None).await
+}
+
+/// Execute a turn with native history, system override, and current attachments.
+pub async fn send_turn_with_context(
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    provider: &str,
+    prompt: &str,
+    context: Option<jcode_serverless::gateway::TurnContext>,
+) -> Result<String> {
+    if context.is_some() {
+        conversation::require_context_support(gateway_url).await?;
+    }
     let client = build_http_client(gateway_url)?;
     let url = format!(
         "{}/v1/sessions/{session_id}/turn",
         gateway_url.trim_end_matches('/')
     );
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    let _cancel = cancellation::register(&client, gateway_url, session_id, grant, &turn_id);
+    anyhow::ensure!(
+        !crate::turn_cancel_registry::active_turn_signals(session_id)
+            .iter()
+            .any(|signal| signal.is_set()),
+        "turn cancelled before remote submission"
+    );
     let resp = client
         .post(&url)
+        .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
         .header(GRANT_HEADER, grant)
-        .json(&serde_json::json!({
-            "prompt": prompt,
-            "provider": provider,
-        }))
+        .json(&jcode_serverless::gateway::TurnRequest {
+            prompt: prompt.to_string(),
+            provider: provider.to_string(),
+            context,
+        })
         .send()
         .await
         .with_context(|| format!("failed to send turn to {url}"))?;
@@ -1090,6 +1108,7 @@ mod tests {
         let exec: TurnExecutor = Arc::new(|ctx, sid, req| {
             Box::pin(async move {
                 Ok(TurnResult {
+                    context: None,
                     response: format!(
                         "tenant={} session={} echo={}",
                         ctx.tenant_id.as_key(),

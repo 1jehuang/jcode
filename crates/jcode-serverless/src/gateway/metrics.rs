@@ -285,6 +285,7 @@ pub(super) struct GatewayMetrics {
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     pub(super) prev_cpu: Option<(u64, u64)>,
+    pub(super) cancellations: Arc<super::cancellation::TurnCancellations>,
 }
 
 impl GatewayMetrics {
@@ -304,6 +305,7 @@ impl GatewayMetrics {
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
+            cancellations: Arc::new(super::cancellation::TurnCancellations::default()),
         }
     }
 

@@ -325,6 +325,11 @@ mod tests {
             );
             worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
+            let mut health = BufReader::new(stream);
+            assert!(headers(&mut health).await.starts_with("GET /health "));
+            let body = r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#;
+            health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
             let mut turn = BufReader::new(stream);
             assert!(
                 headers(&mut turn)

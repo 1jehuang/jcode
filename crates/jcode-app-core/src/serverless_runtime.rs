@@ -21,6 +21,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "serverless_runtime/conversation.rs"]
+mod conversation;
+
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
     match jcode_env::var(key) {
@@ -458,9 +461,10 @@ pub async fn start_agent_gateway(
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
             session.id = scoped;
+            conversation::restore(&ctx, &session_id, &req, &mut session)?;
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let response = agent.run_once_capture(&req.prompt).await?;
-            Ok(TurnResult { response })
+            let result: TurnResult = conversation::execute(&mut agent).await?;
+            Ok(result)
         })
     });
 
