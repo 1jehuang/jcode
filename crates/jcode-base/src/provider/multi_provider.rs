@@ -13,7 +13,7 @@ impl MultiProvider {
             "claude" | "claude-oauth" | "claude-api" | "anthropic-api" | "anthropic-api-key" => {
                 "claude"
             }
-            "https" => "antigravity",
+            "https" | "acp" | "antigravity-acp" => "antigravity",
             "code-assist-oauth" => "gemini",
             "jcode-subscription" => "jcode",
             "grok-build" | "grok-build-acp" => "grok-build",
@@ -52,7 +52,7 @@ impl MultiProvider {
             match method {
                 "openai-api" | "openai-api-key" => "openai-api".to_owned(),
                 "claude-api" | "anthropic-api" | "anthropic-api-key" => "anthropic-api".to_owned(),
-                "https" => "antigravity".to_owned(),
+                "https" | "acp" | "antigravity-acp" => "antigravity".to_owned(),
                 "code-assist-oauth" => "gemini".to_owned(),
                 "jcode-subscription" => "jcode".to_owned(),
                 "grok-build" | "grok-build-acp" => "grok-build".to_owned(),
