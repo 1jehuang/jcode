@@ -285,7 +285,18 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
         }
     }
 
-    // Fallback: arboard (works on X11/XWayland and macOS via NSPasteboard)
+    // Fallback: arboard (works on X11/XWayland and macOS via NSPasteboard).
+    // Skip it when wl-paste already answered: going through XWayland for a
+    // clipboard wl-paste says has no image can block for seconds.
+    #[cfg(target_os = "linux")]
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
+        && jcode_env::command("wl-paste")
+            .arg("--list-types")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return None;
+    }
     if let Ok(mut clipboard) = arboard::Clipboard::new()
         && let Ok(img) = clipboard.get_image()
         && let Some(png_data) = encode_rgba_as_png(img.width, img.height, &img.bytes)
