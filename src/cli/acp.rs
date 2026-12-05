@@ -1764,7 +1764,7 @@ fn client_advertises_subagents(params: &Value) -> bool {
     params
         .get("clientCapabilities")
         .and_then(|caps| caps.get("subagents"))
-        .is_some_and(|value| !value.is_null())
+        .is_some_and(|value| value.is_object())
 }
 
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
