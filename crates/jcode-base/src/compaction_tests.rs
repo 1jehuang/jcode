@@ -1259,7 +1259,10 @@ async fn context_cap_is_soft_and_hard_compact_waits_for_model_window() {
         !matches!(action, CompactionAction::HardCompacted(_)),
         "a soft cap must not trigger emergency compaction"
     );
-    assert_eq!(manager.compacted_count, 0, "no history dropped below the model window");
+    assert_eq!(
+        manager.compacted_count, 0,
+        "no history dropped below the model window"
+    );
 
     // Near the real model window: synchronous hard compact. Fresh manager so
     // the background task started above does not make this wait for it.
@@ -1286,5 +1289,8 @@ fn estimate_calibrates_from_observed_and_survives_reset_of_observed() {
     // Compaction clears observed tokens; the estimate must stay honest.
     manager.observed_input_tokens = None;
     let calibrated = manager.token_estimate_with(&messages);
-    assert!(calibrated >= raw * 19 / 10, "calibrated {calibrated} vs raw {raw}");
+    assert!(
+        calibrated >= raw * 19 / 10,
+        "calibrated {calibrated} vs raw {raw}"
+    );
 }

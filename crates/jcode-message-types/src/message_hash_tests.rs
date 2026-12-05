@@ -224,7 +224,8 @@ fn benchmark_message_hash() {
         let mut allocations = [(0, 0); 2];
         for index in 0..2 {
             let message = cold(&template);
-            let (_, c) = jcode_alloc_counter::count_thread(|| black_box(functions[index](&message)));
+            let (_, c) =
+                jcode_alloc_counter::count_thread(|| black_box(functions[index](&message)));
             allocations[index] = (c.calls as usize, c.bytes as usize);
         }
         let n = (count * 20) as u128;
