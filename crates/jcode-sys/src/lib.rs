@@ -9,6 +9,22 @@
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+#[cfg(unix)]
+mod unix_fs;
+#[cfg(unix)]
+pub use unix_fs::*;
+#[cfg(unix)]
+mod unix_io;
+#[cfg(unix)]
+pub use unix_io::*;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod linux;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use linux::*;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
 #[cfg(target_os = "macos")]
 pub mod macos_frameworks;
 #[cfg(windows)]
