@@ -4620,6 +4620,7 @@ dependencies = [
  "anyhow",
  "hex",
  "jcode-env",
+ "jcode-provider-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
