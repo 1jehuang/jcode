@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn anthropic_model_scoped_fable_limit_survives_report_cache_roundtrip() {
     let usage = UsageData {
+        fetched_at: Some(Instant::now()),
         five_hour: 0.1,
         seven_day: 0.2,
         model_scoped: vec![ModelScopedUsageWindow {
@@ -24,6 +25,8 @@ fn anthropic_model_scoped_fable_limit_survives_report_cache_roundtrip() {
 
     let restored = usage_data_from_provider_report(&report);
     assert_eq!(restored.model_scoped, usage.model_scoped);
+    assert!(restored.display_error().is_some());
+    assert!(restored.is_stale());
 }
 
 #[test]
