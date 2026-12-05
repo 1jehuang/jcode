@@ -76,6 +76,7 @@ struct AcpTestHome {
     _directory: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_runtime_dir: Option<OsString>,
+    previous_socket: Option<OsString>,
 }
 
 impl AcpTestHome {
@@ -83,12 +84,17 @@ impl AcpTestHome {
         let directory = tempfile::tempdir().expect("ACP test home");
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        // A leaked JCODE_SOCKET would override the test runtime dir and make
+        // the fake daemon bind a real session's socket.
+        let previous_socket = jcode_env::var_os("JCODE_SOCKET");
+        crate::env::remove_var("JCODE_SOCKET");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
         Self {
             _directory: directory,
             previous_home,
             previous_runtime_dir,
+            previous_socket,
         }
     }
 }
@@ -104,6 +110,11 @@ impl Drop for AcpTestHome {
             crate::env::set_var("JCODE_RUNTIME_DIR", previous);
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
+        }
+        if let Some(previous) = &self.previous_socket {
+            crate::env::set_var("JCODE_SOCKET", previous);
+        } else {
+            crate::env::remove_var("JCODE_SOCKET");
         }
     }
 }
@@ -912,11 +923,7 @@ fn event_mapper_maps_todos_to_plan_updates() {
 #[test]
 fn event_mapper_tolerates_malformed_todo_payloads() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
-    for payload in [
-        "not json at all",
-        "{\"todos\": \"not an array\"}",
-        "{\"todos\": []}",
-    ] {
+    for payload in ["not json at all", "{\"todos\": \"not an array\"}"] {
         let updates = mapper.map_event(ServerEvent::Todos {
             session_id: "session1".to_string(),
             payload: payload.to_string(),
@@ -932,24 +939,27 @@ fn event_mapper_tolerates_malformed_todo_payloads() {
 #[test]
 fn event_mapper_maps_subagent_lifecycle_states() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    // Broadcasts are full snapshots, so keep every announced member present.
+    let mut members = Vec::new();
     for (status, state, stop_reason) in [
         ("running", "running", None),
         ("streaming", "running", None),
         ("thinking", "running", None),
         ("queued", "running", None),
-        ("running_stale", "running", None),
+        ("running_stale", "unknown", None),
         ("ready", "idle", None),
         ("completed", "idle", Some("end_turn")),
         ("done", "idle", Some("end_turn")),
         ("failed", "idle", Some("error")),
         ("crashed", "idle", Some("error")),
         ("stopped", "idle", Some("cancelled")),
-        ("closed", "idle", None),
-        ("disconnected", "idle", None),
+        ("closed", "idle", Some("cancelled")),
+        ("disconnected", "idle", Some("cancelled")),
         ("hibernating", "unknown", None),
     ] {
+        members.push(subagent_member(&format!("member-{status}"), status));
         let updates = mapper.map_event(ServerEvent::SwarmStatus {
-            members: vec![subagent_member(&format!("member-{status}"), status)],
+            members: members.clone(),
         });
         assert_eq!(updates.len(), 1, "status `{status}` must announce once");
         assert_eq!(updates[0]["sessionId"], format!("member-{status}"));
@@ -962,18 +972,181 @@ fn event_mapper_maps_subagent_lifecycle_states() {
 
     // A repeat broadcast with an unchanged state is deduplicated.
     let same = mapper.map_event(ServerEvent::SwarmStatus {
-        members: vec![subagent_member("member-running", "running")],
+        members: members.clone(),
     });
     assert!(same.is_empty(), "unchanged state must not re-emit");
 
     // A transition emits a state-only patch (no title).
+    let members: Vec<_> = members
+        .into_iter()
+        .map(|mut member| {
+            if member.session_id == "member-running" {
+                member.status = "failed".to_string();
+            }
+            member
+        })
+        .collect();
     let changed = mapper.map_event(ServerEvent::SwarmStatus {
-        members: vec![subagent_member("member-running", "failed")],
+        members: members.clone(),
     });
     assert_eq!(changed.len(), 1);
     assert_eq!(changed[0]["state"]["state"], "idle");
     assert_eq!(changed[0]["state"]["stopReason"], "error");
     assert!(changed[0].get("title").is_none());
+}
+
+#[test]
+fn event_mapper_clears_the_plan_when_all_todos_are_cancelled() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    for payload in [
+        "{\"todos\": []}".to_string(),
+        json!({"todos": [
+            {"content": "dropped", "status": "cancelled"},
+        ]})
+        .to_string(),
+    ] {
+        let updates = mapper.map_event(ServerEvent::Todos {
+            session_id: "session1".to_string(),
+            payload,
+            pushes: true,
+        });
+        assert_eq!(
+            updates,
+            vec![json!({"sessionUpdate": "plan", "entries": []})],
+            "an all-cancelled snapshot must clear the client plan"
+        );
+    }
+}
+
+#[test]
+fn event_mapper_emits_terminal_update_once_for_a_vanished_member() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![
+            subagent_member("child-1", "running"),
+            subagent_member("child-2", "completed"),
+        ],
+    });
+    assert_eq!(updates.len(), 2);
+
+    // A broadcast without child-1 but still containing child-2 GC'd child-1.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-2", "completed")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionId"], "child-1");
+    assert_eq!(updates[0]["state"]["state"], "idle");
+    assert_eq!(updates[0]["state"]["stopReason"], "error");
+
+    // The terminal update is emitted once; repeats stay silent.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-2", "completed")],
+    });
+    assert!(
+        updates.is_empty(),
+        "vanished member must not be re-announced"
+    );
+
+    // An empty snapshot never vanishes members (may precede spawn completion).
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: Vec::new(),
+    });
+    assert!(updates.is_empty());
+}
+
+#[test]
+fn event_mapper_shows_nested_workers_through_the_report_back_chain() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    let mut grandchild = subagent_member("grandchild", "running");
+    grandchild.report_back_to_session_id = Some("child-1".to_string());
+    let mut unrelated = subagent_member("other-swarm-member", "running");
+    unrelated.report_back_to_session_id = Some("elsewhere".to_string());
+
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "running"), grandchild, unrelated],
+    });
+    let ids: Vec<&str> = updates
+        .iter()
+        .map(|update| update["sessionId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["child-1", "grandchild"]);
+}
+
+#[test]
+fn event_mapper_emits_updates_for_terminal_transitions_sharing_a_coarse_state() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "ready")],
+    });
+    // ready -> stopped stays idle->idle; the cancellation must still emit.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "stopped")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["state"]["stopReason"], "cancelled");
+
+    // completed -> failed flips only the stop reason, which must still emit.
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "completed")],
+    });
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "failed")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["state"]["stopReason"], "error");
+}
+
+#[test]
+fn event_mapper_maps_legacy_todo_status_synonyms() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let payload = json!({
+        "todos": [
+            {"content": "shipped", "status": "done"},
+            {"content": "ongoing", "status": "in progress"},
+            {"content": "later", "status": "Finished"},
+        ]
+    })
+    .to_string();
+    let updates = mapper.map_event(ServerEvent::Todos {
+        session_id: "session1".to_string(),
+        payload,
+        pushes: true,
+    });
+    let entries = updates[0]["entries"].as_array().unwrap();
+    let statuses: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["completed", "in_progress", "completed"]);
+}
+
+#[test]
+fn event_mapper_forgets_tool_input_after_tool_done() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolInput {
+        id: Some("tool1".to_string()),
+        delta: "{\"command\":\"true\"}".to_string(),
+    });
+    let updates = mapper.map_event(ServerEvent::ToolDone {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+        output: "ok".to_string(),
+        error: None,
+    });
+    // The done update still carries the input, then the buffer is dropped.
+    assert_eq!(updates[0]["rawInput"]["command"], "true");
+    assert!(mapper.tool_inputs.is_empty());
+    let updates = mapper.map_event(ServerEvent::ToolDone {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+        output: "again".to_string(),
+        error: None,
+    });
+    assert!(updates[0].get("rawInput").is_none());
 }
 
 #[test]

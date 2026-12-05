@@ -1709,9 +1709,9 @@ struct EventMapper {
     /// Child session IDs already announced with a `subagent_update`, so the
     /// announcement (title/description) is sent once before state patches.
     announced_subagents: HashSet<String>,
-    /// Last subagent state per child, so repeated broadcasts of the same
-    /// lifecycle state do not spam identical patch updates.
-    subagent_states: HashMap<String, &'static str>,
+    /// Last full state snapshot per child, so repeated broadcasts of the
+    /// same lifecycle state do not spam identical patch updates.
+    subagent_states: HashMap<String, String>,
 }
 
 mod event_mapper;
