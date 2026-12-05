@@ -31,7 +31,9 @@ pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
 /// Name of the execution environment a worker provides (e.g. laptop hostname).
 pub const ENV_NAME_HEADER: &str = "x-jcode-env";
 pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+// A tool image can be 20 MiB before base64 encoding. Allow that image plus
+// structured conversation history, while keeping every request strictly bounded.
+pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
@@ -90,8 +92,24 @@ pub fn check_capabilities(
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnContext {
+    /// Native application Message values. An explicit empty list starts fresh.
+    #[serde(default)]
+    pub history: Vec<serde_json::Value>,
+    /// A per-conversation override, never a process-global environment change.
+    #[serde(default)]
+    pub system: Option<String>,
+    /// Native current Message, including images and provider/tool content.
+    /// Kept separate from history so the current turn is appended exactly once.
+    #[serde(default)]
+    pub current_message: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TurnContext>,
     #[serde(default = "default_provider")]
     pub provider: String,
 }
@@ -99,6 +117,9 @@ pub struct TurnRequest {
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnResult {
     pub response: String,
+    /// Complete post-turn native history, committed with the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TurnContext>,
 }
 
 pub type TurnExecutor = Arc<
@@ -397,7 +418,7 @@ async fn handle_request(
             &mut stream,
             "413 Payload Too Large",
             "text/plain",
-            b"payload exceeds 1 MiB limit",
+            b"payload exceeds 32 MiB limit",
         )
         .await;
     }

@@ -10,6 +10,8 @@ mod tests;
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct StoredTranscript {
     pub(super) turns: Vec<StoredTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context: Option<TurnContext>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -45,11 +47,12 @@ fn store_result(
     ctx: &TenantContext,
     checkpoint: &TurnCheckpoint,
     mut transcript: StoredTranscript,
-    response: String,
+    result: TurnResult,
 ) -> Result<usize> {
+    transcript.context = result.context;
     transcript.turns.push(StoredTurn {
         prompt: checkpoint.prompt.clone(),
-        response,
+        response: result.response,
     });
     let rel = format!("sessions/{}.json", checkpoint.session_id);
     ctx.store
@@ -82,13 +85,14 @@ pub(super) async fn resume_checkpoint(
         ctx.clone(),
         checkpoint.session_id.clone(),
         TurnRequest {
+            context: checkpoint.context.clone(),
             prompt: checkpoint.prompt.clone(),
             provider: checkpoint.provider.clone(),
         },
     )
     .await
     .context("resume checkpoint execution")?;
-    store_result(&ctx, &checkpoint, transcript, result.response)?;
+    store_result(&ctx, &checkpoint, transcript, result)?;
     Ok(())
 }
 
@@ -97,11 +101,9 @@ async fn execute_turn(
     session_id: &str,
     req: &TurnRequest,
     executor: Option<TurnExecutor>,
-) -> Result<String> {
+) -> Result<TurnResult> {
     if let Some(executor) = executor {
-        return Ok(executor(ctx.clone(), session_id.to_string(), req.clone())
-            .await?
-            .response);
+        return executor(ctx.clone(), session_id.to_string(), req.clone()).await;
     }
     let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
         bail!("missing auth proxy transport");
@@ -128,7 +130,10 @@ async fn execute_turn(
         .split_once("\r\n\r\n")
         .context("malformed auth proxy response")?;
     anyhow::ensure!(head.starts_with("HTTP/1.1 200"), "auth proxy rejected turn");
-    Ok(body.to_string())
+    Ok(TurnResult {
+        response: body.to_string(),
+        context: None,
+    })
 }
 
 pub(super) async fn handle_live_turn(
@@ -157,6 +162,7 @@ pub(super) async fn handle_live_turn(
     let checkpoint = TurnCheckpoint {
         tenant_id: ctx.tenant_id.as_key().to_string(),
         session_id: session_id.to_string(),
+        context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
         in_flight: true,
@@ -166,10 +172,11 @@ pub(super) async fn handle_live_turn(
         let transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
-        let response = execute_turn(ctx, session_id, &req, executor)
+        let result = execute_turn(ctx, session_id, &req, executor)
             .await
             .map_err(|error| (upstream_failure_status(&error), error))?;
-        let count = store_result(ctx, &checkpoint, transcript, response.clone())
+        let response = result.response.clone();
+        let count = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
         Ok((response, count))
     }

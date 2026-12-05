@@ -255,6 +255,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
         Box::pin(async {
             Ok(TurnResult {
+                context: None,
                 response: "ok".to_string(),
             })
         })
@@ -480,6 +481,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),
         prompt: "finish refactor".to_string(),
@@ -498,6 +500,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                context: None,
                 response: format!("resumed:{sid}:{}", req.prompt),
             })
         })

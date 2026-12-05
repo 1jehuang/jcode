@@ -54,6 +54,8 @@ pub struct ConnectedClientSnapshot {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<super::TurnContext>,
     pub tenant_id: String,
     pub session_id: String,
     pub prompt: String,

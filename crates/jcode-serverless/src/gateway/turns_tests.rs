@@ -15,6 +15,7 @@ fn context(root: &std::path::Path) -> TenantContext {
 
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
+        context: None,
         tenant_id: "test-tenant".into(),
         session_id: "session".into(),
         prompt: "retry this turn".into(),
@@ -29,6 +30,7 @@ fn successful_executor(calls: Arc<AtomicUsize>) -> TurnExecutor {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(TurnResult {
+                context: None,
                 response: "answer".into(),
             })
         })
@@ -101,6 +103,55 @@ async fn recovery_clears_checkpoint_only_after_appending_the_result() {
     let saved = load_transcript(&ctx, "session").unwrap();
     assert_eq!(saved.turns.len(), 1);
     assert_eq!(saved.turns[0].response, "answer");
+}
+
+#[tokio::test]
+async fn recovery_preserves_native_request_and_commits_native_result() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let native = serde_json::json!({
+        "history": [
+            {"role":"user", "content":[{"type":"text", "text":"first"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"call", "name":"read", "input":{"file_path":"image.png"}}]},
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"call", "content":"exact output"}]}
+        ],
+        "system": "tenant-only override",
+        "current_message": {"role":"user", "content":[{"type":"image", "media_type":"image/png", "data":"original-base64"}]}
+    });
+    let mut cp = checkpoint();
+    cp.context = Some(serde_json::from_value(native.clone()).unwrap());
+    store_checkpoint(&ctx, &cp).unwrap();
+    let recovered = scan_inflight_checkpoints(root.path()).pop().unwrap();
+    let expected = native.clone();
+    let executor: TurnExecutor = Arc::new(move |ctx, sid, req| {
+        assert_eq!(ctx.tenant_id.as_key(), "test-tenant");
+        assert_eq!(sid, "session");
+        assert_eq!(serde_json::to_value(&req.context).unwrap(), expected);
+        Box::pin(async move {
+            Ok(TurnResult {
+                response: "native answer".into(),
+                context: req.context,
+            })
+        })
+    });
+    resume_checkpoint(ctx.clone(), recovered, &executor)
+        .await
+        .unwrap();
+    let saved = load_transcript(&ctx, "session").unwrap();
+    assert_eq!(serde_json::to_value(saved.context).unwrap(), native);
+    assert_eq!(saved.turns[0].response, "native answer");
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[test]
+fn old_prompt_only_requests_and_checkpoints_still_decode() {
+    let request: TurnRequest =
+        serde_json::from_value(serde_json::json!({"prompt":"legacy"})).unwrap();
+    assert!(request.context.is_none());
+    let mut value = serde_json::to_value(checkpoint()).unwrap();
+    value.as_object_mut().unwrap().remove("context");
+    let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
+    assert!(checkpoint.context.is_none());
 }
 
 async fn live_turn(
