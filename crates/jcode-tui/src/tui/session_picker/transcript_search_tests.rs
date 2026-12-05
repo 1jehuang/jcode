@@ -406,6 +406,7 @@ fn candidate_priority_prefers_opening_then_intent_and_preserves_ties() {
             working_dir: None,
             server_name: None,
             cloud: false,
+            recency: 0,
         }),
         missing_tokens: Vec::new(),
         exact_field: false,
