@@ -962,39 +962,24 @@ impl App {
         // Remote/self-dev sessions infer the level list from provider+model (the
         // same source the model picker uses), since `self.provider` is a local
         // stand-in. Local sessions read the real provider. This keeps the cycle
-        // and the picker consistent (both expose swarm).
+        // and the picker consistent. Orchestration remains an explicit choice.
         let efforts = if self.is_remote {
             self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
-        if efforts.is_empty() {
-            self.set_status_notice("Reasoning effort not available for this provider");
-            return;
-        }
-
         let current = if self.is_remote {
             self.remote_reasoning_effort_hint()
         } else {
             self.provider.reasoning_effort()
         };
-        let current_index = current
-            .as_ref()
-            .and_then(|c| efforts.iter().position(|e| *e == c.as_str()))
-            .unwrap_or(efforts.len() - 1); // default to last (highest)
-
-        let len = efforts.len();
-        let next_index = if direction > 0 {
-            if current_index + 1 >= len {
-                current_index // already at max
-            } else {
-                current_index + 1
-            }
-        } else if current_index == 0 {
-            0 // already at min
-        } else {
-            current_index - 1
+        let Some(next_index) =
+            super::helpers::cycled_effort_index(&efforts, current.as_deref(), direction)
+        else {
+            self.set_status_notice("Reasoning effort not available for this provider");
+            return;
         };
+        let len = efforts.len();
 
         let next_effort = efforts[next_index];
         if Some(next_effort.to_string()) == current {

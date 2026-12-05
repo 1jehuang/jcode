@@ -12,26 +12,12 @@ pub(super) async fn apply_remote_effort_direction(
     // live remote catalog routes so effort cycling works immediately after
     // spawn and reflects discovered sibling models (e.g. Antigravity).
     let efforts = app.remote_available_efforts();
-    if efforts.is_empty() {
-        app.set_status_notice("Reasoning effort not available for this provider");
-        return Ok(());
-    }
     let current = app.remote_reasoning_effort_hint();
     let current = current.as_deref();
-    let current_index = current
-        .and_then(|c| efforts.iter().position(|e| *e == c))
-        .unwrap_or(efforts.len() - 1);
-    let len = efforts.len();
-    let next_index = if direction > 0 {
-        if current_index + 1 >= len {
-            current_index
-        } else {
-            current_index + 1
-        }
-    } else if current_index == 0 {
-        0
-    } else {
-        current_index - 1
+    let Some(next_index) = app_mod::helpers::cycled_effort_index(&efforts, current, direction)
+    else {
+        app.set_status_notice("Reasoning effort not available for this provider");
+        return Ok(());
     };
     let next_effort = efforts[next_index];
     if Some(next_effort) == current {
@@ -42,13 +28,7 @@ pub(super) async fn apply_remote_effort_direction(
             if direction > 0 { "max" } else { "min" }
         ));
     } else {
-        app.remote_reasoning_effort = Some(next_effort.to_string());
-        app.invalidate_model_picker_cache();
-        app.set_status_notice(format!(
-            "Effort: {} (will apply to next request)",
-            app_mod::effort_display_label(next_effort)
-        ));
-        remote.set_reasoning_effort(next_effort).await?;
+        request_remote_effort(app, remote, next_effort).await?;
     }
     Ok(())
 }
