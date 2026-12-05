@@ -8,9 +8,11 @@ python3 verification/model_routing/check.py
 python3 verification/model_routing/check.py --kani
 # Fast tests of extraction and the parser-only mutation:
 python3 -m unittest discover -s verification/model_routing -p 'test_*.py'
+# Explicit dependency-free CI mode, no justrust installation/account required:
+python3 verification/model_routing/check.py --runner rustc
 ```
 
-Requires Python 3 and authenticated hosted `justrust test`. The runner temporarily
+The default requires Python 3 and authenticated hosted `justrust test`. The runner temporarily
 stages small dependency-free Rust crates under `verification/model_routing/.staging`
 so hosted mirroring can find their sources, runs their tests with `justrust`, then
 moves all artifacts into `JCODE_SCRATCH_DIR` (or the system temporary directory).
@@ -22,9 +24,31 @@ empty after a completed run.
 
 Validated on 2026-12-05 using hosted builds: **156,663 ordered catalog/tier
 checks passed**, the legacy-parser negative control failed at the required
-semantic assertion, **two Kani harnesses verified**, and all four Python
-extraction tests passed. The native generated crate also runs five existing
+semantic assertion, **two Kani harnesses verified**, and all 13 Python
+extraction/runner failure-contract tests passed. The native generated crate also runs five existing
 production model-id normalization tests.
+
+## Continuous integration and standalone mode
+
+`.github/workflows/model-routing-proof.yml` runs the Python failure-contract tests
+and `check.py --runner rustc` on relevant PRs and primary-branch pushes. This mode
+explicitly invokes `rustc --test --edition=2024 -O` on the dependency-free extracted
+proof, then executes the resulting test binary. It does not build the repository,
+use Cargo, require justrust credentials, contact a model API, or modify the default
+hosted-development runner. This narrowly scoped compiler path exists so public
+CI can execute the exact production-linked exhaustive checks without an account.
+
+Both runners must produce a nonzero exhaustive-check count and reject the original
+parser at the named runtime assertion. Compile errors, missing evidence, surviving
+mutants, unrelated panics, timeouts and kill/command-not-found exit codes fail the
+checker. A failed standalone compilation never executes an old test binary.
+The workflow retains generated source, both full logs and the JSON result summary
+as an artifact even on failure.
+
+CI runs the native exhaustive domain, not Kani. The optional `--kani` remains a
+separate hosted development verification, with the successful run reported above.
+Combining `--runner rustc` with `--kani` is rejected rather than silently requiring
+an authenticated justrust installation in standalone mode.
 
 ## What is actually executed
 

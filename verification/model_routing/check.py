@@ -66,11 +66,49 @@ fn normalized_auth_provider_id(id: Option<&str>) -> Option<&str> {{ id }}
     return source
 
 
+def run_native(project, runner):
+    """Use hosted justrust by default, standalone rustc only when explicit."""
+    if runner == 'justrust':
+        return subprocess.run(
+            ['justrust', 'test', '--manifest-path', 'Cargo.toml', '--release', '--', '--nocapture'],
+            cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if runner != 'rustc':
+        raise ValueError(f'unknown proof runner: {runner}')
+    binary = project.resolve() / 'policy-tests'
+    compile_run = subprocess.run(
+        ['rustc', '--test', '--edition=2024', '-O', 'src/main.rs', '-o', str(binary)],
+        cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if compile_run.returncode:
+        return compile_run
+    test_run = subprocess.run([str(binary), '--nocapture'], cwd=project, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return subprocess.CompletedProcess(test_run.args, test_run.returncode,
+                                       compile_run.stdout + test_run.stdout)
+
+
+def validate_results(outcomes, production_log, legacy_log, kani=False):
+    """Infrastructure failures and missing assertions are never proof evidence."""
+    if outcomes['production'] != 0 or outcomes['legacy-parser'] not in (1, 101):
+        raise SystemExit('expected production success and legacy-parser semantic rejection')
+    if kani and outcomes.get('kani') != 0:
+        raise SystemExit('Kani proof did not pass')
+    if not re.search(r'PASS: [1-9][0-9]* ordered catalog/tier checks', production_log):
+        raise SystemExit('production test did not report completed exhaustive checks')
+    if not all(marker in legacy_log for marker in (
+            'NAMED_PROFILE_REGRESSION', 'panicked at', 'exhaustive_production_policy',
+            'test result: FAILED.')):
+        raise SystemExit('negative control did not reach its semantic assertion')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--kani', action='store_true', help='also symbolically verify bounded production version ordering')
+    parser.add_argument('--runner', choices=('justrust', 'rustc'), default='justrust',
+                        help='hosted justrust by default; explicit rustc is standalone dependency-free CI mode')
     args = parser.parse_args()
+    if args.kani and args.runner != 'justrust':
+        parser.error('--kani uses the hosted justrust runner, not standalone rustc CI mode')
     # Hosted mirroring excludes gitignored paths and cannot mirror an external
     # standalone crate. Stage small sources in the checkout, then move retained
     # artifacts to scratch once every remote invocation has finished.
@@ -89,8 +127,7 @@ def main():
         (project / 'Cargo.toml').write_text(
             '[package]\nname="model-routing-proof"\nversion="0.0.0"\nedition="2024"\n[workspace]\n')
         (project / 'src/main.rs').write_text(text)
-        command = ['justrust', 'test', '--manifest-path', 'Cargo.toml', '--release', '--', '--nocapture']
-        run = subprocess.run(command, cwd=project, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        run = run_native(project, args.runner)
         (root / f'{name}.log').write_text(run.stdout)
         print(f'=== {name} ===\n{run.stdout}', flush=True)
         outcomes[name] = run.returncode
@@ -116,21 +153,11 @@ def main():
     root = destination
     report = {'policy_sha256': hashlib.sha256(POLICY.read_bytes()).hexdigest(),
               'generated_source_sha256': hashlib.sha256(source.encode()).hexdigest(),
-              'exit_codes': outcomes, 'artifacts': str(root)}
+              'runner': args.runner, 'exit_codes': outcomes, 'artifacts': str(root)}
     (root / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
-    if outcomes['production'] != 0 or outcomes['legacy-parser'] == 0:
-        raise SystemExit('expected production success and legacy-parser rejection')
-    if args.kani and outcomes['kani'] != 0:
-        raise SystemExit('Kani proof did not pass')
-    # Reject infrastructure/build failures masquerading as a useful negative control.
-    production_log = (root / 'production.log').read_text()
-    if not re.search(r'PASS: [0-9]+ ordered catalog/tier checks', production_log):
-        raise SystemExit('production test did not report completed exhaustive checks')
-    legacy_log = (root / 'legacy-parser.log').read_text()
-    if not all(marker in legacy_log for marker in (
-            'NAMED_PROFILE_REGRESSION', 'panicked at', 'exhaustive_production_policy')):
-        raise SystemExit('negative control did not reach its semantic assertion')
+    validate_results(outcomes, (root / 'production.log').read_text(),
+                     (root / 'legacy-parser.log').read_text(), kani=args.kani)
 
 
 if __name__ == '__main__':
