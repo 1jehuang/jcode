@@ -110,6 +110,11 @@ jobs:
         shell: bash
         run: python3 scripts/check_panic_budget.py
 
+      - name: Enforce unsafe-outside-jcode-sys ratchet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 scripts/check_unsafe_budget.py
+
       - name: Enforce swallowed-error usage ratchet
         if: ${{ !cancelled() }}
         shell: bash
