@@ -1159,10 +1159,8 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
-    /// Opt in to automatic todo quality reviews: weak-point digests, confidence
-    /// validation and spike checks, ownership checks, and long-session reviews.
-    /// Requires auto-poke; independent of the display-only completion report.
-    /// Disabled by default for every user.
+    /// Opt in to automatic todo quality reviews (weak-point digests, confidence,
+    /// spike, ownership, long-session). Requires auto-poke. Default: false.
     pub todo_gate_digest: bool,
     /// Show hypothetical disabled-gate findings in todo completion reports (default: false).
     /// Display only: does not enable gates or follow-up turns.
@@ -1172,17 +1170,13 @@ pub struct FeatureConfig {
     /// Persist auto-recalled memory injections into normal session history instead of sending
     /// them as request-only ephemeral suffix messages (default: false)
     pub persist_memory_injections: bool,
-    /// Surface an in-chat system message for each meaningful observed KV cache
-    /// miss, including low/zero reads, route changes, expiry, and harness prefix
-    /// changes. Missing telemetry and ordinary first-request cache fills are not
-    /// classified as misses. Harness changes without a documented cause raise a
-    /// warning, while explained misses are informational (default: true).
+    /// In-chat notice for each meaningful KV cache miss (low/zero reads, route,
+    /// expiry, harness prefix changes). First fills and missing telemetry are not
+    /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
-    /// Run plain interactive sessions on the serverless Jcode runtime.
-    /// `None` means the user never chose (treated as off). Onboarding
-    /// records an explicit choice. `JCODE_SERVERLESS` overrides this.
+    /// Run sessions on the serverless runtime. `None` = never chose (off).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serverless: Option<bool>,
 }
