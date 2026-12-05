@@ -140,6 +140,8 @@ pub enum EdgeId {
     HandOffToAgent,
     /// User skipped ahead, accepting a degraded state.
     Skip,
+    /// A login finished and the one-time serverless offer has not been answered.
+    OfferServerless,
     /// Auto-advance with no user input.
     AutoAdvance,
     /// User chose the suggested review action.
@@ -170,6 +172,7 @@ impl EdgeId {
             EdgeId::RetryOtherMethod => "retry_other_method",
             EdgeId::HandOffToAgent => "hand_off_to_agent",
             EdgeId::Skip => "skip",
+            EdgeId::OfferServerless => "offer_serverless",
             EdgeId::AutoAdvance => "auto_advance",
             EdgeId::ChooseReview => "choose_review",
             EdgeId::ChooseBlank => "choose_blank",
@@ -523,21 +526,21 @@ pub fn graph() -> Vec<Edge> {
         Edge {
             from: LoginOpenAi,
             to: Serverless,
-            edge: E::ChooseSignIn,
+            edge: E::OfferServerless,
             keystrokes: 1,
             is_escape: false,
         },
         Edge {
             from: LoginImport,
             to: Serverless,
-            edge: E::ImportAccepted,
+            edge: E::OfferServerless,
             keystrokes: 1,
             is_escape: false,
         },
         Edge {
             from: LoginRecovery,
             to: Serverless,
-            edge: E::LoginOk,
+            edge: E::OfferServerless,
             keystrokes: 1,
             is_escape: false,
         },
@@ -770,7 +773,9 @@ pub fn check_invariants() -> Vec<Violation> {
     //    stops the flow until the user answers, so each one is real friction on
     //    the critical path. Failure nodes are exempt: after something went
     //    wrong, asking is correct, and auto-picking would be worse.
-    const MAX_FORCED_DECISIONS: usize = 3;
+    //    The serverless offer is the fourth: it is asked once per install and
+    //    never again after any answer, including Skip.
+    const MAX_FORCED_DECISIONS: usize = 4;
     let forced: Vec<&'static str> = NodeId::all()
         .into_iter()
         .filter(|&node| {

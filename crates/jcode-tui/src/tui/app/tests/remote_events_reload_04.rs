@@ -2589,6 +2589,8 @@ mod additional_test_remote_fast_status_tracks_history_tier_including_explicit_of
 #[test]
 fn restored_failed_prompt_is_withdrawn_when_server_resumes_turn() {
     let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     app.is_remote = true;
     app.last_submitted_input = Some("fix the donut".to_string());
@@ -2609,6 +2611,8 @@ fn restored_failed_prompt_is_withdrawn_when_server_resumes_turn() {
 #[test]
 fn edited_restored_prompt_is_kept_when_server_resumes_turn() {
     let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     app.is_remote = true;
     app.last_submitted_input = Some("fix the donut".to_string());

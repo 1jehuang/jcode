@@ -1166,9 +1166,9 @@ pub fn spawn_background_sync() {
 
 #[path = "mobile_sync/auto_enable.rs"]
 mod auto_enable;
+use auto_enable::auto_enable_loop;
 pub(crate) use auto_enable::daemon_http_client;
 pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
-use auto_enable::auto_enable_loop;
 
 #[cfg(test)]
 #[path = "mobile_http_tests.rs"]

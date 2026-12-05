@@ -309,6 +309,7 @@ fn import_review_cursor_navigation_wraps() {
 #[test]
 fn login_phase_advances_to_model_select_without_telemetry_prompt() {
     with_temp_jcode_home(|| {
+        mark_serverless_offer_answered();
         let mut app = create_test_app();
         app.onboarding_flow = None;
         // Force the bare Login phase (the recovery/import path) so we exercise
@@ -1476,6 +1477,7 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
 
         // App construction performs synchronous runtime-backed setup, so build
         // it before entering the async test runtime to avoid nested `block_on`.
+        mark_serverless_offer_answered();
         let mut app = quality_first_openai_test_app();
         let runtime = tokio::runtime::Runtime::new().expect("test runtime");
         runtime.block_on(async {
@@ -1695,4 +1697,16 @@ fn import_less_enter_on_row_toggles_instead_of_committing() {
         assert!(app.onboarding_import_in_progress.is_none());
         assert!(app.session_picker_overlay.is_none());
     });
+}
+
+/// Record that the one-time serverless offer was already answered, so a test
+/// that drives the post-login path lands where it did before that page existed.
+fn mark_serverless_offer_answered() {
+    let home = std::env::var("JCODE_HOME").expect("temp JCODE_HOME");
+    std::fs::write(
+        std::path::Path::new(&home).join("config.toml"),
+        "[features]\nserverless = false\n",
+    )
+    .expect("seed serverless choice");
+    crate::config::invalidate_config_cache();
 }

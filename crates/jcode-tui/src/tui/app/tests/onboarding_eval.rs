@@ -379,6 +379,15 @@ fn tier3_screens() -> Vec<ScreenMetrics> {
             },
         ),
         render_phase_screen("Suggestions", OnboardingPhase::Suggestions),
+        render_phase_screen(
+            "Serverless",
+            OnboardingPhase::Serverless {
+                page: crate::tui::app::onboarding_serverless::ServerlessPage::new(
+                    None,
+                    vec![("you@example.com".into(), "Codex".into())],
+                ),
+            },
+        ),
     ]
 }
 
