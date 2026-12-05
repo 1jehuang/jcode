@@ -394,3 +394,70 @@ fn focused_cli_window_invalidates_cache_when_last_focused_changes() {
         Some("session_tiger_20".to_string())
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn voice_delivery_uses_target_sessions_dedicated_daemon() {
+    use std::io::{BufRead, BufReader, Write};
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _socket = EnvVarGuard::set("JCODE_SOCKET", temp.path().join("wrong.sock"));
+    // The registry validates the executable, not a spoofable process name.
+    let executable = temp.path().join("jcode-voice-fixture");
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    let child = ChildGuard(
+        std::process::Command::new(executable)
+            .arg("30")
+            .spawn()
+            .unwrap(),
+    );
+    let registry = temp.path().join("client_sessions");
+    let sockets = temp.path().join("client_sockets");
+    std::fs::create_dir_all(&registry).unwrap();
+    std::fs::create_dir_all(&sockets).unwrap();
+    std::fs::write(
+        registry.join(child.pid().to_string()),
+        "ses_serverless_voice",
+    )
+    .unwrap();
+    let main = temp.path().join("dedicated.sock");
+    std::fs::write(
+        sockets.join(child.pid().to_string()),
+        main.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(temp.path().join("dedicated-debug.sock")).unwrap();
+    let receiver = std::thread::spawn(move || {
+        for expected in ["voice_activity", "transcript"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["type"], expected);
+            assert_eq!(request["session_id"], "ses_serverless_voice");
+            stream.write_all(b"{\"type\":\"done\",\"id\":1}\n").unwrap();
+        }
+    });
+    let timeout = std::time::Duration::from_secs(5);
+    super::send_voice_activity_blocking(
+        "ses_serverless_voice",
+        jcode_base::protocol::VoiceActivity::Idle,
+        timeout,
+    )
+    .unwrap();
+    super::send_transcript_blocking(
+        "hello",
+        jcode_base::protocol::TranscriptMode::Send,
+        Some("ses_serverless_voice".into()),
+        timeout,
+    )
+    .unwrap();
+    receiver.join().unwrap();
+}

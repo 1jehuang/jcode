@@ -222,7 +222,7 @@ pub fn send_transcript_blocking(
     timeout: std::time::Duration,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader, Write};
-    let path = debug_socket_path();
+    let path = debug_socket_path(session_id.as_deref());
     let mut stream = std::os::unix::net::UnixStream::connect(&path)
         .with_context(|| format!("failed to connect to {}", path.display()))?;
     stream.set_read_timeout(Some(timeout))?;
@@ -261,7 +261,7 @@ pub fn send_voice_activity_blocking(
     timeout: std::time::Duration,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader, Write};
-    let path = debug_socket_path();
+    let path = debug_socket_path(Some(session_id));
     let mut stream = std::os::unix::net::UnixStream::connect(&path)
         .with_context(|| format!("failed to connect to {}", path.display()))?;
     stream.set_read_timeout(Some(timeout))?;
@@ -279,9 +279,10 @@ pub fn send_voice_activity_blocking(
 
 /// Mirrors the server's socket naming (`JCODE_SOCKET`, else the runtime dir).
 #[cfg(unix)]
-fn debug_socket_path() -> std::path::PathBuf {
-    let main = jcode_env::var_os("JCODE_SOCKET")
-        .map(std::path::PathBuf::from)
+fn debug_socket_path(session_id: Option<&str>) -> std::path::PathBuf {
+    let main = session_id
+        .and_then(jcode_base::client_focus::socket_for_session)
+        .or_else(|| jcode_env::var_os("JCODE_SOCKET").map(std::path::PathBuf::from))
         .unwrap_or_else(|| jcode_base::storage::runtime_dir().join("jcode.sock"));
     let name = main
         .file_name()
