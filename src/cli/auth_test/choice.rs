@@ -25,6 +25,53 @@ pub(crate) async fn auth_test_choice_plan(
         });
     }
 
+    if matches!(
+        choice,
+        super::provider_init::ProviderChoice::OpenaiCompatible
+    ) && let Ok(name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        && !name.trim().is_empty()
+    {
+        let name = name.trim();
+        let cfg = crate::config::Config::load_strict()?;
+        let named = cfg.providers.get(name).with_context(|| {
+            format!("Unknown provider profile '{name}'. Add it to config.toml first.")
+        })?;
+        if let Some(model) = named
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .or_else(|| {
+                named
+                    .models
+                    .iter()
+                    .map(|model| model.id.trim())
+                    .find(|id| !id.is_empty())
+            })
+        {
+            return Ok(AuthTestChoicePlan::Run {
+                model: Some(model.to_string()),
+            });
+        }
+        let provider =
+            jcode_provider_openrouter_runtime::OpenRouterProvider::new_named_openai_compatible(
+                name, named,
+            )?;
+        if let Some(model) = provider
+            .fetch_models()
+            .await?
+            .into_iter()
+            .find(|model| !model.id.trim().is_empty())
+        {
+            return Ok(AuthTestChoicePlan::Run {
+                model: Some(model.id.trim().to_string()),
+            });
+        }
+        return Ok(AuthTestChoicePlan::Skip(format!(
+            "Skipped: provider profile '{name}' has no default or discoverable model. Set a default model or pass --model."
+        )));
+    }
+
     let Some(profile) = super::provider_init::profile_for_choice(choice) else {
         return Ok(AuthTestChoicePlan::Run { model: None });
     };
