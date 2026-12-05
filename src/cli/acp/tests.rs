@@ -380,7 +380,7 @@ fn initialize_full_advertises_jcode_extension_meta() {
 
 #[test]
 fn event_mapper_maps_tool_lifecycle() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
         name: "bash".to_string(),
@@ -406,7 +406,7 @@ fn event_mapper_maps_tool_lifecycle() {
 
 #[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     for id in ["a", "b"] {
         mapper.map_event(ServerEvent::ToolStart {
             id: id.to_string(),
@@ -449,7 +449,7 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
 
 #[test]
 fn event_mapper_suppresses_incomplete_legacy_tool_input() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     assert!(
         mapper
             .map_event(ServerEvent::ToolInput {
@@ -802,4 +802,97 @@ fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     assert_eq!(o.stop_reason(false), "end_turn");
     o.observe(&ServerEvent::Interrupted, 9);
     assert_eq!(o.stop_reason(false), "cancelled");
+}
+
+#[test]
+fn memory_injected_notices_enabled_emits_notice() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(ServerEvent::MemoryInjected {
+        count: 3,
+        prompt: "p".into(),
+        display_prompt: None,
+        prompt_chars: 120,
+        computed_age_ms: 50,
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
+    assert_eq!(updates[0]["title"], "Memory injected");
+    assert!(updates[0]["description"].as_str().unwrap().contains("3"));
+}
+
+#[test]
+fn memory_injected_notices_disabled_falls_back_to_chunk() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let updates = mapper.map_event(ServerEvent::MemoryInjected {
+        count: 2,
+        prompt: String::new(),
+        display_prompt: None,
+        prompt_chars: 40,
+        computed_age_ms: 10,
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
+    let text = updates[0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("memory injected"));
+}
+
+fn memory_activity(state: MemoryStateSnapshot) -> ServerEvent {
+    ServerEvent::MemoryActivity {
+        activity: MemoryActivitySnapshot {
+            state,
+            state_age_ms: 0,
+            pipeline: None,
+        },
+    }
+}
+
+#[test]
+fn memory_activity_dedupes_repeated_state() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let first = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
+        reason: "turn end".into(),
+    }));
+    assert_eq!(first[0]["sessionUpdate"], "notice");
+    assert!(
+        mapper
+            .map_event(memory_activity(MemoryStateSnapshot::Extracting {
+                reason: "turn end".into(),
+            }))
+            .is_empty()
+    );
+    let idle = mapper.map_event(memory_activity(MemoryStateSnapshot::Idle));
+    assert_eq!(idle[0]["sessionUpdate"], "notice");
+    assert_eq!(idle[0]["description"], "idle");
+}
+
+#[test]
+fn memory_activity_fallback_only_for_long_running_states() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let extracting = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
+        reason: "turn end".into(),
+    }));
+    assert_eq!(extracting[0]["sessionUpdate"], "agent_message_chunk");
+    assert!(
+        mapper
+            .map_event(memory_activity(MemoryStateSnapshot::Idle))
+            .is_empty()
+    );
+}
+
+#[test]
+fn client_supports_notices_parsing() {
+    assert!(client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": {}}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": null}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": true}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(None));
 }

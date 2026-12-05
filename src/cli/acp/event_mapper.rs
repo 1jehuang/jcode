@@ -1,10 +1,38 @@
 use super::*;
 
+fn memory_state_key(state: &MemoryStateSnapshot) -> &'static str {
+    match state {
+        MemoryStateSnapshot::Idle => "idle",
+        MemoryStateSnapshot::Embedding => "embedding",
+        MemoryStateSnapshot::SidecarChecking { .. } => "sidecar_checking",
+        MemoryStateSnapshot::FoundRelevant { .. } => "found_relevant",
+        MemoryStateSnapshot::Extracting { .. } => "extracting",
+        MemoryStateSnapshot::Maintaining { .. } => "maintaining",
+        MemoryStateSnapshot::ToolAction { .. } => "tool_action",
+    }
+}
+
+fn memory_state_label(state: &MemoryStateSnapshot) -> String {
+    match state {
+        MemoryStateSnapshot::Idle => "idle".into(),
+        MemoryStateSnapshot::Embedding => "embedding".into(),
+        MemoryStateSnapshot::SidecarChecking { count } => {
+            format!("checking sidecar ({count} memories)")
+        }
+        MemoryStateSnapshot::FoundRelevant { count } => format!("found {count} relevant memories"),
+        MemoryStateSnapshot::Extracting { reason } => format!("extracting memories ({reason})"),
+        MemoryStateSnapshot::Maintaining { phase } => format!("maintaining memories ({phase})"),
+        MemoryStateSnapshot::ToolAction { action, .. } => format!("memory tool: {action}"),
+    }
+}
+
 impl EventMapper {
-    pub(super) fn new(session_id: String, profile: AcpProfile) -> Self {
+    pub(super) fn new(session_id: String, profile: AcpProfile, notices_enabled: bool) -> Self {
         Self {
             _session_id: session_id,
             profile,
+            notices_enabled,
+            last_memory_state: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
         }
@@ -123,6 +151,59 @@ impl EventMapper {
                     "text": format!("\n[Jcode MCP status: {}]\n", servers.join(", ")),
                 }
             })],
+            ServerEvent::MemoryInjected {
+                count,
+                display_prompt,
+                prompt_chars,
+                computed_age_ms,
+                ..
+            } => {
+                if self.notices_enabled {
+                    let mut description = format!(
+                        "{count} relevant memories injected into context ({prompt_chars} chars, {computed_age_ms}ms old)"
+                    );
+                    if let Some(display) = display_prompt
+                        && !display.is_empty()
+                    {
+                        description.push('\n');
+                        description.push_str(&display);
+                    }
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory injected",
+                        "description": description,
+                    })]
+                } else {
+                    vec![agent_message_chunk(format!(
+                        "\n[Jcode memory injected: {count} memories, {prompt_chars} chars]\n"
+                    ))]
+                }
+            }
+            ServerEvent::MemoryActivity { activity } => {
+                let key = memory_state_key(&activity.state);
+                if self.last_memory_state == Some(key) {
+                    return Vec::new();
+                }
+                self.last_memory_state = Some(key);
+                let label = memory_state_label(&activity.state);
+                if self.notices_enabled {
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory activity",
+                        "description": label,
+                    })]
+                } else if matches!(
+                    activity.state,
+                    MemoryStateSnapshot::Extracting { .. }
+                        | MemoryStateSnapshot::Maintaining { .. }
+                ) {
+                    vec![agent_message_chunk(format!("\n[Jcode memory: {label}]\n"))]
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
     }
