@@ -366,19 +366,17 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
                     | libc::O_NONBLOCK,
                 0o600,
             );
-            if let Ok(file) = file {
-                break file;
+            match file {
+                Ok(file) => break file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "private state lock timed out"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => bail!("cannot lock private state"),
             }
-            let error = file.unwrap_err();
-            ensure!(
-                error.kind() == std::io::ErrorKind::NotFound,
-                "cannot lock private state"
-            );
-            ensure!(
-                std::time::Instant::now() < deadline,
-                "private state lock timed out"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
         };
         ensure!(file.metadata()?.is_file(), "invalid private lock");
         while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
