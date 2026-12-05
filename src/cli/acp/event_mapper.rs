@@ -1,15 +1,40 @@
 use super::*;
 
+fn memory_state_key(state: &MemoryStateSnapshot) -> &'static str {
+    match state {
+        MemoryStateSnapshot::Idle => "idle",
+        MemoryStateSnapshot::Embedding => "embedding",
+        MemoryStateSnapshot::SidecarChecking { .. } => "sidecar_checking",
+        MemoryStateSnapshot::FoundRelevant { .. } => "found_relevant",
+        MemoryStateSnapshot::Extracting { .. } => "extracting",
+        MemoryStateSnapshot::Maintaining { .. } => "maintaining",
+        MemoryStateSnapshot::ToolAction { .. } => "tool_action",
+    }
+}
+
+fn memory_state_label(state: &MemoryStateSnapshot) -> String {
+    match state {
+        MemoryStateSnapshot::Idle => "idle".into(),
+        MemoryStateSnapshot::Embedding => "embedding".into(),
+        MemoryStateSnapshot::SidecarChecking { count } => {
+            format!("checking sidecar ({count} memories)")
+        }
+        MemoryStateSnapshot::FoundRelevant { count } => format!("found {count} relevant memories"),
+        MemoryStateSnapshot::Extracting { reason } => format!("extracting memories ({reason})"),
+        MemoryStateSnapshot::Maintaining { phase } => format!("maintaining memories ({phase})"),
+        MemoryStateSnapshot::ToolAction { action, .. } => format!("memory tool: {action}"),
+    }
+}
+
 impl EventMapper {
-    pub(super) fn new(session_id: String, profile: AcpProfile) -> Self {
+    pub(super) fn new(session_id: String, profile: AcpProfile, notices_enabled: bool) -> Self {
         Self {
-            session_id,
+            _session_id: session_id,
             profile,
-            client: AcpClientCapabilities::default(),
-            activity: Arc::default(),
+            notices_enabled,
+            last_memory_state: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
-            tool_contents: HashMap::new(),
         }
     }
 
@@ -72,45 +97,42 @@ impl EventMapper {
                 name,
                 output,
                 error,
-            } => {
-                let content = vec![tool_text_content(&output)];
-                self.tool_contents.insert(id.clone(), content.clone());
-                vec![json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": id,
-                    "title": tool_title(&name),
-                    "kind": tool_kind(&name),
-                    "status": if error.is_some() { "failed" } else { "completed" },
-                    "content": content,
-                    "rawOutput": {
-                        "output": output,
-                        "error": error,
+            } => vec![json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "title": tool_title(&name),
+                "kind": tool_kind(&name),
+                "status": if error.is_some() { "failed" } else { "completed" },
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": output,
                     }
-                })]
-            }
+                }],
+                "rawOutput": {
+                    "output": output,
+                    "error": error,
+                }
+            })],
             ServerEvent::GeneratedImage {
                 id,
                 path,
                 output_format,
                 revised_prompt,
                 ..
-            } => {
-                let content = vec![tool_text_content(&format!(
-                    "Generated image: {path} ({output_format}){}",
-                    revised_prompt
-                        .map_or_else(String::new, |prompt| format!("\nRevised prompt: {prompt}"))
-                ))];
-                self.tool_contents.insert(id.clone(), content.clone());
-                vec![json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": id,
-                    "status": "completed",
-                    "content": content,
-                })]
-            }
-            ServerEvent::SidePaneImages { session_id, images } if session_id == self.session_id => {
-                self.map_images(images)
-            }
+            } => vec![json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {
+                        "type": "text",
+                        "text": format!("Generated image: {path} ({output_format}){}", revised_prompt.map_or_else(String::new, |prompt| format!("\nRevised prompt: {prompt}"))),
+                    }
+                }]
+            })],
             ServerEvent::Compaction { trigger, .. } if self.profile.is_extended() => vec![json!({
                 "sessionUpdate": "agent_message_chunk",
                 "content": {
@@ -129,91 +151,60 @@ impl EventMapper {
                     "text": format!("\n[Jcode MCP status: {}]\n", servers.join(", ")),
                 }
             })],
-            ServerEvent::ReasoningDelta { text } => vec![json!({
-                "sessionUpdate": "agent_thought_chunk",
-                "content": {
-                    "type": "text",
-                    "text": text,
-                }
-            })],
-            ServerEvent::Todos {
-                session_id,
-                payload,
+            ServerEvent::MemoryInjected {
+                count,
+                display_prompt,
+                prompt_chars,
+                computed_age_ms,
                 ..
-            } if session_id == self.session_id => plan_update(&payload).into_iter().collect(),
-            ServerEvent::Notification {
-                from_session,
-                from_name,
-                notification_type,
-                message,
-            } => self.map_notification(
-                &from_session,
-                from_name.as_deref(),
-                &notification_type,
-                &message,
-            ),
+            } => {
+                if self.notices_enabled {
+                    let mut description = format!(
+                        "{count} relevant memories injected into context ({prompt_chars} chars, {computed_age_ms}ms old)"
+                    );
+                    if let Some(display) = display_prompt
+                        && !display.is_empty()
+                    {
+                        description.push('\n');
+                        description.push_str(&display);
+                    }
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory injected",
+                        "description": description,
+                    })]
+                } else {
+                    vec![agent_message_chunk(format!(
+                        "\n[Jcode memory injected: {count} memories, {prompt_chars} chars]\n"
+                    ))]
+                }
+            }
+            ServerEvent::MemoryActivity { activity } => {
+                let key = memory_state_key(&activity.state);
+                if self.last_memory_state == Some(key) {
+                    return Vec::new();
+                }
+                self.last_memory_state = Some(key);
+                let label = memory_state_label(&activity.state);
+                if self.notices_enabled {
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "Memory activity",
+                        "description": label,
+                    })]
+                } else if matches!(
+                    activity.state,
+                    MemoryStateSnapshot::Extracting { .. }
+                        | MemoryStateSnapshot::Maintaining { .. }
+                ) {
+                    vec![agent_message_chunk(format!("\n[Jcode memory: {label}]\n"))]
+                } else {
+                    Vec::new()
+                }
+            }
             _ => Vec::new(),
         }
     }
-
-    /// Forward tool-produced images (for example `read` on a PNG, or a
-    /// provider-generated image) as native ACP image content. The daemon only
-    /// carries the pixels on `side_pane_images`, so dropping that event leaves
-    /// ACP clients with nothing but the tool's text.
-    ///
-    /// Images anchored to a known tool call extend that call's content. ACP
-    /// `tool_call_update.content` replaces the collection, so the earlier text
-    /// is resent alongside the image. Unanchored images become message chunks.
-    /// Prompt images came from the client and are not echoed back.
-    fn map_images(&mut self, images: Vec<crate::session::RenderedImage>) -> Vec<Value> {
-        let mut updates = Vec::new();
-        let mut touched_tools: Vec<String> = Vec::new();
-        for image in images {
-            if matches!(image.source, crate::session::RenderedImageSource::UserInput) {
-                continue;
-            }
-            let block = json!({
-                "type": "image",
-                "data": image.data,
-                "mimeType": image.media_type,
-            });
-            if let Some(crate::session::RenderedImageAnchor::ToolCall { id }) = image.anchor
-                && let Some(content) = self.tool_contents.get_mut(&id)
-            {
-                content.push(json!({ "type": "content", "content": block }));
-                if !touched_tools.contains(&id) {
-                    touched_tools.push(id);
-                }
-            } else {
-                updates.push(json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": block,
-                }));
-            }
-        }
-        for id in touched_tools {
-            if let Some(content) = self.tool_contents.get(&id) {
-                updates.push(json!({
-                    "sessionUpdate": "tool_call_update",
-                    "toolCallId": id,
-                    "content": content,
-                }));
-            }
-        }
-        updates
-    }
 }
-
-fn tool_text_content(text: &str) -> Value {
-    json!({
-        "type": "content",
-        "content": {
-            "type": "text",
-            "text": text,
-        }
-    })
-}
-
-#[cfg(test)]
-#[path = "image_tests.rs"]
-mod image_tests;
