@@ -387,7 +387,11 @@ fn id_token_proof_requires_matching_unexpired_email() {
         let enc = |v: &serde_json::Value| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
         };
-        format!("{}.{}.sig", enc(&serde_json::json!({"alg": "RS256"})), enc(&claims))
+        format!(
+            "{}.{}.sig",
+            enc(&serde_json::json!({"alg": "RS256"})),
+            enc(&claims)
+        )
     };
     let now = chrono::Utc::now().timestamp();
     let good = jwt(serde_json::json!({"email": "A@x.com", "exp": now + 600}));

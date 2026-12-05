@@ -228,8 +228,15 @@ fn client_error_body(detail: &str) -> String {
                 || lower.starts_with("bearer")
                 || lower.contains("api_key=")
                 || lower.contains("token=")
-                || (word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
-            if looks_secret { "[redacted]".to_string() } else { word.to_string() }
+                || (word.len() >= 32
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
+            if looks_secret {
+                "[redacted]".to_string()
+            } else {
+                word.to_string()
+            }
         })
         .collect();
     let mut detail = redacted.join(" ");
