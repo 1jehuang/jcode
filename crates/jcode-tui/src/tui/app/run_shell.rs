@@ -396,7 +396,9 @@ pub(super) struct StatusSpinnerRenderer {
 
 impl StatusSpinnerRenderer {
     pub(super) fn spinner_only_available(&self, app: &App) -> bool {
-        status_spinner_only_symbol(app).is_some()
+        app.dialog.is_none()
+            && !app.tasks_pill_selected()
+            && status_spinner_only_symbol(app).is_some()
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -494,6 +496,9 @@ impl StatusSpinnerRenderer {
         app: &App,
         terminal: &mut DefaultTerminal,
     ) -> Result<bool> {
+        if app.dialog.is_some() || app.tasks_pill_selected() || app.force_full_repaint {
+            return Ok(false);
+        }
         if self.last_theme != jcode_tui_style::theme_mode() {
             return Ok(false);
         }
@@ -567,6 +572,7 @@ impl StatusSpinnerRenderer {
         app: &mut App,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
+        app.refresh_tasks_dialog();
         // Painting a frame is progress, including during long streaming turns.
         crate::logging::watchdog::beat("tui.draw");
         if crate::tui::terminal_events::take_theme_redraw() {

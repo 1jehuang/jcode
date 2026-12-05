@@ -298,6 +298,9 @@ use paste_guard::load_dropped_image;
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
 pub(super) fn handle_paste(app: &mut App, text: String) {
+    if app.dialog.is_some() {
+        app.close_dialog();
+    }
     if app.append_ssh_login_input(&text) {
         return;
     }
@@ -2904,17 +2907,14 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
             true
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
                 app.inline_view_state = None;
                 clear_input_for_escape(app);
             } else if app.inline_view_state.is_some() {
                 app.inline_view_state = None;
+                clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit
@@ -3713,6 +3713,10 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
+        if command.split_whitespace().next() == Some("/tasks") && !self.pending_images.is_empty() {
+            self.set_status_notice("Send or stash attached images before opening tasks");
+            return;
+        }
         if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
             return;
         }
