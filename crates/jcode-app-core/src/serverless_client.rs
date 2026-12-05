@@ -683,6 +683,7 @@ pub async fn send_turn(
             .text()
             .await
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
+        let status = effective_turn_failure_status(status, &body);
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
     let val: serde_json::Value = resp
@@ -690,6 +691,35 @@ pub async fn send_turn(
         .await
         .context("invalid JSON from /v1/sessions/:id/turn")?;
     Ok(val["response"].as_str().unwrap_or("").to_string())
+}
+
+/// Older gateways wrapped every execution failure in HTTP 502. Recover the
+/// explicit upstream BYOK 4xx status so connection recovery does not mask a
+/// rate limit or dead credential while a runtime rollout is still in progress.
+/// Do not reinterpret unrelated gateway failures or numbers in provider prose.
+fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> reqwest::StatusCode {
+    if status != reqwest::StatusCode::BAD_GATEWAY {
+        return status;
+    }
+    let Some(detail) = body
+        .trim()
+        .strip_prefix("turn execution or persistence failed: ")
+    else {
+        return status;
+    };
+    let Some((_, upstream)) = detail.split_once(" BYOK error (") else {
+        return status;
+    };
+    let Some((upstream, _)) = upstream.split_once(')') else {
+        return status;
+    };
+    upstream
+        .split_whitespace()
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+        .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
+        .filter(|code| code.is_client_error())
+        .unwrap_or(status)
 }
 
 /// Run an interactive SSH-free serverless session for any signed-in Jcode
@@ -792,6 +822,86 @@ mod tests {
     };
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::Arc;
+
+    #[test]
+    fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
+        use reqwest::StatusCode;
+        for code in [400, 401, 402, 403, 404, 429] {
+            let body = format!(
+                "turn execution or persistence failed: Anthropic BYOK error ({code} upstream): rejected"
+            );
+            assert_eq!(
+                effective_turn_failure_status(StatusCode::BAD_GATEWAY, &body).as_u16(),
+                code
+            );
+            // The actual gateway status wins when it is not the legacy 502.
+            assert_eq!(
+                effective_turn_failure_status(StatusCode::UNAUTHORIZED, &body),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        for body in [
+            "turn execution or persistence failed: connection reset at 14290ms",
+            "turn execution or persistence failed: Anthropic BYOK error (529 overloaded): retry later",
+            "turn execution or persistence failed: Anthropic BYOK error (429 incomplete",
+            "turn execution or persistence failed: Anthropic BYOK error (not a status): rejected",
+            "unrelated gateway page mentions Anthropic BYOK error (429 throttled)",
+        ] {
+            assert_eq!(
+                effective_turn_failure_status(StatusCode::BAD_GATEWAY, body),
+                StatusCode::BAD_GATEWAY,
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= header_end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
+            socket.write_all(format!(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ).as_bytes()).await.unwrap();
+        });
+        let error = send_turn(&url, "s-legacy", "test-grant", "anthropic", "hello")
+            .await
+            .unwrap_err()
+            .to_string();
+        server.await.unwrap();
+        assert!(
+            error.starts_with("turn failed (429 Too Many Requests):"),
+            "{error}"
+        );
+        assert!(!error.contains("502 Bad Gateway"), "{error}");
+        assert!(error.contains("account's rate limit"));
+        assert!(jcode_provider_core::classify_failover_error_message(&error).should_failover());
+    }
 
     #[tokio::test]
     async fn ssh_free_client_exchanges_grant_and_runs_turn() {
