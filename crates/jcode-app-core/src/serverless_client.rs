@@ -34,6 +34,10 @@ pub const SERVERLESS_GRANT_ENV: &str = "JCODE_SERVERLESS_GRANT";
 pub const SERVERLESS_PROVIDER_ENV: &str = "JCODE_SERVERLESS_PROVIDER";
 pub const SERVERLESS_TENANT_ENV: &str = "JCODE_SERVERLESS_TENANT";
 pub const SERVERLESS_STORED_PROVIDERS_ENV: &str = "JCODE_SERVERLESS_STORED_PROVIDERS";
+/// Comma list of account-pool keys uploaded to the runtime vault, in slot
+/// order: `claude:<label>` / `openai:<label>` for OAuth accounts,
+/// `anthropic-api` / `openai-api` for API keys, else the bare provider name.
+pub const SERVERLESS_VAULT_KEYS_ENV: &str = "JCODE_SERVERLESS_VAULT_KEYS";
 /// Marks the running process as serverless-backed. `Session::create` reads it
 /// to label new sessions, so it decides serverless-ness for whichever process
 /// *creates* the session — the daemon, not the client that asked for it.
@@ -50,6 +54,7 @@ pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_PROVIDER_ENV,
     SERVERLESS_TENANT_ENV,
     SERVERLESS_STORED_PROVIDERS_ENV,
+    SERVERLESS_VAULT_KEYS_ENV,
     SERVERLESS_URL_ENV,
 ];
 
@@ -73,7 +78,7 @@ pub async fn bootstrap_serverless_tui_env(
             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
         )
     })?;
-    let creds = collect_local_byok_credentials();
+    let (creds, vault_keys) = collect_local_byok_credentials_with_keys();
     let norm = provider_arg.trim().to_ascii_lowercase();
     let provider = match norm.as_str() {
         "" | "auto" | "claude" | "anthropic" | "anthropic-api" => {
@@ -103,6 +108,7 @@ pub async fn bootstrap_serverless_tui_env(
         SERVERLESS_STORED_PROVIDERS_ENV,
         ex.stored_providers.join(","),
     );
+    crate::env::set_var(SERVERLESS_VAULT_KEYS_ENV, vault_keys.join(","));
     Ok(ex)
 }
 
@@ -370,7 +376,17 @@ fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
 /// out-of-process `AuthProxy` vault for this session. Platform inference is
 /// never provided.
 pub fn collect_local_byok_credentials() -> HashMap<String, String> {
+    collect_local_byok_credentials_with_keys().0
+}
+
+/// Like [`collect_local_byok_credentials`], plus the account-pool key of each
+/// uploaded slot in slot order (see [`SERVERLESS_VAULT_KEYS_ENV`]).
+pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, Vec<String>) {
     let mut creds = HashMap::new();
+    let mut keys: HashMap<String, String> = HashMap::new();
+    // API keys are collected separately and appended after OAuth account
+    // slots: an API key must not shadow the user's subscription accounts.
+    let mut api_keys: Vec<(String, String)> = Vec::new();
     let mappings = [
         ("anthropic", "ANTHROPIC_API_KEY"),
         ("openai", "OPENAI_API_KEY"),
@@ -381,21 +397,69 @@ pub fn collect_local_byok_credentials() -> HashMap<String, String> {
         if let Ok(val) = jcode_env::var(env_key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                creds.insert(provider.to_string(), trimmed.to_string());
+                api_keys.push((provider.to_string(), trimmed.to_string()));
             }
         }
+    }
+    // Saved multi-account logins: import a non-exhausted account as the
+    // primary slot and the rest as `<provider>#N` alternates the runtime
+    // rotates through on rate limits. Known-exhausted accounts go last.
+    if let Ok(accounts) = crate::auth::claude::list_accounts() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let usable: Vec<(String, String)> = accounts
+            .into_iter()
+            .filter(|a| a.expires > now_ms && !a.access.trim().is_empty())
+            .map(|a| (a.label, a.access))
+            .collect();
+        insert_account_slots(
+            &mut creds,
+            &mut keys,
+            "anthropic",
+            "claude",
+            crate::auth::claude::active_account_label(),
+            usable,
+            |label| {
+                crate::usage::account_known_exhausted(
+                    crate::usage::MultiAccountProviderKind::Anthropic,
+                    label,
+                )
+            },
+        );
+    }
+    if let Ok(accounts) = crate::auth::codex::list_accounts() {
+        let usable: Vec<(String, String)> = accounts
+            .into_iter()
+            .filter(|a| !a.access_token.trim().is_empty())
+            .map(|a| (a.label, a.access_token))
+            .collect();
+        insert_account_slots(
+            &mut creds,
+            &mut keys,
+            "openai",
+            "openai",
+            crate::auth::codex::active_account_label(),
+            usable,
+            |label| {
+                crate::usage::account_known_exhausted(
+                    crate::usage::MultiAccountProviderKind::OpenAI,
+                    label,
+                )
+            },
+        );
     }
     if !creds.contains_key("anthropic")
         && let Ok(c) = crate::auth::claude::load_credentials()
         && !c.access_token.trim().is_empty()
     {
         creds.insert("anthropic".to_string(), c.access_token);
+        keys.insert("anthropic".to_string(), "claude".to_string());
     }
     if !creds.contains_key("openai")
         && let Ok(c) = crate::auth::codex::load_credentials()
         && !c.access_token.trim().is_empty()
     {
         creds.insert("openai".to_string(), c.access_token);
+        keys.insert("openai".to_string(), "openai".to_string());
     }
     if !creds.contains_key("gemini")
         && let Ok(t) = crate::auth::gemini::load_tokens()
@@ -403,7 +467,158 @@ pub fn collect_local_byok_credentials() -> HashMap<String, String> {
     {
         creds.insert("gemini".to_string(), t.access_token);
     }
-    creds
+    for (provider, key) in api_keys {
+        let pool_key = match provider.as_str() {
+            "anthropic" | "openai" => format!("{provider}-api"),
+            other => other.to_string(),
+        };
+        append_slot(&mut creds, &mut keys, &provider, key, pool_key);
+    }
+    // Respect `[provider] hidden_providers`: never ship a hidden provider's
+    // credentials to the runtime vault.
+    let hidden = &crate::config::config().provider.hidden_providers;
+    creds.retain(|slot, _| !provider_hidden(slot, hidden));
+    let mut slots: Vec<&String> = creds.keys().collect();
+    slots.sort_by_key(|slot| slot_order(slot));
+    let ordered = slots
+        .into_iter()
+        .map(|slot| {
+            keys.get(slot)
+                .cloned()
+                .unwrap_or_else(|| slot.split('#').next().unwrap_or(slot).to_string())
+        })
+        .collect();
+    (creds, ordered)
+}
+
+/// Sort key: provider name, then slot index (primary = 1, `#N` = N).
+fn slot_order(slot: &str) -> (String, usize) {
+    match slot.split_once('#') {
+        Some((base, n)) => (base.to_string(), n.parse().unwrap_or(usize::MAX)),
+        None => (slot.to_string(), 1),
+    }
+}
+
+/// Insert `secret` as the provider's primary slot, or as the next free
+/// `<provider>#N` alternate when the primary is taken.
+fn append_slot(
+    creds: &mut HashMap<String, String>,
+    keys: &mut HashMap<String, String>,
+    provider: &str,
+    secret: String,
+    pool_key: String,
+) {
+    let slot = if !creds.contains_key(provider) {
+        provider.to_string()
+    } else {
+        let mut n = 2;
+        while creds.contains_key(&format!("{provider}#{n}")) {
+            n += 1;
+        }
+        format!("{provider}#{n}")
+    };
+    keys.insert(slot.clone(), pool_key);
+    creds.insert(slot, secret);
+}
+
+fn provider_hidden(slot: &str, hidden: &[String]) -> bool {
+    let base = slot.split('#').next().unwrap_or(slot);
+    hidden.iter().any(|h| {
+        let h = h.trim().to_ascii_lowercase();
+        h == base || (h == "claude" && base == "anthropic")
+    })
+}
+
+/// Order saved accounts (active first unless known exhausted, exhausted
+/// last) and insert them as `provider`, `provider#2`, `provider#3`, ...
+fn insert_account_slots(
+    creds: &mut HashMap<String, String>,
+    keys: &mut HashMap<String, String>,
+    provider: &str,
+    pool_provider: &str,
+    active: Option<String>,
+    accounts: Vec<(String, String)>,
+    exhausted: impl Fn(&str) -> bool,
+) {
+    let mut ordered: Vec<(bool, bool, String, String)> = accounts
+        .into_iter()
+        .map(|(label, secret)| {
+            let is_active = active.as_deref() == Some(label.as_str());
+            (exhausted(&label), !is_active, label, secret)
+        })
+        .collect();
+    // Stable: non-exhausted before exhausted, then active before others.
+    ordered.sort_by_key(|(ex, not_active, _, _)| (*ex, *not_active));
+    for (_, _, label, secret) in ordered {
+        let pool_key = crate::auth::account_pool::account_key(pool_provider, Some(&label));
+        append_slot(creds, keys, provider, secret, pool_key);
+    }
+}
+
+#[cfg(test)]
+mod account_slot_tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_active_account_is_not_primary() {
+        let mut creds = HashMap::new();
+        let mut keys = HashMap::new();
+        insert_account_slots(
+            &mut creds,
+            &mut keys,
+            "anthropic",
+            "claude",
+            Some("main".into()),
+            vec![
+                ("main".into(), "A".into()),
+                ("spare".into(), "B".into()),
+                ("other".into(), "C".into()),
+            ],
+            |label| label == "main",
+        );
+        assert_eq!(creds["anthropic"], "B");
+        assert_eq!(creds["anthropic#2"], "C");
+        assert_eq!(creds["anthropic#3"], "A");
+        assert_eq!(keys["anthropic"], "claude:spare");
+        assert_eq!(keys["anthropic#3"], "claude:main");
+    }
+
+    #[test]
+    fn healthy_active_account_stays_primary_and_hidden_filtered() {
+        let mut creds = HashMap::new();
+        let mut keys = HashMap::new();
+        insert_account_slots(
+            &mut creds,
+            &mut keys,
+            "anthropic",
+            "claude",
+            Some("main".into()),
+            vec![("spare".into(), "B".into()), ("main".into(), "A".into())],
+            |_| false,
+        );
+        assert_eq!(creds["anthropic"], "A");
+        assert_eq!(creds["anthropic#2"], "B");
+        assert!(provider_hidden("anthropic#2", &[" Claude ".into()]));
+        assert!(!provider_hidden("openai", &["cursor".into()]));
+        append_slot(
+            &mut creds,
+            &mut keys,
+            "anthropic",
+            "KEY".into(),
+            "anthropic-api".into(),
+        );
+        assert_eq!(creds["anthropic#3"], "KEY");
+        assert_eq!(keys["anthropic#3"], "anthropic-api");
+        append_slot(
+            &mut creds,
+            &mut keys,
+            "openai",
+            "OKEY".into(),
+            "openai-api".into(),
+        );
+        assert_eq!(creds["openai"], "OKEY");
+        assert!(slot_order("anthropic#10") > slot_order("anthropic#3"));
+    }
 }
 
 /// Exchange a Jcode account token (+ optional BYOK credentials) for a signed

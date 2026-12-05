@@ -99,8 +99,26 @@ struct ByokTenantProvider {
     client: reqwest::Client,
 }
 
+/// Maximum number of alternate vault slots (`<provider>#2`..) tried when the
+/// primary credential is rate limited or out of quota.
+const MAX_BYOK_ALTERNATES: usize = 8;
+
+/// Vault slot names tried in order for a provider: the primary slot, then the
+/// alternates the client imported as `<provider>#2`, `<provider>#3`, ...
+fn byok_vault_slots(provider: &str) -> Vec<String> {
+    std::iter::once(provider.to_string())
+        .chain((2..=MAX_BYOK_ALTERNATES + 1).map(|n| format!("{provider}#{n}")))
+        .collect()
+}
+
+/// Whether an upstream BYOK failure should rotate to the next vault account
+/// (rate limit, usage exhaustion, or a dead credential).
+fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    jcode_provider_core::classify_failover_error_message(&format!("{error:#}")).should_failover()
+}
+
 impl ByokTenantProvider {
-    async fn fetch_secret(&self) -> Result<String> {
+    async fn fetch_secret_slot(&self, slot: &str) -> Result<String> {
         let url = format!(
             "{}/v1/vault/credential",
             self.proxy_endpoint.trim_end_matches('/')
@@ -109,10 +127,7 @@ impl ByokTenantProvider {
             .client
             .get(&url)
             .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
-            .header(
-                jcode_serverless::auth_proxy::PROVIDER_HEADER,
-                &self.provider_name,
-            )
+            .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
             .send()
             .await
             .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
@@ -123,8 +138,7 @@ impl ByokTenantProvider {
                 .await
                 .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
             anyhow::bail!(
-                "no BYOK credential in AuthProxy for provider `{}` ({status}): {}",
-                self.provider_name,
+                "no BYOK credential in AuthProxy for provider `{slot}` ({status}): {}",
                 body.trim()
             );
         }
@@ -145,9 +159,56 @@ impl Provider for ByokTenantProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
-        use crate::message::{ContentBlock, Role, StreamEvent};
-        let secret = self.fetch_secret().await?;
+        // Rotate across the tenant's imported accounts for this provider so
+        // one exhausted or rate-limited account does not fail the turn.
+        let mut last_error: Option<anyhow::Error> = None;
+        for (index, slot) in byok_vault_slots(&self.provider_name).iter().enumerate() {
+            let secret = match self.fetch_secret_slot(slot).await {
+                Ok(secret) => secret,
+                Err(error) if index == 0 => return Err(error),
+                // No more alternates imported.
+                Err(_) => break,
+            };
+            match self
+                .complete_with_secret(&secret, messages, tools, system)
+                .await
+            {
+                Ok(stream) => return Ok(stream),
+                Err(error) if byok_error_should_rotate(&error) => {
+                    crate::logging::warn(&format!(
+                        "serverless BYOK slot {slot} unavailable, rotating: {error:#}"
+                    ));
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no BYOK credential available")))
+    }
 
+    fn name(&self) -> &str {
+        "serverless-byok"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            proxy_endpoint: self.proxy_endpoint.clone(),
+            grant: self.grant.clone(),
+            provider_name: self.provider_name.clone(),
+            client: self.client.clone(),
+        })
+    }
+}
+
+impl ByokTenantProvider {
+    async fn complete_with_secret(
+        &self,
+        secret: &str,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+    ) -> Result<crate::provider::EventStream> {
+        use crate::message::{ContentBlock, Role, StreamEvent};
         if self.provider_name.eq_ignore_ascii_case("openai") {
             let mut api_msgs = Vec::new();
             if !system.trim().is_empty() {
@@ -179,7 +240,7 @@ impl Provider for ByokTenantProvider {
             let resp = self
                 .client
                 .post("https://api.openai.com/v1/chat/completions")
-                .bearer_auth(&secret)
+                .bearer_auth(secret)
                 .json(&body)
                 .send()
                 .await?;
@@ -290,7 +351,7 @@ impl Provider for ByokTenantProvider {
             .json(&payload);
         if is_oauth {
             req = req
-                .bearer_auth(&secret)
+                .bearer_auth(secret)
                 .header(
                     "User-Agent",
                     crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
@@ -301,7 +362,7 @@ impl Provider for ByokTenantProvider {
                     crate::provider::anthropic::new_oauth_request_id(),
                 );
         } else {
-            req = req.header("x-api-key", &secret);
+            req = req.header("x-api-key", secret);
         }
         let resp = req.send().await?;
         if !resp.status().is_success() {
@@ -337,19 +398,6 @@ impl Provider for ByokTenantProvider {
         let stop_reason = val["stop_reason"].as_str().map(String::from);
         events.push(Ok(StreamEvent::MessageEnd { stop_reason }));
         Ok(Box::pin(futures::stream::iter(events)))
-    }
-
-    fn name(&self) -> &str {
-        "serverless-byok"
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self {
-            proxy_endpoint: self.proxy_endpoint.clone(),
-            grant: self.grant.clone(),
-            provider_name: self.provider_name.clone(),
-            client: self.client.clone(),
-        })
     }
 }
 

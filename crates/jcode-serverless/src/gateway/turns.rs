@@ -168,7 +168,7 @@ pub(super) async fn handle_live_turn(
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
         let response = execute_turn(ctx, session_id, &req, executor)
             .await
-            .map_err(|error| ("502 Bad Gateway", error))?;
+            .map_err(|error| (upstream_failure_status(&error), error))?;
         let count = store_result(ctx, &checkpoint, transcript, response.clone())
             .map_err(|error| ("500 Internal Server Error", error))?;
         Ok((response, count))
@@ -216,6 +216,39 @@ pub(super) async fn handle_live_turn(
     }
 }
 
+/// HTTP status for a failed turn execution. Upstream rate-limit and quota
+/// failures surface as 429 so clients classify them as rate limits and fail
+/// over, instead of a generic 502 that only restores the prompt.
+fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
+    let detail = format!("{error:#}").to_ascii_lowercase();
+    let has_code = |code: &str| {
+        detail.match_indices(code).any(|(start, _)| {
+            let bytes = detail.as_bytes();
+            let end = start + code.len();
+            (start == 0 || !bytes[start - 1].is_ascii_digit())
+                && (end == bytes.len() || !bytes[end].is_ascii_digit())
+        })
+    };
+    let rate_or_quota = [
+        "too many requests",
+        "rate limit",
+        "rate_limit",
+        "usage limit",
+        "usage_limit",
+        "quota",
+        "credit balance",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle))
+        || has_code("429")
+        || has_code("402");
+    if rate_or_quota {
+        "429 Too Many Requests"
+    } else {
+        "502 Bad Gateway"
+    }
+}
+
 /// Build a client-facing error body that carries the upstream cause, with
 /// credential-looking tokens redacted and length bounded.
 fn client_error_body(detail: &str) -> String {
@@ -253,7 +286,17 @@ fn client_error_body(detail: &str) -> String {
 
 #[cfg(test)]
 mod client_error_body_tests {
-    use super::client_error_body;
+    use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn upstream_rate_limits_map_to_429() {
+        let err = anyhow::anyhow!(
+            "Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit"
+        );
+        assert_eq!(upstream_failure_status(&err), "429 Too Many Requests");
+        let err = anyhow::anyhow!("connection reset by peer at 14290ms");
+        assert_eq!(upstream_failure_status(&err), "502 Bad Gateway");
+    }
 
     #[test]
     fn includes_cause_and_redacts_secrets() {
