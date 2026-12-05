@@ -33,6 +33,7 @@ impl EventMapper {
             profile,
             notices_enabled,
             last_memory_state: None,
+            last_notification_message: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
         }
@@ -204,7 +205,53 @@ impl EventMapper {
                     Vec::new()
                 }
             }
+            ServerEvent::Notification {
+                from_session: _,
+                from_name,
+                notification_type,
+                message,
+            } => {
+                if self.last_notification_message.as_deref() == Some(message.as_str()) {
+                    return Vec::new();
+                }
+                self.last_notification_message = Some(message.clone());
+                if self.notices_enabled {
+                    let title = match &notification_type {
+                        NotificationType::Message { scope, .. } => match scope.as_deref() {
+                            Some("background_task") => "Background task",
+                            Some("background_activity") => "Background activity",
+                            _ => from_name.as_deref().unwrap_or("Swarm message"),
+                        },
+                        NotificationType::FileConflict { .. } => "File conflict",
+                        NotificationType::SharedContext { .. } => "Shared context",
+                    };
+                    let title = if title.is_empty() {
+                        "Notification"
+                    } else {
+                        title
+                    };
+                    vec![json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": title,
+                        "description": strip_repeated_notice_heading(&message, title),
+                    })]
+                } else {
+                    vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
+                }
+            }
             _ => Vec::new(),
         }
     }
+}
+
+/// The notice title already says what the message is; drop a first line that only
+/// repeats it as bold markdown. Exact match keeps "Background task stalled" style.
+fn strip_repeated_notice_heading<'a>(message: &'a str, title: &str) -> &'a str {
+    let heading = format!("**{title}**");
+    let Some(rest) = message.strip_prefix(&heading) else {
+        return message;
+    };
+    let rest = rest.trim_start();
+    if rest.is_empty() { message } else { rest }
 }
