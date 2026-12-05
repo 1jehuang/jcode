@@ -21,14 +21,16 @@ impl Agent {
         // Serverless BYOK turns resolve the tenant's own credential through the
         // auth proxy, so a locally pinned saved account cannot (and need not)
         // be restored on the runtime host.
-        let account_pin_enforceable = self.provider.name() != "serverless-byok";
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && account_pin_enforceable
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
+        let expected = account_route.and_then(jcode_provider_core::oauth_account_label);
+        let observed = self.provider.oauth_account_label();
+        if crate::session_policy::saved_account_mismatch(
+            expected,
+            observed.as_deref(),
+            self.provider.name() == "serverless-byok",
+        ) {
             anyhow::bail!(
                 "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
+                expected.expect("an account mismatch requires a saved account pin")
             );
         }
         match self.session.migration_lease_block() {

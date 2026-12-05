@@ -51,11 +51,7 @@ pub fn reexec_runtime_arg() -> &'static str {
 }
 
 fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
-    if runtime.is_some_and(|value| !value.trim().is_empty()) {
-        "--serverless"
-    } else {
-        "--no-serverless"
-    }
+    crate::session_policy::reexec_runtime_arg(runtime.is_some_and(|value| !value.trim().is_empty()))
 }
 
 /// Every environment variable that makes a process serverless-backed.

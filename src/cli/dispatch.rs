@@ -1211,7 +1211,13 @@ pub(crate) fn should_default_to_serverless(
     has_socket: bool,
     default_enabled: impl FnOnce() -> bool,
 ) -> bool {
-    !explicit_serverless && !no_serverless && !has_command && !has_socket && default_enabled()
+    crate::session_policy::should_default_to_serverless(
+        explicit_serverless,
+        no_serverless,
+        has_command,
+        has_socket,
+        default_enabled,
+    )
 }
 
 /// Set when a `--serverless` launch is starting its owned server in the
