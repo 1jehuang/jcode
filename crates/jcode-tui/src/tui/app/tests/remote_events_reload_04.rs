@@ -121,6 +121,105 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
     assert!(retry_notice.content.contains("Remote request failed"));
 }
 
+fn gateway_byok_rate_limit_error(status: &str) -> String {
+    format!(
+        "turn failed ({status}): turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later."
+    )
+}
+
+#[test]
+fn test_gateway_byok_rate_limit_without_hint_pauses_and_restores_input() {
+    for status in ["502 Bad Gateway", "429 Too Many Requests"] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.remote_model_options.clear();
+        app.current_message_id = Some(11);
+        app.is_processing = true;
+        app.status = ProcessingStatus::Streaming;
+        app.auto_poke_incomplete_todos = true;
+        app.auto_poke_default_on = true;
+        app.last_submitted_input = Some("please help".to_string());
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("please help", false, true, 0));
+
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: gateway_byok_rate_limit_error(status),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+
+        assert!(!app.is_processing, "{status}");
+        assert!(app.rate_limit_pending_message.is_none(), "{status}");
+        assert!(app.rate_limit_reset.is_none(), "{status}");
+        assert!(!app.auto_poke_incomplete_todos, "{status}");
+        assert!(!app.auto_poke_default_on, "{status}");
+        assert_eq!(app.input, "please help", "{status}");
+        assert!(app.pending_fallback_offer.is_none(), "{status}");
+        assert!(
+            app.display_messages().iter().any(|m| m
+                .content
+                .contains("gateway's upstream provider is rate limited")),
+            "{status}"
+        );
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Connection lost")),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn test_gateway_byok_rate_limit_with_retry_hint_keeps_timed_retry() {
+    for status in ["502 Bad Gateway", "429 Too Many Requests"] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.current_message_id = Some(11);
+        app.is_processing = true;
+        app.auto_poke_incomplete_todos = true;
+        app.last_submitted_input = Some("please help".to_string());
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("please help", false, true, 0));
+        let before = Instant::now();
+
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: gateway_byok_rate_limit_error(status),
+                retry_after_secs: Some(30),
+            },
+            &mut remote,
+        );
+
+        let pending = app
+            .rate_limit_pending_message
+            .as_ref()
+            .expect("timed retry remains held");
+        assert_eq!(pending.retry_attempts, 1, "{status}");
+        assert!(
+            app.rate_limit_reset.unwrap() >= before + Duration::from_secs(30),
+            "{status}"
+        );
+        assert!(app.auto_poke_incomplete_todos, "{status}");
+        assert!(app.input.is_empty(), "{status}");
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Connection lost")),
+            "{status}"
+        );
+    }
+}
+
 #[test]
 fn test_remote_non_retryable_error_gets_short_auto_poke_retry() {
     let mut app = create_test_app();
