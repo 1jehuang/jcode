@@ -4,6 +4,7 @@ import {
   JcodeClient,
   HarnessError,
   NdjsonDecoder,
+  NdjsonDecodeError,
   unixSocketTransport,
 } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
@@ -43,6 +44,158 @@ test("ndjson decoder keeps byte and string chunks in order", () => {
   assert.deepEqual(decoder.push(Buffer.concat([Buffer.from('{"text":"'), Buffer.from([0xe4])])), []);
   assert.deepEqual(decoder.push('!"}\n'), [{ text: "\uFFFD!" }]);
   assert.deepEqual(decoder.push(Buffer.from('{"text":"好"}\n')), [{ text: "好" }]);
+});
+
+test("ndjson decoder keeps frames decoded before a malformed line", () => {
+  const decoder = new NdjsonDecoder();
+  assert.throws(
+    () => decoder.push('{"v":1,"ev":"pong"}\nnot json\n'),
+    (error: unknown) => {
+      assert.ok(error instanceof NdjsonDecodeError);
+      assert.deepEqual(error.frames, [{ v: 1, ev: "pong" }]);
+      assert.match(error.message, /invalid NDJSON frame/);
+      return true;
+    },
+  );
+});
+
+test("a JSON null frame is a protocol error instead of an uncaught exception", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const errors: HarnessError[] = [];
+  client.on("error", (error: HarnessError) => errors.push(error));
+  try {
+    const pending = client.listSessions();
+    const rejected = assert.rejects(
+      pending,
+      (error: unknown) => error instanceof HarnessError
+        && error.code === "protocol_error"
+        && /expected a JSON object frame, got null/.test(error.message),
+    );
+    server.broadcast(null);
+    await rejected;
+    await waitFor(() => errors.length === 1);
+    assert.equal(errors[0]!.code, "protocol_error");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("frames before a malformed line in one chunk survive the protocol error", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const events: string[] = [];
+  const errors: HarnessError[] = [];
+  client.on("event", (frame: { ev: string }) => events.push(frame.ev));
+  client.on("error", (error: HarnessError) => errors.push(error));
+  try {
+    const pending = client.listSessions();
+    const rejected = assert.rejects(
+      pending,
+      (error: unknown) => error instanceof HarnessError && error.code === "protocol_error",
+    );
+    server.broadcastRaw('{"v":1,"ev":"pong"}\nnot json\n');
+    await rejected;
+    assert.deepEqual(events, ["pong"]);
+    await waitFor(() => errors.length === 1);
+    assert.equal(errors[0]!.code, "protocol_error");
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("run() reports a protocol error instead of returning a partial turn", async () => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "send_message") return;
+      send({ v: 1, reply_to: request.id, ev: "ok" });
+      send({ v: 1, ev: "message_accepted", session_id: "s1" });
+      send({ v: 1, ev: "text_delta", session_id: "s1", text: "partial" });
+      setTimeout(() => send(null), 10);
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    await assert.rejects(
+      () => client.run("s1", "hi"),
+      (error: unknown) => error instanceof HarnessError && error.code === "protocol_error",
+    );
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("events() drains frames received before a failure, then rejects", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const stream = client.events("s1");
+  try {
+    server.broadcastRaw(
+      '{"v":1,"ev":"text_delta","session_id":"s1","text":"before"}\nnull\n',
+    );
+    const first = await stream.next();
+    assert.equal(first.done, false);
+    assert.equal((first.value as { text?: string }).text, "before");
+    await assert.rejects(
+      () => stream.next(),
+      (error: unknown) => error instanceof HarnessError && error.code === "protocol_error",
+    );
+  } finally {
+    await stream.return();
+    await client.close();
+    await server.close();
+  }
+});
+
+test("events() still ends cleanly when the client is closed intentionally", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const stream = client.events("s1");
+  try {
+    const pending = stream.next();
+    await client.close();
+    assert.deepEqual(await pending, { value: undefined, done: true });
+  } finally {
+    await server.close();
+  }
+});
+
+test("globalEvents fails when a child connection hits a protocol error", async () => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req === "list_sessions") {
+        send({
+          v: 1,
+          reply_to: request.id,
+          ev: "sessions",
+          sessions: [{ session_id: "s1", status: "idle" }],
+        });
+      } else if (request.req === "attach_session") {
+        send({
+          v: 1,
+          reply_to: request.id,
+          ev: "attached",
+          session: { session_id: "s1", status: "attached" },
+        });
+        setTimeout(() => send(null), 10);
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const stream = client.globalEvents({ discoveryIntervalMs: 0 });
+  try {
+    await assert.rejects(
+      () => stream.next(),
+      (error: unknown) => error instanceof HarnessError && error.code === "protocol_error",
+    );
+  } finally {
+    await stream.return();
+    await client.close();
+    await server.close();
+  }
 });
 
 test("handshake records server identity and capabilities", async () => {
