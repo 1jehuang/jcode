@@ -125,7 +125,9 @@ use crate::tool::selfdev::ReloadContext;
 use crate::transport::Listener;
 use anyhow::Result;
 use jcode_agent_runtime::{InterruptSignal, SoftInterruptSource};
-use jcode_swarm_core::{format_structured_completion_report, summarize_plan_items};
+use jcode_swarm_core::{
+    format_structured_completion_report, normalize_comm_report_status, summarize_plan_items,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;

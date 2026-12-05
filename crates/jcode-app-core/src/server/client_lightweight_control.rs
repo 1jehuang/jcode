@@ -24,8 +24,8 @@ use super::comm_sync::{
 use super::{
     AwaitMembersRuntime, ChannelSubscriptions, ClientConnectionInfo, FileTouchService,
     SessionAgents, SessionInterruptQueues, SharedContext, SwarmEvent, SwarmMember,
-    SwarmMutationRuntime, VersionedPlan, format_structured_completion_report, truncate_detail,
-    update_member_status_with_report_tldr,
+    SwarmMutationRuntime, VersionedPlan, format_structured_completion_report,
+    normalize_comm_report_status, truncate_detail, update_member_status_with_report_tldr,
 };
 use crate::config::SwarmSpawnMode;
 use crate::protocol::{Request, ServerEvent};
@@ -789,7 +789,7 @@ pub(super) async fn handle_lightweight_control_request(
             follow_up,
             tldr,
         } => {
-            let status = status.unwrap_or_else(|| "ready".to_string());
+            let status = normalize_comm_report_status(status);
             let report = format_structured_completion_report(
                 &message,
                 validation.as_deref(),
