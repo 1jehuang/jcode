@@ -155,7 +155,6 @@ pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
     let Ok(output) = jcode_env::command("ghostty").arg("+list-keybinds").output() else {
         return Vec::new();
     };
