@@ -2,9 +2,10 @@
 //!
 //! The iOS app queues `create` (start a new session) and `message` (continue
 //! a cloud session) commands at `/v1/mobile/commands`; the Worker wakes the
-//! machine. The cloud daemon claims them here, runs each as a headless
-//! `jcode run` turn (resuming the session for follow-ups) and reports the
-//! session id back. The transcript reaches the phone through mobile sync.
+//! machine. The cloud daemon claims them here and runs each through the shared
+//! serverless agent runtime using a headless `jcode --serverless run` relay.
+//! The VM supplies the workspace execution worker, not model inference, and
+//! reports the session id back. The transcript reaches the phone through sync.
 //! `transfer` forks a synced local transcript onto this VM, with an explicit
 //! environment relocation notice before the phone's first continuation turn.
 
@@ -357,6 +358,32 @@ pub fn inherited_provider_args(args: impl IntoIterator<Item = String>) -> Vec<St
     out
 }
 
+/// Cloud mobile commands must never inherit a local-runtime opt-out from the
+/// service process. The legacy `jcode` provider is the cloud service's bootstrap
+/// identity, not a BYOK vault provider, so let the gateway select an account.
+fn cloud_turn_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let inherited = inherited_provider_args(args);
+    let mut out = vec!["--serverless".to_string()];
+    let mut iter = inherited.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--provider" | "-p" => {
+                if let Some(provider) = iter.next() {
+                    out.push(arg);
+                    out.push(if provider == "jcode" {
+                        "auto".into()
+                    } else {
+                        provider
+                    });
+                }
+            }
+            "--provider=jcode" => out.push("--provider=auto".into()),
+            _ => out.push(arg),
+        }
+    }
+    out
+}
+
 /// Extract the session id from `jcode run --ndjson` output.
 pub fn session_id_from_ndjson_line(line: &str) -> Option<String> {
     // Non-JSON stdout is not a session-start event.
@@ -462,9 +489,9 @@ async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<S
     );
     let exe = std::env::current_exe().context("locating jcode executable")?;
     let mut cmd = jcode_env::tokio_command(exe);
-    // The cloud daemon runs as `jcode --provider jcode serve` until the user
-    // brings a model login; turns must use the same provider.
-    cmd.args(inherited_provider_args(std::env::args()));
+    // Inference belongs to the shared runtime even when the service itself is
+    // a legacy local daemon. Gateway/auth failures must fail the command.
+    cmd.args(cloud_turn_args(std::env::args()));
     if matches!(command.kind.as_str(), "message" | "transfer") {
         let id = session_id.context("continuation without session")?;
         cmd.arg("--resume").arg(id);
@@ -994,6 +1021,49 @@ mod tests {
         );
         assert_eq!(session_id_from_ndjson_line("not json"), None);
         assert_eq!(session_id_from_ndjson_line(r#"{"type":"text"}"#), None);
+    }
+
+    #[test]
+    fn cloud_turns_force_serverless_and_translate_bootstrap_provider() {
+        for args in [
+            vec!["jcode", "--provider", "jcode", "--no-serverless", "serve"],
+            vec!["jcode", "-p", "jcode", "--socket", "/tmp/local", "serve"],
+        ] {
+            let routed = cloud_turn_args(args.into_iter().map(String::from));
+            assert_eq!(routed[0], "--serverless");
+            assert_eq!(routed[2], "auto");
+            assert!(
+                !routed
+                    .iter()
+                    .any(|arg| arg == "--no-serverless" || arg == "--socket")
+            );
+        }
+        assert_eq!(
+            cloud_turn_args(["jcode", "--provider=jcode", "--model=x", "serve"].map(String::from)),
+            vec!["--serverless", "--provider=auto", "--model=x"]
+        );
+    }
+
+    #[test]
+    fn cloud_turns_keep_explicit_byok_provider_and_model() {
+        assert_eq!(
+            cloud_turn_args(
+                [
+                    "jcode",
+                    "--provider",
+                    "openai",
+                    "-m",
+                    "future-model",
+                    "serve"
+                ]
+                .map(String::from)
+            ),
+            vec!["--serverless", "--provider", "openai", "-m", "future-model"]
+        );
+        assert_eq!(
+            cloud_turn_args(["jcode", "serve"].map(String::from)),
+            vec!["--serverless"]
+        );
     }
 
     #[test]
