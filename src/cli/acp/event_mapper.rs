@@ -135,24 +135,35 @@ impl EventMapper {
                 name,
                 output,
                 error,
-            } => vec![json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "title": tool_title(&name),
-                "kind": tool_kind(&name),
-                "status": if error.is_some() { "failed" } else { "completed" },
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": output,
+            } => {
+                // Long sessions would otherwise retain every tool input buffer.
+                let input = self.tool_inputs.remove(&id);
+                let mut update = json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "title": tool_title(&name),
+                    "kind": tool_kind(&name),
+                    "status": if error.is_some() { "failed" } else { "completed" },
+                    "content": [{
+                        "type": "content",
+                        "content": {
+                            "type": "text",
+                            "text": output,
+                        }
+                    }],
+                    "rawOutput": {
+                        "output": output,
+                        "error": error,
                     }
-                }],
-                "rawOutput": {
-                    "output": output,
-                    "error": error,
+                });
+                if let Some(input) = input
+                    && let Some(raw_input) = parse_json_object(&input)
+                    && let Some(object) = update.as_object_mut()
+                {
+                    object.insert("rawInput".to_string(), raw_input);
                 }
-            })],
+                vec![update]
+            }
             ServerEvent::GeneratedImage {
                 id,
                 path,
@@ -302,21 +313,43 @@ impl EventMapper {
         }
         // Same ownership rule as the TUI inline gallery: only members whose
         // report-back chain reaches this session, excluding the session
-        // itself. Unrelated members sharing the swarm stay invisible.
-        let session_id = &self._session_id;
-        let mut updates = Vec::new();
-        for member in members {
-            if member.session_id == *session_id
-                || member.report_back_to_session_id.as_deref() != Some(session_id.as_str())
-            {
-                continue;
+        // itself. Nested workers report to their parent member, so resolve
+        // the chain transitively from the snapshot; unrelated swarms stay
+        // invisible.
+        let session_id = self._session_id.clone();
+        let mut ours: Vec<&crate::protocol::SwarmMemberStatus> = Vec::new();
+        let mut reachable: Vec<String> = vec![session_id.clone()];
+        // Fixed-point walk: a member becomes reachable once its parent is.
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for member in members {
+                if ours.iter().any(|m| m.session_id == member.session_id)
+                    || member.session_id == session_id
+                {
+                    continue;
+                }
+                let parent = member
+                    .report_back_to_session_id
+                    .as_deref()
+                    .unwrap_or_default();
+                if reachable.iter().any(|id| id == parent) {
+                    reachable.push(member.session_id.clone());
+                    ours.push(member);
+                    grew = true;
+                }
             }
+        }
+        let mut updates = Vec::new();
+        for member in ours {
             let state = subagent_state(&member.status);
+            let snapshot = state_json(state, &member.status);
+            let snapshot_key = snapshot.to_string();
             if self.announced_subagents.insert(member.session_id.clone()) {
                 let mut update = json!({
                     "sessionUpdate": "subagent_update",
                     "sessionId": member.session_id,
-                    "state": state_json(state, &member.status),
+                    "state": snapshot,
                 });
                 if let Some(object) = update.as_object_mut() {
                     let title = member
@@ -332,18 +365,57 @@ impl EventMapper {
                     }
                 }
                 self.subagent_states
-                    .insert(member.session_id.clone(), state);
+                    .insert(member.session_id.clone(), snapshot_key.clone());
                 updates.push(update);
                 continue;
             }
-            if self.subagent_states.get(&member.session_id) != Some(&state) {
+            // Dedup on the full snapshot: state alone hides ready->stopped or
+            // completed->failed transitions that share the same coarse state.
+            if self.subagent_states.get(&member.session_id) != Some(&snapshot_key) {
                 updates.push(json!({
                     "sessionUpdate": "subagent_update",
                     "sessionId": member.session_id,
-                    "state": state_json(state, &member.status),
+                    "state": snapshot,
                 }));
                 self.subagent_states
-                    .insert(member.session_id.clone(), state);
+                    .insert(member.session_id.clone(), snapshot_key);
+            }
+        }
+        // Vanish rule: broadcasts are full snapshots; a non-empty snapshot
+        // missing an announced member means the daemon GC'd it (empty
+        // snapshots may precede spawn completion, so those never vanish).
+        if !members.is_empty() {
+            let vanished: Vec<String> = self
+                .announced_subagents
+                .iter()
+                .filter(|id| !members.iter().any(|member| member.session_id == **id))
+                .cloned()
+                .collect();
+            for id in vanished {
+                self.announced_subagents.remove(&id);
+                let Some(snapshot) = self.subagent_states.remove(&id) else {
+                    continue;
+                };
+                // Already-terminal members GC'd out of retention need no
+                // second stop reason; only stuck ones do.
+                if snapshot.contains("stopReason") {
+                    continue;
+                }
+                // Vanish while running = silent GC, anything else reads as
+                // cancelled by the client.
+                let stop_reason = if snapshot.contains("\"state\":\"running\"") {
+                    "error"
+                } else {
+                    "cancelled"
+                };
+                updates.push(json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": id,
+                    "state": {
+                        "state": "idle",
+                        "stopReason": stop_reason,
+                    },
+                }));
             }
         }
         updates
@@ -356,7 +428,9 @@ impl EventMapper {
 /// of inventing activity.
 fn subagent_state(status: &str) -> &'static str {
     match status {
-        "running" | "streaming" | "thinking" | "queued" | "running_stale" => "running",
+        "running" | "streaming" | "thinking" | "queued" => "running",
+        // Stale heartbeat: liveness is unknown, do not keep claiming running.
+        "running_stale" => "unknown",
         "ready" | "completed" | "done" => "idle",
         "failed" | "crashed" => "idle",
         "stopped" => "idle",
@@ -379,6 +453,10 @@ fn state_json(state: &'static str, status: &str) -> Value {
             "stopReason": "error",
         }),
         ("idle", "stopped") => json!({
+            "state": "idle",
+            "stopReason": "cancelled",
+        }),
+        ("idle", "closed" | "disconnected") => json!({
             "state": "idle",
             "stopReason": "cancelled",
         }),
@@ -418,6 +496,7 @@ fn todos_plan_update(payload: &str) -> Vec<Value> {
         })
         .map(|todo| {
             let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+            let status = crate::todo::canonical_todo_status(status).unwrap_or("");
             let status = match status {
                 "completed" => "completed",
                 "in_progress" => "in_progress",
@@ -430,9 +509,6 @@ fn todos_plan_update(payload: &str) -> Vec<Value> {
             })
         })
         .collect();
-    if entries.is_empty() {
-        return Vec::new();
-    }
     vec![json!({
         "sessionUpdate": "plan",
         "entries": entries,
