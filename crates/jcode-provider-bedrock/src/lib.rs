@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod catalog;
 
 #[cfg(feature = "aws-sdk")]

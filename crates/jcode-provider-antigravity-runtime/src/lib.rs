@@ -1,4 +1,5 @@
 //! Official Antigravity agent transport. Authentication and tools belong to agy.
+#![deny(unsafe_code)]
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use jcode_message_types::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};

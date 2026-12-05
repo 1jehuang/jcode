@@ -2,6 +2,7 @@
 //!
 //! Mirrors `jr-ops-tui` and `jcode-telemetry-dashboard` in layout, keybindings,
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
+#![deny(unsafe_code)]
 
 mod runtime;
 mod widgets;

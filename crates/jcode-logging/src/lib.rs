@@ -3,6 +3,7 @@
 //! Logs to ~/.jcode/logs/ with automatic rotation
 //!
 //! Supports thread-local context for server, session, provider, and model info.
+#![deny(unsafe_code)]
 
 pub mod watchdog;
 

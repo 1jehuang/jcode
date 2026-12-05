@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Map provider-side tool names to internal display names.

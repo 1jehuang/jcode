@@ -6,6 +6,7 @@
 //! `JCODE_RUNTIME_RELEASE_SEMVER`; the accessor functions below then present the
 //! tagged release identity without recompiling the dependency graph solely to
 //! change version strings.
+#![deny(unsafe_code)]
 
 use std::sync::OnceLock;
 

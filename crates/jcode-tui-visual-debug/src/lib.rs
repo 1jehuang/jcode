@@ -3,6 +3,7 @@
 //! Captures TUI frame state for autonomous debugging by AI agents.
 //! When enabled, writes detailed render information to a debug file
 //! that can be read to understand visual bugs without seeing the terminal.
+#![deny(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::fs::{self, File};

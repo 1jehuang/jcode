@@ -14,6 +14,7 @@
 //!
 //! Uses the Anthropic Messages API directly without the Python SDK.
 //! This provides better control and eliminates the Python dependency.
+#![deny(unsafe_code)]
 
 mod reasoning_request;
 mod usage_recording;

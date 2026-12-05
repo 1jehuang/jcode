@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::{Context, Result};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

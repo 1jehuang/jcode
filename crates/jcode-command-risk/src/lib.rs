@@ -31,6 +31,7 @@
 //! [`RiskLevel::Confirm`] is a reflection prompt rather than a hard block, and
 //! why the catastrophic tier is a small, absolute, path-based deny that does
 //! not depend on parsing the command correctly.
+#![deny(unsafe_code)]
 
 mod gate;
 mod paths;

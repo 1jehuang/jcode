@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_logging as logging;
 use jcode_storage as storage;
 mod concurrency;

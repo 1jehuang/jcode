@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub output: String,

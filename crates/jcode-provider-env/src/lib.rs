@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::{LazyLock, RwLock};
 
 use jcode_provider_metadata::{is_safe_env_file_name, is_safe_env_key_name};

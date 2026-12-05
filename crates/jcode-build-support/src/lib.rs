@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod linux_prerelease;
 mod paths;
 mod platform_support;

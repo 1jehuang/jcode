@@ -14,6 +14,7 @@
 //! request metadata, not evidence of which model answered. Do not emit
 //! `StreamEvent::ResolvedModel` from those values. Unknown protobuf fields must
 //! not be guessed to contain model identity.
+#![deny(unsafe_code)]
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
