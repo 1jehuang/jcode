@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "context_window_tests.rs"]
+mod context_window_tests;
+
 struct AccountSandbox {
     _home: tempfile::TempDir,
     previous_home: Option<std::ffi::OsString>,
