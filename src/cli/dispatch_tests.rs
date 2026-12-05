@@ -515,3 +515,61 @@ fn no_serverless_overrides_serverless_default() {
         || true
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serverless_api_startup_waits_for_owned_daemon() {
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed = ready.clone();
+    await_serverless_api_startup(async move {
+        tokio::task::yield_now().await;
+        completed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serverless_api_startup_propagates_exchange_and_spawn_errors() {
+    for message in ["grant exchange failed", "owned daemon startup failed"] {
+        let error = await_serverless_api_startup(async { anyhow::bail!(message) })
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serverless_api_requires_existing_daemon_instead_of_local_fallback() {
+    for ready in [true, false] {
+        let result = prepare_api_daemon(true, async { ready }, async {
+            panic!("serverless API must never start a local provider")
+        })
+        .await;
+        assert_eq!(result.is_ok(), ready);
+        if let Err(error) = result {
+            assert!(
+                error
+                    .to_string()
+                    .contains("refusing to start a local daemon")
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_api_still_starts_its_daemon() {
+    let error = prepare_api_daemon(
+        false,
+        async { panic!("local startup uses the normal daemon spawner") },
+        async { anyhow::bail!("local spawn called") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "local spawn called");
+}

@@ -154,39 +154,50 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             args.socket = Some(sock);
             SERVERLESS_SERVER_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::startup_profile::mark("serverless_exchange_spawned");
-            // The exchange (~850ms on a grant cache miss) and server boot run
-            // in the background so the TUI renders immediately; it shows the
-            // server as starting and connects once the socket is up.
+            // Interactive launches run exchange and boot in the background so
+            // the TUI paints immediately. API bridges await this same startup
+            // before accepting clients.
             let provider = args.provider.clone();
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
-            tokio::spawn(async move {
+            let startup = async move {
                 let started = std::time::Instant::now();
-                if let Err(error) = crate::serverless_client::bootstrap_serverless_tui_env(
+                crate::serverless_client::bootstrap_serverless_tui_env(
                     &gateway_url,
                     provider.as_arg_value(),
                 )
                 .await
-                {
-                    crate::logging::warn(&format!("serverless grant exchange failed: {error:#}"));
-                    return;
-                }
+                .context("serverless grant exchange failed")?;
                 crate::logging::info(&format!(
                     "[TIMING] serverless grant ready: {}ms",
                     started.elapsed().as_millis()
                 ));
-                if let Err(error) =
-                    spawn_owned_server(&provider, model.as_deref(), provider_profile.as_deref())
-                        .await
-                {
-                    crate::logging::warn(&format!("serverless server failed to start: {error:#}"));
-                    return;
-                }
+                spawn_owned_server(&provider, model.as_deref(), provider_profile.as_deref())
+                    .await
+                    .context("serverless server failed to start")?;
                 crate::logging::info(&format!(
                     "[TIMING] serverless server ready: {}ms",
                     started.elapsed().as_millis()
                 ));
-            });
+                Ok::<_, anyhow::Error>(())
+            };
+            // API bridges have no first-paint requirement. Await their owned
+            // gateway-backed daemon and propagate failures before opening either
+            // bridge transport. Never race it with the local daemon spawner.
+            #[cfg(unix)]
+            let await_startup = matches!(&args.command, Some(Command::ApiBridge { .. }));
+            #[cfg(not(unix))]
+            let await_startup = false;
+            if await_startup {
+                await_serverless_api_startup(startup).await?;
+                SERVERLESS_SERVER_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                tokio::spawn(async move {
+                    if let Err(error) = startup.await {
+                        crate::logging::warn(&format!("serverless startup failed: {error:#}"));
+                    }
+                });
+            }
         }
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
@@ -250,20 +261,24 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }
         #[cfg(unix)]
         Some(Command::ApiBridge { api_socket, stdio }) => {
-            if stdio {
-                crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
+            if stdio || args.serverless {
+                if stdio {
+                    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+                }
+                // Explicit sockets and SSH tunnels must also fail closed:
+                // absence of a remote daemon never permits local inference.
+                prepare_api_daemon(
+                    args.serverless,
+                    server_is_running(),
                     spawn_server(
                         &args.provider,
                         args.model.as_deref(),
                         args.provider_profile.as_deref(),
                     ),
                 )
-                .await
-                .map_err(|_| {
-                    anyhow::anyhow!("api --stdio: timed out starting the jcode server")
-                })??;
+                .await?;
+            }
+            if stdio {
                 jcode_harness_api_server::run_bridge_stdio(
                     jcode_harness_api_server::legacy_socket_path(),
                 )
@@ -275,18 +290,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Starting it here turns "connection refused, good luck" into a
             // working socket.
             //
-            // Best-effort on purpose: a spawn can legitimately fail while a
+            // Local mode is best-effort: a spawn can legitimately fail while a
             // usable daemon exists (another build already holds the runtime
             // dir, say). Aborting then would leave the SDK with no endpoint
             // over a daemon that was fine, so report and listen anyway. If the
             // daemon really is absent, per-client dials fail with a message
             // naming the socket, which is the smaller and more accurate error.
-            if let Err(error) = spawn_server(
-                &args.provider,
-                args.model.as_deref(),
-                args.provider_profile.as_deref(),
-            )
-            .await
+            if !args.serverless
+                && let Err(error) = spawn_server(
+                    &args.provider,
+                    args.model.as_deref(),
+                    args.provider_profile.as_deref(),
+                )
+                .await
             {
                 eprintln!("api-bridge: could not start the jcode server: {error:#}");
                 eprintln!("api-bridge: continuing; an already-running server will still be used");
@@ -1236,4 +1252,32 @@ fn serverless_default_enabled() -> bool {
             .serverless
             .unwrap_or(false),
     }
+}
+
+/// A serverless API endpoint must never poll the local daemon spawner.
+#[cfg(unix)]
+async fn prepare_api_daemon(
+    serverless: bool,
+    ready: impl std::future::Future<Output = bool>,
+    spawn_local: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if serverless {
+        if !ready.await {
+            anyhow::bail!(
+                "api: serverless daemon is unavailable, refusing to start a local daemon"
+            );
+        }
+        return Ok(());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
+        .await
+        .context("api --stdio: timed out starting the jcode server")?
+}
+
+async fn await_serverless_api_startup(
+    startup: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), startup)
+        .await
+        .context("api: timed out starting the serverless daemon")?
 }
