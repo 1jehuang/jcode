@@ -18,7 +18,12 @@ impl Agent {
             .route_api_method
             .as_deref()
             .or(self.session.provider_key.as_deref());
+        // Serverless BYOK turns resolve the tenant's own credential through the
+        // auth proxy, so a locally pinned saved account cannot (and need not)
+        // be restored on the runtime host.
+        let account_pin_enforceable = self.provider.name() != "serverless-byok";
         if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
+            && account_pin_enforceable
             && self.provider.oauth_account_label().as_deref() != Some(expected)
         {
             anyhow::bail!(
