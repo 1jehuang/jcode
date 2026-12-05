@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::time::Duration;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tokio::time::sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tokio::time::timeout;
