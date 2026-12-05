@@ -218,6 +218,7 @@ async fn auth_test_choice_plan_skips_named_profile_without_models_or_catalog() {
         "JCODE_HOME",
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
         "JCODE_OPENAI_COMPAT_API_BASE",
         "JCODE_OPENAI_COMPAT_DEFAULT_MODEL",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
@@ -259,5 +260,25 @@ async fn auth_test_choice_plan_skips_named_profile_without_models_or_catalog() {
     assert!(
         wrong_requests.try_recv().is_err(),
         "generic endpoint must not be contacted"
+    );
+}
+
+#[tokio::test]
+async fn named_profile_model_override_takes_precedence() {
+    let _env_guard = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&["JCODE_NAMED_PROVIDER_PROFILE"]);
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "sushi");
+    let choice = super::super::provider_init::ProviderChoice::OpenaiCompatible;
+    let plan = auth_test_choice_plan_with_env_model(&choice, None, Some(" user-model "))
+        .await
+        .expect("environment model plan");
+    assert!(
+        matches!(plan, AuthTestChoicePlan::Run { model } if model.as_deref() == Some("user-model"))
+    );
+    let plan = auth_test_choice_plan_with_env_model(&choice, Some("cli-model"), Some("user-model"))
+        .await
+        .expect("explicit model plan");
+    assert!(
+        matches!(plan, AuthTestChoicePlan::Run { model } if model.as_deref() == Some("cli-model"))
     );
 }

@@ -19,6 +19,19 @@ pub(crate) async fn auth_test_choice_plan(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
 ) -> Result<AuthTestChoicePlan> {
+    auth_test_choice_plan_with_env_model(
+        choice,
+        model,
+        super::provider_init::env_model_for_choice(choice),
+    )
+    .await
+}
+
+async fn auth_test_choice_plan_with_env_model(
+    choice: &super::provider_init::ProviderChoice,
+    model: Option<&str>,
+    env_model: Option<&str>,
+) -> Result<AuthTestChoicePlan> {
     if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
         return Ok(AuthTestChoicePlan::Run {
             model: Some(model.to_string()),
@@ -31,6 +44,11 @@ pub(crate) async fn auth_test_choice_plan(
     ) && let Ok(name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         && !name.trim().is_empty()
     {
+        if let Some(model) = env_model.map(str::trim).filter(|model| !model.is_empty()) {
+            return Ok(AuthTestChoicePlan::Run {
+                model: Some(model.to_string()),
+            });
+        }
         let name = name.trim();
         let cfg = crate::config::Config::load_strict()?;
         let named = cfg.providers.get(name).with_context(|| {

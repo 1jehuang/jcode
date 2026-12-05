@@ -473,7 +473,7 @@ fn user_openrouter_model_env() -> Option<&'static str> {
 /// Model to use when the caller passed no `--model`: the user's
 /// `JCODE_OPENROUTER_MODEL`, but only for runtimes that variable targets
 /// (OpenRouter and OpenAI-compatible profiles).
-fn env_model_for_choice(choice: &ProviderChoice) -> Option<&'static str> {
+pub(super) fn env_model_for_choice(choice: &ProviderChoice) -> Option<&'static str> {
     env_model_for_choice_from(choice, user_openrouter_model_env())
 }
 
