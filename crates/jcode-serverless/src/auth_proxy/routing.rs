@@ -250,4 +250,44 @@ mod tests {
             .unwrap();
         assert!(vault.routing_snapshot(a.as_key())["routing"].is_null());
     }
+
+    #[test]
+    fn empty_snapshot_removes_logged_out_secrets_and_legacy_mutation_revokes_policy() {
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("routing-logout").unwrap();
+        vault
+            .import(&tenant, snapshot("anthropic", "claude:a"))
+            .unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("replacement"));
+        assert!(vault.routing_snapshot(tenant.as_key())["routing"].is_null());
+        vault
+            .import(
+                &tenant,
+                VaultImport::Snapshot {
+                    credentials: HashMap::new(),
+                    routing: VaultRoutingManifest::default(),
+                },
+            )
+            .unwrap();
+        assert!(vault.providers_for(tenant.as_key()).is_empty());
+    }
+
+    #[test]
+    fn mixed_oauth_and_api_credentials_can_share_local_pool_key() {
+        let credentials = HashMap::from([
+            ("gemini".into(), "oauth-canary".into()),
+            ("gemini#2".into(), "api-canary".into()),
+        ]);
+        let manifest: VaultRoutingManifest = serde_json::from_value(serde_json::json!({
+            "version":1,"failover_enabled":true,"routes":[
+                {"slot":"gemini","account_key":"gemini","provider":"gemini","auto_switch":true},
+                {"slot":"gemini#2","account_key":"gemini","provider":"gemini","auto_switch":false}
+            ]
+        }))
+        .unwrap();
+        assert!(validate_manifest(&manifest, &credentials).is_ok());
+        let mut duplicate_slot = manifest;
+        duplicate_slot.routes[1].slot = "gemini".into();
+        assert!(validate_manifest(&duplicate_slot, &credentials).is_err());
+    }
 }
