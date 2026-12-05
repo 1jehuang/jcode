@@ -9,6 +9,122 @@ use tokio::io::AsyncBufReadExt;
 
 #[cfg(unix)]
 #[tokio::test]
+async fn acp_resume_forwards_saved_todo_plan() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::UnixStream;
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let (buffer_tx, mut buffer_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let captured = tokio::io::BufWriter::new(CaptureWriter { tx: buffer_tx });
+    let daemon = tokio::spawn(async move {
+        let (reader, mut writer) = server.into_split();
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let request: Request = serde_json::from_str(&line).unwrap();
+        let Request::Subscribe { id, .. } = request else {
+            panic!("expected ACP subscription");
+        };
+        let ack = json!({"type": "ack", "id": id});
+        writer
+            .write_all(format!("{ack}\n").as_bytes())
+            .await
+            .unwrap();
+        let history = json!({
+            "type": "history",
+            "id": id,
+            "session_id": "existing",
+            "messages": [],
+            "provider_name": "anthropic",
+            "provider_model": "claude",
+            "available_models": [],
+            "reasoning_effort": null,
+        });
+        writer
+            .write_all(format!("{history}\n").as_bytes())
+            .await
+            .unwrap();
+        let todos = json!({
+            "type": "todos",
+            "session_id": "existing",
+            "payload": "{\"todos\":[{\"content\":\"saved step\",\"status\":\"pending\",\"priority\":\"medium\"}]}",
+            "pushes": true,
+        });
+        writer
+            .write_all(format!("{todos}\n").as_bytes())
+            .await
+            .unwrap();
+        let done = json!({"type": "done", "id": id});
+        writer
+            .write_all(format!("{done}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(captured) as _));
+    let cwd = PathBuf::from("/acp-test");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        runtime
+            .attach_existing_session_connected("existing".into(), cwd, false, reader, writer)
+            .await
+    })
+    .await
+    .expect("ACP resume timed out");
+    daemon.abort();
+    result.expect("resume completes");
+    let mut output = String::new();
+    while let Ok(chunk) = buffer_rx.try_recv() {
+        output.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let mut saw_plan = false;
+    for line in output.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["method"] == "session/update"
+            && value["params"]["sessionId"] == "existing"
+            && value["params"]["update"]["sessionUpdate"] == "plan"
+        {
+            saw_plan = true;
+        }
+    }
+    assert!(
+        saw_plan,
+        "saved todo snapshot must reach the client on resume"
+    );
+}
+
+struct CaptureWriter {
+    tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl tokio::io::AsyncWrite for CaptureWriter {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let _ = self.tx.send(buf.to_vec());
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn acp_new_and_resumed_sessions_advertise_server_failover() {
     for resume in [false, true] {
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
@@ -1123,6 +1239,31 @@ fn event_mapper_shows_nested_workers_through_the_report_back_chain() {
         .map(|update| update["sessionId"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["child-1", "grandchild"]);
+}
+
+#[test]
+fn event_mapper_keeps_grandchildren_reachable_after_parent_leaves_broadcasts() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true);
+    let mut grandchild = subagent_member("grandchild", "running");
+    grandchild.report_back_to_session_id = Some("child-1".to_string());
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "completed"), grandchild],
+    });
+
+    // The terminal parent ages out of retention; the grandchild still
+    // updates and the vanished parent needs no cancel update.
+    let mut completed = subagent_member("grandchild", "completed");
+    completed.report_back_to_session_id = Some("child-1".to_string());
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![completed],
+    });
+    assert_eq!(
+        updates.len(),
+        1,
+        "grandchild must stay visible without its parent"
+    );
+    assert_eq!(updates[0]["sessionId"], "grandchild");
+    assert_eq!(updates[0]["state"]["stopReason"], "end_turn");
 }
 
 #[test]
