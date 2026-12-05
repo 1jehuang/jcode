@@ -401,7 +401,8 @@ fn agent_thought_chunk(text: String) -> Value {
 /// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
 /// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
 /// accept pending/in_progress/completed, so cancelled todos are dropped the
-/// same way the TUI todo view drops them.
+/// same way the TUI todo view drops them and any other status is clamped to
+/// `pending` to stay inside the closed enum.
 fn todos_plan_update(payload: &str) -> Vec<Value> {
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return Vec::new();
@@ -416,9 +417,15 @@ fn todos_plan_update(payload: &str) -> Vec<Value> {
             !crate::todo::todo_status_is_cancelled(status)
         })
         .map(|todo| {
+            let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+            let status = match status {
+                "completed" => "completed",
+                "in_progress" => "in_progress",
+                _ => "pending",
+            };
             json!({
                 "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
-                "status": todo.get("status").and_then(Value::as_str).unwrap_or("pending"),
+                "status": status,
                 "priority": todo.get("priority").and_then(Value::as_str).unwrap_or("medium"),
             })
         })

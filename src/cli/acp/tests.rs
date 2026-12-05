@@ -332,6 +332,27 @@ fn initialize_advertises_session_fork() {
 }
 
 #[test]
+fn subagents_capability_requires_an_object_shape() {
+    // Per the ACP v1 schema, clientCapabilities.subagents is an object
+    // capability (`{}`); scalars and null are not advertisements.
+    assert!(client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": {}}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": true}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": false}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": null}
+    })));
+    assert!(!client_advertises_subagents(
+        &json!({"clientCapabilities": {}})
+    ));
+}
+
+#[test]
 fn fork_cwd_is_optional_but_must_be_absolute() {
     assert_eq!(optional_absolute_cwd(&json!({})).unwrap(), None);
     assert_eq!(optional_absolute_cwd(&json!({"cwd": "  "})).unwrap(), None);
