@@ -2,14 +2,15 @@ use super::dispatch;
 use super::provider_init::ProviderChoice;
 use crate::protocol::{MemoryStateSnapshot, NotificationType, Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
@@ -83,26 +84,20 @@ impl JsonRpcMessage {
     }
 }
 
-struct DaemonSession {
-    session_id: String,
-    reader: Mutex<BufReader<ReadHalf>>,
-    writer: Mutex<WriteHalf>,
-    next_request_id: AtomicU64,
-    active_prompt_id: Mutex<Option<u64>>,
-    prompt_running: AtomicBool,
-    /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
-    cancel_requested: AtomicBool,
-    ui_state: Mutex<SessionUiState>,
-    /// Workspace root reported by the ACP client, used to compose the
-    /// project-local skill overlay for slash-skill resolution.
-    working_dir: Option<PathBuf>,
-    /// Sticky skill selection, resent with every prompt. The daemon treats a
-    /// missing `active_skill` as "clear the selection", mirroring the TUI.
-    active_skill: Mutex<Option<String>>,
-    /// Dedupes notifications read outside a prompt (model/effort switches,
-    /// catalog fetches) so the same notice is not repeated, while distinct
-    /// messages still notify.
-    notice_mapper: std::sync::Mutex<EventMapper>,
+mod session;
+
+use session::{
+    DaemonSession, cleanup_prompt_state, read_stdin_lines, request_history, request_model_catalog,
+    wait_for_done, wait_for_effort_changed, wait_for_model_changed,
+};
+
+impl DaemonSession {
+    /// Effective skills for this session: global skills plus the workspace's
+    /// project-local overlay, loaded fresh so newly installed skills resolve.
+    fn skills(&self) -> crate::skill::SkillRegistry {
+        crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
@@ -320,78 +315,6 @@ impl SessionUiState {
     }
 }
 
-impl DaemonSession {
-    fn new(
-        session_id: String,
-        reader: ReadHalf,
-        writer: WriteHalf,
-        next_request_id: u64,
-        profile: AcpProfile,
-        notices_enabled: bool,
-    ) -> Self {
-        let notice_mapper = EventMapper::new(session_id.clone(), profile, notices_enabled);
-        Self {
-            session_id,
-            reader: Mutex::new(BufReader::new(reader)),
-            writer: Mutex::new(writer),
-            next_request_id: AtomicU64::new(next_request_id),
-            active_prompt_id: Mutex::new(None),
-            prompt_running: AtomicBool::new(false),
-            cancel_requested: AtomicBool::new(false),
-            ui_state: Mutex::new(SessionUiState::default()),
-            working_dir: None,
-            active_skill: Mutex::new(None),
-            notice_mapper: std::sync::Mutex::new(notice_mapper),
-        }
-    }
-
-    fn with_working_dir(self, working_dir: PathBuf) -> Self {
-        Self {
-            working_dir: Some(working_dir),
-            ..self
-        }
-    }
-
-    /// Effective skills for this session: global skills plus the workspace's
-    /// project-local overlay, loaded fresh so newly installed skills resolve.
-    fn skills(&self) -> crate::skill::SkillRegistry {
-        crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
-            .unwrap_or_default()
-    }
-
-    fn with_ui_state(self, state: SessionUiState) -> Self {
-        Self {
-            ui_state: Mutex::new(state),
-            ..self
-        }
-    }
-
-    fn next_id(&self) -> u64 {
-        self.next_request_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn send(&self, request: &Request) -> Result<()> {
-        let mut json = serde_json::to_string(request)?;
-        json.push('\n');
-        let mut writer = self.writer.lock().await;
-        writer.write_all(json.as_bytes()).await?;
-        writer.flush().await?;
-        Ok(())
-    }
-
-    async fn read_event(&self) -> Result<ServerEvent> {
-        let mut line = String::new();
-        let mut reader = self.reader.lock().await;
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
-            anyhow::bail!("Jcode daemon disconnected");
-        }
-        let event = serde_json::from_str(&line)
-            .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
-        Ok(super::commands::unwrap_turn_event(event))
-    }
-}
-
 #[derive(Clone)]
 struct AcpRuntime {
     stdout: Arc<Mutex<tokio::io::Stdout>>,
@@ -400,6 +323,11 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// Whether the client's `initialize` request advertised
+    /// `clientCapabilities.subagents`, gating `subagent_update` output.
+    subagents_supported: Arc<AtomicBool>,
+    /// Whether the client's `initialize` advertised
+    /// `clientCapabilities.session.notices`, gating notice forwarding.
     notices_enabled: Arc<AtomicBool>,
 }
 
@@ -417,21 +345,37 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            subagents_supported: Arc::new(AtomicBool::new(false)),
             notices_enabled: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    /// Whether the client advertised the ACP `subagents` capability.
+    fn subagents_supported(&self) -> bool {
+        self.subagents_supported.load(Ordering::SeqCst)
+    }
+
     async fn run(self) -> Result<()> {
-        let stdin = tokio::io::stdin();
-        let mut reader = BufReader::new(stdin);
-        let mut line = String::new();
+        let stdin = BufReader::new(tokio::io::stdin());
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<Result<String, String>>(64);
+        tokio::spawn(read_stdin_lines(stdin, stdin_tx));
+        // Session-scoped daemon events (todos, swarm snapshots, renames) keep
+        // streaming between prompts; without a periodic drain the daemon's
+        // per-client queue accumulates for as long as the client stays idle.
+        let mut idle_drain = tokio::time::interval(Duration::from_millis(500));
 
         loop {
-            line.clear();
-            let n = reader.read_line(&mut line).await?;
-            if n == 0 {
-                return Ok(());
-            }
+            let line = tokio::select! {
+                line = stdin_rx.recv() => match line {
+                    None => return Ok(()),
+                    Some(Ok(line)) => line,
+                    Some(Err(err)) => anyhow::bail!(err),
+                },
+                _ = idle_drain.tick() => {
+                    self.drain_idle_sessions().await?;
+                    continue;
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -468,10 +412,14 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
+                self.subagents_supported.store(
+                    client_advertises_subagents(&message.params),
+                    Ordering::SeqCst,
+                );
+                let notices_enabled = client_supports_notices(message.params.as_object());
+                self.notices_enabled
+                    .store(notices_enabled, Ordering::Relaxed);
                 if let Some(id) = message.id {
-                    let notices_enabled = client_supports_notices(message.params.as_object());
-                    self.notices_enabled
-                        .store(notices_enabled, Ordering::Relaxed);
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
                 }
@@ -906,7 +854,7 @@ impl AcpRuntime {
                         model: value.clone(),
                     })
                     .await?;
-                self.wait_for_model_changed(&session, request_id).await
+                wait_for_model_changed(&session, request_id).await
             }
             CONFIG_ID_EFFORT => {
                 session
@@ -916,7 +864,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                self.wait_for_effort_changed(&session, request_id).await
+                wait_for_effort_changed(&session, request_id).await
             }
             other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
         };
@@ -1037,14 +985,7 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(
-            String::new(),
-            reader,
-            writer,
-            2,
-            self.profile,
-            self.notices_enabled.load(Ordering::Relaxed),
-        );
+        let session = DaemonSession::new(String::new(), reader, writer, 2);
         let subscribe_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1089,16 +1030,15 @@ impl AcpRuntime {
             ),
             other => anyhow::bail!("expected history after session creation, got {other:?}"),
         };
-        Ok(DaemonSession::new(
-            session_id,
-            session.reader.into_inner().into_inner(),
-            session.writer.into_inner(),
-            session.next_request_id.load(Ordering::Relaxed),
-            self.profile,
-            self.notices_enabled.load(Ordering::Relaxed),
-        )
-        .with_ui_state(ui_state)
-        .with_working_dir(cwd))
+        Ok(session
+            .finalize(session_id)
+            .with_ui_state(ui_state)
+            .with_working_dir(cwd)
+            .configure_mapper(
+                self.profile,
+                self.notices_enabled.load(Ordering::Relaxed),
+                self.subagents_supported(),
+            ))
     }
 
     async fn attach_existing_session(
@@ -1126,14 +1066,7 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(
-            String::new(),
-            reader,
-            writer,
-            2,
-            self.profile,
-            self.notices_enabled.load(Ordering::Relaxed),
-        );
+        let session = DaemonSession::new(String::new(), reader, writer, 2);
         let resume_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1197,16 +1130,15 @@ impl AcpRuntime {
             }
         }
 
-        Ok(DaemonSession::new(
-            attached_id,
-            session.reader.into_inner().into_inner(),
-            session.writer.into_inner(),
-            session.next_request_id.load(Ordering::Relaxed),
-            self.profile,
-            self.notices_enabled.load(Ordering::Relaxed),
-        )
-        .with_ui_state(ui_state)
-        .with_working_dir(cwd))
+        Ok(session
+            .finalize(attached_id)
+            .with_ui_state(ui_state)
+            .with_working_dir(cwd)
+            .configure_mapper(
+                self.profile,
+                self.notices_enabled.load(Ordering::Relaxed),
+                self.subagents_supported(),
+            ))
     }
 
     async fn replay_history(
@@ -1333,11 +1265,6 @@ impl AcpRuntime {
             return Err(err);
         }
 
-        let mut mapper = EventMapper::new(
-            session.session_id.clone(),
-            self.profile,
-            self.notices_enabled.load(Ordering::Relaxed),
-        );
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
@@ -1447,16 +1374,7 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({
-                                "sessionId": session.session_id,
-                                "update": update,
-                            }),
-                        )
-                        .await?;
-                    }
+                    self.forward_mapped_event(&session, other).await?;
                 }
             }
         }
@@ -1465,6 +1383,59 @@ impl AcpRuntime {
         cleanup_prompt_state(&session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
+        Ok(())
+    }
+
+    /// Map a daemon event through the session's mapper and forward the ACP
+    /// updates. The mapper guard is dropped before the first write so no
+    /// std mutex is held across an await.
+    async fn forward_mapped_event(
+        &self,
+        session: &DaemonSession,
+        event: ServerEvent,
+    ) -> Result<()> {
+        let updates = session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_event(event);
+        for update in updates {
+            self.write_notification(
+                "session/update",
+                json!({
+                    "sessionId": session.session_id,
+                    "update": update,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Forward queued daemon events for sessions with no prompt in flight.
+    /// Unmappable events are discarded, matching the turn loop.
+    async fn drain_idle_sessions(&self) -> Result<()> {
+        const IDLE_DRAIN_EVENT_LIMIT: usize = 512;
+        let idle: Vec<Arc<DaemonSession>> = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .values()
+                .filter(|session| !session.prompt_running.load(Ordering::SeqCst))
+                .cloned()
+                .collect()
+        };
+        for session in idle {
+            for _ in 0..IDLE_DRAIN_EVENT_LIMIT {
+                let Some(event) = session.try_read_event() else {
+                    break;
+                };
+                if self.profile.is_extended() {
+                    self.write_jcode_extension_event(&session.session_id, &event)
+                        .await?;
+                }
+                self.forward_mapped_event(&session, event).await?;
+            }
+        }
         Ok(())
     }
 
@@ -1489,7 +1460,7 @@ impl AcpRuntime {
                         model: model.clone(),
                     })
                     .await?;
-                self.wait_for_model_changed(session, id).await?;
+                wait_for_model_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session.ui_state.lock().await.model.clone().unwrap_or(model);
                 Ok(format!("Switched model to `{selected}`."))
@@ -1548,7 +1519,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                self.wait_for_effort_changed(session, id).await?;
+                wait_for_effort_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session
                     .ui_state
@@ -1619,7 +1590,7 @@ impl AcpRuntime {
             // Poisoning only happens after a panic while holding the lock,
             // which would already have torn down the runtime.
             let mut mapper = session
-                .notice_mapper
+                .mapper
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             mapper.map_event(event.clone())
@@ -1642,7 +1613,7 @@ impl AcpRuntime {
         event: &ServerEvent,
     ) -> Result<()> {
         self.write_notification(
-            "_jcode/server_event",
+            "_com.jcode/server_event",
             json!({
                 "sessionId": session_id,
                 "event": serde_json::to_value(event).unwrap_or(Value::Null),
@@ -1717,80 +1688,8 @@ impl AcpRuntime {
     }
 }
 
-async fn cleanup_prompt_state(session: &DaemonSession) {
-    {
-        let mut active = session.active_prompt_id.lock().await;
-        *active = None;
-    }
-    session.cancel_requested.store(false, Ordering::SeqCst);
-    session.prompt_running.store(false, Ordering::SeqCst);
-}
-
 mod session_configuration;
 use session_configuration::*;
-
-impl AcpRuntime {
-    async fn wait_for_model_changed(&self, session: &DaemonSession, request_id: u64) -> Result<()> {
-        loop {
-            match self.read_event_mapped(session).await? {
-                ServerEvent::Ack { .. } => {}
-                ServerEvent::ModelChanged {
-                    id,
-                    model,
-                    provider_name,
-                    error,
-                    ..
-                } if id == request_id => {
-                    if let Some(error) = error {
-                        anyhow::bail!(error);
-                    }
-                    let mut state = session.ui_state.lock().await;
-                    state.model = Some(model);
-                    if provider_name.is_some() {
-                        state.provider_name = provider_name;
-                    }
-                    return Ok(());
-                }
-                ServerEvent::Error { id, message, .. } if id == request_id => {
-                    anyhow::bail!(message)
-                }
-                _ => {}
-            }
-        }
-    }
-
-    async fn wait_for_effort_changed(
-        &self,
-        session: &DaemonSession,
-        request_id: u64,
-    ) -> Result<()> {
-        loop {
-            match self.read_event_mapped(session).await? {
-                ServerEvent::Ack { .. } => {}
-                ServerEvent::ReasoningEffortChanged {
-                    id,
-                    effort,
-                    model,
-                    error,
-                } if id == request_id => {
-                    if let Some(error) = error {
-                        anyhow::bail!(error);
-                    }
-                    let mut state = session.ui_state.lock().await;
-                    state.reasoning_effort = effort;
-                    if let Some(model) = model {
-                        state.model = Some(model);
-                    }
-                    return Ok(());
-                }
-                ServerEvent::Error { id, message, .. } if id == request_id => {
-                    anyhow::bail!(message)
-                }
-                _ => {}
-            }
-        }
-    }
-}
 
 struct EventMapper {
     _session_id: String,
@@ -1804,6 +1703,15 @@ struct EventMapper {
     last_notification: Option<(Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Whether the ACP client advertised the `subagents` capability, gating
+    /// `subagent_update` notifications per the ACP v1 spec.
+    subagents_supported: bool,
+    /// Child session IDs already announced with a `subagent_update`, so the
+    /// announcement (title/description) is sent once before state patches.
+    announced_subagents: HashSet<String>,
+    /// Last subagent state per child, so repeated broadcasts of the same
+    /// lifecycle state do not spam identical patch updates.
+    subagent_states: HashMap<String, &'static str>,
 }
 
 mod event_mapper;
@@ -1840,12 +1748,23 @@ fn compatibility_option_value(
         })
 }
 
+/// Whether the client's `initialize` request advertises the
+/// `clientCapabilities.session.notices` capability.
 fn client_supports_notices(params: Option<&serde_json::Map<String, Value>>) -> bool {
     params
         .and_then(|params| params.get("clientCapabilities"))
         .and_then(|caps| caps.get("session"))
         .and_then(|session| session.get("notices"))
         .is_some_and(|notices| notices.is_object())
+}
+
+/// Whether the client's `initialize` request advertises the ACP
+/// `subagents` capability. Omitted and `null` both mean unsupported.
+fn client_advertises_subagents(params: &Value) -> bool {
+    params
+        .get("clientCapabilities")
+        .and_then(|caps| caps.get("subagents"))
+        .is_some_and(|value| !value.is_null())
 }
 
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
