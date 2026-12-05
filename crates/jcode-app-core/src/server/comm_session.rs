@@ -924,6 +924,21 @@ pub(super) async fn handle_comm_stop(
     )
     .await;
 
+    // Record the terminal status before the member leaves the map, or
+    // removal makes it vanish while its last broadcast said `running` and
+    // clients report a silent crash instead of a deliberate stop.
+    super::swarm::update_member_status(
+        &target_session,
+        "stopped",
+        Some(format!("Stopped by coordinator {req_session_id}")),
+        swarm_members,
+        swarms_by_id,
+        Some(event_history),
+        Some(event_counter),
+        Some(swarm_event_tx),
+    )
+    .await;
+
     let mutation_key = request_key(&req_session_id, "stop", &[swarm_id, target_session.clone()]);
     let Some(mutation_state) = begin_or_replay(
         swarm_mutation_runtime,
