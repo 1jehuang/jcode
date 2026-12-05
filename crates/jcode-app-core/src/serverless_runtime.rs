@@ -97,6 +97,7 @@ struct ByokTenantProvider {
     grant: String,
     provider_name: String,
     client: reqwest::Client,
+    anthropic_url: String,
 }
 
 /// Maximum number of alternate vault slots (`<provider>#2`..) tried when the
@@ -133,14 +134,7 @@ impl ByokTenantProvider {
             .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-            anyhow::bail!(
-                "no BYOK credential in AuthProxy for provider `{slot}` ({status}): {}",
-                body.trim()
-            );
+            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
         }
         let val: serde_json::Value = resp.json().await?;
         val["secret"]
@@ -196,6 +190,7 @@ impl Provider for ByokTenantProvider {
             grant: self.grant.clone(),
             provider_name: self.provider_name.clone(),
             client: self.client.clone(),
+            anthropic_url: self.anthropic_url.clone(),
         })
     }
 }
@@ -250,7 +245,12 @@ impl ByokTenantProvider {
                     .text()
                     .await
                     .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-                anyhow::bail!("OpenAI BYOK error ({status}): {}", txt.trim());
+                anyhow::bail!(
+                    "OpenAI BYOK error ({status}): {}",
+                    txt.trim()
+                        .replace(secret, "[REDACTED]")
+                        .replace(&self.grant, "[REDACTED]")
+                );
             }
             let val: serde_json::Value = resp.json().await?;
             let text = val["choices"][0]["message"]["content"]
@@ -346,7 +346,7 @@ impl ByokTenantProvider {
 
         let mut req = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(&self.anthropic_url)
             .header("anthropic-version", "2023-06-01")
             .json(&payload);
         if is_oauth {
@@ -371,7 +371,12 @@ impl ByokTenantProvider {
                 .text()
                 .await
                 .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-            anyhow::bail!("Anthropic BYOK error ({status}): {}", txt.trim());
+            anyhow::bail!(
+                "Anthropic BYOK error ({status}): {}",
+                txt.trim()
+                    .replace(secret, "[REDACTED]")
+                    .replace(&self.grant, "[REDACTED]")
+            );
         }
         let val: serde_json::Value = resp.json().await?;
         let mut events: Vec<Result<StreamEvent>> = Vec::new();
@@ -415,6 +420,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             grant: grant.expose().to_string(),
             provider_name: provider_name.to_string(),
             client: client.clone(),
+            anthropic_url: "https://api.anthropic.com/v1/messages".to_string(),
         }))
     })
 }
@@ -510,6 +516,187 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+
+    const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
+    const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
+    const TEST_GRANT: &str = "tenant-grant-regression-secret";
+
+    // One listener serves both protocols. Every expected request is checked in
+    // order, and an unexpected request receives no response, failing the bounded
+    // client timeout rather than accidentally reaching an external service.
+    async fn byok_mock(
+        steps: Vec<(&'static str, u16, String)>,
+    ) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for (expected, status, body) in steps {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut chunk = [0u8; 4096];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert_ne!(n, 0, "request ended before its body");
+                    request.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length: ")
+                                    .map(|n| n.parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            assert!(
+                                headers.contains(expected),
+                                "unexpected request route or credential"
+                            );
+                            if headers.starts_with("get ") {
+                                assert!(headers.contains(TEST_GRANT));
+                            } else {
+                                assert!(headers.starts_with("post /v1/messages "));
+                                assert!(!headers.contains(TEST_GRANT));
+                            }
+                            break;
+                        }
+                    }
+                }
+                socket.write_all(format!(
+                    "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        (
+            ByokTenantProvider {
+                proxy_endpoint: endpoint.clone(),
+                grant: TEST_GRANT.to_string(),
+                provider_name: "anthropic".to_string(),
+                client: reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()
+                    .unwrap(),
+                anthropic_url: format!("{endpoint}/v1/messages"),
+            },
+            task,
+        )
+    }
+
+    fn credential(secret: &str) -> String {
+        serde_json::json!({"secret": secret}).to_string()
+    }
+
+    #[tokio::test]
+    async fn byok_429_rotates_to_alternate_and_returns_events() {
+        use futures::StreamExt;
+        let (provider, server) = byok_mock(vec![
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 429, "rate limited".to_string()),
+            (
+                "x-jcode-provider: anthropic#2\r\n",
+                200,
+                credential(ALTERNATE_SECRET),
+            ),
+            (
+                ALTERNATE_SECRET,
+                200,
+                serde_json::json!({
+                    "content": [{"type": "text", "text": "alternate succeeded"}],
+                    "stop_reason": "end_turn"
+                })
+                .to_string(),
+            ),
+        ])
+        .await;
+        let mut events = provider.complete(&[], &[], "", None).await.unwrap();
+        assert!(matches!(events.next().await.unwrap().unwrap(),
+            StreamEvent::TextDelta(text) if text == "alternate succeeded"));
+        assert!(matches!(events.next().await.unwrap().unwrap(),
+            StreamEvent::MessageEnd { stop_reason: Some(reason) } if reason == "end_turn"));
+        assert!(events.next().await.is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_nonretryable_error_does_not_rotate_or_leak_secrets() {
+        let (provider, server) = byok_mock(vec![
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                400,
+                format!("invalid request {PRIMARY_SECRET} {TEST_GRANT}"),
+            ),
+        ])
+        .await;
+        let error = match provider.complete(&[], &[], "", None).await {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("expected nonretryable upstream error"),
+        };
+        assert!(error.contains("400"));
+        assert!(error.contains("invalid request"));
+        assert!(!error.contains(PRIMARY_SECRET));
+        assert!(!error.contains(TEST_GRANT));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_missing_alternate_preserves_last_upstream_error_without_secrets() {
+        let (provider, server) = byok_mock(vec![
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                429,
+                format!("rate limited {PRIMARY_SECRET} {TEST_GRANT}"),
+            ),
+            (
+                "x-jcode-provider: anthropic#2\r\n",
+                404,
+                format!("missing {ALTERNATE_SECRET} {TEST_GRANT}"),
+            ),
+        ])
+        .await;
+        let error = match provider.complete(&[], &[], "", None).await {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("expected final upstream error"),
+        };
+        assert!(error.contains("429"));
+        assert!(error.contains("rate limited"));
+        for secret in [PRIMARY_SECRET, ALTERNATE_SECRET, TEST_GRANT] {
+            assert!(!error.contains(secret));
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_missing_primary_does_not_expose_proxy_body() {
+        let (provider, server) = byok_mock(vec![(
+            "x-jcode-provider: anthropic\r\n",
+            404,
+            format!("{PRIMARY_SECRET} {TEST_GRANT}"),
+        )])
+        .await;
+        let error = match provider.complete(&[], &[], "", None).await {
+            Err(error) => format!("{error:#}"),
+            Ok(_) => panic!("expected missing credential"),
+        };
+        assert!(error.contains("404"));
+        assert!(!error.contains(PRIMARY_SECRET));
+        assert!(!error.contains(TEST_GRANT));
+        server.await.unwrap();
+    }
 
     /// Mock provider that on turn 1 invokes `write` to create `marker.txt`,
     /// and on turn 2 echoes the tool result back as the assistant's reply.
