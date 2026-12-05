@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -40,7 +41,11 @@ def expected_counterexample(output, message):
     if "VERIFICATION:- FAILED" not in output:
         return False
     checks = re.split(r"(?m)^Check \d+:", output)[1:]
-    return any("Status: FAILURE" in check and message in check for check in checks)
+    failures = [check for check in checks if "Status: FAILURE" in check]
+    if any(any(marker in check.lower() for marker in (
+            "unwinding assertion", "unsupported construct", "undefined function")) for check in failures):
+        return False
+    return any(message in check for check in failures)
 
 
 def run_verifier(root, artifacts, name, harness=None):
@@ -48,10 +53,18 @@ def run_verifier(root, artifacts, name, harness=None):
                "--default-unwind", "32", "--output-format", "regular" if harness else "terse"]
     if harness:
         command += ["--harness", harness, "--exact"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=300)
-    output = result.stdout + result.stderr
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=300)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        (artifacts / f"{name}.log").write_text(stdout + stderr + "\nVERIFIER TIMEOUT\n")
+        raise
+    output = stdout + stderr
     (artifacts / f"{name}.log").write_text(output)
-    return result.returncode, output
+    return process.returncode, output
 
 
 def check(artifacts):
@@ -64,6 +77,7 @@ def check(artifacts):
         "production_sha256": hashlib.sha256(source.encode()).hexdigest(),
         "harness_sha256": hashlib.sha256((ROOT / HARNESS).read_bytes()).hexdigest(),
         "account_domain": [None, "", "otter", "other"],
+        "default_unwind": 32,
         "results": [],
     }
     try:
