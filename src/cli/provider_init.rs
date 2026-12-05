@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
