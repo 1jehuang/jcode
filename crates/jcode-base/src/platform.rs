@@ -365,6 +365,7 @@ fn spawn_replacement_process(
 /// Returns an error only if the operation fails. On success (Unix exec),
 /// this function never returns.
 pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
+    apply_env_overlay_preserving_explicit(cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -382,6 +383,25 @@ pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
             Ok(_child) => std::process::exit(0),
             Err(e) => e,
         }
+    }
+}
+
+/// jcode never mutates the real process env; `set_var` writes an in-process
+/// overlay. A replacement process must inherit that overlay, otherwise e.g.
+/// `JCODE_RESUMING=1` set before a reload re-exec is lost and the new client
+/// hard-exits with "No session found matching ...". Variables the caller set
+/// or removed explicitly on `cmd` win over the overlay.
+fn apply_env_overlay_preserving_explicit(cmd: &mut std::process::Command) {
+    let explicit: std::collections::HashSet<std::ffi::OsString> =
+        cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+    for (key, value) in jcode_env::overlay_entries() {
+        if explicit.contains(&key) {
+            continue;
+        }
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
     }
 }
 

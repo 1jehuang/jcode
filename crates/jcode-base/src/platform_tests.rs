@@ -186,3 +186,24 @@ fn spawn_replacement_process_returns_without_waiting_for_child_exit() {
     child.kill().ok();
     let _ = child.wait();
 }
+
+#[test]
+fn replace_process_env_overlay_reaches_child_but_explicit_wins() {
+    jcode_env::set_var("JCODE_TEST_OVERLAY_EXEC", "1");
+    jcode_env::set_var("JCODE_TEST_OVERLAY_EXPLICIT", "overlay");
+    let mut cmd = std::process::Command::new("true");
+    cmd.env("JCODE_TEST_OVERLAY_EXPLICIT", "explicit");
+    super::apply_env_overlay_preserving_explicit(&mut cmd);
+    let envs: std::collections::HashMap<_, _> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+        .collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("JCODE_TEST_OVERLAY_EXEC")),
+        Some(&Some("1".into()))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("JCODE_TEST_OVERLAY_EXPLICIT")),
+        Some(&Some("explicit".into()))
+    );
+}
