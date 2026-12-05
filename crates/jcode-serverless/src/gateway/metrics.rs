@@ -110,7 +110,7 @@ pub struct GatewayStatusSnapshot {
 
 fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
     let mut out = Vec::new();
-    let Ok(output) = std::process::Command::new("ss").args(["-xp"]).output() else {
+    let Ok(output) = jcode_env::command("ss").args(["-xp"]).output() else {
         return out;
     };
     if !output.status.success() {
@@ -165,7 +165,7 @@ fn read_cpu_times_result() -> Result<(u64, u64)> {
 fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> MemoryProfile {
     let mut prof = MemoryProfile::default();
 
-    if let Ok(out) = std::process::Command::new("ps")
+    if let Ok(out) = jcode_env::command("ps")
         .args(["-eo", "comm=,rss="])
         .output()
         && out.status.success()
@@ -250,7 +250,7 @@ fn sample_host_resources(
         res.mem_used_mb = total_kb.saturating_sub(avail_kb) / 1024;
     }
 
-    if let Ok(out) = std::process::Command::new("df").args(["-k", "/"]).output()
+    if let Ok(out) = jcode_env::command("df").args(["-k", "/"]).output()
         && out.status.success()
         && let Ok(text) = String::from_utf8(out.stdout)
         && let Some(line) = text.lines().nth(1)
@@ -336,7 +336,7 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = match std::env::var("JCODE_RUNTIME_VERSION") {
+        let version = match jcode_env::var("JCODE_RUNTIME_VERSION") {
             Ok(value) if !value.trim().is_empty() => value,
             Ok(_) | Err(std::env::VarError::NotPresent) => {
                 format!("v{}", env!("CARGO_PKG_VERSION"))

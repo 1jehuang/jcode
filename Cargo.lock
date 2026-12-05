@@ -3655,6 +3655,7 @@ dependencies = [
  "jcode-provider-openai-runtime",
  "jcode-provider-openrouter-runtime",
  "jcode-selfdev-types",
+ "jcode-sys",
  "jcode-terminal-prompt",
  "jcode-tui",
  "jcode-tui-session-picker",
@@ -3739,6 +3740,7 @@ dependencies = [
  "jcode-session-types",
  "jcode-setup-hints",
  "jcode-swarm-core",
+ "jcode-sys",
  "jcode-task-types",
  "jcode-tool-core",
  "jcode-tool-types",
@@ -3845,6 +3847,7 @@ dependencies = [
  "jcode-session-types",
  "jcode-side-panel-types",
  "jcode-storage",
+ "jcode-sys",
  "jcode-task-types",
  "jcode-telemetry-core",
  "jcode-terminal-image",
@@ -3961,6 +3964,7 @@ name = "jcode-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-sys",
  "libc",
  "rand 0.9.3",
  "unicode-properties",
@@ -4029,6 +4033,7 @@ dependencies = [
  "jcode-base",
  "jcode-harness-api",
  "jcode-session-types",
+ "jcode-sys",
  "jcode-todo-policy",
  "jcode-transport",
  "libc",
@@ -4565,6 +4570,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -4624,6 +4630,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "jcode-core",
+ "jcode-sys",
  "libc",
  "rand 0.9.3",
  "serde",
@@ -4637,6 +4644,14 @@ version = "0.1.0"
 dependencies = [
  "jcode-plan",
  "serde",
+]
+
+[[package]]
+name = "jcode-sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4766,6 +4781,7 @@ dependencies = [
  "jcode-provider-core",
  "jcode-selfdev-types",
  "jcode-session-types",
+ "jcode-sys",
  "jcode-terminal-image",
  "jcode-terminal-prompt",
  "jcode-tui-account-picker",

@@ -44,8 +44,9 @@ pub(super) fn searchable_message_text(msg: &StoredMessage, include_tools: bool) 
                     serde_json::to_writer(&mut text, input)
                         .expect("serializing a JSON value into memory cannot fail");
                 }
-                // SAFETY: the prefix/name and serde_json's output are valid UTF-8.
-                Some(Cow::Owned(unsafe { String::from_utf8_unchecked(text) }))
+                Some(Cow::Owned(
+                    String::from_utf8(text).expect("tool name and JSON are valid UTF-8"),
+                ))
             }
             ContentBlock::ToolUse { name, input, .. } => {
                 let mut fields = Vec::new();

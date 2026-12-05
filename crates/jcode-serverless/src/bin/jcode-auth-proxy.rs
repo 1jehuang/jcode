@@ -14,20 +14,20 @@ use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let bind_addr: SocketAddr = std::env::var("JCODE_PROXY_BIND")
+    let bind_addr: SocketAddr = jcode_env::var("JCODE_PROXY_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8787".to_string())
         .parse()
         .context("invalid JCODE_PROXY_BIND")?;
-    let upstream_addr: SocketAddr = std::env::var("JCODE_PROXY_UPSTREAM")
+    let upstream_addr: SocketAddr = jcode_env::var("JCODE_PROXY_UPSTREAM")
         .context("JCODE_PROXY_UPSTREAM is required")?
         .parse()
         .context("invalid JCODE_PROXY_UPSTREAM")?;
     let signing_key = SecretString::new(
-        std::env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
+        jcode_env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
     );
 
     let vault = TenantSecretVault::new();
-    if let Ok(path) = std::env::var("JCODE_PROXY_VAULT_FILE") {
+    if let Ok(path) = jcode_env::var("JCODE_PROXY_VAULT_FILE") {
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read JCODE_PROXY_VAULT_FILE `{path}`"))?;
         let parsed: HashMap<String, HashMap<String, String>> =
