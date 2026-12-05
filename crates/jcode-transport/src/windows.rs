@@ -305,8 +305,8 @@ struct SyncPipeState {
 
 impl SyncStream {
     pub fn connect(path: &Path) -> io::Result<Self> {
-        use std::os::windows::fs::OpenOptionsExt;
         use jcode_sys::windows::overlapped::FILE_FLAG_OVERLAPPED;
+        use std::os::windows::fs::OpenOptionsExt;
 
         let handle = std::fs::OpenOptions::new()
             .read(true)
@@ -373,17 +373,18 @@ impl SyncStream {
         use jcode_sys::windows::overlapped::{Gate, Transfer};
 
         let reading = matches!(transfer, Transfer::Read(_));
-        let result = jcode_sys::windows::overlapped::transfer(&self.inner.handle, transfer, || {
-            let state = self.state()?;
-            if state.shutdown {
-                return Ok(Gate::Skip);
-            }
-            let timeout = if reading { state.read_timeout } else { None };
-            Ok(Gate::Proceed {
-                guard: state,
-                timeout,
-            })
-        })?;
+        let result =
+            jcode_sys::windows::overlapped::transfer(&self.inner.handle, transfer, || {
+                let state = self.state()?;
+                if state.shutdown {
+                    return Ok(Gate::Skip);
+                }
+                let timeout = if reading { state.read_timeout } else { None };
+                Ok(Gate::Proceed {
+                    guard: state,
+                    timeout,
+                })
+            })?;
         match result {
             Some(transferred) => Ok(transferred),
             None if reading => Ok(0),

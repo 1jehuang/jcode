@@ -614,14 +614,7 @@ async fn tool_descriptions_stay_under_token_cap() {
     // applet carries the whole view-node vocabulary inline, since the model has
     // no other way to learn which node types and props the host renders.
     // codemode documents its sandbox API.
-    const EXEMPT: &[&str] = &[
-        "swarm",
-        "batch",
-        "browser",
-        "todo",
-        "applet",
-        "codemode",
-    ];
+    const EXEMPT: &[&str] = &["swarm", "batch", "browser", "todo", "applet", "codemode"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
