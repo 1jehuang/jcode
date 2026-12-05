@@ -405,24 +405,19 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
             command.current_dir(cwd);
         }
         // Duplicate above the reserved destinations first to avoid descriptor overlap.
-        let duplicate = |file: &File| -> Result<File> {
-            use std::os::fd::FromRawFd;
-            let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 64) };
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            Ok(unsafe { File::from_raw_fd(fd) })
-        };
+        let duplicate =
+            |file: &File| -> Result<File> { Ok(jcode_sys::dup_cloexec_at_least(file, 64)?) };
         let migration_fd = duplicate(&migration[0])?;
         let owner_fd = duplicate(&owner)?;
         let mfd = migration_fd.as_raw_fd();
         let ofd = owner_fd.as_raw_fd();
+        // SAFETY: the hook only calls async-signal-safe jcode_sys wrappers on
+        // descriptors the parent keeps open until spawn returns.
         unsafe {
             command.pre_exec(move || {
-                if libc::setsid() == -1 || libc::dup2(mfd, 8) == -1 || libc::dup2(ofd, 9) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
+                jcode_sys::setsid()?;
+                jcode_sys::dup2_raw(mfd, 8)?;
+                jcode_sys::dup2_raw(ofd, 9)
             });
         }
         let child = command.spawn().context("launch detached cloud turn")?;

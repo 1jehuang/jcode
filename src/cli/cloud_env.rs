@@ -170,14 +170,13 @@ fn exchange_bounded(
         let result = (|| -> Result<Vec<u8>> {
             let mut stdin = child.stdin.take();
             let mut stdout = child.stdout.take().context("stdout")?;
-            for fd in [
-                stdin.as_ref().context("stdin")?.as_raw_fd(),
-                stdout.as_raw_fd(),
-            ] {
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            let stdin_fd = {
+                use std::os::fd::AsFd;
+                stdin.as_ref().context("stdin")?.as_fd()
+            };
+            for fd in [stdin_fd, std::os::fd::AsFd::as_fd(&stdout)] {
                 anyhow::ensure!(
-                    flags >= 0
-                        && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
+                    jcode_sys::set_nonblocking(fd).is_ok(),
                     "cannot configure private pipe"
                 );
             }
@@ -240,12 +239,10 @@ fn exchange_bounded(
         })();
         if result.is_err() {
             if own_process_group {
-                unsafe {
-                    if libc::kill(-(child.id() as i32), libc::SIGKILL) != 0
-                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                    {
-                        crate::logging::warn("private transport process group cleanup failed");
-                    }
+                if let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn("private transport process group cleanup failed");
                 }
             }
             match child.kill() {
@@ -732,7 +729,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(group, unsafe { libc::getpgrp() });
+        assert_eq!(group, jcode_sys::getpgrp());
     }
     #[test]
     fn callback_honors_remote_binary() {

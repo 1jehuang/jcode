@@ -129,12 +129,7 @@ fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
         assert!(!app.agent_models_global_scope);
         let roles = app.inline_interactive_state.as_ref().expect("role list");
         assert!(roles.is_agent_target_picker());
-        assert!(
-            roles
-                .entries
-                .iter()
-                .all(|entry| entry.name.ends_with("[session]"))
-        );
+        assert!(roles.entries.iter().all(|entry| entry.name.ends_with("[session]")));
         configure_test_remote_models(&mut app);
         app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
         app.is_remote = false;

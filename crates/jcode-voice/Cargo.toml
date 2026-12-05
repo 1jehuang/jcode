@@ -16,6 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 jcode-base = { path = "../jcode-base", default-features = false, optional = true }
 jcode-provider-env = { path = "../jcode-provider-env" }
 anyhow = { version = "1", optional = true }

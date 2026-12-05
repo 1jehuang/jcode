@@ -3,7 +3,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[test]
 fn is_process_running_excludes_unreaped_zombies() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     assert!(is_process_running(std::process::id()));
@@ -21,7 +21,7 @@ fn is_process_running_excludes_unreaped_zombies() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let reported_running = is_process_running(pid);
-    let pid_still_exists = unsafe { libc::kill(pid as i32, 0) == 0 };
+    let pid_still_exists = jcode_sys::kill(pid as i32, 0).is_ok();
     let status = child.wait().expect("reap test child");
     assert!(status.success());
     assert!(
@@ -45,7 +45,7 @@ fn spawn_detached_creates_new_session() {
 
     let output = NamedTempFile::new().expect("temp file");
     let output_path = output.path().to_string_lossy().to_string();
-    let parent_sid = unsafe { libc::getsid(0) };
+    let parent_sid = jcode_sys::getsid_self();
 
     let mut cmd = jcode_env::command("sh");
     cmd.arg("-c")

@@ -226,13 +226,12 @@ pub(crate) async fn bounded_output_for(
         {
             let parent = std::process::id();
             // Kill SSH and git even when the UI exits without running Drop.
+            // SAFETY: the hook only calls async-signal-safe jcode_sys wrappers.
             unsafe {
                 command.as_std_mut().pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() as u32 != parent {
-                        libc::raise(libc::SIGKILL);
+                    jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
+                    if jcode_sys::getppid() as u32 != parent {
+                        let _ = jcode_sys::raise(libc::SIGKILL);
                     }
                     Ok(())
                 });

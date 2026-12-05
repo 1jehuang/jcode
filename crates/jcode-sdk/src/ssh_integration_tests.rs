@@ -11,9 +11,7 @@ use std::time::Instant;
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
-        unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill_group(self.0.id() as i32, libc::SIGKILL);
         let _ = self.0.kill();
         let _ = self.0.wait();
     }

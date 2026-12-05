@@ -20,6 +20,7 @@ tokio = { version = "1", features = ["time", "rt"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]
+jcode-sys = { path = "../jcode-sys" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

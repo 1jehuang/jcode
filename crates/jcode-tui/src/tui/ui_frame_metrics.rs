@@ -980,14 +980,9 @@ fn process_rss_mb() -> Option<u64> {
 /// per call instead of opening and parsing `/proc/self/stat` every frame.
 #[cfg(unix)]
 fn process_cpu_ticks() -> Option<u64> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage fully initialises `usage` when it returns 0.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let usage = unsafe { usage.assume_init() };
-    let micros = |tv: libc::timeval| (tv.tv_sec as u64) * 1_000_000 + tv.tv_usec as u64;
-    Some(micros(usage.ru_utime).saturating_add(micros(usage.ru_stime)))
+    jcode_sys::process_cpu_time()
+        .ok()
+        .map(|cpu| cpu.as_micros().min(u64::MAX as u128) as u64)
 }
 
 #[cfg(not(unix))]

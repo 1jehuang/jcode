@@ -196,9 +196,10 @@ pub fn ensure_menubar_helper_running() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Detach from the parent's process group so the helper outlives this session.
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
         command.pre_exec(|| {
-            libc::setsid();
+            let _ = jcode_sys::setsid();
             Ok(())
         });
     }
@@ -307,23 +308,7 @@ fn passwd_home_dir() -> Option<std::path::PathBuf> {
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir_for_uid(uid: libc::uid_t) -> Option<std::path::PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: all pointers reference live, correctly sized buffers owned here.
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
-    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string inside `buf`, which is alive.
-    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
-    if dir.is_empty() {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
+    jcode_sys::passwd_home_dir(uid)
 }
 
 #[cfg(target_os = "macos")]
@@ -452,18 +437,15 @@ mod macos {
             }
         };
 
-        // SAFETY: `flock` on a valid fd. LOCK_NB makes this non-blocking.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            Some(SingletonLock { file })
-        } else {
-            let err = std::io::Error::last_os_error();
-            match err.raw_os_error() {
+        // LOCK_NB makes this non-blocking.
+        match jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+            Ok(()) => Some(SingletonLock { file }),
+            Err(err) => match err.raw_os_error() {
                 // Another helper holds the lock: we are the duplicate, bail out.
                 Some(libc::EWOULDBLOCK) => None,
                 // Unexpected error: don't permanently suppress the indicator.
                 _ => Some(SingletonLock { file }),
-            }
+            },
         }
     }
 

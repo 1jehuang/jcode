@@ -17,10 +17,7 @@ fn test_handle_server_event_service_tier_changed_mentions_next_request_when_stre
         &mut remote,
     );
 
-    assert!(
-        redraw,
-        "tier configuration acknowledgement must redraw immediately"
-    );
+    assert!(redraw, "tier configuration acknowledgement must redraw immediately");
     assert_eq!(app.remote_service_tier, Some("priority".to_string()));
     assert_eq!(
         app.status_notice(),

@@ -503,13 +503,9 @@ fn shell_command(command: &str) -> Command {
     {
         let mut cmd = jcode_env::tokio_command("sh");
         cmd.arg("-lc").arg(command);
+        // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
         cmd
     }

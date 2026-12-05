@@ -178,15 +178,7 @@ fn image_context_frozen_renderer_parity() {
 
 #[cfg(target_os = "linux")]
 fn thread_cpu_ns() -> u64 {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) },
-        0
-    );
-    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
 }
 fn allocations(f: fn(&Session) -> Output, s: &Session) -> (usize, usize) {
     CALLS.with(|n| n.set(0));

@@ -488,11 +488,7 @@ fn detect_load() -> (Option<f64>, Option<usize>) {
 
 #[cfg(target_os = "macos")]
 fn detect_load() -> (Option<f64>, Option<usize>) {
-    let load = {
-        let mut loadavg: [libc::c_double; 3] = [0.0; 3];
-        let n = unsafe { libc::getloadavg(loadavg.as_mut_ptr(), 1) };
-        if n >= 1 { Some(loadavg[0]) } else { None }
-    };
+    let load = jcode_sys::loadavg_1m();
     let cpus = std::thread::available_parallelism().ok().map(|n| n.get());
     (load, cpus)
 }
@@ -574,25 +570,9 @@ fn detect_memory() -> (Option<u64>, Option<u64>) {
 
 #[cfg(target_os = "macos")]
 fn detect_memory() -> (Option<u64>, Option<u64>) {
-    let total = {
-        let mut size: u64 = 0;
-        let mut len = std::mem::size_of::<u64>();
-        let name = c"hw.memsize";
-        let ret = unsafe {
-            libc::sysctlbyname(
-                name.as_ptr(),
-                &mut size as *mut u64 as *mut libc::c_void,
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if ret == 0 {
-            Some(size / (1024 * 1024))
-        } else {
-            None
-        }
-    };
+    let total = jcode_sys::sysctl_u64(c"hw.memsize")
+        .ok()
+        .map(|size| size / (1024 * 1024));
 
     // macOS doesn't have a simple "available" metric like Linux's MemAvailable.
     // vm_stat gives pages free + inactive but parsing it adds complexity.

@@ -272,40 +272,7 @@ pub fn allocator_info() -> AllocatorInfo {
 /// this returns `None` and callers already treat stats as unavailable.
 #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 fn glibc_malloc_stats() -> Option<AllocatorStats> {
-    // Mirrors glibc's `struct mallinfo2` (all fields `size_t`).
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Mallinfo2 {
-        arena: libc::size_t,
-        ordblks: libc::size_t,
-        smblks: libc::size_t,
-        hblks: libc::size_t,
-        hblkhd: libc::size_t,
-        usmblks: libc::size_t,
-        fsmblks: libc::size_t,
-        uordblks: libc::size_t,
-        fordblks: libc::size_t,
-        keepcost: libc::size_t,
-    }
-    type Mallinfo2Fn = unsafe extern "C" fn() -> Mallinfo2;
-
-    static MALLINFO2: std::sync::OnceLock<Option<Mallinfo2Fn>> = std::sync::OnceLock::new();
-    let mallinfo2 = (*MALLINFO2.get_or_init(|| {
-        // Safety: dlsym with a NUL-terminated literal; the default namespace
-        // (RTLD_DEFAULT) searches the already-loaded glibc.
-        let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallinfo2".as_ptr()) };
-        if sym.is_null() {
-            None
-        } else {
-            // Safety: glibc's mallinfo2 has exactly this signature.
-            Some(unsafe { std::mem::transmute::<*mut libc::c_void, Mallinfo2Fn>(sym) })
-        }
-    }))?;
-
-    // Totals are summed across all arenas by modern glibc.
-    // uordblks: in-use arena bytes; fordblks: freed-but-retained arena bytes;
-    // hblkhd: mmap-backed allocation bytes; arena: total sbrk/mmap arena size.
-    let info = unsafe { mallinfo2() };
+    let info = jcode_sys::mallinfo2()?;
     let live = (info.uordblks as u64).saturating_add(info.hblkhd as u64);
     let mapped = (info.arena as u64).saturating_add(info.hblkhd as u64);
     Some(AllocatorStats {
@@ -529,13 +496,10 @@ pub fn release_retained_heap(reason: &str) {
 
     #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
     {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        let trimmed = unsafe { malloc_trim(0) };
+        let trimmed = jcode_sys::malloc_trim();
         logging::debug(&format!(
             "malloc_trim ({reason}): {}",
-            if trimmed == 1 {
+            if trimmed {
                 "released pages"
             } else {
                 "no pages to release"

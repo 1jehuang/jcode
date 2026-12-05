@@ -396,19 +396,7 @@ fn valid_route_identifier(value: &str) -> bool {
 
 #[cfg(unix)]
 fn controlling_tty() -> Option<String> {
-    use std::os::fd::AsRawFd;
-
-    let fd = std::io::stdin().as_raw_fd();
-    let mut buffer = vec![0 as libc::c_char; 1024];
-    // SAFETY: `buffer` is valid and writable for its full length and `fd` is a
-    // live descriptor. `ttyname_r` writes a NUL-terminated string on success.
-    let result = unsafe { libc::ttyname_r(fd, buffer.as_mut_ptr(), buffer.len()) };
-    if result != 0 {
-        return None;
-    }
-    // SAFETY: successful `ttyname_r` guarantees a NUL terminator in `buffer`.
-    let value = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) };
-    value.to_str().ok().map(str::to_string)
+    jcode_sys::ttyname(std::io::stdin())
 }
 
 #[cfg(not(unix))]

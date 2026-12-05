@@ -32,8 +32,7 @@ pub(super) fn arm_debug_client_parent_death_signal() {
     // race where the launcher exits immediately before the signal is armed.
     // Safety: getppid has no preconditions and does not dereference pointers.
     let parent_pid = jcode_sys::getppid();
-    // Safety: PR_SET_PDEATHSIG accepts a signal number as its scalar argument.
-    let armed = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } == 0;
+    let armed = jcode_sys::set_parent_death_signal(libc::SIGTERM).is_ok();
     // Safety: getppid has no preconditions and does not dereference pointers.
     let current_parent_pid = jcode_sys::getppid();
     if armed

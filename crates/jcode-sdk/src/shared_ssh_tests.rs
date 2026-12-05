@@ -227,11 +227,9 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     assert!(independent_weak.upgrade().is_none());
     assert!(!independent_path.exists());
     assert_eq!(
-        unsafe { libc::waitpid(independent_pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
+        jcode_sys::waitpid_nohang(independent_pid as i32)
+            .expect_err("child must already be reaped")
+            .raw_os_error(),
         Some(libc::ECHILD)
     );
     drop(independent_stream);
@@ -284,11 +282,9 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     assert!(!path.exists());
     drop(retained_stream);
     assert_eq!(
-        unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
+        jcode_sys::waitpid_nohang(pid as i32)
+            .expect_err("child must already be reaped")
+            .raw_os_error(),
         Some(libc::ECHILD)
     );
 }

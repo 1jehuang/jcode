@@ -820,16 +820,7 @@ mod catalog_ownership_tests {
 
     #[cfg(target_os = "linux")]
     fn thread_cpu_ns() -> u64 {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes only the valid timespec pointed to here.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-            0
-        );
-        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+        jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
     }
 
     #[test]

@@ -440,11 +440,8 @@ fn ssh_parent_watch() -> impl Fn() -> bool {
         // SAFETY: getppid has no preconditions and cannot fail.
         let parent = jcode_sys::getppid();
         #[cfg(target_os = "linux")]
-        // SAFETY: PR_SET_PDEATHSIG only records a signal number for this process.
-        unsafe {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
-        }
-        // SAFETY: as above. Also catches a parent that died before the prctl.
+        let _ = jcode_sys::set_parent_death_signal(libc::SIGTERM);
+        // Also catches a parent that died before the prctl.
         move || jcode_sys::getppid() != parent
     }
     #[cfg(not(unix))]
@@ -486,7 +483,7 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
         }
         let _ = upstream_write.shutdown(std::net::Shutdown::Write);
     });
-    let mut stdout = raw_stdout();
+    let mut stdout = raw_stdout()?;
     let mut buf = [0u8; 32 * 1024];
     loop {
         match std::io::Read::read(&mut upstream_read, &mut buf) {
@@ -502,16 +499,13 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
 }
 
 #[cfg(unix)]
-fn raw_stdout() -> std::fs::File {
-    use std::os::fd::FromRawFd;
-    // SAFETY: fd 1 stays open for the life of the process; ManuallyDrop-like
-    // ownership is fine because the process exits right after relaying.
-    unsafe { std::fs::File::from_raw_fd(libc::dup(1)) }
+fn raw_stdout() -> std::io::Result<std::fs::File> {
+    jcode_sys::dup_stdout()
 }
 
 #[cfg(not(unix))]
-fn raw_stdout() -> std::io::Stdout {
-    std::io::stdout()
+fn raw_stdout() -> std::io::Result<std::io::Stdout> {
+    Ok(std::io::stdout())
 }
 
 /// Select an exact published tag, never a guessed fallback for a development build.

@@ -134,47 +134,26 @@ pub fn set_permissions_executable(path: &Path) -> std::io::Result<()> {
 pub fn raise_nofile_limit_best_effort(minimum_soft_limit: u64) {
     #[cfg(unix)]
     {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
+        let (current, hard) = match jcode_sys::nofile_limit() {
+            Ok(limits) => limits,
+            Err(err) => {
+                crate::logging::warn(&format!("Failed to read RLIMIT_NOFILE: {err}"));
+                return;
+            }
         };
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-            crate::logging::warn(&format!(
-                "Failed to read RLIMIT_NOFILE: {}",
-                std::io::Error::last_os_error()
-            ));
-            return;
-        }
-
-        // `rlim_cur`/`rlim_max` are `u64` on Linux/macOS but `i64` on some
-        // platforms (e.g. FreeBSD), so cast explicitly to keep builds portable.
-        // The cast is a no-op (and clippy-flagged) where the field is already
-        // `u64`, hence the allow.
-        #[allow(clippy::unnecessary_cast)]
-        let current: u64 = limit.rlim_cur as u64;
-        #[allow(clippy::unnecessary_cast)]
-        let hard: u64 = limit.rlim_max as u64;
         let Some(desired) = desired_nofile_soft_limit(current, hard, minimum_soft_limit) else {
             return;
         };
 
-        let updated = libc::rlimit {
-            rlim_cur: desired as libc::rlim_t,
-            rlim_max: limit.rlim_max,
-        };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &updated) } == 0 {
-            crate::logging::info(&format!(
+        match jcode_sys::set_nofile_limit(desired, hard) {
+            Ok(()) => crate::logging::info(&format!(
                 "Raised RLIMIT_NOFILE soft limit from {} to {} (hard={})",
                 current, desired, hard
-            ));
-        } else {
-            crate::logging::warn(&format!(
+            )),
+            Err(err) => crate::logging::warn(&format!(
                 "Failed to raise RLIMIT_NOFILE from {} toward {} (hard={}): {}",
-                current,
-                desired,
-                hard,
-                std::io::Error::last_os_error()
-            ));
+                current, desired, hard, err
+            )),
         }
     }
 
@@ -192,8 +171,8 @@ pub fn raise_nofile_limit_best_effort(minimum_soft_limit: u64) {
 pub fn is_process_running(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let result = unsafe { libc::kill(pid as i32, 0) };
-        if result == 0 {
+        let result = jcode_sys::kill(pid as i32, 0);
+        if result.is_ok() {
             #[cfg(target_os = "linux")]
             if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 && let Some((_, fields)) = stat.rsplit_once(')')
@@ -203,8 +182,7 @@ pub fn is_process_running(pid: u32) -> bool {
             }
             return true;
         }
-        let err = std::io::Error::last_os_error();
-        !matches!(err.raw_os_error(), Some(code) if code == libc::ESRCH)
+        !matches!(result, Err(err) if err.raw_os_error() == Some(libc::ESRCH))
     }
     #[cfg(windows)]
     {
@@ -219,12 +197,7 @@ pub fn is_process_running(pid: u32) -> bool {
 pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(-(pid as i32), signal) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        jcode_sys::kill_group(pid as i32, signal)
     }
     #[cfg(windows)]
     {
@@ -267,25 +240,10 @@ pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<(
 pub fn try_reap_child_process(pid: u32) -> std::io::Result<Option<i32>> {
     #[cfg(unix)]
     {
-        let mut status = 0;
-        let rc = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
-        if rc == 0 {
-            return Ok(None);
-        }
-        if rc == -1 {
-            let err = std::io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(code) if code == libc::ECHILD) {
-                return Ok(None);
-            }
-            return Err(err);
-        }
-
-        if libc::WIFEXITED(status) {
-            Ok(Some(libc::WEXITSTATUS(status)))
-        } else if libc::WIFSIGNALED(status) {
-            Ok(Some(128 + libc::WTERMSIG(status)))
-        } else {
-            Ok(Some(-1))
+        match jcode_sys::waitpid_nohang(pid as i32) {
+            Ok(status) => Ok(status.map(jcode_sys::ExitKind::shell_code)),
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => Ok(None),
+            Err(err) => Err(err),
         }
     }
     #[cfg(windows)]
@@ -325,13 +283,9 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::p
     {
         use std::os::unix::process::CommandExt;
 
+        // SAFETY: the hook only calls the async-signal-safe setsid.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
     }
 

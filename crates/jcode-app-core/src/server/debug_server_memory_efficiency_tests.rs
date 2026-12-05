@@ -30,16 +30,7 @@ fn diagnostic_event_byte_count_matches_debug_bytes() {
 fn diagnostic_event_byte_count_thread_cpu() {
     use std::hint::black_box;
     fn cpu_ns() -> i128 {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: ts is writable for one timespec.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
-            0
-        );
-        i128::from(ts.tv_sec) * 1_000_000_000 + i128::from(ts.tv_nsec)
+        jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as i128
     }
     let old = |e: &SwarmEvent| format!("{e:?}").len();
     for (name, text, n, iters) in [

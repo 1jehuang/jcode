@@ -246,15 +246,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
         return false;
     }
 
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    if rc == 0 {
-        return true;
-    }
-
-    matches!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::EPERM)
-    )
+    jcode_sys::pid_exists(pid as i32)
 }
 
 /// Owner liveness on non-Unix hosts.

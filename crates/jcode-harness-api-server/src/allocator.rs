@@ -25,10 +25,7 @@ pub fn configure() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         if jcode_env::var_os("MALLOC_ARENA_MAX").is_none() {
-            // SAFETY: mallopt only adjusts allocator parameters.
-            unsafe {
-                libc::mallopt(libc::M_ARENA_MAX, DEFAULT_ARENA_MAX);
-            }
+            jcode_sys::set_malloc_arena_max(DEFAULT_ARENA_MAX);
         }
     }
 }
@@ -46,9 +43,8 @@ pub fn trim() {
             .is_ok()
     {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        // SAFETY: malloc_trim is thread-safe and only releases free pages.
-        unsafe {
-            libc::malloc_trim(0);
+        {
+            jcode_sys::malloc_trim();
         }
     }
 }

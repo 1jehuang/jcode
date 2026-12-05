@@ -83,12 +83,7 @@ fn spawn_detached(cmd: &mut Command) -> std::io::Result<std::process::Child> {
         use std::os::unix::process::CommandExt;
         // SAFETY: setsid is async-signal-safe and only detaches the child.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
     }
     #[cfg(windows)]

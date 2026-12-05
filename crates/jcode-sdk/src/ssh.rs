@@ -567,9 +567,7 @@ impl SshProcess {
         {
             // A dedicated process group also closes ProxyCommand helpers.
             #[cfg(unix)]
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL);
             let _ = child.kill();
             if let Ok(status) = child.wait()
                 && let Ok(mut saved) = self.status.lock()
@@ -742,12 +740,8 @@ mod tests {
     }
 
     fn assert_reaped(pid: u32) {
-        let result = unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
-        assert_eq!(result, -1, "SSH child was not reaped");
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ECHILD)
-        );
+        let error = jcode_sys::waitpid_nohang(pid as i32).expect_err("SSH child was not reaped");
+        assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
     }
 
     fn hello() -> String {

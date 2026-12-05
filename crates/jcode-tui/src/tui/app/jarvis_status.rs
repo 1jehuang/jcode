@@ -70,10 +70,9 @@ impl CaptureStatus {
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(directory.join("capture.lock"))?;
-            use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor is owned here and retained for the lease lifetime.
+            // The descriptor is retained for the lease lifetime.
             anyhow::ensure!(
-                unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+                jcode_sys::flock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_ok(),
                 "Another always-on Jarvis client already owns the microphone"
             );
             let pid = std::process::id();

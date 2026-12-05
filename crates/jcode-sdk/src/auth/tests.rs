@@ -259,7 +259,7 @@ sys.exit(1 if mode in ('warning', 'legacy-warning') else 0)
         flow.cancel().unwrap();
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(task.join().unwrap().is_err());
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
         assert!(
             dir.path()
                 .join(format!("cancel-{}", flow.0.flow_id))
@@ -279,7 +279,7 @@ sys.exit(1 if mode in ('warning', 'legacy-warning') else 0)
         let err = flow.complete_device().unwrap_err();
         assert_eq!(err.kind, ErrorKind::Timeout);
         let pid = wait_for_pid(dir.path());
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
         flow.cancel().unwrap();
         assert!(
             !dir.path()

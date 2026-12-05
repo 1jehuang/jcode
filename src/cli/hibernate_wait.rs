@@ -66,23 +66,16 @@ fn wait_for_input() {
     {
         let mut byte = [0u8; 1];
         loop {
-            let read = unsafe { libc::read(0, byte.as_mut_ptr().cast(), 1) };
-            if read != 0
-                && !(read < 0
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted)
-            {
-                break;
-            }
-            if read == 0 {
+            match jcode_sys::read(std::io::stdin(), &mut byte) {
                 // stdin closed (terminal went away): nothing to resume into.
-                std::process::exit(0);
+                Ok(0) => std::process::exit(0),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
             }
         }
         // Drop the rest of an escape sequence so it is not typed into the draft.
         std::thread::sleep(std::time::Duration::from_millis(30));
-        unsafe {
-            libc::tcflush(0, libc::TCIFLUSH);
-        }
+        let _ = jcode_sys::tcflush_input(std::io::stdin());
     }
     #[cfg(not(unix))]
     {

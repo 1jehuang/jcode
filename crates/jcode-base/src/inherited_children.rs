@@ -62,10 +62,8 @@ mod imp {
     /// Reap whatever has exited. Returns the PIDs still alive.
     fn reap(pids: &mut HashSet<i32>) {
         pids.retain(|&pid| {
-            let mut status = 0;
-            // SAFETY: plain syscall on a PID we inherited and nobody else owns.
-            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            rc == 0
+            // A PID we inherited and nobody else owns. Errors mean it is gone.
+            matches!(jcode_sys::waitpid_nohang(pid), Ok(None))
         });
     }
 

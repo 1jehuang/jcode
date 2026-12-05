@@ -590,18 +590,15 @@ fn stop_instance_daemon(_home: &Path, _runtime_dir: &Path) {}
 
 #[cfg(unix)]
 fn signal_process_group(pid: i32, signal: i32) {
-    // SAFETY: `kill` does not retain pointers; both calls use validated pids.
-    unsafe {
-        if libc::kill(-pid, signal) != 0 {
-            libc::kill(pid, signal);
-        }
+    if jcode_sys::kill_group(pid, signal).is_err() {
+        let _ = jcode_sys::kill(pid, signal);
     }
 }
 
 #[cfg(unix)]
 fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only probes whether the numeric pid exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    // Signal 0 only probes whether the numeric pid exists.
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 #[cfg(unix)]
@@ -609,10 +606,8 @@ fn terminate_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    // SAFETY: the child id came from `std::process::Child` and is live here.
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
-    }
+    // The child id came from `std::process::Child` and is live here.
+    let _ = jcode_sys::kill(child.id() as i32, libc::SIGTERM);
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1014,10 +1009,8 @@ mod tests {
     impl Drop for StandInDaemon {
         fn drop(&mut self) {
             if self.is_running() {
-                // SAFETY: the reaper has not reaped the child yet, so this pid still names it.
-                unsafe {
-                    libc::kill(self.pid, libc::SIGKILL);
-                }
+                // The reaper has not reaped the child yet, so this pid still names it.
+                let _ = jcode_sys::kill(self.pid, libc::SIGKILL);
             }
         }
     }

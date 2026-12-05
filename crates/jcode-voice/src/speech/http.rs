@@ -593,13 +593,8 @@ fn run_http(
         if let Some(mut stdin) = stdin {
             #[cfg(unix)]
             {
-                use std::os::fd::AsRawFd;
                 // A stalled player must not trap the worker in a full pipe.
-                let fd = stdin.as_raw_fd();
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-                if flags < 0
-                    || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-                {
+                if jcode_sys::set_nonblocking(&stdin).is_err() {
                     lock.lock().unwrap_or_else(|e| e.into_inner()).stop_child();
                     continue;
                 }

@@ -90,7 +90,6 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
 
 #[cfg(unix)]
 fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let directory = std::fs::OpenOptions::new()
@@ -104,18 +103,12 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
     );
     let name = std::ffi::CString::new(path.file_name().unwrap().as_bytes())?;
     // Open relative to a pinned directory and never follow the sidecar symlink.
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let file = jcode_sys::openat(
+        &directory,
+        &name,
+        libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        0o600,
+    )?;
     let metadata = file.metadata()?;
     anyhow::ensure!(
         metadata.is_file()
@@ -125,10 +118,9 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
         "Unsafe account store lock ownership, type, links or permissions"
     );
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX) else {
             break;
-        }
-        let error = std::io::Error::last_os_error();
+        };
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
         }
