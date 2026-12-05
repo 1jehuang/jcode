@@ -86,7 +86,12 @@ impl App {
         };
         let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
             && (options.credential_failure || failover_decision.should_failover())
-            && source_is_pooled
+            // A source whose credential is broken cannot serve the turn at all,
+            // so leaving it needs no opt-in. Otherwise an automatic switch into
+            // a non-pooled route (e.g. Cursor with an expired login) stalled on
+            // a manual Ctrl+Y offer instead of continuing to the next route.
+            // Targets must still be pool-approved below.
+            && (source_is_pooled || options.credential_failure)
             && !crate::tui::is_ssh_remote()
             && crate::config::Config::load()
                 .provider
