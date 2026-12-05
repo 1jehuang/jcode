@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 #[path = "serverless_runtime/conversation.rs"]
 mod conversation;
+#[path = "serverless_runtime/routing.rs"]
+mod routing;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -101,28 +103,62 @@ struct ByokTenantProvider {
     provider_name: String,
     client: reqwest::Client,
     anthropic_url: String,
+    routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
 }
 
-/// Maximum number of alternate vault slots (`<provider>#2`..) tried when the
-/// primary credential is rate limited or out of quota.
-const MAX_BYOK_ALTERNATES: usize = 8;
-
-/// Vault slot names tried in order for a provider: the primary slot, then the
-/// alternates the client imported as `<provider>#2`, `<provider>#3`, ...
-fn byok_vault_slots(provider: &str) -> Vec<String> {
-    std::iter::once(provider.to_string())
-        .chain((2..=MAX_BYOK_ALTERNATES + 1).map(|n| format!("{provider}#{n}")))
-        .collect()
-}
-
-/// Whether an upstream BYOK failure should rotate to the next vault account
-/// (rate limit, usage exhaustion, or a dead credential).
+/// Only account-specific quota/auth failures can benefit from rotating the
+/// same provider. Context-size and transport errors cannot.
 fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
-    jcode_provider_core::classify_failover_error_message(&format!("{error:#}")).should_failover()
+    if error.chain().any(|source| source.is::<reqwest::Error>()) {
+        return false;
+    }
+    jcode_provider_core::classify_failover_error_message(&format!("{error:#}"))
+        .should_mark_provider_unavailable()
 }
+
+#[derive(serde::Deserialize)]
+struct RoutingSnapshot {
+    routing: Option<jcode_provider_core::VaultRoutingManifest>,
+    routing_revision: u64,
+}
+
+#[derive(Debug)]
+struct RoutingRevisionChanged;
+
+impl std::fmt::Display for RoutingRevisionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthProxy routing revision changed, retry the turn with a fresh snapshot")
+    }
+}
+
+impl std::error::Error for RoutingRevisionChanged {}
 
 impl ByokTenantProvider {
-    async fn fetch_secret_slot(&self, slot: &str) -> Result<String> {
+    async fn fetch_routing(&self) -> Result<Option<RoutingSnapshot>> {
+        let response = self
+            .client
+            .get(format!(
+                "{}/v1/vault/routing",
+                self.proxy_endpoint.trim_end_matches('/')
+            ))
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("auth proxy routing unavailable"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None); // Legacy proxy: primary only, never guess slots.
+        }
+        if !response.status().is_success() {
+            anyhow::bail!("auth proxy routing unavailable ({})", response.status());
+        }
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
+    }
+
+    async fn fetch_secret_slot(&self, slot: &str, revision: Option<u64>) -> Result<String> {
         let url = format!(
             "{}/v1/vault/credential",
             self.proxy_endpoint.trim_end_matches('/')
@@ -139,7 +175,13 @@ impl ByokTenantProvider {
             let status = resp.status();
             anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
         }
-        let val: serde_json::Value = resp.json().await?;
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy credential response"))?;
+        if revision.is_some_and(|revision| val["routing_revision"].as_u64() != Some(revision)) {
+            return Err(RoutingRevisionChanged.into());
+        }
         val["secret"]
             .as_str()
             .map(String::from)
@@ -156,31 +198,93 @@ impl Provider for ByokTenantProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
-        // Rotate across the tenant's imported accounts for this provider so
-        // one exhausted or rate-limited account does not fail the turn.
-        let mut last_error: Option<anyhow::Error> = None;
-        for (index, slot) in byok_vault_slots(&self.provider_name).iter().enumerate() {
-            let secret = match self.fetch_secret_slot(slot).await {
+        let snapshot = self.fetch_routing().await?;
+        let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
+        let manifest = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.routing.as_ref());
+        let candidates = manifest.and_then(|manifest| {
+            self.routing_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .candidates(manifest, &self.provider_name, routing::now_unix_ms())
+                .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+        });
+        let Some(mut candidates) = candidates else {
+            let secret = self
+                .fetch_secret_slot(&self.provider_name, revision)
+                .await?;
+            return self
+                .complete_with_secret(&secret, messages, tools, system)
+                .await;
+        };
+        let mut attempted = std::collections::BTreeSet::new();
+        let mut last_error = None;
+        while !candidates.is_empty() {
+            let route = candidates.remove(0);
+            attempted.insert(route.account_key.clone());
+            let request_started_at = routing::now_unix_ms();
+            if !self
+                .routing_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ready(&route, request_started_at)
+            {
+                continue;
+            }
+            let secret = match self.fetch_secret_slot(&route.slot, revision).await {
                 Ok(secret) => secret,
-                Err(error) if index == 0 => return Err(error),
-                // No more alternates imported.
-                Err(_) => break,
+                Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+                Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
                 .complete_with_secret(&secret, messages, tools, system)
                 .await
             {
-                Ok(stream) => return Ok(stream),
+                Ok(stream) => {
+                    self.routing_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_success(&route, request_started_at);
+                    return Ok(stream);
+                }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    crate::logging::warn(&format!(
-                        "serverless BYOK slot {slot} unavailable, rotating: {error:#}"
-                    ));
+                    let delay = jcode_provider_core::retry_after::retry_after_from_error(&error)
+                        .unwrap_or(std::time::Duration::from_secs(60));
+                    let observed_at = routing::now_unix_ms();
+                    let until = observed_at
+                        .saturating_add(delay.as_millis().min(u128::from(u64::MAX)) as u64);
+                    let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.mark_unavailable(&route, until, observed_at);
+                    // Shared rank-aware rotation, never numeric slot guessing.
+                    if let Some(manifest) = manifest {
+                        let mut ordered: Vec<_> = manifest
+                            .routes
+                            .iter()
+                            .filter(|candidate| candidate.provider == self.provider_name)
+                            .collect();
+                        state.rotate_after(&mut ordered, &route.account_key);
+                        let ready = state
+                            .candidates(manifest, &self.provider_name, routing::now_unix_ms())
+                            .unwrap_or_default();
+                        candidates = ordered
+                            .into_iter()
+                            .filter(|candidate| {
+                                !attempted.contains(&candidate.account_key)
+                                    && ready
+                                        .iter()
+                                        .any(|ready| ready.account_key == candidate.account_key)
+                            })
+                            .cloned()
+                            .collect();
+                    }
                     last_error = Some(error);
                 }
                 Err(error) => return Err(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no BYOK credential available")))
+        Err(last_error
+            .unwrap_or_else(|| anyhow::anyhow!("no BYOK pool account currently available")))
     }
 
     fn name(&self) -> &str {
@@ -194,6 +298,7 @@ impl Provider for ByokTenantProvider {
             provider_name: self.provider_name.clone(),
             client: self.client.clone(),
             anthropic_url: self.anthropic_url.clone(),
+            routing_state: Arc::clone(&self.routing_state),
         })
     }
 }
@@ -244,16 +349,22 @@ impl ByokTenantProvider {
                 .await?;
             if !resp.status().is_success() {
                 let status = resp.status();
+                let retry_hint = jcode_provider_core::retry_after::retry_after(resp.headers());
                 let txt = resp
                     .text()
                     .await
                     .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-                anyhow::bail!(
-                    "OpenAI BYOK error ({status}): {}",
-                    txt.trim()
-                        .replace(secret, "[REDACTED]")
-                        .replace(&self.grant, "[REDACTED]")
-                );
+                let hint =
+                    retry_hint.or_else(|| jcode_provider_core::retry_after::retry_after_body(&txt));
+                return Err(jcode_provider_core::retry_after::error_with_retry_after(
+                    format!(
+                        "OpenAI BYOK error ({status}): {}",
+                        txt.trim()
+                            .replace(secret, "[REDACTED]")
+                            .replace(&self.grant, "[REDACTED]")
+                    ),
+                    hint,
+                ));
             }
             let val: serde_json::Value = resp.json().await?;
             let text = val["choices"][0]["message"]["content"]
@@ -370,16 +481,22 @@ impl ByokTenantProvider {
         let resp = req.send().await?;
         if !resp.status().is_success() {
             let status = resp.status();
+            let retry_hint = jcode_provider_core::retry_after::retry_after(resp.headers());
             let txt = resp
                 .text()
                 .await
                 .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-            anyhow::bail!(
-                "Anthropic BYOK error ({status}): {}",
-                txt.trim()
-                    .replace(secret, "[REDACTED]")
-                    .replace(&self.grant, "[REDACTED]")
-            );
+            let hint =
+                retry_hint.or_else(|| jcode_provider_core::retry_after::retry_after_body(&txt));
+            return Err(jcode_provider_core::retry_after::error_with_retry_after(
+                format!(
+                    "Anthropic BYOK error ({status}): {}",
+                    txt.trim()
+                        .replace(secret, "[REDACTED]")
+                        .replace(&self.grant, "[REDACTED]")
+                ),
+                hint,
+            ));
         }
         let val: serde_json::Value = resp.json().await?;
         let mut events: Vec<Result<StreamEvent>> = Vec::new();
@@ -413,17 +530,28 @@ impl ByokTenantProvider {
 /// using the tenant's own BYOK credential from `jcode-auth-proxy`.
 pub fn byok_provider_factory() -> ProviderFactory {
     let client = reqwest::Client::new();
+    // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
+    // alone as a cross-request key, and never store credentials in this map.
+    let routing_states = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     Arc::new(move |ctx, provider_name| {
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
         else {
             anyhow::bail!("serverless turn missing AuthProxy transport");
         };
+        let state_key = (ctx.tenant_id.as_key().to_string(), endpoint.clone());
+        let routing_state = routing_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(state_key)
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(routing::RoutingState::default())))
+            .clone();
         Ok(Arc::new(ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
             grant: grant.expose().to_string(),
             provider_name: provider_name.to_string(),
             client: client.clone(),
             anthropic_url: "https://api.anthropic.com/v1/messages".to_string(),
+            routing_state,
         }))
     })
 }
@@ -582,19 +710,57 @@ mod tests {
                     .build()
                     .unwrap(),
                 anthropic_url: format!("{endpoint}/v1/messages"),
+                routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
             },
             task,
         )
     }
 
     fn credential(secret: &str) -> String {
-        serde_json::json!({"secret": secret}).to_string()
+        serde_json::json!({"secret": secret, "routing_revision": 1}).to_string()
+    }
+
+    #[test]
+    fn byok_rotation_only_handles_account_specific_failures() {
+        for message in [
+            "429 rate limited",
+            "401 unauthorized",
+            "usage_limit_reached",
+        ] {
+            assert!(byok_error_should_rotate(&anyhow::anyhow!(message)));
+        }
+        for message in [
+            "413 context length exceeded",
+            "429 context window exceeded",
+            "connection reset",
+            "timeout",
+            "invalid request",
+        ] {
+            assert!(!byok_error_should_rotate(&anyhow::anyhow!(message)));
+        }
+        let transport = reqwest::Client::new().get("http://[").build().unwrap_err();
+        assert!(!byok_error_should_rotate(&anyhow::Error::new(transport)));
+    }
+
+    fn routing_response() -> String {
+        serde_json::json!({
+            "routing_revision": 1,
+            "routing": {
+                "version": 1,
+                "failover_enabled": true,
+                "routes": [
+                    {"slot": "anthropic", "account_key": "claude:a", "provider": "anthropic", "priority": 1, "auto_switch": true},
+                    {"slot": "anthropic#2", "account_key": "claude:b", "provider": "anthropic", "priority": 1, "auto_switch": true}
+                ]
+            }
+        }).to_string()
     }
 
     #[tokio::test]
     async fn byok_429_rotates_to_alternate_and_returns_events() {
         use futures::StreamExt;
         let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
             (
                 "x-jcode-provider: anthropic\r\n",
                 200,
@@ -629,6 +795,7 @@ mod tests {
     #[tokio::test]
     async fn byok_nonretryable_error_does_not_rotate_or_leak_secrets() {
         let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
             (
                 "x-jcode-provider: anthropic\r\n",
                 200,
@@ -655,6 +822,7 @@ mod tests {
     #[tokio::test]
     async fn byok_missing_alternate_preserves_last_upstream_error_without_secrets() {
         let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
             (
                 "x-jcode-provider: anthropic\r\n",
                 200,
@@ -686,11 +854,14 @@ mod tests {
 
     #[tokio::test]
     async fn byok_missing_primary_does_not_expose_proxy_body() {
-        let (provider, server) = byok_mock(vec![(
-            "x-jcode-provider: anthropic\r\n",
-            404,
-            format!("{PRIMARY_SECRET} {TEST_GRANT}"),
-        )])
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                404,
+                format!("{PRIMARY_SECRET} {TEST_GRANT}"),
+            ),
+        ])
         .await;
         let error = match provider.complete(&[], &[], "", None).await {
             Err(error) => format!("{error:#}"),
@@ -699,6 +870,191 @@ mod tests {
         assert!(error.contains("404"));
         assert!(!error.contains(PRIMARY_SECRET));
         assert!(!error.contains(TEST_GRANT));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_legacy_manual_disabled_and_unknown_versions_never_guess_alternates() {
+        for policy in [
+            "legacy",
+            "manual-source",
+            "manual-target",
+            "disabled",
+            "version",
+        ] {
+            let mut snapshot: serde_json::Value =
+                serde_json::from_str(&routing_response()).unwrap();
+            match policy {
+                "manual-source" => snapshot["routing"]["routes"][0]["auto_switch"] = false.into(),
+                "manual-target" => snapshot["routing"]["routes"][1]["auto_switch"] = false.into(),
+                "disabled" => snapshot["routing"]["failover_enabled"] = false.into(),
+                "version" => snapshot["routing"]["version"] = 99.into(),
+                _ => {}
+            }
+            let (provider, server) = byok_mock(vec![
+                (
+                    "get /v1/vault/routing ",
+                    if policy == "legacy" { 404 } else { 200 },
+                    snapshot.to_string(),
+                ),
+                (
+                    "x-jcode-provider: anthropic\r\n",
+                    200,
+                    credential(PRIMARY_SECRET),
+                ),
+                (PRIMARY_SECRET, 429, "rate limited".into()),
+            ])
+            .await;
+            let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+            assert!(error.to_string().contains("429"), "{policy}: {error}");
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn byok_revision_mismatch_never_sends_secret_upstream() {
+        for credential in [
+            serde_json::json!({"secret": PRIMARY_SECRET, "routing_revision": 2}),
+            serde_json::json!({"secret": PRIMARY_SECRET}),
+        ] {
+            let (provider, server) = byok_mock(vec![
+                ("get /v1/vault/routing ", 200, routing_response()),
+                (
+                    "x-jcode-provider: anthropic\r\n",
+                    200,
+                    credential.to_string(),
+                ),
+            ])
+            .await;
+            let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+            assert!(error.to_string().contains("revision changed"));
+            assert!(!error.to_string().contains(PRIMARY_SECRET));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn byok_alternate_revision_race_stops_before_using_reordered_secret() {
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 429, "rate limited".into()),
+            (
+                "x-jcode-provider: anthropic#2\r\n",
+                200,
+                serde_json::json!({"secret": ALTERNATE_SECRET, "routing_revision": 2}).to_string(),
+            ),
+        ])
+        .await;
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert!(error.is::<RoutingRevisionChanged>());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_retry_hint_survives_sanitized_upstream_error() {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+        snapshot["routing"]["routes"][1]["auto_switch"] = false.into();
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            ("x-jcode-provider: anthropic\r\n", 200, credential(PRIMARY_SECRET)),
+            (PRIMARY_SECRET, 429, serde_json::json!({"retry_after_seconds": 30, "message": format!("rate limited {PRIMARY_SECRET}")}).to_string()),
+        ]).await;
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        let delay = jcode_provider_core::retry_after::retry_after_from_error(&error).unwrap();
+        assert!(delay > std::time::Duration::from_secs(1));
+        assert!(delay <= std::time::Duration::from_secs(30));
+        assert!(!error.to_string().contains(PRIMARY_SECRET));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_context_error_never_rotates_even_with_pool_consent() {
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 413, "context length exceeded".into()),
+        ])
+        .await;
+        assert!(
+            provider
+                .complete(&[], &[], "", None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("413")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_success_and_cooldown_survive_forks_and_slot_reordering() {
+        let mut reordered: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+        reordered["routing_revision"] = 2.into();
+        reordered["routing"]["routes"][0]["slot"] = "anthropic#2".into();
+        reordered["routing"]["routes"][1]["slot"] = "anthropic".into();
+        let success = serde_json::json!({"content": [], "stop_reason": "end_turn"}).to_string();
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                429,
+                r#"{"retry_after_seconds":30,"message":"rate limited"}"#.into(),
+            ),
+            (
+                "x-jcode-provider: anthropic#2\r\n",
+                200,
+                credential(ALTERNATE_SECRET),
+            ),
+            (ALTERNATE_SECRET, 200, success.clone()),
+            ("get /v1/vault/routing ", 200, reordered.to_string()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                serde_json::json!({"secret": ALTERNATE_SECRET, "routing_revision": 2}).to_string(),
+            ),
+            (ALTERNATE_SECRET, 200, success),
+        ])
+        .await;
+        drop(provider.complete(&[], &[], "", None).await.unwrap());
+        drop(provider.fork().complete(&[], &[], "", None).await.unwrap());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_priority_and_known_exhaustion_precede_manifest_order() {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+        snapshot["routing"]["routes"][0]["known_exhausted"] = true.into();
+        snapshot["routing"]["routes"][1]["priority"] = 0.into();
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            (
+                "x-jcode-provider: anthropic#2\r\n",
+                200,
+                credential(ALTERNATE_SECRET),
+            ),
+            (
+                ALTERNATE_SECRET,
+                200,
+                serde_json::json!({"content": [], "stop_reason":"end_turn"}).to_string(),
+            ),
+        ])
+        .await;
+        drop(provider.complete(&[], &[], "", None).await.unwrap());
         server.await.unwrap();
     }
 
