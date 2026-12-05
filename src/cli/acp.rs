@@ -1271,6 +1271,7 @@ impl AcpRuntime {
             let event = match session.read_event().await {
                 Ok(event) => event,
                 Err(err) => {
+                    let _ = self.finish_turn(&session, true).await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
@@ -1289,11 +1290,15 @@ impl AcpRuntime {
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
+                        // The client pre-marked its tools on session/cancel, so
+                        // only buffer cleanup runs here.
+                        self.finish_turn(&session, false).await?;
                         cleanup_prompt_state(&session).await;
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
                         return Ok(());
                     }
+                    self.finish_turn(&session, true).await?;
                     cleanup_prompt_state(&session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
                         .await?;
@@ -1379,10 +1384,36 @@ impl AcpRuntime {
             }
         }
 
-        let stop_reason = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
+        let cancel_requested = session.cancel_requested.load(Ordering::SeqCst);
+        let stop_reason = outcome.stop_reason(cancel_requested);
+        // The client pre-marks its own tools on session/cancel; any other
+        // open tool here is a daemon-side straggler needing a terminal update.
+        self.finish_turn(&session, !cancel_requested).await?;
         cleanup_prompt_state(&session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
+        Ok(())
+    }
+
+    /// Flush end-of-turn mapper cleanup: tools that never finished would stay
+    /// `in_progress` in the client forever. The mapper guard is dropped before
+    /// the first write, matching `forward_mapped_event`.
+    async fn finish_turn(&self, session: &DaemonSession, close_open_tools: bool) -> Result<()> {
+        let updates = session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .turn_ended(close_open_tools);
+        for update in updates {
+            self.write_notification(
+                "session/update",
+                json!({
+                    "sessionId": session.session_id,
+                    "update": update,
+                }),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -1703,6 +1734,10 @@ struct EventMapper {
     last_notification: Option<(Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Tool ids started this turn but not yet reported done, in start order.
+    /// Turn-end cleanup closes them so aborted tools cannot stay
+    /// `in_progress` in the client forever.
+    open_tools: Vec<String>,
     /// Whether the ACP client advertised the `subagents` capability, gating
     /// `subagent_update` notifications per the ACP v1 spec.
     subagents_supported: bool,
