@@ -201,7 +201,11 @@ impl Provider for OpenRouterProvider {
                 if !routing.allow_fallbacks {
                     obj["allow_fallbacks"] = serde_json::json!(false);
                 }
-                if let Some(ref sort) = routing.sort {
+                if let Some(sort) = routing
+                    .sort
+                    .as_deref()
+                    .and_then(ProviderRouting::validated_sort)
+                {
                     obj["sort"] = serde_json::json!(sort);
                 }
                 if let Some(min_tp) = routing.preferred_min_throughput {
@@ -210,8 +214,20 @@ impl Provider for OpenRouterProvider {
                 if let Some(max_latency) = routing.preferred_max_latency {
                     obj["preferred_max_latency"] = serde_json::json!(max_latency);
                 }
-                if let Some(max_price) = routing.max_price {
-                    obj["max_price"] = serde_json::json!(max_price);
+                if let Some(max_price) = routing
+                    .max_price
+                    .filter(|price| price.is_finite() && *price >= 0.0)
+                {
+                    // The scalar setting is a convenience cap in USD per
+                    // million tokens, applied equally to prompt and completion.
+                    // OpenRouter's wire schema requires an object, not a scalar.
+                    obj["max_price"] = serde_json::json!({
+                        "prompt": max_price,
+                        "completion": max_price,
+                    });
+                }
+                if let Some(ref quantizations) = routing.quantizations {
+                    obj["quantizations"] = serde_json::json!(quantizations);
                 }
                 if let Some(require_parameters) = routing.require_parameters {
                     obj["require_parameters"] = serde_json::json!(require_parameters);

@@ -2103,11 +2103,6 @@ impl OpenRouterProvider {
         });
     }
 
-    /// Parse provider routing configuration from environment variables
-    fn parse_provider_routing() -> ProviderRouting {
-        jcode_provider_openrouter::parse_provider_routing_from_env()
-    }
-
     fn set_explicit_pin(&self, model: &str, provider: ParsedProvider) {
         let mut pin = self
             .provider_pin
@@ -2154,93 +2149,6 @@ impl OpenRouterProvider {
         jcode_provider_openrouter::rank_providers_from_endpoints(endpoints)
     }
 
-    async fn effective_routing(&self, model: &str) -> ProviderRouting {
-        if !self.supports_provider_features {
-            return ProviderRouting::default();
-        }
-
-        let base = self.provider_routing.read().await.clone();
-        let pin = self
-            .provider_pin
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-
-        if let Some(pin) = pin
-            && pin.model == model
-        {
-            // Once OpenRouter has actually served a request for this model from a
-            // concrete provider, stick to that provider for the rest of the
-            // session. Re-selecting a provider per request would route to a
-            // backend with a cold KV cache, so we pin the observed provider and
-            // disable fallbacks to keep prompt-prefix caching warm.
-            let use_pin = match pin.source {
-                PinSource::Explicit => true,
-                // Honor an explicit user-configured order only when the user
-                // actively narrowed routing themselves; otherwise the observed
-                // session provider wins so the cache stays warm.
-                PinSource::Observed => base.order.is_none(),
-            };
-
-            if use_pin {
-                let mut routing = base.clone();
-                routing.order = Some(vec![pin.provider.clone()]);
-                // Pin hard: an explicit pin honors its own fallback preference,
-                // an observed (session) pin always disables fallbacks so every
-                // turn reuses the same upstream provider and its KV cache.
-                match pin.source {
-                    PinSource::Explicit if pin.allow_fallbacks => {}
-                    _ => routing.allow_fallbacks = false,
-                }
-                return routing;
-            }
-        }
-
-        if base.order.is_some() {
-            return base;
-        }
-
-        let ranked = {
-            let mut endpoints = load_endpoints_disk_cache(model).or_else(|| {
-                let cache = self.endpoints_cache.try_read().ok()?;
-                cache.get(model).map(|(_, eps)| eps.clone())
-            });
-
-            // Fetch endpoints from API if no cache available
-            if endpoints.is_none()
-                && let Ok(fetched) = self.fetch_endpoints(model).await
-                && !fetched.is_empty()
-            {
-                endpoints = Some(fetched);
-            }
-
-            Self::rank_providers_from_endpoints(&endpoints.unwrap_or_default())
-        };
-        if !ranked.is_empty() {
-            let mut routing = base.clone();
-            routing.order = Some(ranked);
-            return routing;
-        }
-
-        if Self::is_kimi_model(model) {
-            let mut routing = base.clone();
-            routing.order = Some(
-                KIMI_FALLBACK_PROVIDERS
-                    .iter()
-                    .map(|p| (*p).to_string())
-                    .collect(),
-            );
-            routing.allow_fallbacks = false;
-            return routing;
-        }
-
-        let mut routing = base.clone();
-        if routing.sort.is_none() {
-            routing.sort = Some("throughput".to_string());
-        }
-        routing
-    }
-
     /// Set provider routing at runtime
     pub async fn set_provider_routing(&self, routing: ProviderRouting) {
         if !self.supports_provider_features {
@@ -2256,7 +2164,8 @@ impl OpenRouterProvider {
     }
 
     /// Return the currently preferred provider for display.
-    /// Returns the pinned provider if set, otherwise the top-ranked provider from endpoint data.
+    /// Returns the effective pin or explicit order, otherwise a ranked endpoint.
+    /// A server-side sort has no concrete provider until a response is observed.
     pub fn preferred_provider(&self) -> Option<String> {
         if !self.supports_provider_features {
             return None;
@@ -2264,23 +2173,28 @@ impl OpenRouterProvider {
 
         let model = self.model.try_read().ok()?.clone();
 
-        // Check pin first
+        let routing = self.provider_routing.try_read().ok()?;
         let pin = self
             .provider_pin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(ref pin) = *pin
             && pin.model == model
+            && (matches!(pin.source, PinSource::Explicit) || routing.order.is_none())
         {
             return Some(pin.provider.clone());
         }
 
-        // Check explicit routing
-        if let Ok(routing) = self.provider_routing.try_read()
-            && let Some(ref order) = routing.order
-            && let Some(first) = order.first()
+        if let Some(ref order) = routing.order {
+            return order.first().cloned();
+        }
+        if routing
+            .sort
+            .as_deref()
+            .and_then(ProviderRouting::validated_sort)
+            .is_some()
         {
-            return Some(first.clone());
+            return None;
         }
 
         // Fall back to ranked endpoint data
@@ -2824,6 +2738,7 @@ mod opencode_go_responses;
 mod openrouter_provider_impl;
 #[path = "openrouter_sse_stream.rs"]
 mod openrouter_sse_stream;
+mod provider_routing;
 
 #[cfg(test)]
 #[allow(clippy::await_holding_lock)]

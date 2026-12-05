@@ -1265,6 +1265,18 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// OpenRouter endpoint sort metric: price, throughput, or latency.
+    pub openrouter_sort: Option<String>,
+    /// OpenRouter cap in USD per million tokens, applied equally to prompt and
+    /// completion prices. Must be finite and nonnegative (zero allows free only).
+    pub openrouter_max_price: Option<f64>,
+    /// Allowed OpenRouter endpoint quantizations, such as int4 or int8.
+    pub openrouter_quantizations: Option<Vec<String>>,
+    /// Preferred OpenRouter provider order. Overrides endpoint sorting.
+    pub openrouter_provider: Option<Vec<String>>,
+    /// Disable OpenRouter provider fallbacks. The presence-only
+    /// JCODE_OPENROUTER_NO_FALLBACK environment variable also disables them.
+    pub openrouter_no_fallback: Option<bool>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1308,6 +1320,11 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            openrouter_sort: None,
+            openrouter_max_price: None,
+            openrouter_quantizations: None,
+            openrouter_provider: None,
+            openrouter_no_fallback: None,
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,
@@ -1577,30 +1594,4 @@ pub struct LaunchHotkeysConfig {
 mod reasoning_display_defaults_tests;
 
 #[cfg(test)]
-mod exhausted_usage_failover_tests {
-    use super::*;
-
-    #[test]
-    fn exhaustion_immediate_defaults_on_and_is_independent_of_manual_mode() {
-        let defaults: ProviderConfig = serde_json::from_str("{}").unwrap();
-        assert!(defaults.exhausted_usage_immediate_failover);
-        assert!(defaults.anthropic_retry_recoverable_rate_limits);
-        let rotate: ProviderConfig =
-            serde_json::from_str(r#"{"anthropic_retry_recoverable_rate_limits":false}"#).unwrap();
-        assert!(!rotate.anthropic_retry_recoverable_rate_limits);
-        let countdown: ProviderConfig =
-            serde_json::from_str(r#"{"exhausted_usage_immediate_failover":false}"#).unwrap();
-        assert!(!countdown.exhausted_usage_immediate_failover);
-        assert_eq!(
-            countdown.cross_provider_failover,
-            CrossProviderFailoverMode::Countdown
-        );
-        let manual: ProviderConfig =
-            serde_json::from_str(r#"{"cross_provider_failover":"manual"}"#).unwrap();
-        assert!(manual.exhausted_usage_immediate_failover);
-        assert_eq!(
-            manual.cross_provider_failover,
-            CrossProviderFailoverMode::Manual
-        );
-    }
-}
+mod exhausted_usage_failover_tests;

@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "routing_review_tests.rs"]
+mod routing_review_tests;
 use bytes::Bytes;
 use futures::StreamExt;
 use jcode_provider_openrouter::stream::OpenRouterStream;
@@ -1283,6 +1286,256 @@ fn make_provider() -> OpenRouterProvider {
         provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
         provider_pin: Arc::new(Mutex::new(None)),
         endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
+    }
+}
+
+fn isolate_routing_env() -> Vec<EnvVarGuard> {
+    [
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_SORT",
+        "JCODE_OPENROUTER_MAX_PRICE",
+        "JCODE_OPENROUTER_QUANTIZATIONS",
+    ]
+    .into_iter()
+    .map(EnvVarGuard::remove)
+    .collect()
+}
+
+#[test]
+fn routing_config_defaults_and_environment_precedence() {
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_routing_env();
+    let defaults = OpenRouterProvider::provider_routing_with_config(&Default::default());
+    assert!(defaults.is_empty());
+    let config = jcode_base::config::ProviderConfig {
+        openrouter_sort: Some("latency".into()),
+        openrouter_max_price: Some(0.5),
+        openrouter_quantizations: Some(vec!["int8".into()]),
+        openrouter_provider: Some(vec!["Configured".into()]),
+        openrouter_no_fallback: Some(true),
+        ..Default::default()
+    };
+    let routing = OpenRouterProvider::provider_routing_with_config(&config);
+    assert_eq!(routing.sort.as_deref(), Some("latency"));
+    assert_eq!(routing.max_price, Some(0.5));
+    assert_eq!(routing.quantizations, Some(vec!["int8".into()]));
+    assert_eq!(routing.order, Some(vec!["Configured".into()]));
+    assert!(!routing.allow_fallbacks);
+
+    let _sort = EnvVarGuard::set("JCODE_OPENROUTER_SORT", " price ");
+    let _price = EnvVarGuard::set("JCODE_OPENROUTER_MAX_PRICE", " 0.25 ");
+    let _quant = EnvVarGuard::set("JCODE_OPENROUTER_QUANTIZATIONS", " int4 , ,int8 ");
+    let _order = EnvVarGuard::set("JCODE_OPENROUTER_PROVIDER", " EnvProvider ");
+    let routing = OpenRouterProvider::provider_routing_with_config(&config);
+    assert_eq!(routing.sort.as_deref(), Some("price"));
+    assert_eq!(routing.max_price, Some(0.25));
+    assert_eq!(
+        routing.quantizations,
+        Some(vec!["int4".into(), "int8".into()])
+    );
+    assert_eq!(routing.order, Some(vec!["EnvProvider".into()]));
+    assert!(
+        !routing.allow_fallbacks,
+        "absent env must not re-enable fallbacks"
+    );
+    let _no_fallback = EnvVarGuard::set("JCODE_OPENROUTER_NO_FALLBACK", "0");
+    assert!(!OpenRouterProvider::provider_routing_with_config(&Default::default()).allow_fallbacks);
+}
+
+#[test]
+fn invalid_routing_environment_preserves_config_defaults() {
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_routing_env();
+    let config = jcode_base::config::ProviderConfig {
+        openrouter_sort: Some("price".into()),
+        openrouter_max_price: Some(0.5),
+        openrouter_quantizations: Some(vec!["int8".into()]),
+        ..Default::default()
+    };
+    let _sort = EnvVarGuard::set("JCODE_OPENROUTER_SORT", "  ");
+    let _quant = EnvVarGuard::set("JCODE_OPENROUTER_QUANTIZATIONS", " , ");
+    for value in ["NaN", "inf", "-0.1", "invalid", ""] {
+        let _price = EnvVarGuard::set("JCODE_OPENROUTER_MAX_PRICE", value);
+        let routing = OpenRouterProvider::provider_routing_with_config(&config);
+        assert_eq!(routing.max_price, Some(0.5), "{value}");
+        assert_eq!(routing.sort.as_deref(), Some("price"));
+        assert_eq!(routing.quantizations, Some(vec!["int8".into()]));
+    }
+    let _price = EnvVarGuard::set("JCODE_OPENROUTER_MAX_PRICE", "0");
+    assert_eq!(
+        OpenRouterProvider::provider_routing_with_config(&config).max_price,
+        Some(0.0)
+    );
+    let invalid_config = jcode_base::config::ProviderConfig {
+        openrouter_max_price: Some(f64::INFINITY),
+        ..Default::default()
+    };
+    drop(_price);
+    assert!(
+        OpenRouterProvider::provider_routing_with_config(&invalid_config)
+            .max_price
+            .is_none()
+    );
+}
+
+#[test]
+fn explicit_sort_does_not_attach_ranked_provider_order() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for model in ["vendor/future-model", "moonshotai/kimi-k2.5"] {
+        let provider = OpenRouterProvider {
+            // Any accidental endpoint fetch should fail locally, not call a provider.
+            api_base: "http://127.0.0.1:0/v1".into(),
+            provider_routing: Arc::new(RwLock::new(ProviderRouting {
+                sort: Some("price".into()),
+                ..Default::default()
+            })),
+            ..make_provider()
+        };
+        let routing = rt.block_on(provider.effective_routing(model));
+        assert_eq!(routing.sort.as_deref(), Some("price"));
+        assert!(routing.order.is_none());
+    }
+}
+
+#[test]
+fn explicit_order_and_both_pin_sources_clear_configured_sort() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let model = "vendor/future-model";
+    let provider = OpenRouterProvider {
+        provider_routing: Arc::new(RwLock::new(ProviderRouting {
+            order: Some(vec!["Configured".into()]),
+            sort: Some("price".into()),
+            ..Default::default()
+        })),
+        ..make_provider()
+    };
+    let routing = rt.block_on(provider.effective_routing(model));
+    assert_eq!(routing.order, Some(vec!["Configured".into()]));
+    assert!(routing.sort.is_none());
+    for source in [PinSource::Explicit, PinSource::Observed] {
+        let provider = OpenRouterProvider {
+            provider_routing: Arc::new(RwLock::new(ProviderRouting {
+                sort: Some("price".into()),
+                ..Default::default()
+            })),
+            provider_pin: Arc::new(Mutex::new(Some(ProviderPin {
+                model: model.into(),
+                provider: "Pinned".into(),
+                source,
+                allow_fallbacks: false,
+                last_cache_read: None,
+            }))),
+            ..make_provider()
+        };
+        let routing = rt.block_on(provider.effective_routing(model));
+        assert_eq!(routing.order, Some(vec!["Pinned".into()]));
+        assert!(routing.sort.is_none());
+        assert!(!routing.allow_fallbacks);
+    }
+}
+
+#[test]
+fn provider_routing_serializes_cost_controls_and_never_sort_with_order() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for explicit_order in [false, true] {
+        let (api_base, request_rx) = spawn_single_response_chat_server();
+        let provider = OpenRouterProvider {
+            api_base,
+            supports_model_catalog: false,
+            provider_routing: Arc::new(RwLock::new(ProviderRouting {
+                order: explicit_order.then(|| vec!["DeepSeek".into()]),
+                sort: Some("price".into()),
+                max_price: Some(0.66),
+                quantizations: Some(vec!["int4".into(), "int8".into()]),
+                ..Default::default()
+            })),
+            ..make_provider()
+        };
+        rt.block_on(async {
+            let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+            while let Some(event) = stream.next().await {
+                event.expect("loopback request succeeds");
+            }
+        });
+        let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let body = parse_captured_request_body(&request);
+        let routing = &body["provider"];
+        assert_eq!(
+            routing["max_price"],
+            serde_json::json!({"prompt": 0.66, "completion": 0.66})
+        );
+        assert_eq!(
+            routing["quantizations"],
+            serde_json::json!(["int4", "int8"])
+        );
+        if explicit_order {
+            assert_eq!(routing["order"], serde_json::json!(["DeepSeek"]));
+            assert!(routing.get("sort").is_none());
+        } else {
+            assert_eq!(routing["sort"], "price");
+            assert!(routing.get("order").is_none());
+        }
+    }
+}
+
+#[test]
+fn provider_routing_omits_invalid_runtime_price_caps_and_preserves_zero() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for cap in [
+        None,
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        Some(-0.1),
+        Some(0.0),
+    ] {
+        let (api_base, request_rx) = spawn_single_response_chat_server();
+        let provider = OpenRouterProvider {
+            api_base,
+            supports_model_catalog: false,
+            ..make_provider()
+        };
+        rt.block_on(async {
+            // Public runtime configuration bypasses the env/config parsers,
+            // so validation must also happen at the serialization boundary.
+            provider
+                .set_provider_routing(ProviderRouting {
+                    sort: Some("price".into()),
+                    max_price: cap,
+                    ..Default::default()
+                })
+                .await;
+            let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+            while let Some(event) = stream.next().await {
+                event.expect("loopback request succeeds");
+            }
+        });
+        let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let body = parse_captured_request_body(&request);
+        if cap == Some(0.0) {
+            assert_eq!(
+                body["provider"]["max_price"],
+                serde_json::json!({"prompt": 0.0, "completion": 0.0})
+            );
+        } else {
+            assert!(
+                body["provider"].get("max_price").is_none(),
+                "{cap:?}: {body}"
+            );
+        }
     }
 }
 
