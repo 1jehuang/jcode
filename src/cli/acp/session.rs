@@ -81,6 +81,15 @@ impl DaemonSession {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn configure_mapper_for_tests(self, notices_enabled: bool) -> Self {
+        self.mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reconfigure(AcpProfile::Standard, notices_enabled, false);
+        self
+    }
+
     /// Adopt the daemon-assigned session id on the probe session used during
     /// subscribe/attach, keeping the read pump and request counter.
     pub(super) fn finalize(mut self, session_id: String) -> Self {
