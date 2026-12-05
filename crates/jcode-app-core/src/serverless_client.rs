@@ -265,13 +265,15 @@ mod grant_cache_tests {
     }
 }
 
+mod exec_worker;
+
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
 /// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.
 pub struct ServerlessGatewayProvider {
     gateway_url: String,
     grant: String,
     provider_name: String,
-    session_id: String,
+    execution: exec_worker::ExecutionWorker,
 }
 
 impl ServerlessGatewayProvider {
@@ -282,18 +284,13 @@ impl ServerlessGatewayProvider {
             jcode_env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
         let provider_name =
             jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
-        let session_id = format!(
-            "sess_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        );
         Ok(Self {
             gateway_url,
             grant,
             provider_name,
-            session_id,
+            execution: exec_worker::ExecutionWorker::new(
+                std::env::current_dir().context("cannot determine execution workspace")?,
+            ),
         })
     }
 }
@@ -305,7 +302,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         messages: &[crate::message::Message],
         _tools: &[crate::message::ToolDefinition],
         _system: &str,
-        resume_session_id: Option<&str>,
+        _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::{ContentBlock, Role, StreamEvent};
         let prompt = messages
@@ -323,12 +320,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .join("\n")
             })
             .ok_or_else(|| anyhow::anyhow!("serverless turn requires a user message"))?;
-        let sid = resume_session_id
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&self.session_id);
+        // Application affinity is bound by set_session_id. A provider resume token
+        // is not a local session id and must never select an execution workspace.
+        let sid = self
+            .execution
+            .ensure_ready(&self.gateway_url, &self.grant)
+            .await?;
         let reply = send_turn(
             &self.gateway_url,
-            sid,
+            &sid,
             &self.grant,
             &self.provider_name,
             &prompt,
@@ -341,6 +341,18 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }),
         ];
         Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn set_session_id(&self, session_id: &str) {
+        self.execution.set_session_id(session_id);
+    }
+
+    fn set_working_dir(&self, dir: &std::path::Path) {
+        self.execution.set_working_dir(dir);
+    }
+
+    fn owns_agent_loop(&self) -> bool {
+        true
     }
 
     fn name(&self) -> &str {
@@ -361,7 +373,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
             provider_name: self.provider_name.clone(),
-            session_id: self.session_id.clone(),
+            execution: self.execution.fork(),
         })
     }
 }
@@ -456,21 +468,7 @@ pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, V
     let mut keys: HashMap<String, String> = HashMap::new();
     // API keys are collected separately and appended after OAuth account
     // slots: an API key must not shadow the user's subscription accounts.
-    let mut api_keys: Vec<(String, String)> = Vec::new();
-    let mappings = [
-        ("anthropic", "ANTHROPIC_API_KEY"),
-        ("openai", "OPENAI_API_KEY"),
-        ("openrouter", "OPENROUTER_API_KEY"),
-        ("gemini", "GEMINI_API_KEY"),
-    ];
-    for (provider, env_key) in mappings {
-        if let Ok(val) = jcode_env::var(env_key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                api_keys.push((provider.to_string(), trimmed.to_string()));
-            }
-        }
-    }
+    let api_keys = local_byok_api_keys();
     // Saved multi-account logins: import a non-exhausted account as the
     // primary slot and the rest as `<provider>#N` alternates the runtime
     // rotates through on rate limits. Known-exhausted accounts go last.
@@ -562,6 +560,23 @@ pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, V
     (creds, ordered)
 }
 
+/// Use the same saved-key resolver as local providers, not just the process
+/// environment. `/login` stores keys in config files without exporting them.
+fn local_byok_api_keys() -> Vec<(String, String)> {
+    [
+        ("anthropic", "ANTHROPIC_API_KEY", "anthropic.env"),
+        ("openai", "OPENAI_API_KEY", "openai.env"),
+        ("openrouter", "OPENROUTER_API_KEY", "openrouter.env"),
+        ("gemini", "GEMINI_API_KEY", "gemini.env"),
+    ]
+    .into_iter()
+    .filter_map(|(provider, env_key, file)| {
+        crate::provider_catalog::load_api_key_from_env_or_config(env_key, file)
+            .map(|key| (provider.to_string(), key))
+    })
+    .collect()
+}
+
 /// Sort key: provider name, then slot index (primary = 1, `#N` = N).
 fn slot_order(slot: &str) -> (String, usize) {
     match slot.split_once('#') {
@@ -629,6 +644,44 @@ fn insert_account_slots(
 #[cfg(test)]
 mod account_slot_tests {
     use super::*;
+
+    #[test]
+    fn saved_api_keys_are_imported_and_environment_keeps_precedence() {
+        let _lock = crate::storage::lock_test_env();
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (name, value) in &self.0 {
+                    match value {
+                        Some(value) => crate::env::set_var(name, value),
+                        None => crate::env::remove_var(name),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(
+            ["JCODE_HOME", "ANTHROPIC_API_KEY"]
+                .into_iter()
+                .map(|name| (name, jcode_env::var_os(name)))
+                .collect(),
+        );
+        let home = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", home.path());
+        crate::env::remove_var("ANTHROPIC_API_KEY");
+        let config = crate::storage::app_config_dir().unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("anthropic.env"), "ANTHROPIC_API_KEY=saved-key\n")
+            .unwrap();
+        let anthropic = || {
+            local_byok_api_keys()
+                .into_iter()
+                .find(|(provider, _)| provider == "anthropic")
+                .map(|(_, key)| key)
+        };
+        assert_eq!(anthropic().as_deref(), Some("saved-key"));
+        crate::env::set_var("ANTHROPIC_API_KEY", "environment-key");
+        assert_eq!(anthropic().as_deref(), Some("environment-key"));
+    }
 
     #[test]
     fn exhausted_active_account_is_not_primary() {

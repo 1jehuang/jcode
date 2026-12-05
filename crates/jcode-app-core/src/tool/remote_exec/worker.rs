@@ -18,8 +18,34 @@ where
 
 pub(super) async fn run_worker_inner<R, W>(
     reader: R,
+    writer: W,
+    set_global_worker_mode: bool,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_worker_bound(reader, writer, set_global_worker_mode, None, None).await
+}
+
+// Abort all child work even when the owner is dropped or a read fails.
+#[derive(Default)]
+struct WorkerTasks(Vec<tokio::task::AbortHandle>);
+
+impl Drop for WorkerTasks {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+async fn run_worker_bound<R, W>(
+    reader: R,
     mut writer: W,
     set_global_worker_mode: bool,
+    binding: Option<(String, Option<PathBuf>)>,
+    ready: Option<oneshot::Sender<()>>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -30,7 +56,7 @@ where
     }
     let registry = Registry::new(Arc::new(NoModel)).await;
     let (results, mut outgoing) = mpsc::unbounded_channel::<Frame>();
-    let write_task = tokio::spawn(async move {
+    let mut write_task = tokio::spawn(async move {
         while let Some(frame) = outgoing.recv().await {
             let Ok(mut line) = serde_json::to_string(&frame) else {
                 continue;
@@ -42,9 +68,22 @@ where
         }
     });
 
+    let _writer_guard = WorkerTasks(vec![write_task.abort_handle()]);
+    let mut tasks = WorkerTasks::default();
+    if let Some(ready) = ready {
+        let _ = ready.send(());
+    }
     let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut lines = BufReader::new(reader).lines();
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line?,
+            result = &mut write_task => {
+                result.context("execution worker writer task failed")?;
+                anyhow::bail!("execution worker writer disconnected");
+            }
+        };
+        let Some(line) = line else { break };
         running.retain(|_, task| !task.is_finished());
         match serde_json::from_str::<Frame>(&line) {
             Ok(Frame::Call {
@@ -56,6 +95,8 @@ where
                 tool_call_id,
                 working_dir,
             }) => {
+                let (session_id, working_dir) =
+                    binding.clone().unwrap_or((session_id, working_dir));
                 let results = results.clone();
                 let registry = registry.clone();
                 let task = tokio::spawn(async move {
@@ -107,6 +148,8 @@ where
                         ));
                     }
                 });
+                tasks.0.retain(|task| !task.is_finished());
+                tasks.0.push(task.abort_handle());
                 running.insert(id, task.abort_handle());
             }
             Ok(Frame::Cancel { id }) => {
@@ -116,12 +159,18 @@ where
             }
             Ok(Frame::ProbeEnv { id, working_dir }) => {
                 let results = results.clone();
-                tokio::spawn(async move {
+                let working_dir = binding
+                    .as_ref()
+                    .map(|(_, dir)| dir.clone())
+                    .unwrap_or(working_dir);
+                let task = tokio::spawn(async move {
                     let info = collect_worker_env(working_dir).await;
                     if results.send(Frame::EnvInfo { id, info }).is_err() {
                         crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 });
+                tasks.0.retain(|task| !task.is_finished());
+                tasks.0.push(task.abort_handle());
             }
             Ok(Frame::RunHook {
                 id,
@@ -130,6 +179,10 @@ where
                 working_dir,
                 timeout_ms,
             }) => {
+                let working_dir = binding
+                    .as_ref()
+                    .map(|(_, dir)| dir.clone())
+                    .unwrap_or(working_dir);
                 let results = results.clone();
                 let task = tokio::spawn(async move {
                     let outcome =
@@ -138,6 +191,8 @@ where
                         crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 });
+                tasks.0.retain(|task| !task.is_finished());
+                tasks.0.push(task.abort_handle());
                 running.insert(id, task.abort_handle());
             }
             Ok(
@@ -150,6 +205,10 @@ where
         }
     }
     for task in running.into_values() {
+        task.abort();
+    }
+    // Probes are tasks too. EOF must not leave them holding the writer open.
+    for task in &tasks.0 {
         task.abort();
     }
     drop(results);
@@ -288,6 +347,30 @@ pub async fn connect_worker_to_gateway(
     grant: &str,
     working_dir: Option<&std::path::Path>,
 ) -> Result<()> {
+    connect_worker_to_gateway_ready(gateway_addr, session_id, grant, working_dir, None).await
+}
+
+/// Like `connect_worker_to_gateway`, notifying only after upgrade and tool initialization.
+/// Dropping the returned future cancels the connection and all worker-owned tasks.
+pub async fn connect_worker_to_gateway_ready(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+    ready: Option<oneshot::Sender<()>>,
+) -> Result<()> {
+    if session_id.is_empty()
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        anyhow::bail!("invalid execution worker session id");
+    }
+    if grant.contains(['\r', '\n'])
+        || working_dir.is_some_and(|dir| dir.to_string_lossy().contains(['\r', '\n']))
+    {
+        anyhow::bail!("invalid execution worker upgrade header");
+    }
     let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
         (true, rest)
     } else {
@@ -333,18 +416,19 @@ pub async fn connect_worker_to_gateway(
             .connect(name, tcp)
             .await
             .with_context(|| format!("TLS handshake with {host} failed"))?;
-        upgrade_and_serve(stream, &host, session_id, grant, working_dir).await
+        upgrade_and_serve_ready(stream, &host, session_id, grant, working_dir, ready).await
     } else {
-        upgrade_and_serve(tcp, &addr, session_id, grant, working_dir).await
+        upgrade_and_serve_ready(tcp, &addr, session_id, grant, working_dir, ready).await
     }
 }
 
-pub(super) async fn upgrade_and_serve<S>(
+async fn upgrade_and_serve_ready<S>(
     mut stream: S,
     host_header: &str,
     session_id: &str,
     grant: &str,
     working_dir: Option<&std::path::Path>,
+    ready: Option<oneshot::Sender<()>>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -381,10 +465,10 @@ where
     stream.write_all(req.as_bytes()).await?;
     stream.flush().await?;
 
-    let mut reader = BufReader::new(&mut stream);
+    let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
     reader.read_line(&mut status_line).await?;
-    if !status_line.starts_with("HTTP/1.1 101") {
+    if status_line.split_whitespace().take(2).collect::<Vec<_>>() != ["HTTP/1.1", "101"] {
         anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
     }
     loop {
@@ -394,10 +478,19 @@ where
             break;
         }
     }
-    drop(reader);
-
-    let (read_half, write_half) = tokio::io::split(stream);
-    run_worker_inner(read_half, write_half, false).await
+    // Preserve protocol bytes that arrived in the same packet as the headers.
+    let (read_half, write_half) = tokio::io::split(reader);
+    run_worker_bound(
+        read_half,
+        write_half,
+        false,
+        Some((
+            session_id.to_string(),
+            working_dir.map(std::path::Path::to_path_buf),
+        )),
+        ready,
+    )
+    .await
 }
 
 /// Environment name to announce: `JCODE_EXEC_ENV_NAME`, else the hostname.

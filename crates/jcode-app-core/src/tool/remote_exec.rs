@@ -888,7 +888,9 @@ impl crate::provider::Provider for NoModel {
 mod worker;
 #[cfg(test)]
 use worker::*;
-pub use worker::{connect_worker_to_gateway, run_worker, run_worker_stdio};
+pub use worker::{
+    connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
+};
 
 impl Registry {
     /// Execute a tool in this process with no hooks, policy, telemetry or
