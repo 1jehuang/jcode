@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "browser_native_host_tests.rs"]
+mod native_host_tests;
 use crate::browser_detect::BrowserKind;
 
 #[test]
@@ -309,13 +312,18 @@ async fn test_inspect_browser_status_without_binary() {
     // lock. Without it, the status snapshot and the exists() check below can
     // observe different JCODE_HOME values mid-test.
     let _guard = crate::storage::lock_test_env();
-    let status = inspect_browser_status().await.unwrap();
-    assert_eq!(status.backend, "firefox_agent_bridge");
-    assert!(BrowserKind::parse(status.browser).is_some());
-    if !browser_binary_path().exists() {
-        assert!(!status.binary_installed);
-        assert!(!status.ready);
+    let temp = tempfile::tempdir().unwrap();
+    let previous_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let target = resolve_target_browser(Some("firefox")).unwrap();
+    let status = inspect_browser_status_for(&target).await.unwrap();
+    match previous_home {
+        Some(home) => crate::env::set_var("JCODE_HOME", home),
+        None => crate::env::remove_var("JCODE_HOME"),
     }
+    assert_eq!(status.backend, "firefox_agent_bridge");
+    assert!(!status.binary_installed);
+    assert!(!status.ready);
 }
 
 #[tokio::test]
@@ -323,14 +331,21 @@ async fn test_ensure_browser_ready_noninteractive_without_binary() {
     // See test_inspect_browser_status_without_binary: serialize against tests
     // that mutate JCODE_HOME under the test-env lock.
     let _guard = crate::storage::lock_test_env();
-    let status = ensure_browser_ready_noninteractive().await.unwrap();
-    assert_eq!(status.backend, "firefox_agent_bridge");
-    assert!(BrowserKind::parse(status.browser).is_some());
-    if !browser_binary_path().exists() {
-        assert!(!status.binary_installed);
-        assert!(!status.ready);
-        assert!(!status.setup_complete);
+    let temp = tempfile::tempdir().unwrap();
+    let previous_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let target = resolve_target_browser(Some("firefox")).unwrap();
+    let status = ensure_browser_ready_noninteractive_for(&target)
+        .await
+        .unwrap();
+    match previous_home {
+        Some(home) => crate::env::set_var("JCODE_HOME", home),
+        None => crate::env::remove_var("JCODE_HOME"),
     }
+    assert_eq!(status.backend, "firefox_agent_bridge");
+    assert!(!status.binary_installed);
+    assert!(!status.ready);
+    assert!(!status.setup_complete);
 }
 
 #[cfg(unix)]
@@ -545,33 +560,71 @@ fn stale_firefox_manifest_is_not_valid_for_chrome() {
     let temp = tempfile::tempdir().unwrap();
     let host = temp.path().join("host");
     std::fs::write(&host, "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let firefox = native_host_manifest_json(BrowserKind::Firefox, &host.to_string_lossy());
-    assert!(native_host_manifest_is_valid(
+    assert!(native_host_manifest_is_valid_for_path(
         BrowserKind::Firefox,
-        &firefox
+        &firefox,
+        &host
     ));
-    assert!(!native_host_manifest_is_valid(
+    assert!(!native_host_manifest_is_valid_for_path(
         BrowserKind::Chrome,
-        &firefox
+        &firefox,
+        &host
     ));
     let chrome = native_host_manifest_json(BrowserKind::Chrome, &host.to_string_lossy());
-    assert!(native_host_manifest_is_valid(BrowserKind::Edge, &chrome));
+    assert!(native_host_manifest_is_valid_for_path(
+        BrowserKind::Edge,
+        &chrome,
+        &host
+    ));
     let missing_host = native_host_manifest_json(BrowserKind::Chrome, "/definitely/missing/host");
-    assert!(!native_host_manifest_is_valid(
+    assert!(!native_host_manifest_is_valid_for_path(
         BrowserKind::Chrome,
-        &missing_host
+        &missing_host,
+        &host
     ));
 }
 
+#[cfg(unix)]
 #[test]
-fn ping_reports_are_matched_by_browser_family() {
+fn invalid_native_manifests_are_repaired_and_valid_ones_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = temp.path().join("host");
+    write_executable(&host, "#!/bin/sh\nexit 0\n");
+    let dir = temp.path().join("NativeMessagingHosts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    for invalid in ["not json", "{}", "{\"name\":\"wrong\",\"type\":\"stdio\"}"] {
+        std::fs::write(&path, invalid).unwrap();
+        assert!(write_native_host_manifests(BrowserKind::Brave, vec![dir.clone()], &host).unwrap());
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let repaired = serde_json::from_str(&contents).unwrap();
+        assert!(native_host_manifest_is_valid_for_path(
+            BrowserKind::Brave,
+            &repaired,
+            &host
+        ));
+        assert!(
+            !write_native_host_manifests(BrowserKind::Chrome, vec![dir.clone()], &host).unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    }
+}
+
+#[test]
+fn ping_reports_are_matched_by_exact_browser() {
     let chrome = serde_json::json!({"pong": true, "browser": "chrome"});
     assert!(ping_matches(&chrome, BrowserKind::Chrome));
-    assert!(ping_matches(&chrome, BrowserKind::Brave));
+    assert!(!ping_matches(&chrome, BrowserKind::Brave));
     assert!(!ping_matches(&chrome, BrowserKind::Firefox));
-    // Pre-0.10 extensions do not report a browser and only exist for Firefox.
+    // Legacy identity-less replies cannot safely identify a requested browser.
     let legacy = serde_json::json!({"pong": true});
-    assert!(ping_matches(&legacy, BrowserKind::Firefox));
+    assert!(!ping_matches(&legacy, BrowserKind::Firefox));
     assert!(!ping_matches(&legacy, BrowserKind::Safari));
 }
 
@@ -635,15 +688,35 @@ fn extract_zip_unpacks_deflate_and_rejects_traversal() {
     let evil = build_zip(&[("../escape.txt", b"x")]);
     assert!(extract_zip(&evil, &temp.path().join("sub")).is_err());
     assert!(!temp.path().join("escape.txt").exists());
+
+    let extension = temp.path().join("chromium-staged");
+    let zip = build_zip(&[
+        ("manifest.json", b"{\"key\":\"stable\"}"),
+        ("background.js", LEGACY_CHROMIUM_BROWSER_DETECTOR.as_bytes()),
+    ]);
+    replace_dir_with_zip(&extension, &zip, true).unwrap();
+    let repaired = std::fs::read_to_string(extension.join("background.js")).unwrap();
+    assert_eq!(repaired, opera_aware_chromium_browser_detector());
+    assert_eq!(
+        std::fs::read_to_string(extension.join("manifest.json")).unwrap(),
+        "{\"key\":\"stable\"}"
+    );
+    let unknown = build_zip(&[("background.js", b"unknown detector")]);
+    assert!(replace_dir_with_zip(&extension, &unknown, true).is_err());
+    assert_eq!(
+        std::fs::read_to_string(extension.join("background.js")).unwrap(),
+        repaired
+    );
 }
 
 #[test]
 fn session_daemon_name_includes_the_target_browser() {
+    let _guard = crate::storage::lock_test_env();
     use super::browser_session::session_name_for;
     assert_eq!(session_name_for("session_fox_1", None), "session_fox_1");
     assert_eq!(
         session_name_for("session_fox_1", Some("chrome")),
-        "session_fox_1-chrome"
+        "session_fox_1-chrome-target-v4"
     );
     assert_ne!(
         session_name_for("s", Some("chrome")),
@@ -692,9 +765,16 @@ async fn bridge_cli_is_pointed_at_the_target_browsers_host() {
     assert_eq!(run(Some(BrowserKind::Firefox)).await, "target=firefox");
     assert_eq!(run(None).await, "target=");
 
-    // A user-chosen FAB_BROWSER (e.g. a fork jcode does not know) wins.
+    // An explicit target wins without mutating the parent environment.
     crate::env::set_var("FAB_BROWSER", "helium");
-    assert_eq!(run(Some(BrowserKind::Chrome)).await, "target=helium");
+    let (chrome, firefox) = tokio::join!(
+        run(Some(BrowserKind::Chrome)),
+        run(Some(BrowserKind::Firefox))
+    );
+    assert_eq!(chrome, "target=chrome");
+    assert_eq!(firefox, "target=firefox");
+    assert_eq!(run(None).await, "target=helium");
+    assert_eq!(std::env::var("FAB_BROWSER").unwrap(), "helium");
     match prev {
         Some(v) => crate::env::set_var("FAB_BROWSER", v),
         None => crate::env::remove_var("FAB_BROWSER"),
@@ -830,7 +910,11 @@ fn a_bridge_answered_by_another_browser_is_not_the_requested_one() {
     assert!(status_answered_by(&status, BrowserKind::Firefox));
     status.connected_browser = Some("chrome".into());
     assert!(
-        status_answered_by(&status, BrowserKind::Brave),
-        "same Chromium family"
+        !status_answered_by(&status, BrowserKind::Brave),
+        "a Chrome host must not stand in for Brave"
+    );
+    assert!(
+        status_answered_by(&status, BrowserKind::Chrome),
+        "the requested browser still matches"
     );
 }
