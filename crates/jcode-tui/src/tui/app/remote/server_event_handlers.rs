@@ -128,3 +128,29 @@ pub(super) fn handle_resume_all_result(app: &mut App, resumed: usize, message: S
     }
     false
 }
+
+pub(super) fn apply_history_agent_settings(
+    app: &mut App,
+    authoritative: bool,
+    subagent_model: Option<String>,
+    agent_model_overrides: crate::session::AgentModelOverrides,
+    autoreview_enabled: Option<bool>,
+    autojudge_enabled: Option<bool>,
+) {
+    if authoritative || subagent_model.is_some() {
+        app.session.subagent_model = subagent_model;
+    }
+    if authoritative || !agent_model_overrides.is_empty() {
+        app.session.agent_model_overrides = agent_model_overrides;
+    }
+    if authoritative || autoreview_enabled.is_some() {
+        app.session.autoreview_enabled = autoreview_enabled;
+        app.autoreview_enabled =
+            autoreview_enabled.unwrap_or(crate::config::config().autoreview.enabled);
+    }
+    if authoritative || autojudge_enabled.is_some() {
+        app.session.autojudge_enabled = autojudge_enabled;
+        app.autojudge_enabled =
+            autojudge_enabled.unwrap_or(crate::config::config().autojudge.enabled);
+    }
+}
