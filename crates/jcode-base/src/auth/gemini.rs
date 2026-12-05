@@ -96,11 +96,11 @@ pub fn save_api_key(key: &str) -> Result<()> {
 }
 
 fn gemini_client_id() -> String {
-    std::env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
+    jcode_env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
 }
 
 fn gemini_client_secret() -> String {
-    std::env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
+    jcode_env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,7 +167,7 @@ struct GeminiCliOAuthCredentials {
 /// 3. `npx @google/gemini-cli`
 pub fn gemini_cli_command() -> GeminiCliCommand {
     resolve_gemini_cli_command_with(
-        std::env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
+        jcode_env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
         super::command_exists,
     )
 }

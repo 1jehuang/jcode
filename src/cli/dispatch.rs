@@ -135,13 +135,35 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .or_else(|| optional_env(crate::serverless_client::SERVERLESS_URL_ENV))
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
-            crate::startup_profile::mark("serverless_exchange_start");
-            let _ex = crate::serverless_client::bootstrap_serverless_tui_env(
-                &gateway_url,
-                args.provider.as_arg_value(),
-            )
-            .await?;
-            crate::startup_profile::mark("serverless_exchange_done");
+            // Fail fast on the local precondition (no account token), but keep
+            // the gateway round trip (~850ms when the grant cache misses) off
+            // the critical path so the TUI renders immediately. Sessions run
+            // on the local daemon, so nothing before first paint needs the
+            // grant; the header picks up the grant env once it lands.
+            if crate::subscription_catalog::configured_api_key().is_none() {
+                anyhow::bail!(
+                    "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
+                );
+            }
+            crate::startup_profile::mark("serverless_exchange_spawned");
+            let provider_arg = args.provider.as_arg_value().to_string();
+            tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                match crate::serverless_client::bootstrap_serverless_tui_env(
+                    &gateway_url,
+                    &provider_arg,
+                )
+                .await
+                {
+                    Ok(_) => crate::logging::info(&format!(
+                        "[TIMING] serverless grant ready in background: {}ms",
+                        started.elapsed().as_millis()
+                    )),
+                    Err(error) => crate::logging::warn(&format!(
+                        "serverless grant exchange failed: {error:#}"
+                    )),
+                }
+            });
             args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
         }
     }

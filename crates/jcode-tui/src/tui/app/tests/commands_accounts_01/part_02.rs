@@ -2,7 +2,7 @@
 fn test_fast_default_on_saves_config_and_updates_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_fast_test_app();
@@ -31,7 +31,7 @@ fn test_fast_default_on_saves_config_and_updates_session() {
 fn test_fast_default_off_persists_explicit_off() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::config::Config::set_openai_service_tier(Some("priority")).expect("save fast default");
 
@@ -59,7 +59,7 @@ fn test_fast_default_off_persists_explicit_off() {
 fn test_fast_status_shows_saved_default() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::config::Config::set_openai_service_tier(Some("priority")).expect("save fast default");
 
@@ -97,10 +97,7 @@ fn test_alignment_command_persists_and_applies_immediately() {
 
         let last = app.display_messages().last().expect("missing response");
         assert_eq!(last.role, "system");
-        assert!(
-            last.content
-                .contains("Saved default alignment: centered")
-        );
+        assert!(last.content.contains("Saved default alignment: centered"));
     });
 }
 
@@ -117,19 +114,17 @@ fn test_alignment_status_shows_current_and_saved_defaults() {
 
         let last = app.display_messages().last().expect("missing response");
         assert_eq!(last.role, "system");
-        assert!(
-            last.content
-                .contains("Alignment is currently centered.")
-        );
+        assert!(last.content.contains("Alignment is currently centered."));
         assert!(last.content.contains("Saved default: left-aligned."));
         assert!(last.content.contains("/alignment centered"));
         // The keycap hint is platform-dependent: the message renders the
         // platform chord via alt_chord (Option symbol on macOS, Alt elsewhere),
         // so assert exactly that instead of a hardcoded "Alt+C" that fails on
         // macOS builds while passing on the upstream Linux CI.
-        assert!(last
-            .content
-            .contains(&jcode_tui_core::keybind::alt_chord("C")));
+        assert!(
+            last.content
+                .contains(&jcode_tui_core::keybind::alt_chord("C"))
+        );
     });
 }
 
@@ -285,12 +280,18 @@ fn test_usage_report_shows_no_connected_providers_when_results_empty() {
 #[test]
 fn test_usage_provider_command_shows_only_that_provider() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_usage_command(&mut app, "/usage claude"));
+    assert!(super::commands::handle_usage_command(
+        &mut app,
+        "/usage claude"
+    ));
     let report = |name: &str| crate::usage::ProviderUsage {
         provider_name: name.to_string(),
         ..Default::default()
     };
-    app.handle_usage_report(vec![report("Anthropic (Claude)"), report("OpenAI (ChatGPT)")]);
+    app.handle_usage_report(vec![
+        report("Anthropic (Claude)"),
+        report("OpenAI (ChatGPT)"),
+    ]);
     let cards: Vec<_> = app
         .display_messages()
         .iter()
@@ -299,16 +300,25 @@ fn test_usage_provider_command_shows_only_that_provider() {
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].title.as_deref(), Some("Anthropic (Claude)"));
 
-    assert!(super::commands::handle_usage_command(&mut app, "/usage nope"));
+    assert!(super::commands::handle_usage_command(
+        &mut app,
+        "/usage nope"
+    ));
     app.handle_usage_report(vec![report("Anthropic (Claude)")]);
     let msg = app.display_messages().last().unwrap();
     assert_eq!(msg.title.as_deref(), Some("Usage · nope"));
-    assert!(msg.content.contains("No connected provider matches \"nope\""));
+    assert!(
+        msg.content
+            .contains("No connected provider matches \"nope\"")
+    );
 
     // Plain /usage shows one card per provider, refreshed in place.
     assert!(super::commands::handle_usage_command(&mut app, "/usage"));
     for _ in 0..2 {
-        app.handle_usage_report(vec![report("Anthropic (Claude)"), report("OpenAI (ChatGPT)")]);
+        app.handle_usage_report(vec![
+            report("Anthropic (Claude)"),
+            report("OpenAI (ChatGPT)"),
+        ]);
     }
     let titles: Vec<_> = app
         .display_messages()

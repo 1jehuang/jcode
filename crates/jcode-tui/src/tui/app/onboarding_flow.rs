@@ -639,7 +639,7 @@ fn external_home_path(rel: &str) -> PathBuf {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    jcode_env::var_os("HOME").map(PathBuf::from)
 }
 
 /// A credentials file counts as an OAuth login when it exists and is non-empty.

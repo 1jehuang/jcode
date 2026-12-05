@@ -1076,7 +1076,7 @@ impl App {
     /// Native and external session metadata are ranked by frequency and recency,
     /// keeping repository discovery out of the model prompt.
     pub(super) fn onboarding_recent_project_path(&self) -> Option<PathBuf> {
-        let home = dirs::home_dir();
+        let home = jcode_env::home_dir();
         let excluded: Vec<PathBuf> = home.iter().cloned().collect();
 
         if self.is_remote
@@ -1123,7 +1123,7 @@ impl App {
     /// current session and the bare home directory. Blocking: this walks the
     /// session list on disk.
     fn recent_project_path_from_sessions(current_session_id: &str) -> Option<PathBuf> {
-        let excluded: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
+        let excluded: Vec<PathBuf> = jcode_env::home_dir().into_iter().collect();
         let sessions = load_sessions().unwrap_or_default();
         let locations: Vec<SessionLocation> = sessions
             .into_iter()

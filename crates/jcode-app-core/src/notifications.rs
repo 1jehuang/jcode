@@ -325,13 +325,13 @@ impl MacosNotificationOrigin {
     pub fn detect() -> Self {
         let tty = controlling_tty();
         Self::from_values(
-            &std::env::var("TERM_PROGRAM").unwrap_or_default(),
-            &std::env::var("TERM").unwrap_or_default(),
+            &jcode_env::var("TERM_PROGRAM").unwrap_or_default(),
+            &jcode_env::var("TERM").unwrap_or_default(),
             tty.as_deref(),
-            std::env::var("TERM_SESSION_ID").ok().as_deref(),
-            std::env::var("ITERM_SESSION_ID").ok().as_deref(),
-            std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-                || std::env::var("GHOSTTY_BIN_DIR").is_ok(),
+            jcode_env::var("TERM_SESSION_ID").ok().as_deref(),
+            jcode_env::var("ITERM_SESSION_ID").ok().as_deref(),
+            jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+                || jcode_env::var("GHOSTTY_BIN_DIR").is_ok(),
         )
     }
 
@@ -418,10 +418,10 @@ fn controlling_tty() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn macos_notification_broker_app_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("JCODE_MACOS_NOTIFICATION_BROKER_APP") {
+    if let Some(path) = jcode_env::var_os("JCODE_MACOS_NOTIFICATION_BROKER_APP") {
         return Some(path.into());
     }
-    let home = dirs::home_dir()?;
+    let home = jcode_env::home_dir()?;
     // Current location: hidden beside the inbox so Spotlight and Launchpad do
     // not list the faceless helper as a second "Jcode" app. Older CLIs
     // published it in ~/Applications; keep using that copy until the next
@@ -442,10 +442,10 @@ fn macos_notification_broker_app_path() -> Option<std::path::PathBuf> {
 
 /// The durable inbox consumed by the bundled macOS broker.
 pub fn macos_notification_inbox_dir() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("JCODE_MACOS_NOTIFICATION_INBOX") {
+    if let Some(path) = jcode_env::var_os("JCODE_MACOS_NOTIFICATION_INBOX") {
         return Some(path.into());
     }
-    dirs::home_dir().map(|home| {
+    jcode_env::home_dir().map(|home| {
         home.join(".jcode")
             .join("notifications")
             .join("macos")
@@ -503,7 +503,7 @@ pub fn send_macos_turn_notification(
             }
         };
 
-        match std::process::Command::new("/usr/bin/open")
+        match jcode_env::command("/usr/bin/open")
             .arg("-gj")
             .arg(&app_path)
             .stdin(std::process::Stdio::null())
@@ -654,7 +654,7 @@ pub fn activate_macos_notification_origin(origin: &MacosNotificationOrigin) {
     let Some((program, args)) = macos_notification_activation_command(origin) else {
         return;
     };
-    if let Ok(child) = std::process::Command::new(program)
+    if let Ok(child) = jcode_env::command(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -750,7 +750,7 @@ fn macos_host_terminal_bundle_id() -> Option<String> {
     static CACHE: OnceLock<Option<String>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let launching = std::env::var_os("__CFBundleIdentifier");
+            let launching = jcode_env::var_os("__CFBundleIdentifier");
             resolve_macos_host_terminal_bundle_id(
                 launching.as_deref().and_then(std::ffi::OsStr::to_str),
                 jcode_base::terminal_launch::detected_resume_terminal().as_deref(),
@@ -801,7 +801,7 @@ pub fn send_desktop_notification_rich(
             sound,
             macos_host_terminal_bundle_id().as_deref(),
         );
-        if let Ok(child) = std::process::Command::new("osascript")
+        if let Ok(child) = jcode_env::command("osascript")
             .arg("-e")
             .arg(script)
             .stdin(std::process::Stdio::null())
@@ -815,7 +815,7 @@ pub fn send_desktop_notification_rich(
     #[cfg(target_os = "linux")]
     {
         let _ = (subtitle, sound);
-        if let Ok(child) = std::process::Command::new("notify-send")
+        if let Ok(child) = jcode_env::command("notify-send")
             .arg("--app-name=jcode")
             .arg(title)
             .arg(body)
@@ -846,7 +846,7 @@ fn send_desktop(title: &str, body: &str, urgency: &str) {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let result = std::process::Command::new("notify-send")
+        let result = jcode_env::command("notify-send")
             .arg("--app-name=jcode")
             .arg(format!("--urgency={}", urgency))
             .arg("--icon=dialog-information")

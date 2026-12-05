@@ -46,9 +46,9 @@ fn global_test_lock() -> TestEnvironment {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let home = tempfile::tempdir().expect("create isolated telemetry test home");
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_no_telemetry = std::env::var_os("JCODE_NO_TELEMETRY");
-    let previous_do_not_track = std::env::var_os("DO_NOT_TRACK");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_no_telemetry = jcode_env::var_os("JCODE_NO_TELEMETRY");
+    let previous_do_not_track = jcode_env::var_os("DO_NOT_TRACK");
     jcode_core::env::set_var("JCODE_HOME", home.path());
     jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
     jcode_core::env::remove_var("DO_NOT_TRACK");
@@ -1016,7 +1016,7 @@ fn test_onboarding_step_milestone_key_includes_provider_and_method() {
 #[test]
 fn test_install_marker_tracks_current_telemetry_id() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -1035,7 +1035,7 @@ fn test_install_marker_tracks_current_telemetry_id() {
 #[test]
 fn test_install_conversion_id_is_validated_and_consumed() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -1067,7 +1067,7 @@ fn test_install_conversion_id_is_validated_and_consumed() {
 #[test]
 fn test_attributed_install_bypasses_existing_install_marker() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -1094,7 +1094,7 @@ fn test_attributed_install_bypasses_existing_install_marker() {
 #[test]
 fn test_install_conversion_id_is_removed_when_telemetry_is_disabled() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
     let path = install_conversion_id_path().expect("conversion path");

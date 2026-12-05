@@ -231,7 +231,7 @@ impl SshConnectOptions {
         remote: &str,
     ) -> Result<Command> {
         self.validate()?;
-        let mut command = Command::new("ssh");
+        let mut command = jcode_env::command("ssh");
         crate::process::no_console_window(&mut command);
         if self.isolated_config {
             command.args(["-F", "/dev/null"]);
@@ -719,7 +719,7 @@ mod tests {
     use std::time::Instant;
 
     fn fake(script: &str) -> (SshTransport, u32) {
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::command("/bin/sh");
         command.env_clear().args(["-c", script]);
         let transport = SshTransport::spawn_command(command).unwrap();
         let pid = transport
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(args[args.len() - 2], "fake-host");
         assert!(args.last().unwrap().ends_with(" --no-update api --stdio"));
         let quoted = shell_quote(&opts.remote_binary);
-        let output = Command::new("/bin/sh")
+        let output = jcode_env::command("/bin/sh")
             .args(["-c", &format!("printf '%s' {quoted}")])
             .output()
             .unwrap();

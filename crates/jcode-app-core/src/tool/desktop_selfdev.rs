@@ -416,14 +416,14 @@ fn select_instance(name: Option<&str>) -> Result<Option<PathBuf>> {
             None => bail!("instance must be one of: {}", INSTANCES.join(", ")),
         },
     };
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let runtime = jcode_env::var_os("XDG_RUNTIME_DIR");
     let mut paths = Vec::new();
     for name in names {
         let filename = instance_socket_name(name);
         let path = if let Some(runtime) = &runtime {
             PathBuf::from(runtime).join(filename)
         } else {
-            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+            let user = jcode_env::var("USER").unwrap_or_else(|_| "user".into());
             if user.is_empty() || user.contains('/') || user.contains('\\') {
                 bail!("Unsafe USER value for Desktop instance discovery");
             }
@@ -679,7 +679,7 @@ async fn run_command_status(
     spec: CommandSpec,
     timeout: u64,
 ) -> Result<(bool, String)> {
-    let mut command = tokio::process::Command::new(&spec.program);
+    let mut command = jcode_env::tokio_command(&spec.program);
     command
         .args(&spec.args)
         // The Desktop checkout's .cargo/config.toml supplies its own

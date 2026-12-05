@@ -166,7 +166,7 @@ impl HistoryControl {
                         return self.last;
                     }
                     rec.set_suppressed(true);
-                    match Command::new("paplay")
+                    match jcode_env::command("paplay")
                         .args(["--raw", "--format=s16le", "--channels=1", "--rate=16000"])
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())

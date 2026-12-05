@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-sys = { path = "../jcode-sys" }
 anyhow = "1"
 dirs = "5"

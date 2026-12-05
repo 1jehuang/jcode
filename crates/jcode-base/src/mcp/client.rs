@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 /// Shared communication handle for an MCP server.
@@ -210,14 +210,14 @@ impl McpClient {
         // config. The long-lived jcode daemon contains provider credentials in
         // its process environment, and blindly inheriting them exposes those
         // credentials to every configured MCP executable (issue #771).
-        let inherited: HashMap<String, String> = std::env::vars().collect();
+        let inherited: HashMap<String, String> = jcode_env::vars().collect();
         let mut env = mcp_child_env(inherited, &config.env);
         let interactive = INTERACTIVE_CONNECT.try_with(|v| *v).unwrap_or(false);
         if !interactive {
             suppress_browser_launch(&mut env, &config.env);
         }
 
-        let mut command = Command::new(&config.command);
+        let mut command = jcode_env::tokio_command(&config.command);
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }

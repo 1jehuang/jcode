@@ -167,7 +167,7 @@ pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEn
             None
         }
     });
-    let hostname = match std::env::var("HOSTNAME") {
+    let hostname = match jcode_env::var("HOSTNAME") {
         Ok(name) if !name.trim().is_empty() => Some(name),
         Err(error) if !matches!(error, std::env::VarError::NotPresent) => {
             crate::logging::warn(&format!("Invalid worker HOSTNAME: {error}"));
@@ -182,7 +182,7 @@ pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEn
         },
     };
     let git_branch = if let Some(ref dir) = dir {
-        match tokio::process::Command::new("git")
+        match jcode_env::tokio_command("git")
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
             .current_dir(dir)
             .output()
@@ -222,7 +222,7 @@ pub(super) async fn execute_worker_hook(
     working_dir: Option<PathBuf>,
     timeout_ms: u64,
 ) -> RemoteHookOutcome {
-    let mut cmd = tokio::process::Command::new("sh");
+    let mut cmd = jcode_env::tokio_command("sh");
     cmd.arg("-c")
         .arg(command)
         .stdin(std::process::Stdio::piped())
@@ -403,7 +403,7 @@ where
 /// Environment name to announce: `JCODE_EXEC_ENV_NAME`, else the hostname.
 pub(super) fn worker_env_name() -> Option<String> {
     let non_empty = |v: String| Some(v.trim().to_string()).filter(|v| !v.is_empty());
-    if let Ok(name) = std::env::var(ENV_NAME_ENV)
+    if let Ok(name) = jcode_env::var(ENV_NAME_ENV)
         && let Some(name) = non_empty(name)
     {
         return Some(name);
@@ -413,7 +413,7 @@ pub(super) fn worker_env_name() -> Option<String> {
     {
         return Some(host);
     }
-    std::env::var("HOSTNAME").map_or(None, non_empty)
+    jcode_env::var("HOSTNAME").map_or(None, non_empty)
 }
 
 pub async fn run_worker_stdio() -> Result<()> {

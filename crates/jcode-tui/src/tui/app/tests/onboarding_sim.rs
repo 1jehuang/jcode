@@ -124,16 +124,17 @@ fn rehearsal_telemetry_choice_is_not_saved() {
         // Open telemetry settings, uncheck everything, Continue.
         app.handle_key(KeyCode::Char('t'), KeyModifiers::NONE)
             .unwrap();
-        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE)
+            .unwrap();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
 
-        assert_eq!(
-            crate::telemetry::category_settings(),
-            before
+        assert_eq!(crate::telemetry::category_settings(), before);
+        let marker =
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").unwrap()).join("no_telemetry");
+        assert!(
+            !marker.exists(),
+            "rehearsal must not write telemetry markers"
         );
-        let marker = std::path::Path::new(&std::env::var_os("JCODE_HOME").unwrap())
-            .join("no_telemetry");
-        assert!(!marker.exists(), "rehearsal must not write telemetry markers");
     });
 }
 

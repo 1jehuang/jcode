@@ -9,6 +9,7 @@ name = "jcode_setup_hints"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 dirs = "5"
 jcode-build-meta = { path = "../jcode-build-meta" }

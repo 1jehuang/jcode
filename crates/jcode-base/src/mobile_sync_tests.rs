@@ -407,7 +407,7 @@ impl TestEnv {
             values
                 .iter()
                 .map(|(name, value)| {
-                    let previous = std::env::var_os(name);
+                    let previous = jcode_env::var_os(name);
                     crate::env::set_var(name, value);
                     (*name, previous)
                 })

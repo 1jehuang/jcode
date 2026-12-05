@@ -187,7 +187,7 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
             counters.private_bytes,
         ),
         Err(error) => {
-        logging::warn(&format!(
+            logging::warn(&format!(
                 "process memory snapshot source={source} GetProcessMemoryInfo failed: {error}"
             ));
             ProcessMemorySnapshot::default()
@@ -691,7 +691,7 @@ pub fn release_retained_heap_if_excessive(
 /// `0` disables retention-triggered trimming (returns `u64::MAX`).
 pub fn retention_trim_threshold_bytes() -> u64 {
     parse_retention_trim_threshold(
-        std::env::var("JCODE_HEAP_RETENTION_TRIM_MB")
+        jcode_env::var("JCODE_HEAP_RETENTION_TRIM_MB")
             .ok()
             .as_deref(),
     )

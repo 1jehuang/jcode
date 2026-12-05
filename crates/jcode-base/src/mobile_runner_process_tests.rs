@@ -58,10 +58,10 @@ async fn cancelling_supervision_removes_marker_and_leaves_no_child() {
 #[test]
 #[ignore = "subprocess fixture, invoked only by process regression tests"]
 fn fake_child() {
-    let Ok(mode) = std::env::var("JCODE_MOBILE_PROCESS_FIXTURE") else {
+    let Ok(mode) = jcode_env::var("JCODE_MOBILE_PROCESS_FIXTURE") else {
         return;
     };
-    if let Some(path) = std::env::var_os("JCODE_MOBILE_FIXTURE_PID_FILE") {
+    if let Some(path) = jcode_env::var_os("JCODE_MOBILE_FIXTURE_PID_FILE") {
         std::fs::write(path, std::process::id().to_string()).unwrap();
     }
     if mode == "hang" || mode == "eof" {
@@ -92,7 +92,7 @@ fn fake_child() {
 }
 
 fn fixture(mode: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::tokio_command(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",

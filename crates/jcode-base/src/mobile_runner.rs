@@ -331,7 +331,7 @@ fn busy_marker() -> Option<PathBuf> {
 }
 
 fn workspace_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .map(|h| h.join("workspaces"))
         .filter(|p| p.is_dir())
@@ -392,7 +392,7 @@ async fn claim(client: &reqwest::Client, base: &str, key: &str) -> Result<Option
         client,
         base,
         key,
-        &std::env::var_os("HOSTNAME")
+        &jcode_env::var_os("HOSTNAME")
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
     );
     let response = request.send().await?;
@@ -461,7 +461,7 @@ async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<S
         "photo commands require a live computer session"
     );
     let exe = std::env::current_exe().context("locating jcode executable")?;
-    let mut cmd = tokio::process::Command::new(exe);
+    let mut cmd = jcode_env::tokio_command(exe);
     // The cloud daemon runs as `jcode --provider jcode serve` until the user
     // brings a model login; turns must use the same provider.
     cmd.args(inherited_provider_args(std::env::args()));

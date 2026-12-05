@@ -61,11 +61,11 @@ pub(crate) fn temporary_server_policy_from_env() -> Option<TemporaryServerPolicy
     if !temporary_server_enabled() {
         return None;
     }
-    let owner_pid = std::env::var(OWNER_PID_ENV)
+    let owner_pid = jcode_env::var(OWNER_PID_ENV)
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|pid| *pid > 0);
-    let idle_timeout_secs = std::env::var(TEMP_IDLE_SECS_ENV)
+    let idle_timeout_secs = jcode_env::var(TEMP_IDLE_SECS_ENV)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -79,14 +79,14 @@ pub(crate) fn temporary_server_policy_from_env() -> Option<TemporaryServerPolicy
 
 pub(crate) fn temporary_server_enabled() -> bool {
     env_truthy(TEMP_SERVER_ENV)
-        || std::env::var(SERVER_SCOPE_ENV)
+        || jcode_env::var(SERVER_SCOPE_ENV)
             .ok()
             .map(|value| value.eq_ignore_ascii_case("temporary"))
             .unwrap_or(false)
 }
 
 fn env_truthy(name: &str) -> bool {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
@@ -297,7 +297,7 @@ mod tests {
             let _lock = crate::storage::lock_test_env();
             let entries = names
                 .iter()
-                .map(|name| (*name, std::env::var_os(name)))
+                .map(|name| (*name, jcode_env::var_os(name)))
                 .collect();
             Self { _lock, entries }
         }

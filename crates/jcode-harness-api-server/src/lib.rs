@@ -737,8 +737,8 @@ mod public_acceptance_tests {
     impl Drop for JcodeHomeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-                None => unsafe { std::env::remove_var("JCODE_HOME") },
+                Some(value) => jcode_env::set_var("JCODE_HOME", value),
+                None => jcode_env::remove_var("JCODE_HOME"),
             }
         }
     }
@@ -755,8 +755,8 @@ mod public_acceptance_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        unsafe { std::env::set_var("JCODE_HOME", &root) };
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        jcode_env::set_var("JCODE_HOME", &root);
         let _home_guard = JcodeHomeGuard(previous_home);
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();

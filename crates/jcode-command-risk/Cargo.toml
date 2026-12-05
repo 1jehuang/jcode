@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 
 
 [dev-dependencies]

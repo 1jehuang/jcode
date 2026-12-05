@@ -179,7 +179,7 @@ impl EnvGuard {
         Self(
             keys.into_iter()
                 .map(|key| {
-                    let old = std::env::var_os(key);
+                    let old = jcode_env::var_os(key);
                     crate::env::remove_var(key);
                     (key, old)
                 })
@@ -307,7 +307,7 @@ async fn in_flight_poll_is_cancellable_without_a_detached_worker() {
 #[tokio::test]
 #[ignore = "set JCODE_ACCOUNT_TEST_API_BASE to opt into live device start/pending validation"]
 async fn deployed_account_start_and_pending_are_compatible() {
-    let base = std::env::var("JCODE_ACCOUNT_TEST_API_BASE").expect("explicit account API base");
+    let base = jcode_env::var("JCODE_ACCOUNT_TEST_API_BASE").expect("explicit account API base");
     let client = reqwest::Client::new();
     let flow = start_with_api_base(&client, &base).await.unwrap();
     assert!(flow.auth_url().starts_with("https://"));

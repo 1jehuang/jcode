@@ -12,6 +12,7 @@ name = "jcode_companion"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-base = { path = "../jcode-base", default-features = false }
 jcode-build-support = { path = "../jcode-build-support" }
 jcode-desktop-open = { path = "../jcode-desktop-open" }

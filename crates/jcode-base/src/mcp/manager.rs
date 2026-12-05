@@ -683,7 +683,7 @@ mod tests {
     fn issue_790_owned_manager_keeps_its_initial_config_directory() {
         let _guard = crate::storage::lock_test_env();
         let original_cwd = std::env::current_dir().expect("current cwd");
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().expect("home tempdir");
         let project = tempfile::tempdir().expect("project tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere tempdir");

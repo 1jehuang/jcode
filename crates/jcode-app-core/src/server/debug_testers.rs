@@ -110,7 +110,7 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
     let _ = std::fs::File::create(&debug_resp)
         .and_then(|_| crate::platform::set_permissions_owner_only(&debug_resp));
 
-    let mut cmd = tokio::process::Command::new(&binary_path);
+    let mut cmd = jcode_env::tokio_command(&binary_path);
     cmd.current_dir(cwd);
     cmd.env(jcode_selfdev_types::CLIENT_SELFDEV_ENV, "1");
     cmd.env(
@@ -299,7 +299,7 @@ async fn execute_tester_subcommand(
         },
         "stop" => {
             if let Some(pid) = tester.get("pid").and_then(|v| v.as_u64()) {
-                let _ = std::process::Command::new("kill")
+                let _ = jcode_env::command("kill")
                     .arg("-TERM")
                     .arg(pid.to_string())
                     .output();

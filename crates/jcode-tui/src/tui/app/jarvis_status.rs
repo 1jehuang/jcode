@@ -28,19 +28,19 @@ pub(super) struct CaptureStatus {
 
 impl CaptureStatus {
     pub(super) fn new() -> Result<Self> {
-        let root = if std::env::var_os("JCODE_TEST_SESSION").is_some() {
+        let root = if jcode_env::var_os("JCODE_TEST_SESSION").is_some() {
             PathBuf::from(
-                std::env::var_os("JCODE_HOME")
+                jcode_env::var_os("JCODE_HOME")
                     .context("Test voice requires isolated JCODE_HOME")?,
             )
             .join("runtime")
         } else {
             PathBuf::from(
-                std::env::var_os("XDG_RUNTIME_DIR")
+                jcode_env::var_os("XDG_RUNTIME_DIR")
                     .context("Always-on voice requires XDG_RUNTIME_DIR")?,
             )
         };
-        if std::env::var_os("JCODE_TEST_SESSION").is_some() {
+        if jcode_env::var_os("JCODE_TEST_SESSION").is_some() {
             fs::create_dir_all(&root)?;
         }
         Self::in_directory(&root.join("jcode-jarvis"))
@@ -387,7 +387,7 @@ mod tests {
         // Exercise the installed helper protocol end-to-end against an isolated runtime.
         let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/waybar/jarvis-voice-status.py");
-        let output = std::process::Command::new("python3")
+        let output = jcode_env::command("python3")
             .arg(helper)
             .arg("--toggle")
             .env("XDG_RUNTIME_DIR", temp.path())

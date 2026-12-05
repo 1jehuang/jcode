@@ -5,6 +5,7 @@ edition = "2024"
 description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 zeroize = "1"
 anyhow = "1"
 hex = "0.4"

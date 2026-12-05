@@ -441,7 +441,7 @@ pub(super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         .filter(|path| path.is_dir())
                         .or_else(|| std::env::current_dir().ok())
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let socket = std::env::var("JCODE_SOCKET").ok();
+                    let socket = jcode_env::var("JCODE_SOCKET").ok();
                     match super::spawn_in_new_terminal(
                         &exe,
                         &prepared.session_id,
@@ -2967,8 +2967,8 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         }
     };
 
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
+    let editor = jcode_env::var("VISUAL")
+        .or_else(|_| jcode_env::var("EDITOR"))
         .unwrap_or_else(|_| "nano".to_string());
     let mut parts = editor.split_whitespace();
     let Some(bin) = parts.next() else {
@@ -2978,7 +2978,7 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         return true;
     };
     let extra: Vec<&str> = parts.collect();
-    let mut command = std::process::Command::new(bin);
+    let mut command = jcode_env::command(bin);
     command.args(&extra).arg(&path);
     match run_interactive_editor(&mut command) {
         Ok(status) if status.success() => {
@@ -3458,7 +3458,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                 return true;
             }
 
-            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
+            let editor = jcode_env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
             // $EDITOR may contain arguments (e.g. "zed --wait" or "code -w"), so
             // split on whitespace and use the first token as the binary, passing
             // the rest as leading args before the file path. Report spawn errors
@@ -3467,7 +3467,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
             match parts.next() {
                 Some(bin) => {
                     let extra: Vec<&str> = parts.collect();
-                    let mut command = std::process::Command::new(bin);
+                    let mut command = jcode_env::command(bin);
                     command.args(&extra).arg(&path);
                     match run_interactive_editor(&mut command) {
                         Ok(status) if status.success() => {

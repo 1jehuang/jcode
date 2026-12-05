@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn remember_current_client_session_does_not_clobber_last_focused_session() {
         let _guard = crate::storage::lock_test_env();
-        let prev = std::env::var_os("JCODE_HOME");
+        let prev = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", temp.path());
         if let Ok(mut cache) = super::client_session_write_cache().lock() {

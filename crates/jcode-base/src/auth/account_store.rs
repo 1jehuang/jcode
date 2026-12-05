@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn store_lock_subprocess_worker() {
-        if let Some(home) = std::env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
+        if let Some(home) = jcode_env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
             increment_store(Path::new(&home));
         }
     }
@@ -491,7 +491,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut children = (0..4)
             .map(|_| {
-                std::process::Command::new(std::env::current_exe().unwrap())
+                jcode_env::command(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "auth::account_store::tests::store_lock_subprocess_worker",

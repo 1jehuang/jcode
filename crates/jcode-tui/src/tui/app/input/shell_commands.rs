@@ -3,14 +3,14 @@ use super::*;
 pub(super) fn build_input_shell_command(command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("cmd.exe");
+        let mut cmd = jcode_env::command("cmd.exe");
         cmd.arg("/C").arg(command);
         cmd
     }
 
     #[cfg(not(windows))]
     {
-        let mut cmd = std::process::Command::new("bash");
+        let mut cmd = jcode_env::command("bash");
         cmd.arg("-c").arg(command);
         cmd
     }

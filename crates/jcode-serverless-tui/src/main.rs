@@ -124,7 +124,7 @@ pub struct AwsHostStatus {
 }
 
 pub fn fetch_aws_host() -> AwsHostStatus {
-    let configured_region = std::process::Command::new("aws")
+    let configured_region = jcode_env::command("aws")
         .args(["configure", "get", "region"])
         .output();
     let region = match configured_region {
@@ -149,7 +149,7 @@ pub fn fetch_aws_host() -> AwsHostStatus {
         }
     };
 
-    let out = match std::process::Command::new("aws")
+    let out = match jcode_env::command("aws")
         .args(["ec2", "describe-instances", "--output", "json"])
         .output()
     {
@@ -363,12 +363,12 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
 }
 
 pub fn load_admin_token() -> Result<Option<String>> {
-    match std::env::var("JCODE_ADMIN_TOKEN") {
+    match jcode_env::var("JCODE_ADMIN_TOKEN") {
         Ok(tok) if !tok.trim().is_empty() => return Ok(Some(tok.trim().to_string())),
         Ok(_) | Err(std::env::VarError::NotPresent) => {}
         Err(error) => return Err(error).context("read JCODE_ADMIN_TOKEN"),
     }
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = jcode_env::var_os("HOME") else {
         return Ok(None);
     };
     let env_path = std::path::PathBuf::from(home).join(".config/jcode/serverless-admin.env");
@@ -391,7 +391,7 @@ pub fn load_admin_token() -> Result<Option<String>> {
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
     if gateway_url.starts_with("https://") {
         let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
-        let mut cmd = std::process::Command::new("curl");
+        let mut cmd = jcode_env::command("curl");
         cmd.args(["-skfS", "--max-time", "2"]);
         if let Some(tok) = admin_token {
             cmd.args([

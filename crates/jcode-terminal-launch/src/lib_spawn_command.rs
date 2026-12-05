@@ -6,7 +6,7 @@ pub(super) fn build_spawn_command(
     cwd: &Path,
 ) -> Option<Command> {
     let title = command.title.as_deref().unwrap_or("jcode");
-    let mut cmd = Command::new(term);
+    let mut cmd = jcode_env::command(term);
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -41,7 +41,7 @@ pub(super) fn build_spawn_command(
                 "test -n \"$pane_id\"; ",
                 "exec \"$1\" pane run \"$pane_id\" \"$3\""
             );
-            cmd = Command::new("sh");
+            cmd = jcode_env::command("sh");
             cmd.current_dir(cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -95,7 +95,7 @@ pub(super) fn build_spawn_command(
             // can fall back to the older, universally supported new-window
             // launch. Spawning `osascript` directly reports success before the
             // script runs and would silently lose the fork on those versions.
-            cmd = Command::new("sh");
+            cmd = jcode_env::command("sh");
             cmd.current_dir(cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -136,7 +136,7 @@ pub(super) fn build_spawn_command(
         #[cfg(target_os = "macos")]
         "iterm2" => {
             let shell = shell_command(&command_parts(command));
-            cmd = Command::new("osascript");
+            cmd = jcode_env::command("osascript");
             cmd.args([
                 "-e",
                 &format!(
@@ -154,7 +154,7 @@ pub(super) fn build_spawn_command(
             // macOS install (where Apple Terminal is the only available terminal), that
             // means split/resume spawns silently fail to launch jcode. Use AppleScript's
             // `do script` so the command actually runs in a new Terminal window.
-            cmd = Command::new("osascript");
+            cmd = jcode_env::command("osascript");
             cmd.args(["-e", &macos_terminal_applescript(command, cwd)]);
         }
         #[cfg(any(not(unix), test))]

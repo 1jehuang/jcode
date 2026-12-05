@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -220,7 +220,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
         .binary
         .clone()
         .unwrap_or_else(|| PathBuf::from("jcode"));
-    let mut command = Command::new(&binary);
+    let mut command = jcode_env::command(&binary);
     crate::process::no_console_window(&mut command);
     command
         // `--no-update` turns off the bridge's own background update check, which
@@ -363,7 +363,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
 
 /// Resolve the user's normal jcode home before a private instance overrides it.
 pub fn user_jcode_home() -> PathBuf {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".jcode"))
 }
@@ -469,7 +469,7 @@ fn shared_bridge_launch<'a>(
 }
 
 fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<()> {
-    let mut command = Command::new(program);
+    let mut command = jcode_env::command(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -664,7 +664,7 @@ fn stderr_suffix(stderr: &str) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -677,14 +677,14 @@ pub fn user_app_config_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA")
+        jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
             .join("jcode")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_CONFIG_HOME")
+        jcode_env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".config"))
             .join("jcode")
@@ -937,7 +937,7 @@ mod tests {
             .keep();
         let runtime_dir = home.join("run");
         fs::create_dir(&runtime_dir).expect("runtime dir");
-        let child = Command::new("sleep")
+        let child = jcode_env::command("sleep")
             .arg("30")
             .spawn()
             .expect("sleep child");
@@ -969,7 +969,7 @@ mod tests {
 
     impl StandInDaemon {
         fn spawn() -> Self {
-            let mut child = Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("30")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

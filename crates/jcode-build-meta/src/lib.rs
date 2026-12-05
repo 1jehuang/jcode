@@ -46,7 +46,7 @@ fn parse_release_semver(value: &str) -> Option<String> {
 pub fn runtime_release_semver() -> Option<&'static str> {
     RUNTIME_RELEASE_SEMVER
         .get_or_init(|| {
-            std::env::var("JCODE_RUNTIME_RELEASE_SEMVER")
+            jcode_env::var("JCODE_RUNTIME_RELEASE_SEMVER")
                 .ok()
                 .and_then(|value| parse_release_semver(&value))
         })
@@ -64,7 +64,7 @@ pub fn version() -> &'static str {
 }
 
 fn runtime_identity_value(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

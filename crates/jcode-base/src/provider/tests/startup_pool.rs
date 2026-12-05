@@ -3,10 +3,10 @@ use super::*;
 #[test]
 fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() {
     const WORKER: &str = "JCODE_TEST_COLD_QUOTA_ROUTING";
-    if std::env::var_os(WORKER).is_none() {
+    if jcode_env::var_os(WORKER).is_none() {
         // Cold process is essential: other provider tests enable the TUI-only
         // remote usage mirror and populate the process-global quota caches.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args(["--exact", "provider::tests::startup_pool::startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards", "--nocapture"])
             .env(WORKER, "1")
             .output()
@@ -463,7 +463,7 @@ fn startup_pool_named_defaults_are_preserved_but_unused_profiles_do_not_shadow_n
             let runtime = enter_test_runtime();
             let _guard = runtime.enter();
             let pool = startup_pool_fixture();
-            let path = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap())
+            let path = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap())
                 .join("config.toml");
             std::fs::write(
                 &path,
@@ -507,7 +507,10 @@ id = "claude-opus-4-6"
                 );
             } else {
                 assert_eq!(router.active_provider(), ActiveProvider::Claude);
-                assert_eq!(std::env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(), name);
+                assert_eq!(
+                    jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(),
+                    name
+                );
             }
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         });

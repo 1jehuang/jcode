@@ -36,7 +36,7 @@ impl Agent {
         tokio::time::timeout(
             Duration::from_secs(30),
             Self::start_command_session(
-                tokio::process::Command::new(path),
+                jcode_env::tokio_command(path),
                 cwd,
                 app_session,
                 state_dir.as_deref(),

@@ -42,7 +42,7 @@ impl AntigravityProvider {
         // Legacy private-API snapshots are deliberately not reused for ACP.
         Self {
             model: Arc::new(RwLock::new(
-                std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| "default".into()),
+                jcode_env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| "default".into()),
             )),
             catalog: Arc::new(RwLock::new(CatalogSnapshot::default())),
             refreshed: Arc::new(RwLock::new(None)),
@@ -72,7 +72,7 @@ impl AntigravityProvider {
     async fn start_agent(&self, cwd: &std::path::Path) -> Result<Agent> {
         #[cfg(test)]
         if let Some(path) = &self.test_command {
-            return Agent::start_command(tokio::process::Command::new(path), cwd).await;
+            return Agent::start_command(jcode_env::tokio_command(path), cwd).await;
         }
         Agent::start(cwd).await
     }
@@ -88,7 +88,7 @@ impl AntigravityProvider {
                 .context("Synthetic ACP executable parent")?
                 .join("session-state");
             return Agent::start_command_session(
-                tokio::process::Command::new(path),
+                jcode_env::tokio_command(path),
                 cwd,
                 Some(app_session),
                 Some(&state),

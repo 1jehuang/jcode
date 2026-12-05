@@ -68,7 +68,7 @@ static AUTH_STATUS_FAST_CACHE: std::sync::LazyLock<RwLock<Option<CachedAuthStatu
     std::sync::LazyLock::new(|| RwLock::new(None));
 
 fn auth_cache_home_key() -> Option<std::ffi::OsString> {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
 }
 
 const AUTH_STATUS_CACHE_TTL_SECS: u64 = 30;
@@ -170,7 +170,7 @@ mod test_harness;
 use test_harness::is_test_harness_path;
 
 fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -1543,7 +1543,7 @@ fn copilot_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 fn env_var_nonempty(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)

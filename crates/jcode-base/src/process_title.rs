@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn terminal_session_label_for_id_reads_custom_title_from_session() {
         let _guard = lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().expect("temp dir");
         crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn terminal_session_label_for_id_prefers_todo_title_over_generated_title() {
         let _guard = lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::tempdir().expect("temp dir");
         crate::env::set_var("JCODE_HOME", temp.path());
 

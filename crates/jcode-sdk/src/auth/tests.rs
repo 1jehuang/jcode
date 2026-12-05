@@ -6,7 +6,7 @@ use super::*;
 #[ignore = "set JCODE_AUTH_TEST_BINARY to an installed CLI for compatibility validation"]
 fn installed_cli_begin_cancel_isolated() {
     let binary =
-        PathBuf::from(std::env::var_os("JCODE_AUTH_TEST_BINARY").expect("explicit CLI path"));
+        PathBuf::from(jcode_env::var_os("JCODE_AUTH_TEST_BINARY").expect("explicit CLI path"));
     for provider in ["claude", "openai"] {
         let home = tempfile::tempdir().unwrap();
         let client = AuthClient::new(AuthOptions {

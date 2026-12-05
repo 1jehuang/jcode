@@ -115,7 +115,7 @@ mod imp {
     }
 
     fn git(root: &Path, args: &[&str]) -> Option<String> {
-        let out = match std::process::Command::new("git")
+        let out = match jcode_env::command("git")
             .current_dir(root)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .args(args)
@@ -181,7 +181,7 @@ mod imp {
         let Ok(rel) = path.strip_prefix(root) else {
             return true;
         };
-        std::process::Command::new("git")
+        jcode_env::command("git")
             .current_dir(root)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .args(["check-ignore", "-q", "--"])
@@ -357,7 +357,7 @@ mod imp {
             let root = dir.path().to_path_buf();
             let git = |args: &[&str]| {
                 assert!(
-                    Command::new("git")
+                    jcode_env::command("git")
                         .current_dir(&root)
                         .args(args)
                         .output()

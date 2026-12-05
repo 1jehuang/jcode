@@ -156,7 +156,7 @@ pub fn trust_external_auth_source(source: ExternalCursorAuthSource) -> Result<()
 
 /// Resolve the advertised client version for native Cursor API requests.
 pub fn cursor_direct_client_version() -> String {
-    std::env::var("JCODE_CURSOR_CLIENT_VERSION")
+    jcode_env::var("JCODE_CURSOR_CLIENT_VERSION")
         .ok()
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty())
@@ -274,7 +274,7 @@ fn read_vscdb_key(db_path: &PathBuf, key: &str) -> Result<String> {
 /// 1. `CURSOR_API_KEY` env var
 /// 2. Saved key in `~/.config/jcode/cursor.env`
 pub fn load_api_key() -> Result<String> {
-    if let Ok(key) = std::env::var("CURSOR_API_KEY") {
+    if let Ok(key) = jcode_env::var("CURSOR_API_KEY") {
         let trimmed = jcode_provider_env::sanitize_secret_value(&key);
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -334,11 +334,11 @@ pub fn cursor_auth_file_path() -> Result<PathBuf> {
         // Keep private SDK/test instances private on Windows too. Without this
         // branch, APPDATA points at the real user profile even when JCODE_HOME
         // is set, unlike every other external credential lookup.
-        if std::env::var_os("JCODE_HOME").is_some() {
+        if jcode_env::var_os("JCODE_HOME").is_some() {
             return crate::storage::user_home_path("AppData/Roaming/Cursor/auth.json")
                 .context("No home directory found for Cursor auth.json");
         }
-        let appdata = std::env::var_os("APPDATA")
+        let appdata = jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .or_else(|| crate::storage::user_home_path("AppData/Roaming").ok())
             .ok_or_else(|| anyhow::anyhow!("No APPDATA directory found"))?;
@@ -359,23 +359,23 @@ pub fn cursor_auth_file_path() -> Result<PathBuf> {
         // while Codex/Claude/Gemini/Copilot correctly look under
         // `$JCODE_HOME/external/...`, so a fresh-install sandbox would show only
         // Cursor as importable.
-        if std::env::var_os("JCODE_HOME").is_some() {
+        if jcode_env::var_os("JCODE_HOME").is_some() {
             return crate::storage::user_home_path(".config/cursor/auth.json")
                 .context("No home directory found for Cursor auth.json");
         }
 
         let config_dir =
-            dirs::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
+            jcode_env::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
         Ok(config_dir.join("cursor").join("auth.json"))
     }
 }
 
 /// Load direct Cursor tokens from env or Cursor's auth.json.
 pub fn load_access_token_from_env_or_file() -> Result<CursorDirectTokens> {
-    if let Ok(access_token) = std::env::var("CURSOR_ACCESS_TOKEN") {
+    if let Ok(access_token) = jcode_env::var("CURSOR_ACCESS_TOKEN") {
         let access_token = access_token.trim().to_string();
         if !access_token.is_empty() {
-            let refresh_token = std::env::var("CURSOR_REFRESH_TOKEN")
+            let refresh_token = jcode_env::var("CURSOR_REFRESH_TOKEN")
                 .ok()
                 .map(|raw| raw.trim().to_string())
                 .filter(|raw| !raw.is_empty());

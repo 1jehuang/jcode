@@ -145,7 +145,7 @@ fn worker_command() -> Option<String> {
     if WORKER_MODE.load(Ordering::Relaxed) {
         return None;
     }
-    match std::env::var(WORKER_ENV) {
+    match jcode_env::var(WORKER_ENV) {
         Ok(command) => (!command.trim().is_empty()).then_some(command),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => {
@@ -454,7 +454,7 @@ fn session_worker_config(session_id: &str) -> Option<SessionWorkerConfig> {
     }
     worker_command().map(|command| SessionWorkerConfig {
         command,
-        working_dir: std::env::var_os(WORKDIR_ENV).map(PathBuf::from),
+        working_dir: jcode_env::var_os(WORKDIR_ENV).map(PathBuf::from),
     })
 }
 
@@ -659,7 +659,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
             env_hint(session_id)
         );
     }
-    let mut child = tokio::process::Command::new("sh")
+    let mut child = jcode_env::tokio_command("sh")
         .arg("-c")
         .arg(&command)
         .stdin(std::process::Stdio::piped())

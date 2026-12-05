@@ -498,7 +498,7 @@ fn opt_out_marker_path() -> Option<std::path::PathBuf> {
 /// read-only in that case.
 pub fn opt_out_forced_by_env() -> bool {
     fn is_truthy(name: &str) -> bool {
-        std::env::var(name).is_ok_and(|value| {
+        jcode_env::var(name).is_ok_and(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "" | "0" | "false" | "no" | "off"
@@ -597,7 +597,7 @@ pub fn content_sharing_enabled() -> bool {
     if !is_enabled() {
         return false;
     }
-    if std::env::var("JCODE_NO_TELEMETRY").is_ok() || std::env::var("DO_NOT_TRACK").is_ok() {
+    if jcode_env::var("JCODE_NO_TELEMETRY").is_ok() || jcode_env::var("DO_NOT_TRACK").is_ok() {
         return false;
     }
     share_content_marker_path()

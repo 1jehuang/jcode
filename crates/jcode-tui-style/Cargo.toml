@@ -5,5 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-logging = { path = "../jcode-logging" }
 ratatui = "0.30"

@@ -643,7 +643,7 @@ mod tests {
     impl EnvGuard {
         fn set_runtime_dir(path: &std::path::Path) -> Self {
             let key = "JCODE_RUNTIME_DIR";
-            let old = std::env::var_os(key);
+            let old = jcode_env::var_os(key);
             crate::env::set_var(key, path);
             Self { key, old }
         }
@@ -780,9 +780,8 @@ mod tests {
     /// test thread's process.
     #[cfg(unix)]
     fn spawn_and_reap_dead_pid() -> u32 {
-        use std::process::Command;
         for _ in 0..16 {
-            let mut child = Command::new("/bin/sh")
+            let mut child = jcode_env::command("/bin/sh")
                 .arg("-c")
                 .arg("exit 0")
                 .spawn()

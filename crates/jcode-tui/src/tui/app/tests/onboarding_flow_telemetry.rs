@@ -9,9 +9,11 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
-        let review =
-            ImportReview::new(vec![ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json")])
-                .unwrap();
+        let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
+            "OpenAI/Codex",
+            "Codex auth.json",
+        )])
+        .unwrap();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login {
                 import: Some(review),
@@ -49,10 +51,9 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
             assert!(crate::telemetry::is_enabled());
             assert!(crate::telemetry::content_sharing_enabled());
         }
-        let no_telemetry_marker = std::path::Path::new(
-            &std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
-        )
-        .join("no_telemetry");
+        let no_telemetry_marker =
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
+                .join("no_telemetry");
         assert!(
             !no_telemetry_marker.exists(),
             "Checking everything must remove the persisted opt-out marker"
@@ -85,9 +86,11 @@ fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
-        let review =
-            ImportReview::new(vec![ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json")])
-                .unwrap();
+        let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
+            "OpenAI/Codex",
+            "Codex auth.json",
+        )])
+        .unwrap();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login {
                 import: Some(review),
@@ -125,10 +128,9 @@ fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
         drop(delivery_block);
         assert!(!crate::telemetry::is_enabled());
         assert!(!crate::telemetry::content_sharing_enabled());
-        let no_telemetry_marker = std::path::Path::new(
-            &std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
-        )
-        .join("no_telemetry");
+        let no_telemetry_marker =
+            std::path::Path::new(&jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"))
+                .join("no_telemetry");
         assert!(
             no_telemetry_marker.exists(),
             "Unchecking everything must persist the opt-out marker"

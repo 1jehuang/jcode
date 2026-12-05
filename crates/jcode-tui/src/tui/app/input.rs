@@ -130,7 +130,7 @@ where
 }
 
 fn read_clipboard_text() -> Option<String> {
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
         && let Some(text) = read_wayland_clipboard_text()
     {
         return Some(text);
@@ -143,7 +143,7 @@ fn read_clipboard_text() -> Option<String> {
 }
 
 fn read_wayland_clipboard_text() -> Option<String> {
-    let types_output = std::process::Command::new("wl-paste")
+    let types_output = jcode_env::command("wl-paste")
         .arg("--list-types")
         .output()
         .ok()?;
@@ -153,7 +153,7 @@ fn read_wayland_clipboard_text() -> Option<String> {
 
     let types = String::from_utf8_lossy(&types_output.stdout);
     let wl_type = preferred_wayland_text_type(&types)?;
-    let output = std::process::Command::new("wl-paste")
+    let output = jcode_env::command("wl-paste")
         .args(["--type", wl_type, "--no-newline"])
         .output()
         .ok()?;

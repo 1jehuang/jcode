@@ -454,7 +454,7 @@ fn env_value_fingerprint(value: &str) -> String {
 }
 
 fn config_env_fingerprint() -> Vec<(String, String)> {
-    let mut values = std::env::vars_os()
+    let mut values = jcode_env::vars_os()
         .filter_map(|(key, value)| {
             let key = key.to_string_lossy().to_string();
             if CONFIG_ENV_KEYS.contains(&key.as_str()) {

@@ -301,7 +301,7 @@ pub fn init_background() {
 }
 
 fn detect() -> SystemProfile {
-    let is_ssh = std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok();
+    let is_ssh = jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok();
     let is_wsl = detect_wsl();
     let terminal = detect_terminal();
     let (load_avg_1m, cpu_count) = detect_load();
@@ -320,7 +320,7 @@ fn detect() -> SystemProfile {
     // Highest priority: explicit env override (used by tests/CI to keep the
     // tier deterministic regardless of host load, and by users to force a
     // tier for one invocation without editing config).
-    let env_tier = std::env::var("JCODE_PERF_TIER").ok().and_then(|raw| {
+    let env_tier = jcode_env::var("JCODE_PERF_TIER").ok().and_then(|raw| {
         match raw.trim().to_ascii_lowercase().as_str() {
             "full" => Some(PerformanceTier::Full),
             "reduced" => Some(PerformanceTier::Reduced),
@@ -363,7 +363,7 @@ fn detect() -> SystemProfile {
 /// Alacritty) are unaffected and excluded.
 fn detect_fragile_glyph_cache(terminal: &str) -> bool {
     // Opt-out / opt-in override for users who want to force the behavior.
-    if let Ok(raw) = std::env::var("JCODE_GLYPH_SAFE_MODE") {
+    if let Ok(raw) = jcode_env::var("JCODE_GLYPH_SAFE_MODE") {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
             "0" | "false" | "no" | "off" => return false,
@@ -432,7 +432,7 @@ fn compute_tier(
 }
 
 fn detect_wsl() -> bool {
-    if std::env::var("WSL_DISTRO_NAME").is_ok() || std::env::var("WSLENV").is_ok() {
+    if jcode_env::var("WSL_DISTRO_NAME").is_ok() || jcode_env::var("WSLENV").is_ok() {
         return true;
     }
     #[cfg(target_os = "linux")]
@@ -448,22 +448,22 @@ fn detect_wsl() -> bool {
 }
 
 fn detect_terminal() -> String {
-    if std::env::var("WT_SESSION").is_ok() {
+    if jcode_env::var("WT_SESSION").is_ok() {
         return "windows-terminal".to_string();
     }
-    if std::env::var("WEZTERM_EXECUTABLE").is_ok() || std::env::var("WEZTERM_PANE").is_ok() {
+    if jcode_env::var("WEZTERM_EXECUTABLE").is_ok() || jcode_env::var("WEZTERM_PANE").is_ok() {
         return "wezterm".to_string();
     }
-    if std::env::var("KITTY_PID").is_ok() {
+    if jcode_env::var("KITTY_PID").is_ok() {
         return "kitty".to_string();
     }
-    if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok() {
+    if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok() {
         return "ghostty".to_string();
     }
-    if std::env::var("ALACRITTY_WINDOW_ID").is_ok() {
+    if jcode_env::var("ALACRITTY_WINDOW_ID").is_ok() {
         return "alacritty".to_string();
     }
-    if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+    if let Ok(tp) = jcode_env::var("TERM_PROGRAM") {
         return tp.to_lowercase();
     }
     "unknown".to_string()
@@ -907,19 +907,15 @@ mod tests {
     #[test]
     fn test_detect_fragile_glyph_cache_targets_macos_terminals() {
         // Env override must not leak between cases.
-        let prev = std::env::var("JCODE_GLYPH_SAFE_MODE").ok();
-        unsafe {
-            std::env::remove_var("JCODE_GLYPH_SAFE_MODE");
-        }
+        let prev = jcode_env::var("JCODE_GLYPH_SAFE_MODE").ok();
+        jcode_env::remove_var("JCODE_GLYPH_SAFE_MODE");
         assert!(detect_fragile_glyph_cache("vscode"));
         assert!(detect_fragile_glyph_cache("apple_terminal"));
         assert!(!detect_fragile_glyph_cache("ghostty"));
         assert!(!detect_fragile_glyph_cache("iterm.app"));
         assert!(!detect_fragile_glyph_cache("kitty"));
         if let Some(prev) = prev {
-            unsafe {
-                std::env::set_var("JCODE_GLYPH_SAFE_MODE", prev);
-            }
+            jcode_env::set_var("JCODE_GLYPH_SAFE_MODE", prev);
         }
     }
 }

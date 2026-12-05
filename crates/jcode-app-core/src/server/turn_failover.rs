@@ -465,7 +465,7 @@ mod tests {
             .expect("test runtime")
             .block_on(async {
                 let home = tempfile::tempdir().unwrap();
-                let prev_home = std::env::var_os("JCODE_HOME");
+                let prev_home = jcode_env::var_os("JCODE_HOME");
                 crate::env::set_var("JCODE_HOME", home.path());
                 crate::config::Config::invalidate_cache();
                 let pool = crate::auth::account_pool::AccountPool {
@@ -559,7 +559,7 @@ mod tests {
             .expect("test runtime")
             .block_on(async {
                 let home = tempfile::tempdir().unwrap();
-                let prev_home = std::env::var_os("JCODE_HOME");
+                let prev_home = jcode_env::var_os("JCODE_HOME");
                 crate::env::set_var("JCODE_HOME", home.path());
                 crate::config::Config::invalidate_cache();
                 let pool = crate::auth::account_pool::AccountPool {

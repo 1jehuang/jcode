@@ -24,7 +24,7 @@ static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
 pub fn configure() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        if jcode_env::var_os("MALLOC_ARENA_MAX").is_none() {
             // SAFETY: mallopt only adjusts allocator parameters.
             unsafe {
                 libc::mallopt(libc::M_ARENA_MAX, DEFAULT_ARENA_MAX);

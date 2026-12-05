@@ -197,7 +197,7 @@ fn spawn_bridge(launch: &BridgeLaunch, log: &Path) -> Result<SpawnedBridge> {
             )
         })
         .unwrap_or_else(|_| (std::process::Stdio::null(), std::process::Stdio::null()));
-    let mut child = std::process::Command::new(&launch.program)
+    let mut child = jcode_env::command(&launch.program)
         .args(&launch.args)
         .stdin(std::process::Stdio::null())
         .stdout(stdout)
@@ -247,7 +247,7 @@ async fn wait_for_socket(socket: &Path, timeout: Duration, bridge: Option<&Spawn
 async fn preflight(launch: &BridgeLaunch) -> Result<()> {
     // A binary that ignores `--help` may start serving instead of exiting.
     // Bound the probe and kill it rather than hanging the reload forever.
-    let probe = tokio::process::Command::new(&launch.program)
+    let probe = jcode_env::tokio_command(&launch.program)
         .args(&launch.args)
         .arg("--help")
         .stdin(std::process::Stdio::null())

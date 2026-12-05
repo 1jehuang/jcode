@@ -16,6 +16,7 @@ name = "jcode_base"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-sys = { path = "../jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemalloc-ctl = { version = "0.6", optional = true }

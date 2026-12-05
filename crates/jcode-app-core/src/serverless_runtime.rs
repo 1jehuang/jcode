@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
-    match std::env::var(key) {
+    match jcode_env::var(key) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -173,7 +173,7 @@ impl Provider for ByokTenantProvider {
                 }
             }
             let body = serde_json::json!({
-                "model": std::env::var("JCODE_SERVERLESS_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
+                "model": jcode_env::var("JCODE_SERVERLESS_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
                 "messages": api_msgs,
             });
             let resp = self
@@ -271,7 +271,7 @@ impl Provider for ByokTenantProvider {
             })
             .collect();
 
-        let model = std::env::var("JCODE_SERVERLESS_ANTHROPIC_MODEL")
+        let model = jcode_env::var("JCODE_SERVERLESS_ANTHROPIC_MODEL")
             .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
         let mut payload = serde_json::json!({
             "model": model,
@@ -415,7 +415,7 @@ pub async fn start_agent_gateway(
                     Box::pin(async move {
                         let tag = req.release_tag.unwrap_or_else(|| "latest".to_string());
                         let url = req.download_url.as_deref().unwrap_or("");
-                        tokio::process::Command::new("sh")
+                        jcode_env::tokio_command("sh")
                             .arg("-c")
                             .arg(&cmd)
                             .env("JCODE_RELEASE_TAG", &tag)

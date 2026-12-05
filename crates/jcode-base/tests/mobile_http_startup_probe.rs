@@ -51,8 +51,8 @@ fn cpu_ns() -> u64 {
 #[ignore = "explicit optimized startup CPU/allocation probe"]
 #[cfg(target_os = "linux")]
 fn mobile_http_startup_probe() {
-    let mode = std::env::var("MOBILE_HTTP_MODE").unwrap_or_else(|_| "shared".into());
-    let count = std::env::var_os("MOBILE_HTTP_COUNT").is_some();
+    let mode = jcode_env::var("MOBILE_HTTP_MODE").unwrap_or_else(|_| "shared".into());
+    let count = jcode_env::var_os("MOBILE_HTTP_COUNT").is_some();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

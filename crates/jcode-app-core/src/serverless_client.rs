@@ -258,12 +258,12 @@ pub struct ServerlessGatewayProvider {
 
 impl ServerlessGatewayProvider {
     pub fn from_env() -> Result<Self> {
-        let gateway_url = std::env::var(SERVERLESS_URL_ENV)
+        let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
             .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
         let grant =
-            std::env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
+            jcode_env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
         let provider_name =
-            std::env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
+            jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
         let session_id = format!(
             "sess_{}",
             std::time::SystemTime::now()
@@ -378,7 +378,7 @@ pub fn collect_local_byok_credentials() -> HashMap<String, String> {
         ("gemini", "GEMINI_API_KEY"),
     ];
     for (provider, env_key) in mappings {
-        if let Ok(val) = std::env::var(env_key) {
+        if let Ok(val) = jcode_env::var(env_key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 creds.insert(provider.to_string(), trimmed.to_string());

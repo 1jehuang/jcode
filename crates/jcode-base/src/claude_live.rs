@@ -323,10 +323,10 @@ pub fn stop_live_claude_session(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     fn spawn_sleep() -> Child {
-        Command::new("sleep")
+        jcode_env::command("sleep")
             .arg("60")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -129,7 +129,7 @@ pub fn trust_legacy_auth_for_future_use() -> Result<()> {
 }
 
 pub fn legacy_auth_allowed() -> bool {
-    std::env::var(ALLOW_LEGACY_AUTH_ENV)
+    jcode_env::var(ALLOW_LEGACY_AUTH_ENV)
         .ok()
         .map(|value| {
             matches!(
@@ -583,7 +583,7 @@ fn account_from_credentials(
 }
 
 fn load_env_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY")
+    jcode_env::var("OPENAI_API_KEY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

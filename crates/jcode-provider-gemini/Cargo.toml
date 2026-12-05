@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-message-types = { path = "../jcode-message-types" }
 jcode-schema-dialect = { path = "../jcode-schema-dialect" }
 anyhow = "1"

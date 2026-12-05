@@ -84,8 +84,8 @@ struct PrivateHome {
 impl PrivateHome {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("JCODE_HOME");
-        let test_session = std::env::var_os("JCODE_TEST_SESSION");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let test_session = jcode_env::var_os("JCODE_TEST_SESSION");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::env::set_var("JCODE_TEST_SESSION", "1");
         Self {

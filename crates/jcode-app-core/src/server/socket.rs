@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub fn socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_SOCKET") {
+    if let Ok(custom) = jcode_env::var("JCODE_SOCKET") {
         return PathBuf::from(custom);
     }
     default_socket_path()
@@ -550,7 +550,7 @@ pub(super) fn signal_ready_fd() {
     {
         use std::os::unix::io::FromRawFd;
 
-        if let Ok(fd_str) = std::env::var("JCODE_READY_FD") {
+        if let Ok(fd_str) = jcode_env::var("JCODE_READY_FD") {
             crate::env::remove_var("JCODE_READY_FD");
             if let Ok(fd) = fd_str.parse::<i32>() {
                 let mut file = unsafe { std::fs::File::from_raw_fd(fd) };

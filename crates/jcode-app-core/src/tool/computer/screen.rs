@@ -215,7 +215,7 @@ try? handler.perform([req])
         );
     };
 
-    let out = Command::new(&swift)
+    let out = jcode_env::command(&swift)
         .arg("-")
         .arg(image_path)
         .env("JCODE_OCR_IMG", image_path)
@@ -268,7 +268,10 @@ fn which_swift() -> Option<String> {
         }
     }
     // try PATH
-    let out = Command::new("/usr/bin/which").arg("swift").output().ok()?;
+    let out = jcode_env::command("/usr/bin/which")
+        .arg("swift")
+        .output()
+        .ok()?;
     if out.status.success() {
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !s.is_empty() {
