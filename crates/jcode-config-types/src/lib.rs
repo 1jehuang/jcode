@@ -1238,6 +1238,10 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
+    /// reported as not configured even when credentials exist on disk, so it
+    /// never appears in the account list, `/model`, or automatic failover.
+    pub hidden_providers: Vec<String>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1281,6 +1285,7 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            hidden_providers: Vec::new(),
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,

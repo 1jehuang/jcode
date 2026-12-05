@@ -929,8 +929,51 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         };
     });
     record_auth_probe_step(&mut timings, "google", || probe_google_status(&mut status));
+    apply_hidden_providers(
+        &mut status,
+        &crate::config::config().provider.hidden_providers,
+    );
 
     (status, timings)
+}
+
+/// Report providers listed in `[provider] hidden_providers` as not configured.
+fn apply_hidden_providers(status: &mut AuthStatus, hidden: &[String]) {
+    for name in hidden {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "jcode" => status.jcode = AuthState::NotConfigured,
+            "anthropic" | "claude" => status.anthropic = ProviderAuth::default(),
+            "openrouter" => status.openrouter = AuthState::NotConfigured,
+            "azure" => {
+                status.azure = AuthState::NotConfigured;
+                status.azure_has_api_key = false;
+                status.azure_uses_entra = false;
+            }
+            "bedrock" => status.bedrock = AuthState::NotConfigured,
+            "openai" => {
+                status.openai = AuthState::NotConfigured;
+                status.openai_has_oauth = false;
+                status.openai_oauth_state = AuthState::NotConfigured;
+                status.openai_has_api_key = false;
+            }
+            "copilot" => {
+                status.copilot = AuthState::NotConfigured;
+                status.copilot_has_api_token = false;
+            }
+            "antigravity" => status.antigravity = AuthState::NotConfigured,
+            "gemini" => status.gemini = AuthState::NotConfigured,
+            "cursor" => status.cursor = AuthState::NotConfigured,
+            "grok" | "grok-build" | "grok_build" => status.grok_build = AuthState::NotConfigured,
+            "openai-compatible" | "openai_compatible" => {
+                status.openai_compatible_any = AuthState::NotConfigured
+            }
+            "google" | "gmail" => {
+                status.google = AuthState::NotConfigured;
+                status.google_can_send = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn record_auth_probe_step(
@@ -963,6 +1006,27 @@ fn refreshable_token_state(provider_id: &str, result: anyhow::Result<(bool, Stri
 /// Pure decision core of [`refreshable_token_state`], with the persisted
 /// "this refresh token was permanently rejected" lookup injected so it can be
 /// unit tested without touching `$HOME`.
+#[cfg(test)]
+mod hidden_provider_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_providers_are_reported_not_configured() {
+        let mut status = AuthStatus {
+            cursor: AuthState::Available,
+            copilot: AuthState::Available,
+            copilot_has_api_token: true,
+            gemini: AuthState::Available,
+            ..Default::default()
+        };
+        apply_hidden_providers(&mut status, &[" Cursor ".into(), "copilot".into()]);
+        assert_eq!(status.cursor, AuthState::NotConfigured);
+        assert_eq!(status.copilot, AuthState::NotConfigured);
+        assert!(!status.copilot_has_api_token);
+        assert_eq!(status.gemini, AuthState::Available);
+    }
+}
+
 fn refreshable_token_state_with(
     result: anyhow::Result<(bool, String)>,
     is_known_rejected: impl Fn(&str) -> bool,
@@ -1077,29 +1141,33 @@ fn probe_copilot_status(status: &mut AuthStatus) {
 }
 
 fn probe_cursor_status(status: &mut AuthStatus, mode: AuthProbeMode) {
-    match mode {
-        AuthProbeMode::Full => {
-            let cursor_has_api_key = cursor::has_cursor_api_key();
-            let cursor_has_native_auth = cursor::has_cursor_native_auth();
-            status.cursor = if cursor_has_native_auth {
-                AuthState::Available
-            } else if cursor_has_api_key {
-                AuthState::Expired
-            } else {
-                AuthState::NotConfigured
-            };
-        }
-        AuthProbeMode::Fast => {
-            // Avoid the vscdb probe in fast UI paths.
-            let cursor_has_api_key = cursor::has_cursor_api_key();
-            let cursor_has_file_or_env_auth = cursor::load_access_token_from_env_or_file().is_ok();
-            status.cursor = if cursor_has_file_or_env_auth || cursor_has_api_key {
-                AuthState::Available
-            } else {
-                AuthState::NotConfigured
-            };
-        }
-    }
+    let cursor_has_api_key = cursor::has_cursor_api_key();
+    // A Cursor CLI auth.json token is only usable when it is still valid or
+    // its refresh token has not already been permanently rejected. Without
+    // this check an expired, unrefreshable login looked Available, so
+    // failover switched to Cursor and then failed with "API key not found".
+    let file_state = match cursor::load_access_token_from_env_or_file() {
+        Ok(tokens) => refreshable_token_state(
+            "cursor",
+            Ok((
+                cursor::access_token_is_expired(&tokens.access_token),
+                tokens.refresh_token.unwrap_or_default(),
+            )),
+        ),
+        Err(_) => AuthState::NotConfigured,
+    };
+    let vscdb_ok = match mode {
+        AuthProbeMode::Full => cursor::has_cursor_vscdb_token(),
+        // Avoid the vscdb probe in fast UI paths.
+        AuthProbeMode::Fast => false,
+    };
+    status.cursor = if cursor_has_api_key || vscdb_ok || file_state == AuthState::Available {
+        AuthState::Available
+    } else if file_state == AuthState::Expired {
+        AuthState::Expired
+    } else {
+        AuthState::NotConfigured
+    };
 }
 
 fn probe_google_status(status: &mut AuthStatus) {

@@ -422,17 +422,26 @@ pub fn load_access_token_from_env_or_file() -> Result<CursorDirectTokens> {
 
 /// Resolve the best available direct-auth credentials for Cursor's native API.
 pub async fn resolve_direct_tokens(client: &Client) -> Result<CursorDirectTokens> {
+    // Remember why an existing login could not be used so the final error
+    // explains it instead of a misleading "API key not found".
+    let mut login_failure: Option<String> = None;
     if let Ok(tokens) = load_access_token_from_env_or_file() {
         if !token_is_expiring_soon(&tokens.access_token) {
             return Ok(tokens);
         }
-        if let Some(refresh_token) = tokens.refresh_token.as_deref()
-            && let Ok(refreshed) = refresh_direct_access_token(client, refresh_token).await
-        {
-            return Ok(CursorDirectTokens {
-                source: tokens.source,
-                ..refreshed
-            });
+        match tokens.refresh_token.as_deref() {
+            Some(refresh_token) => match refresh_direct_access_token(client, refresh_token).await {
+                Ok(refreshed) => {
+                    return Ok(CursorDirectTokens {
+                        source: tokens.source,
+                        ..refreshed
+                    });
+                }
+                Err(err) => login_failure = Some(format!("{err:#}")),
+            },
+            None => {
+                login_failure = Some("access token expired and no refresh token is saved".into())
+            }
         }
     }
 
@@ -465,7 +474,15 @@ pub async fn resolve_direct_tokens(client: &Client) -> Result<CursorDirectTokens
         }
     }
 
-    let api_key = load_api_key()?;
+    let api_key = match load_api_key() {
+        Ok(key) => key,
+        Err(err) => match login_failure {
+            Some(reason) => anyhow::bail!(
+                "Cursor login expired ({reason}). Run `cursor-agent login` or `/login cursor`."
+            ),
+            None => return Err(err),
+        },
+    };
     let exchanged = exchange_api_key_for_tokens(client, &api_key).await?;
     Ok(CursorDirectTokens {
         source: "cursor_api_key",
@@ -619,6 +636,18 @@ async fn exchange_api_key_for_tokens(client: &Client, api_key: &str) -> Result<C
         refresh_token: parsed.refresh_token,
         source: "cursor_api_key",
     })
+}
+
+/// True when a Cursor JWT access token has already expired.
+pub fn access_token_is_expired(token: &str) -> bool {
+    let Some(exp) = token_expiry_epoch_secs(token) else {
+        return false;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    exp <= now
 }
 
 fn token_is_expiring_soon(token: &str) -> bool {
