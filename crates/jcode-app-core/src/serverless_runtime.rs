@@ -253,7 +253,7 @@ impl Provider for ByokTenantProvider {
         if is_oauth {
             system_blocks.push(serde_json::json!({
                 "type": "text",
-                "text": "cc_version=2.1.280; cc_entrypoint=sdk-cli; cch=33f85;"
+                "text": "x-anthropic-billing-header: cc_version=2.1.280; cc_entrypoint=sdk-cli; cch=33f85;"
             }));
         }
         if !system.trim().is_empty() {
@@ -291,7 +291,15 @@ impl Provider for ByokTenantProvider {
         if is_oauth {
             req = req
                 .bearer_auth(&secret)
-                .header("anthropic-beta", "oauth-2025-04-20");
+                .header(
+                    "User-Agent",
+                    crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
+                )
+                .header("anthropic-beta", "oauth-2025-04-20")
+                .header(
+                    "x-client-request-id",
+                    crate::provider::anthropic::new_oauth_request_id(),
+                );
         } else {
             req = req.header("x-api-key", &secret);
         }
