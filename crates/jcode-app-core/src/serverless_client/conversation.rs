@@ -1,0 +1,244 @@
+//! Lossless native-message transport, without synthetic role delimiters.
+
+use crate::message::{ContentBlock, Message, Role};
+use anyhow::{Result, ensure};
+use jcode_serverless::gateway::TurnContext;
+
+/// Old gateways accept unknown JSON fields and would silently drop history.
+/// Check on every native turn, including after a runtime downgrade/reconnect.
+pub(super) async fn require_context_support(gateway_url: &str) -> Result<()> {
+    let url = format!("{}/health", gateway_url.trim_end_matches('/'));
+    let response = super::build_http_client(gateway_url)?
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?;
+    let health: serde_json::Value = response.json().await?;
+    for required in [
+        jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
+        jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
+    ] {
+        ensure!(
+            health["capabilities"].as_array().is_some_and(|capabilities| {
+                capabilities.iter().any(|capability| capability.as_str() == Some(required))
+            }),
+            "Serverless gateway does not support required capability ({required}). Upgrade the runtime before retrying. No inference request was sent."
+        );
+    }
+    Ok(())
+}
+
+pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnContext)> {
+    let (current, history) = messages
+        .split_last()
+        .ok_or_else(|| anyhow::anyhow!("serverless turn requires a user message"))?;
+    ensure!(
+        current.role == Role::User,
+        "serverless turn must end with a user message"
+    );
+    // `prompt` remains useful for legacy transcript readers. The executor uses
+    // current_message as the authoritative input, including non-text blocks.
+    let prompt = current
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((
+        prompt,
+        TurnContext {
+            history: history
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()?,
+            // Native-agent relay calls use an empty string for "no override".
+            // Never accidentally erase the gateway's default system prompt.
+            system: (!system.is_empty()).then(|| system.to_string()),
+            current_message: Some(serde_json::to_value(current)?),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_roles_tools_and_attachments_are_not_flattened() {
+        let raw = serde_json::json!([
+            {"role":"user", "content":[{"type":"text", "text":"first"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"call", "name":"read", "input":{"path":"image.png"}, "thought_signature":"signed"}]},
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"call", "content":"original output"}, {"type":"image", "media_type":"image/png", "data":"history-image"}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"first answer"}]},
+            {"role":"user", "content":[{"type":"text", "text":"second"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
+        ]);
+        let messages: Vec<Message> = serde_json::from_value(raw).unwrap();
+        let (prompt, context) = prepare_turn(&messages, "system override").unwrap();
+        assert_eq!(prompt, "second");
+        assert_eq!(context.system.as_deref(), Some("system override"));
+        assert_eq!(context.history.len(), 4);
+        for (actual, expected) in context.history.iter().zip(&messages[..4]) {
+            assert_eq!(*actual, serde_json::to_value(expected).unwrap());
+        }
+        assert_eq!(
+            context.current_message.unwrap(),
+            serde_json::to_value(&messages[4]).unwrap()
+        );
+    }
+
+    #[test]
+    fn image_only_input_is_preserved() {
+        let messages: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role":"user", "content":[{"type":"image", "media_type":"image/png", "data":"image"}]}
+        ]))
+        .unwrap();
+        let (prompt, context) = prepare_turn(&messages, "").unwrap();
+        assert!(prompt.is_empty());
+        assert!(context.history.is_empty());
+        assert!(context.system.is_none());
+        assert_eq!(
+            context.current_message.unwrap()["content"][0]["data"],
+            "image"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_complete_forwards_native_context() {
+        use crate::provider::Provider;
+        use futures::StreamExt;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpStream;
+
+        async fn headers(stream: &mut BufReader<TcpStream>) -> String {
+            let mut result = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    return result;
+                }
+                result.push_str(&line);
+            }
+        }
+
+        let messages: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role":"user", "content":[{"type":"text", "text":"original first prompt"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"call", "name":"read", "input":{"file_path":"a.png"}}]},
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"call", "content":"exact tool output"}, {"type":"image", "media_type":"image/png", "data":"historical-image"}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"first answer"}]},
+            {"role":"user", "content":[{"type":"text", "text":"second prompt"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
+        ])).unwrap();
+        let expected =
+            serde_json::to_value(prepare_turn(&messages, "native system").unwrap().1).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut worker = BufReader::new(stream);
+            assert!(
+                headers(&mut worker)
+                    .await
+                    .starts_with("POST /v1/sessions/native-session/worker ")
+            );
+            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut health = BufReader::new(stream);
+            assert!(headers(&mut health).await.starts_with("GET /health "));
+            let body = r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1"]}"#;
+            health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut turn = BufReader::new(stream);
+            let head = headers(&mut turn).await;
+            assert!(head.starts_with("POST /v1/sessions/native-session/turn "));
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            let mut body = vec![0; length];
+            turn.read_exact(&mut body).await.unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["prompt"], "second prompt");
+            assert_eq!(request["context"], expected);
+            let body = r#"{"response":"native response"}"#;
+            turn.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut line = String::new();
+            assert_eq!(worker.read_line(&mut line).await.unwrap(), 0);
+        });
+        let provider = super::super::ServerlessGatewayProvider {
+            gateway_url: gateway,
+            grant: "grant".into(),
+            provider_name: "anthropic".into(),
+            execution: super::super::exec_worker::ExecutionWorker::new(
+                std::env::current_dir().unwrap(),
+            ),
+        };
+        provider.set_session_id("native-session");
+        let mut stream = provider
+            .complete(&messages, &[], "native system", None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(stream.next().await.unwrap().unwrap(), crate::message::StreamEvent::TextDelta(text) if text == "native response")
+        );
+        drop(stream);
+        drop(provider);
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_turn_refuses_gateway_without_context_capability_before_inference() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("GET /health "));
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"capabilities":["turns.v1"]}"#;
+            stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err(),
+                "native turn reached an old gateway"
+            );
+        });
+        let error = super::super::send_turn_with_context(
+            &gateway,
+            "native-session",
+            "grant",
+            "anthropic",
+            "prompt",
+            Some(TurnContext {
+                history: Vec::new(),
+                system: None,
+                current_message: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("turn_context.v1"));
+        assert!(error.to_string().contains("No inference request was sent"));
+        server.await.unwrap();
+    }
+}
