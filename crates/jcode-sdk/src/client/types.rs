@@ -30,6 +30,8 @@ pub struct RuntimeInfo {
     pub auth_method: Option<String>,
     /// OAuth account label the daemon's account router selected, if any.
     pub account_label: Option<String>,
+    /// Daemon-masked email of the account actually serving the session.
+    pub account_masked_email: Option<String>,
     pub providers: Vec<String>,
     pub routes: Vec<ModelRouteInfo>,
 }

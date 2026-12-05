@@ -363,6 +363,10 @@ pub enum ApiEvent {
         /// as chosen by the daemon's account router. Never a credential.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+        /// Masked email of the OAuth account actually serving this session.
+        /// None for older daemons or unknown/non-OAuth identities.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_masked_email: Option<String>,
     },
 
     /// Reply to `ListModels`: the models this session can switch to.
@@ -395,6 +399,10 @@ pub enum ApiEvent {
         /// as chosen by the daemon's account router. Never a credential.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+        /// Masked email of the OAuth account actually serving this session.
+        /// None for older daemons or unknown/non-OAuth identities.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_masked_email: Option<String>,
         routes: Vec<ModelRouteInfo>,
     },
 

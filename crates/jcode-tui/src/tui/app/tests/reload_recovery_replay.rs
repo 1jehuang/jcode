@@ -40,6 +40,7 @@ fn reload_replay_history(
         status_detail: None,
         upstream_provider: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         resolved_credential: None,
         reasoning_effort: None,

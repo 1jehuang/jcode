@@ -303,6 +303,7 @@ fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
                 provider_name: Some("Anthropic".into()),
                 error: None,
                 provider_oauth_email: None,
+                provider_oauth_masked_email: None,
                 provider_oauth_account_label: Some("claude-otter".into()),
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
@@ -419,6 +420,7 @@ fn test_remote_failover_resends_only_after_exact_confirmation() {
                     ),
                     error: None,
                     provider_oauth_email: None,
+                    provider_oauth_masked_email: None,
                     provider_oauth_account_label: Some(
                         if mismatch == "account" {
                             "wrong-account"
@@ -706,6 +708,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
                 provider_name: Some("Other".into()),
                 error: None,
                 provider_oauth_email: None,
+                provider_oauth_masked_email: None,
                 provider_oauth_account_label: None,
                 resolved_credential: None,
                 reasoning_effort: None,
@@ -724,6 +727,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
                 provider_name: None,
                 error: Some("Target is no longer in the auto-switch pool".into()),
                 provider_oauth_email: None,
+                provider_oauth_masked_email: None,
                 provider_oauth_account_label: None,
                 resolved_credential: None,
                 reasoning_effort: None,
@@ -1006,6 +1010,7 @@ fn test_remote_usage_limit_failover_collapses_into_one_line_with_account() {
                 provider_oauth_email: Some(crate::protocol::ProviderOAuthEmail::new(
                     "jeremy@gmail.com".to_string(),
                 )),
+                provider_oauth_masked_email: None,
                 provider_oauth_account_label: Some("openai-fox".into()),
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
@@ -1088,6 +1093,7 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
             provider_name: Some("Anthropic".to_string()),
             error: None,
             provider_oauth_email: None,
+            provider_oauth_masked_email: None,
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,
@@ -1138,6 +1144,7 @@ fn test_remote_fallback_resend_dropped_when_switch_fails() {
             provider_name: None,
             error: Some("switch failed".to_string()),
             provider_oauth_email: None,
+            provider_oauth_masked_email: None,
             provider_oauth_account_label: None,
             resolved_credential: None,
             reasoning_effort: None,

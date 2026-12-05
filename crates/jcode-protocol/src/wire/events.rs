@@ -719,6 +719,10 @@ pub enum ServerEvent {
         /// None means the provider has no known OAuth account label.
         #[serde(default)]
         provider_oauth_account_label: Option<String>,
+        /// Masked effective OAuth email for account UI, independent of telemetry.
+        /// Null clears an earlier identity. Never contains a raw email.
+        #[serde(default)]
+        provider_oauth_masked_email: Option<String>,
         /// Reasoning effort for providers that expose it
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning_effort: Option<String>,
@@ -841,6 +845,10 @@ pub enum ServerEvent {
         /// None means the provider has no known OAuth account label.
         #[serde(default)]
         provider_oauth_account_label: Option<String>,
+        /// Masked effective OAuth email for account UI, independent of telemetry.
+        /// Null clears an earlier identity. Never contains a raw email.
+        #[serde(default)]
+        provider_oauth_masked_email: Option<String>,
         /// Effort the switched-to model runs with. A switch can clear an
         /// effort the new model does not advertise, so clients must not keep
         /// showing the old one. Always serialized (`null` = no effort) so a

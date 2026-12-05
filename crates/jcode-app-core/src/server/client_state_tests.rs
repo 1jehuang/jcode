@@ -306,6 +306,50 @@ impl Provider for IdentityProvider {
 }
 
 #[test]
+fn provider_oauth_masked_email_uses_effective_account_without_raw_telemetry() {
+    use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
+    let provider = IdentityProvider {
+        credential: Some(Oauth),
+        label: Some("work1"),
+    };
+    assert_eq!(
+        super::provider_oauth_masked_email(&provider).as_deref(),
+        Some("w***1@example.test")
+    );
+    assert!(
+        super::selected_provider_oauth_email(&provider, false, || panic!(
+            "raw identity must remain gated"
+        ))
+        .is_none()
+    );
+    let api = IdentityProvider {
+        credential: Some(ApiKey),
+        label: Some("unrelated-saved-oauth"),
+    };
+    assert!(super::provider_oauth_masked_email(&api).is_none());
+    let unknown = IdentityProvider {
+        credential: Some(Oauth),
+        label: None,
+    };
+    assert!(super::provider_oauth_masked_email(&unknown).is_none());
+}
+
+#[test]
+fn provider_oauth_masked_email_matches_desktop_and_rejects_non_emails() {
+    for (email, masked) in [
+        ("jeremy1@example.com", "j***1@example.com"),
+        ("a@example.com", "a*@example.com"),
+        ("ab@example.com", "a*@example.com"),
+        ("é中界@example.com", "é***界@example.com"),
+    ] {
+        assert_eq!(super::mask_provider_email(email).as_deref(), Some(masked));
+    }
+    for email in ["otter", "", "@example.com", "local@", "local@bad@domain"] {
+        assert!(super::mask_provider_email(email).is_none());
+    }
+}
+
+#[test]
 fn provider_oauth_email_uses_exact_live_account() {
     let provider = IdentityProvider {
         credential: Some(jcode_provider_core::ResolvedCredential::Oauth),

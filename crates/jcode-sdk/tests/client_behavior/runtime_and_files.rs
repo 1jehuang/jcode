@@ -125,6 +125,7 @@ fn ga_runtime_and_file_methods_map_requests_and_typed_replies() {
                 model: Some("claude".to_string()),
                 reasoning_effort: Some("high".to_string()),
                 auth_method: Some("oauth".to_string()),
+                account_masked_email: Some("w***k@example.com".to_string()),
                 account_label: Some("work".to_string()),
                 routes: reply_routes.clone(),
             },
@@ -185,6 +186,10 @@ fn ga_runtime_and_file_methods_map_requests_and_typed_replies() {
     assert_eq!(runtime.model.as_deref(), Some("claude"));
     assert_eq!(runtime.providers, ["anthropic", "google"]);
     assert_eq!(runtime.routes, routes);
+    assert_eq!(
+        runtime.account_masked_email.as_deref(),
+        Some("w***k@example.com")
+    );
 
     client.set_api_key("gemini-api", "secret").expect("set key");
     client.clear_api_key("jcode").expect("clear key");

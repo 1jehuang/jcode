@@ -21,7 +21,7 @@ mod client_session;
 mod client_state;
 mod model_refresh;
 mod session_connections;
-pub(crate) use client_state::provider_oauth_email;
+pub(crate) use client_state::{provider_oauth_email, provider_oauth_masked_email};
 mod client_writer;
 mod comm_await;
 mod comm_control;

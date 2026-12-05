@@ -561,6 +561,7 @@ fn startup_history(session_id: &str) -> ServerEvent {
         status_detail: None,
         upstream_provider: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         resolved_credential: None,
         reasoning_effort: None,

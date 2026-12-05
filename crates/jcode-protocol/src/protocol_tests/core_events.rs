@@ -61,6 +61,7 @@ fn test_model_changed_roundtrip_carries_context_window() -> Result<()> {
         error: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
     };
@@ -90,6 +91,7 @@ fn test_model_changed_without_context_window_stays_absent() -> Result<()> {
         error: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
     };
@@ -787,6 +789,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         upstream_provider: None,
         resolved_credential: None,
         provider_oauth_email: None,
+        provider_oauth_masked_email: None,
         provider_oauth_account_label: None,
         reasoning_effort: None,
         service_tier: None,
@@ -1049,4 +1052,23 @@ fn history_delta_fields_are_backward_compatible() {
         panic!("expected history");
     };
     assert_eq!(messages_base_count, None);
+}
+
+#[test]
+fn masked_provider_email_is_additive_and_null_clears_identity() -> Result<()> {
+    for packet in [
+        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
+        r#"{"type":"model_changed","id":1,"model":"m"}"#,
+    ] {
+        let mut wire: serde_json::Value = serde_json::from_str(packet)?;
+        let old: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert!(serde_json::to_value(old)?["provider_oauth_masked_email"].is_null());
+        wire["provider_oauth_masked_email"] = serde_json::json!("j***1@example.com");
+        let event: ServerEvent = serde_json::from_value(wire)?;
+        assert_eq!(
+            serde_json::to_value(event)?["provider_oauth_masked_email"],
+            "j***1@example.com"
+        );
+    }
+    Ok(())
 }

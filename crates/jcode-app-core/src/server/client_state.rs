@@ -28,7 +28,7 @@ mod history_timing;
 use history_timing::Timing;
 pub(super) use history_timing::send_resume_todos;
 
-/// Do not probe any identity until telemetry is enabled. Only the provider
+/// Do not probe raw telemetry identity until telemetry is enabled. Only the provider
 /// may identify its effective OAuth credential. An API-key route must not expose the email
 /// of an unrelated saved subscription account.
 pub(crate) fn provider_oauth_email(
@@ -37,6 +37,33 @@ pub(crate) fn provider_oauth_email(
     selected_provider_oauth_email(provider, crate::telemetry::is_enabled(), || {
         provider.active_oauth_account_email()
     })
+}
+
+/// Account UI receives only a masked effective provider identity. The raw
+/// telemetry identity above remains gated and must not be reused for UI.
+pub(crate) fn provider_oauth_masked_email(provider: &dyn Provider) -> Option<String> {
+    if provider.active_resolved_credential()
+        == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+    {
+        return None;
+    }
+    mask_provider_email(&provider.active_oauth_account_email()?)
+}
+
+fn mask_provider_email(email: &str) -> Option<String> {
+    let (local, domain) = email.trim().split_once('@')?;
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+    let mut chars = local.chars();
+    let first = chars.next()?;
+    let last = chars.last().unwrap_or(first);
+    let masked = if local.chars().count() <= 2 {
+        format!("{first}*")
+    } else {
+        format!("{first}***{last}")
+    };
+    Some(format!("{masked}@{domain}"))
 }
 
 fn selected_provider_oauth_email(
@@ -232,6 +259,7 @@ async fn build_model_catalog(
             provider.reasoning_effort(),
             provider_oauth_email(provider.as_ref()),
             provider.serving_oauth_account_label(),
+            provider_oauth_masked_email(provider.as_ref()),
         )
     })
     .await?;
@@ -247,9 +275,13 @@ async fn build_model_catalog(
         source,
         provider_oauth_email,
         provider_oauth_account_label,
+        provider_oauth_masked_email,
     ) = {
         match live {
-            Some((catalog, (credential, tier, tiers, effort, email, account_label))) => {
+            Some((
+                catalog,
+                (credential, tier, tiers, effort, email, account_label, masked_email),
+            )) => {
                 let catalog = catalog.snapshot();
                 (
                     catalog.provider_name,
@@ -263,6 +295,7 @@ async fn build_model_catalog(
                     "live",
                     email,
                     account_label,
+                    masked_email,
                 )
             }
             None => {
@@ -303,6 +336,7 @@ async fn build_model_catalog(
                         "fallback",
                         provider_oauth_email(provider.as_ref()),
                         provider.serving_oauth_account_label(),
+                        provider_oauth_masked_email(provider.as_ref()),
                     )
                 })
                 .await?
@@ -342,6 +376,7 @@ async fn build_model_catalog(
         resolved_credential,
         provider_oauth_email,
         provider_oauth_account_label,
+        provider_oauth_masked_email,
         reasoning_effort,
         // Catalog replies still use History, so the TUI applies this field as
         // authoritative. Omitting it falsely turns off /fast status and its badge.
@@ -865,6 +900,7 @@ async fn send_history_from_persisted_session(
         upstream_provider: None,
         resolved_credential: provider.active_resolved_credential(),
         provider_oauth_email: provider_oauth_email(provider.as_ref()),
+        provider_oauth_masked_email: provider_oauth_masked_email(provider.as_ref()),
         provider_oauth_account_label: provider.serving_oauth_account_label(),
         reasoning_effort,
         // The transcript is persisted, but the tier is live provider state and
@@ -1050,6 +1086,8 @@ async fn send_history_with_guard(
     );
     let provider_oauth_email = provider_oauth_email(agent_guard.provider_handle().as_ref());
     let provider_oauth_account_label = agent_guard.provider_handle().serving_oauth_account_label();
+    let provider_oauth_masked_email =
+        provider_oauth_masked_email(agent_guard.provider_handle().as_ref());
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(agent_guard.session_for_history()));
@@ -1189,6 +1227,7 @@ async fn send_history_with_guard(
         resolved_credential,
         provider_oauth_email,
         provider_oauth_account_label,
+        provider_oauth_masked_email,
         reasoning_effort,
         service_tier,
         compaction_mode,

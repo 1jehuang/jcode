@@ -1108,6 +1108,7 @@ impl JcodeClient {
                 reasoning_effort,
                 auth_method,
                 account_label,
+                account_masked_email,
                 routes,
             } => {
                 let mut providers = Vec::new();
@@ -1130,6 +1131,7 @@ impl JcodeClient {
                     reasoning_effort,
                     auth_method,
                     account_label,
+                    account_masked_email,
                     providers,
                     routes,
                 })

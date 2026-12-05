@@ -216,6 +216,7 @@ pub struct BridgeState {
     current_credential: Option<String>,
     /// OAuth account label the daemon routed this session to.
     current_account: Option<String>,
+    current_account_masked_email: Option<String>,
     /// Reasoning effort last reported by the daemon, so identity events can
     /// carry it without a round trip.
     current_effort: Option<String>,
@@ -1769,6 +1770,7 @@ impl BridgeState {
                             self.current_effort = None;
                             self.current_credential = None;
                             self.current_account = None;
+                            self.current_account_masked_email = None;
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
@@ -2346,6 +2348,7 @@ impl BridgeState {
                     reasoning_effort: self.current_effort.clone(),
                     auth_method: self.current_credential.clone(),
                     account_label: self.current_account.clone(),
+                    account_masked_email: self.current_account_masked_email.clone(),
                 };
                 // Both a reply and a broadcast: the caller needs its request
                 // resolved, and every other client watching the session needs
@@ -2388,6 +2391,7 @@ impl BridgeState {
                         reasoning_effort: self.current_effort.clone(),
                         auth_method: self.current_credential.clone(),
                         account_label: self.current_account.clone(),
+                        account_masked_email: self.current_account_masked_email.clone(),
                     })
                 });
                 let Some(api_id) = self.take_simple(id, SimpleKind::ReasoningEffort) else {
@@ -2768,6 +2772,7 @@ impl BridgeState {
             // Effort is provider-specific. ModelChanged and auth pushes can
             // omit it, so never carry the previous provider's setting across.
             self.current_effort = None;
+            self.current_account_masked_email = None;
         }
         self.current_provider = Some(provider.to_string());
     }
@@ -2775,6 +2780,16 @@ impl BridgeState {
     /// Remember the credential the daemon resolved, when the event says.
     /// Older daemons omit the key, which keeps the last known value.
     fn note_credential(&mut self, event: &Value) {
+        // Identity snapshots are authoritative. Missing fields on old daemons
+        // must not retain an email from a previous route or attached session.
+        self.current_account_masked_email = event["provider_oauth_masked_email"]
+            .as_str()
+            .map(str::trim)
+            .filter(|email| email.contains('*') && email.contains('@'))
+            .map(str::to_string);
+        if event["resolved_credential"].as_str() == Some("api_key") {
+            self.current_account_masked_email = None;
+        }
         if let Some(credential) = event.get("resolved_credential") {
             self.current_credential = credential.as_str().map(str::to_string);
         }
@@ -2795,6 +2810,7 @@ impl BridgeState {
             reasoning_effort: self.current_effort.clone(),
             auth_method: self.current_credential.clone(),
             account_label: self.current_account.clone(),
+            account_masked_email: self.current_account_masked_email.clone(),
             routes: self.available_routes.clone(),
         }
     }
@@ -2810,6 +2826,7 @@ impl BridgeState {
                 .or_else(|| self.current_effort.clone()),
             auth_method: self.current_credential.clone(),
             account_label: self.current_account.clone(),
+            account_masked_email: self.current_account_masked_email.clone(),
         }
     }
 
