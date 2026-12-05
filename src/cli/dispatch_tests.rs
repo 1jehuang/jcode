@@ -573,3 +573,65 @@ async fn local_api_still_starts_its_daemon() {
     .unwrap_err();
     assert_eq!(error.to_string(), "local spawn called");
 }
+
+#[cfg(unix)]
+#[inline(never)]
+fn parse_serverless_mobile_guard(argv: &[&str]) -> Result<(bool, bool, bool), clap::Error> {
+    let argv: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+    std::thread::Builder::new()
+        .name("parse-mobile-guard-cli".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let args = <Args as clap::Parser>::try_parse_from(argv)?;
+            match args.command {
+                Some(Command::ApiBridge {
+                    stdio,
+                    require_serverless_context,
+                    ..
+                }) => Ok((args.serverless, stdio, require_serverless_context)),
+                other => panic!("expected API bridge, got {other:?}"),
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn serverless_mobile_guard_accepts_exact_production_launcher() {
+    for command in ["api", "api-bridge"] {
+        let parsed = parse_serverless_mobile_guard(&[
+            "jcode",
+            "--no-update",
+            "--serverless",
+            command,
+            "--stdio",
+            "--require-serverless-context",
+        ])
+        .unwrap();
+        assert_eq!(parsed, (true, true, true));
+        validate_serverless_context_guard(parsed.2, parsed.0).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn serverless_mobile_guard_rejects_local_api_launch() {
+    let (serverless, _, required) =
+        parse_serverless_mobile_guard(&["jcode", "api", "--stdio", "--require-serverless-context"])
+            .unwrap();
+    let error = validate_serverless_context_guard(required, serverless).unwrap_err();
+    assert!(error.to_string().contains("--serverless"));
+    assert!(validate_serverless_context_guard(false, false).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn serverless_mobile_guard_is_discoverable_without_starting_runtime() {
+    let help =
+        parse_serverless_mobile_guard(&["jcode", "--no-update", "--serverless", "api", "--help"])
+            .unwrap_err();
+    assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+    assert!(help.to_string().contains("--require-serverless-context"));
+}

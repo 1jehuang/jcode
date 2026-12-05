@@ -36,7 +36,27 @@ fn optional_env(key: &str) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
+fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result<()> {
+    anyhow::ensure!(
+        !required || serverless,
+        "--require-serverless-context requires --serverless and cannot use local inference"
+    );
+    Ok(())
+}
+
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(Command::ApiBridge {
+        require_serverless_context,
+        ..
+    }) = &args.command
+    {
+        validate_serverless_context_guard(
+            *require_serverless_context,
+            args.serverless && !args.no_serverless,
+        )?;
+    }
     arm_debug_client_parent_death_signal();
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
@@ -269,7 +289,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             tui_launch::run_client().await?;
         }
         #[cfg(unix)]
-        Some(Command::ApiBridge { api_socket, stdio }) => {
+        Some(Command::ApiBridge {
+            api_socket,
+            stdio,
+            require_serverless_context,
+        }) => {
+            validate_serverless_context_guard(require_serverless_context, args.serverless)?;
             if stdio || args.serverless {
                 if stdio {
                     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");

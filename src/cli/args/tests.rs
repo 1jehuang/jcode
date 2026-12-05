@@ -1168,7 +1168,7 @@ fn api_bridge_socket_flags_do_not_collide() {
     assert_eq!(args.socket.as_deref(), Some("/tmp/daemon.sock"));
     assert!(matches!(
         args.command,
-        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false }) if path == "/tmp/api.sock"
+        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false, require_serverless_context: false }) if path == "/tmp/api.sock"
     ));
 
     // The bare form must resolve both paths from the environment.
@@ -1177,7 +1177,8 @@ fn api_bridge_socket_flags_do_not_collide() {
         bare.command,
         Some(Command::ApiBridge {
             api_socket: None,
-            stdio: false
+            stdio: false,
+            require_serverless_context: false
         })
     ));
 
@@ -1191,7 +1192,8 @@ fn api_bridge_socket_flags_do_not_collide() {
                 Some(_),
                 Some(Command::ApiBridge {
                     api_socket: None,
-                    stdio: false
+                    stdio: false,
+                    require_serverless_context: false
                 })
             ))
         ),
@@ -1202,6 +1204,18 @@ fn api_bridge_socket_flags_do_not_collide() {
 #[cfg(unix)]
 #[test]
 fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
+    std::thread::Builder::new()
+        .name("parse-api-stdio-cli".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(api_stdio_parser_assertions)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn api_stdio_parser_assertions() {
     for command in ["api", "api-bridge"] {
         let args = Args::try_parse_from([
             "jcode",
@@ -1218,7 +1232,8 @@ fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
             args.command,
             Some(Command::ApiBridge {
                 api_socket: None,
-                stdio: true
+                stdio: true,
+                require_serverless_context: false
             })
         ));
         assert!(
