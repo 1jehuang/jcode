@@ -405,9 +405,13 @@ pub(super) async fn handle_comm_await_members(
             .as_ref()
             .and_then(|state| state.final_response.clone())
         {
-            let current_still_satisfies =
-                initial_statuses.is_empty() || mode_satisfied(&initial_statuses, mode.as_deref());
-            if current_still_satisfies {
+            // A wait key identifies a predicate, not a worker attempt. Current
+            // rows own status/report changes even when both satisfy that predicate.
+            // A durable final result remains a fallback when no member is available.
+            if initial_statuses
+                .iter()
+                .all(|member| member.status == "unknown")
+            {
                 let _ = ctx
                     .client_event_tx
                     .send(ServerEvent::CommAwaitMembersResponse {

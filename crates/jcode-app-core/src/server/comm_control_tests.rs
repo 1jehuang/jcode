@@ -166,3 +166,6 @@ include!("comm_control_tests/await_background_expired.rs");
 include!("comm_control_tests/await_upgrade_background.rs");
 include!("comm_control_tests/auto_worker_filter.rs");
 include!("comm_control_tests/client_attached_dispatch.rs");
+
+#[path = "comm_control_tests/await_cache_freshness.rs"]
+mod await_cache_freshness;
