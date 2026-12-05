@@ -1135,19 +1135,20 @@ pub(super) async fn handle_remote_event<B: Backend>(
             app.jarvis_listener.detach();
             app.revoke_cloud_environment();
             if let RemoteDisconnectReason::Protocol(error) = &reason {
-                let detail = format_disconnect_reason(&reason);
+                let detail: String = format_disconnect_reason(&reason)
+                    .chars()
+                    .flat_map(char::escape_debug)
+                    .collect();
                 crate::logging::error(&format!(
                     "Remote protocol error is not retryable; stopping reconnect loop: {}",
                     error
                 ));
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Remote protocol error. Stopped reconnecting to avoid replaying a large/corrupt session repeatedly. {}\n\nTry starting a fresh session, or resume after reducing/removing oversized tool output from the session history.",
-                    detail
-                )));
-                app.set_status_notice("Remote protocol error");
                 app.is_processing = false;
                 app.status = ProcessingStatus::Idle;
-                return Ok((RemoteEventOutcome::Quit, true));
+                anyhow::bail!(
+                    "Remote protocol error. Stopped reconnecting to avoid replaying a large/corrupt session repeatedly. {}\n\nTry starting a fresh session, or resume after reducing the size of the session history.",
+                    detail
+                );
             }
             handle_disconnect(app, state, Some(reason));
             Ok((RemoteEventOutcome::Reconnect, true))
