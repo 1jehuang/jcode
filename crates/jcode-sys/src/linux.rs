@@ -319,6 +319,7 @@ pub mod evdev {
         use super::*;
 
         #[test]
+        #[cfg_attr(miri, ignore = "Miri does not emulate ioctl")]
         fn non_input_devices_are_rejected() {
             let file = std::fs::File::open("/dev/null").unwrap();
             let mut bits = [0u8; 96];
@@ -474,6 +475,7 @@ mod tests {
 
     #[cfg(target_env = "gnu")]
     #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot call glibc allocator controls")]
     fn allocator_controls() {
         let _ = mallinfo2();
         malloc_trim();
