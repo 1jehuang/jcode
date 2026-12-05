@@ -45,11 +45,15 @@ run() {
 }
 run fixed
 run recovered-upgrade
-run legacy-reload RemoteIsolation LegacyLocalFallback
-run legacy-upgrade RemoteIsolation LegacyLocalFallback
-# This counterexample must actually cross the daemon upgrade boundary while
-# the old client remains alive, not merely repeat the old/old reload case.
-grep -q 'last |-> "UpgradeDaemon"' "$logs/legacy-upgrade.log"
-grep -q 'daemonVersion |-> "new"' "$logs/legacy-upgrade.log"
-run account-loss SavedAccountsSafe ExecNewClient
-printf '\nPASS: fixed/recovered models and all three expected counterexamples checked.\n'
+run legacy-upgrade RuntimePreserved ExecNewClient
+# Require the actual bug direction and omitted-mode/default interaction.
+grep -q 'runtime |-> "Serverless"' "$logs/legacy-upgrade.log"
+grep -q 'intended |-> "Local"' "$logs/legacy-upgrade.log"
+grep -q 'reexecMode |-> "unspecified"' "$logs/legacy-upgrade.log"
+grep -q 'defaultServerless |-> TRUE' "$logs/legacy-upgrade.log"
+grep -q 'clientVersion |-> "Old"' "$logs/legacy-upgrade.log"
+grep -q 'clientVersion |-> "New"' "$logs/legacy-upgrade.log"
+run fail-open-account NoWrongAccountTurn RunTurn
+grep -q 'turnAccount |-> "personal"' "$logs/fail-open-account.log"
+grep -q 'expected |-> "work"' "$logs/fail-open-account.log"
+printf '\nPASS: corrected/recovered models and both scoped counterexamples checked.\n'
