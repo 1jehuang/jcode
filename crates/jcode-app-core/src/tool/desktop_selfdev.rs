@@ -470,7 +470,7 @@ async fn connect_host(root: &Path, path: &Path) -> Result<Host> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     reject_symlink_components(path)?;
     let meta = std::fs::symlink_metadata(path)?;
-    let uid = unsafe { libc::geteuid() };
+    let uid = jcode_sys::geteuid();
     if !meta.file_type().is_socket() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
         bail!(
             "Refusing unsafe Desktop instance socket: {}",
@@ -664,9 +664,7 @@ struct ProcessGroup(u32);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.0 as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL);
     }
 }
 

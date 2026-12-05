@@ -99,9 +99,7 @@ impl Drop for BrowserFixture {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "/tmp".into());
         for (name, pid) in self.starts() {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
+            let _ = jcode_sys::kill(pid, libc::SIGTERM);
             for extension in ["pid", "sock"] {
                 let _ = std::fs::remove_file(
                     runtime.join(format!("browser-session-{name}.{extension}")),

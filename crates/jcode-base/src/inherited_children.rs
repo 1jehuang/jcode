@@ -80,10 +80,8 @@ mod imp {
                 // MCP children run in their own process group (see mcp client),
                 // so this also stops `npx` wrappers' node grandchildren.
                 // SAFETY: signalling a process group we created.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                let _ = jcode_sys::kill(-pid, libc::SIGKILL);
+                    let _ = jcode_sys::kill(pid, libc::SIGKILL);
                 killed += 1;
             }
         }

@@ -135,9 +135,7 @@ fn spawn_master(config: &[String], dir: &std::path::Path, deadline: Duration) ->
         }
         if Instant::now() >= until {
             // SAFETY: signals only the process group created above.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill(-(child.id() as i32), libc::SIGKILL);
             if let Err(error) = child.wait() {
                 crate::logging::warn(&format!("Cannot reap timed-out cloud SSH master: {error}"));
             }

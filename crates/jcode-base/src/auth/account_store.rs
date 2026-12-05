@@ -99,7 +99,7 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
         .open(home)?;
     let metadata = directory.metadata()?;
     anyhow::ensure!(
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
+        metadata.uid() == jcode_sys::geteuid() && metadata.mode() & 0o022 == 0,
         "Unsafe account store directory ownership or permissions"
     );
     let name = std::ffi::CString::new(path.file_name().unwrap().as_bytes())?;
@@ -119,7 +119,7 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
     let metadata = file.metadata()?;
     anyhow::ensure!(
         metadata.is_file()
-            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.uid() == jcode_sys::geteuid()
             && metadata.nlink() == 1
             && metadata.mode() & 0o777 == 0o600,
         "Unsafe account store lock ownership, type, links or permissions"

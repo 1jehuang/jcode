@@ -49,7 +49,7 @@ fn close_clients(pids: &[u32]) -> usize {
             };
             // SAFETY: kill only sends a signal; the pid was just verified to be
             // a live jcode client by the registry lookup.
-            pid > 1 && unsafe { libc::kill(pid, CLIENT_REPLACED_SIGNAL) } == 0
+            pid > 1 && jcode_sys::kill(pid, CLIENT_REPLACED_SIGNAL).is_ok()
         })
         .count()
 }

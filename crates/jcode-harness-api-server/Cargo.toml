@@ -6,6 +6,7 @@ publish = false
 description = "Harness API endpoint: bridges versioned API clients onto the internal jcode protocol"
 
 [dependencies]
+jcode-sys = { path = "../jcode-sys" }
 anyhow = "1"
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }

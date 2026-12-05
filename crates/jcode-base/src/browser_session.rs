@@ -126,9 +126,7 @@ pub fn reset_browser_session_for(session_id: &str, browser: Option<&str>) {
     {
         #[cfg(unix)]
         // SAFETY: plain signal to the pid this session's daemon recorded.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
+        let _ = jcode_sys::kill(pid as i32, libc::SIGTERM);
     }
     let _ = std::fs::remove_file(session_socket_path(&name));
     let _ = std::fs::remove_file(session_pid_path(&name));

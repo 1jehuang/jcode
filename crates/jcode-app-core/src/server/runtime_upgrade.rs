@@ -27,7 +27,7 @@ fn identity(path: &Path) -> Result<FileIdentity> {
     {
         use std::os::unix::fs::MetadataExt;
         // This is a local, same-user operation, not an arbitrary shell command.
-        let uid = unsafe { libc::geteuid() };
+        let uid = jcode_sys::geteuid();
         ensure!(
             meta.uid() == uid || meta.uid() == 0,
             "candidate has a different owner"

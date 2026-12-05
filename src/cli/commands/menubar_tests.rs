@@ -336,7 +336,7 @@ fn passwd_home_matches_getpwuid_and_ignores_home_env() {
             CStr::from_ptr((*pw).pw_dir).to_bytes(),
         ))
     };
-    let uid = unsafe { libc::getuid() };
+    let uid = jcode_sys::getuid();
     assert_eq!(passwd_home_dir_for_uid(uid).expect("passwd home"), expected);
 
     // Run the probe in a child with HOME pointing elsewhere. This process's

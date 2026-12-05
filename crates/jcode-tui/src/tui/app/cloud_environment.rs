@@ -222,9 +222,7 @@ impl Drop for FulfillProcessGroup {
     fn drop(&mut self) {
         // The CLI and its SSH transport are isolated in this group. Cancel all
         // descendants too, including when this future is aborted on a switch.
-        unsafe {
-            libc::kill(-(self.0 as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL);
     }
 }
 

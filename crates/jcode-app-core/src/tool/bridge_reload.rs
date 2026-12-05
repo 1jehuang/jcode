@@ -163,7 +163,7 @@ fn process_alive(pid: i32) -> bool {
 }
 
 async fn stop_process(pid: i32) {
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let _ = jcode_sys::kill(pid, libc::SIGTERM);
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline {
         if !process_alive(pid) {
@@ -171,7 +171,7 @@ async fn stop_process(pid: i32) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let _ = jcode_sys::kill(pid, libc::SIGKILL);
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline && process_alive(pid) {
         tokio::time::sleep(Duration::from_millis(50)).await;

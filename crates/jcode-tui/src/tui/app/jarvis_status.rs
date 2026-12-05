@@ -58,7 +58,7 @@ impl CaptureStatus {
             let metadata = fs::symlink_metadata(directory)?;
             anyhow::ensure!(
                 metadata.is_dir()
-                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.uid() == jcode_sys::geteuid()
                     && metadata.mode() & 0o077 == 0,
                 "Unsafe Jarvis runtime directory"
             );

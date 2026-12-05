@@ -41,7 +41,7 @@ async fn cancelling_supervision_removes_marker_and_leaves_no_child() {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             // SAFETY: signal zero observes only the isolated fixture process.
-            if unsafe { libc::kill(pid, 0) } == -1 {
+            if jcode_sys::kill(pid, 0).is_err() {
                 assert_eq!(
                     std::io::Error::last_os_error().raw_os_error(),
                     Some(libc::ESRCH)

@@ -309,9 +309,7 @@ impl OwnedChild {
     fn kill(&mut self) {
         if let Some(pid) = self.0.id() {
             // Only the dedicated group we created, including ProxyCommand helpers.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
             let _ = self.0.start_kill();
         }
     }

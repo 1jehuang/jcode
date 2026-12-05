@@ -524,7 +524,7 @@ mod tests {
 
         let _guard = lock_env();
         // Root ignores the directory write bit, so unlink would succeed anyway.
-        if unsafe { libc::geteuid() } == 0 {
+        if jcode_sys::geteuid() == 0 {
             return;
         }
         let temp = tempfile::tempdir().expect("tempdir");

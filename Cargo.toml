@@ -10,6 +10,7 @@ members = [
     ".",
     "crates/jcode-agent-runtime",
     "crates/jcode-app-core",
+    "crates/jcode-sys",
     "crates/jcode-docs-data",
     "crates/jcode-base",
     "crates/jcode-tui",
@@ -140,6 +141,7 @@ path = "src/bin/tui_bench.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-sys = { path = "crates/jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"], optional = true }
 

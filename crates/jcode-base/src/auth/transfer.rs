@@ -533,7 +533,7 @@ fn secure_directory(home: &Path, create: bool) -> Result<std::fs::File, Transfer
         return Err(TransferError::UnsafePath);
     }
     let metadata = directory.metadata().map_err(|_| TransferError::Io)?;
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != jcode_sys::geteuid() {
         return Err(TransferError::UnsafePath);
     }
     Ok(directory)
@@ -1183,7 +1183,7 @@ fn read_in(directory: &std::fs::File, name: &str, private: bool) -> Result<Vec<u
     let file = unsafe { std::fs::File::from_raw_fd(fd) };
     let metadata = file.metadata().map_err(|_| TransferError::Io)?;
     if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != jcode_sys::geteuid()
         || metadata.nlink() != 1
         || (private && metadata.mode() & 0o077 != 0)
     {

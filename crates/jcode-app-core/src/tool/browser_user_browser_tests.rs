@@ -114,9 +114,7 @@ impl Drop for Fixture {
             .unwrap_or_else(|| "/tmp".into());
         for start in self.lines("starts") {
             let (name, pid) = (start[0].as_str().unwrap(), start[1].as_i64().unwrap());
-            unsafe {
-                libc::kill(pid as i32, libc::SIGTERM);
-            }
+            let _ = jcode_sys::kill(pid as i32, libc::SIGTERM);
             for extension in ["pid", "sock"] {
                 let _ = std::fs::remove_file(
                     runtime.join(format!("browser-session-{name}.{extension}")),

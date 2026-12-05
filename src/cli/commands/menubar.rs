@@ -223,7 +223,7 @@ fn menubar_enabled_in_config() -> bool {
 /// (see [`menubar_helper_pids`]).
 #[cfg(target_os = "macos")]
 fn other_menubar_helper_alive() -> bool {
-    let uid = unsafe { libc::getuid() };
+    let uid = jcode_sys::getuid();
     let Ok(output) = std::process::Command::new("/bin/ps")
         .args(["-U", &uid.to_string(), "-o", "pid=,args="])
         .stderr(std::process::Stdio::null())
@@ -302,7 +302,7 @@ fn real_user_home() -> Option<std::path::PathBuf> {
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir() -> Option<std::path::PathBuf> {
-    passwd_home_dir_for_uid(unsafe { libc::getuid() })
+    passwd_home_dir_for_uid(jcode_sys::getuid())
 }
 
 #[cfg(any(target_os = "macos", all(unix, test)))]

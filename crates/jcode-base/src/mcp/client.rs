@@ -675,9 +675,7 @@ fn kill_process_group(child: &Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child leads its own process group (process_group(0)).
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
     }
     #[cfg(not(unix))]
     let _ = child;

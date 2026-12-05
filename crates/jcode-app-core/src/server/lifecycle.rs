@@ -231,7 +231,7 @@ async fn shutdown_temporary_server(
 
 #[cfg(unix)]
 fn parent_pid() -> Option<u32> {
-    let ppid = unsafe { libc::getppid() };
+    let ppid = jcode_sys::getppid();
     (ppid > 0).then_some(ppid as u32)
 }
 

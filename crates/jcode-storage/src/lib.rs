@@ -132,7 +132,7 @@ fn fallback_runtime_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn runtime_user_discriminator() -> String {
-    unsafe { libc::geteuid() }.to_string()
+    jcode_sys::geteuid().to_string()
 }
 
 #[cfg(not(unix))]

@@ -438,14 +438,14 @@ fn ssh_parent_watch() -> impl Fn() -> bool {
     #[cfg(unix)]
     {
         // SAFETY: getppid has no preconditions and cannot fail.
-        let parent = unsafe { libc::getppid() };
+        let parent = jcode_sys::getppid();
         #[cfg(target_os = "linux")]
         // SAFETY: PR_SET_PDEATHSIG only records a signal number for this process.
         unsafe {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
         }
         // SAFETY: as above. Also catches a parent that died before the prctl.
-        move || unsafe { libc::getppid() } != parent
+        move || jcode_sys::getppid() != parent
     }
     #[cfg(not(unix))]
     {

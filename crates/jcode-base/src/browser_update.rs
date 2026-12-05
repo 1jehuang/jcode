@@ -225,7 +225,7 @@ pub(super) fn stop_hosts_running(host: &std::path::Path) {
             };
             if std::path::Path::new(old) == host {
                 // SAFETY: plain signal to a process we matched by executable.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
+                let _ = jcode_sys::kill(pid, libc::SIGTERM);
             }
         }
     }

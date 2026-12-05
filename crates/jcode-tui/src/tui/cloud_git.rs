@@ -284,9 +284,7 @@ pub(crate) async fn bounded_output_for(
             #[cfg(unix)]
             if let Some(pid) = child.id() {
                 // Own process group only, including ProxyCommand descendants.
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                }
+                let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
             }
             if let Err(error) = child.kill().await {
                 crate::logging::debug(&format!("Failed to stop cloud git child: {error}"));
