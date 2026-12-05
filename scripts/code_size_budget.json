@@ -71,7 +71,7 @@
     "crates/jcode-tui-mermaid/src/lib.rs": 1635,
     "crates/jcode-tui-mermaid/src/mermaid_cache_render.rs": 1561,
     "crates/jcode-tui-mermaid/src/mermaid_viewport.rs": 2031,
-    "crates/jcode-render-core/src/swarm_gallery.rs": 2026,
+    "crates/jcode-tui-render/src/swarm_gallery.rs": 2026,
     "crates/jcode-tui/src/tui/app.rs": 2725,
     "crates/jcode-tui/src/tui/app/auth.rs": 3973,
     "crates/jcode-tui/src/tui/app/auth_account_picker.rs": 1236,
