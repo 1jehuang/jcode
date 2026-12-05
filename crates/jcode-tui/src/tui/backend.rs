@@ -419,6 +419,7 @@ impl RemoteConnection {
                 crate::terminal_launch::snapshot_client_terminal_env()
             },
             client_name: None,
+            mcp_servers: Default::default(),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();

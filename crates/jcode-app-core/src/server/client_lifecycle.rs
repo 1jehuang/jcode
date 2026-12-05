@@ -1546,6 +1546,7 @@ pub(super) async fn handle_client(
                 continue_on_disconnect: requested_continuation,
                 terminal_env,
                 client_name: _,
+                mcp_servers,
             } => {
                 if let Err(message) =
                     validated_subscribe_working_dir(
@@ -1577,6 +1578,13 @@ pub(super) async fn handle_client(
                 supports_user_response = requested_user_response;
                 supports_server_failover = requested_server_failover;
                 active_terminal_env = terminal_env;
+                record_session_mcp_servers(
+                    target_session_id.as_deref(),
+                    &client_session_id,
+                    &sessions,
+                    mcp_servers,
+                )
+                .await;
                 current_client_instance_id = client_instance_id.clone();
                 {
                     let mut connections = client_connections.write().await;

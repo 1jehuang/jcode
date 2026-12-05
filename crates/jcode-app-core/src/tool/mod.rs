@@ -1401,16 +1401,17 @@ impl Registry {
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
+        let session_servers =
+            crate::session_env::session_mcp_servers(session_id.as_deref().unwrap_or(""));
         let mcp_manager = if let Some(pool) = shared_pool {
             let sid = session_id.unwrap_or_else(|| "unknown".to_string());
-            Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
-                pool,
-                sid,
-                working_dir,
-            )))
+            McpManager::with_shared_pool_for_dir(pool, sid, working_dir)
         } else {
-            Arc::new(RwLock::new(McpManager::new()))
+            McpManager::new()
         };
+        let mcp_manager = Arc::new(RwLock::new(
+            mcp_manager.with_session_servers(session_servers),
+        ));
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
         let mcp_tool =
