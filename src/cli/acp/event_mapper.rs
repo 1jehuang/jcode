@@ -339,10 +339,13 @@ impl EventMapper {
         // report-back chain reaches this session, excluding the session
         // itself. Nested workers report to their parent member, so resolve
         // the chain transitively from the snapshot; unrelated swarms stay
-        // invisible.
+        // invisible. Previously announced members stay reachable: a terminal
+        // parent ages out of broadcasts while its children still update.
         let session_id = self._session_id.clone();
         let mut ours: Vec<&crate::protocol::SwarmMemberStatus> = Vec::new();
-        let mut reachable: Vec<String> = vec![session_id.clone()];
+        let mut reachable: Vec<String> = Vec::with_capacity(self.announced_subagents.len() + 1);
+        reachable.push(session_id.clone());
+        reachable.extend(self.announced_subagents.iter().cloned());
         // Fixed-point walk: a member becomes reachable once its parent is.
         let mut grew = true;
         while grew {

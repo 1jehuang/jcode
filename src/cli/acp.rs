@@ -317,7 +317,7 @@ impl SessionUiState {
 
 #[derive(Clone)]
 struct AcpRuntime {
-    stdout: Arc<Mutex<tokio::io::Stdout>>,
+    stdout: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     profile: AcpProfile,
     provider_choice: ProviderChoice,
@@ -339,7 +339,9 @@ impl AcpRuntime {
         provider_profile: Option<String>,
     ) -> Self {
         Self {
-            stdout: Arc::new(Mutex::new(tokio::io::stdout())),
+            stdout: Arc::new(Mutex::new(
+                Box::new(tokio::io::stdout()) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
+            )),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             profile,
             provider_choice,
@@ -1066,7 +1068,7 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(String::new(), reader, writer, 2);
+        let mut session = DaemonSession::new(String::new(), reader, writer, 2);
         let resume_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1107,6 +1109,9 @@ impl AcpRuntime {
                     ..
                 } => {
                     attached_id = session_id.clone();
+                    // Mapped updates before Done need the real id, not the
+                    // empty placeholder the session was constructed with.
+                    session.session_id = session_id.clone();
                     ui_state = SessionUiState::from_history_fields(
                         provider_name,
                         provider_model,
@@ -1122,6 +1127,10 @@ impl AcpRuntime {
                     anyhow::bail!(message);
                 }
                 other => {
+                    // The daemon sends the saved todo snapshot before Done on
+                    // resume; dropping it here hides the saved plan until the
+                    // next todo change.
+                    self.forward_mapped_event(&session, other.clone()).await?;
                     if self.profile.is_extended() {
                         self.write_jcode_extension_event(&attached_id, &other)
                             .await?;
