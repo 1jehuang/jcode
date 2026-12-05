@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -18,6 +19,11 @@ pub mod selection;
 pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
+
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    order_account_candidates, rotate_account_candidates,
+};
 
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
