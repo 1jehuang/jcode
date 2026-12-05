@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod conversation;
+mod routing_manifest;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
@@ -92,8 +93,8 @@ pub async fn bootstrap_serverless_tui_env(
             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
         )
     })?;
-    refresh_local_claude_accounts().await;
-    let (creds, vault_keys) = collect_local_byok_credentials_with_keys();
+    refresh_local_oauth_accounts().await;
+    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     let norm = provider_arg.trim().to_ascii_lowercase();
     let provider = match norm.as_str() {
         "" | "auto" | "claude" | "anthropic" | "anthropic-api" => {
@@ -106,11 +107,20 @@ pub async fn bootstrap_serverless_tui_env(
         "openai" | "openai-api" => "openai",
         other => other,
     };
-    let fingerprint = grant_cache_fingerprint(gateway_url, &account_token, provider, &creds);
+    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
+    let fingerprint =
+        routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing);
     let ex = match load_cached_grant(&fingerprint, now_unix_s()) {
         Some(ex) => ex,
         None => {
-            let ex = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+            let ex = exchange_grant_with_routing(
+                gateway_url,
+                &account_token,
+                provider,
+                creds,
+                Some(routing),
+            )
+            .await?;
             store_cached_grant(&fingerprint, &ex, now_unix_s());
             ex
         }
@@ -396,6 +406,43 @@ fn claude_bootstrap_refresh_needed(expires: i64, refresh: &str, now_ms: i64) -> 
         && !refresh.trim().is_empty()
 }
 
+async fn refresh_local_oauth_accounts() {
+    futures::join!(
+        refresh_local_claude_accounts(),
+        refresh_local_openai_accounts()
+    );
+}
+
+async fn refresh_local_openai_accounts() {
+    if provider_hidden("openai", &crate::config::config().provider.hidden_providers) {
+        return;
+    }
+    let Ok(accounts) = crate::auth::codex::list_accounts() else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let candidates = accounts.into_iter().filter(|account| {
+        claude_bootstrap_refresh_needed(
+            account.expires_at.unwrap_or(0),
+            &account.refresh_token,
+            now_ms,
+        )
+    });
+    refresh_bootstrap_accounts(
+        candidates,
+        CLAUDE_BOOTSTRAP_REFRESH_TIMEOUT,
+        |account| async move {
+            crate::auth::oauth::refresh_openai_tokens_for_account(
+                &account.refresh_token,
+                &account.label,
+            )
+            .await
+            .map(|_| ())
+        },
+    )
+    .await;
+}
+
 async fn refresh_local_claude_accounts() {
     // Hidden credentials must not trigger network activity either.
     if provider_hidden(
@@ -454,7 +501,17 @@ pub fn collect_local_byok_credentials() -> HashMap<String, String> {
 /// Like [`collect_local_byok_credentials`], plus the account-pool key of each
 /// uploaded slot in slot order (see [`SERVERLESS_VAULT_KEYS_ENV`]).
 pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, Vec<String>) {
+    let (credentials, keys, _) = collect_local_byok_upload();
+    (credentials, keys)
+}
+
+fn collect_local_byok_upload() -> (
+    HashMap<String, String>,
+    Vec<String>,
+    std::collections::HashSet<String>,
+) {
     let mut creds = HashMap::new();
+    let mut api_slots = std::collections::HashSet::new();
     let mut keys: HashMap<String, String> = HashMap::new();
     // API keys are collected separately and appended after OAuth account
     // slots: an API key must not shadow the user's subscription accounts.
@@ -531,7 +588,8 @@ pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, V
             "anthropic" | "openai" => format!("{provider}-api"),
             other => other.to_string(),
         };
-        append_slot(&mut creds, &mut keys, &provider, key, pool_key);
+        let slot = append_slot(&mut creds, &mut keys, &provider, key, pool_key);
+        api_slots.insert(slot);
     }
     // Respect `[provider] hidden_providers`: never ship a hidden provider's
     // credentials to the runtime vault.
@@ -547,7 +605,7 @@ pub fn collect_local_byok_credentials_with_keys() -> (HashMap<String, String>, V
                 .unwrap_or_else(|| slot.split('#').next().unwrap_or(slot).to_string())
         })
         .collect();
-    (creds, ordered)
+    (creds, ordered, api_slots)
 }
 
 /// Use the same saved-key resolver as local providers, not just the process
@@ -583,7 +641,7 @@ fn append_slot(
     provider: &str,
     secret: String,
     pool_key: String,
-) {
+) -> String {
     let slot = if !creds.contains_key(provider) {
         provider.to_string()
     } else {
@@ -594,7 +652,8 @@ fn append_slot(
         format!("{provider}#{n}")
     };
     keys.insert(slot.clone(), pool_key);
-    creds.insert(slot, secret);
+    creds.insert(slot.clone(), secret);
+    slot
 }
 
 fn provider_hidden(slot: &str, hidden: &[String]) -> bool {
@@ -746,15 +805,30 @@ pub async fn exchange_grant(
     provider: &str,
     credentials: HashMap<String, String>,
 ) -> Result<GrantExchange> {
+    exchange_grant_with_routing(gateway_url, account_token, provider, credentials, None).await
+}
+
+/// Exchange credentials together with a local routing policy snapshot.
+pub async fn exchange_grant_with_routing(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    credentials: HashMap<String, String>,
+    routing: Option<jcode_provider_core::VaultRoutingManifest>,
+) -> Result<GrantExchange> {
     let client = build_http_client(gateway_url)?;
     let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
+    let mut body = serde_json::json!({
+        "account_token": account_token,
+        "provider": provider,
+        "credentials": credentials,
+    });
+    if let Some(routing) = routing {
+        body["routing"] = serde_json::to_value(routing)?;
+    }
     let resp = client
         .post(&url)
-        .json(&serde_json::json!({
-            "account_token": account_token,
-            "provider": provider,
-            "credentials": credentials,
-        }))
+        .json(&body)
         .send()
         .await
         .with_context(|| format!("could not reach serverless gateway at {url}"))?;
@@ -876,15 +950,18 @@ pub async fn run_interactive_session(
             "No Jcode account token found. Run `jcode account login` first (free accounts supported)."
         )
     })?;
-    refresh_local_claude_accounts().await;
-    let creds = collect_local_byok_credentials();
+    refresh_local_oauth_accounts().await;
+    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
+    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let provider = if provider.eq_ignore_ascii_case("auto") || provider.trim().is_empty() {
         "anthropic"
     } else {
         provider
     };
 
-    let exch = exchange_grant(gateway_url, &account_token, provider, creds).await?;
+    let exch =
+        exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
+            .await?;
     let session_id = session_id.unwrap_or_else(|| {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
