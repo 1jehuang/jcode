@@ -27,7 +27,12 @@ fn memory_state_label(state: &MemoryStateSnapshot) -> String {
 }
 
 impl EventMapper {
-    pub(super) fn new(session_id: String, profile: AcpProfile, notices_enabled: bool) -> Self {
+    pub(super) fn new(
+        session_id: String,
+        profile: AcpProfile,
+        notices_enabled: bool,
+        subagents_supported: bool,
+    ) -> Self {
         Self {
             _session_id: session_id,
             profile,
@@ -36,7 +41,31 @@ impl EventMapper {
             last_notification: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
+            subagents_supported,
+            announced_subagents: HashSet::new(),
+            subagent_states: HashMap::new(),
         }
+    }
+
+    /// Set the profile and client capability on a mapper constructed before
+    /// both were known (session construction happens before the first
+    /// prompt). Tool-input bookkeeping stays; only capability-dependent
+    /// behavior changes.
+    pub(super) fn reconfigure(
+        &mut self,
+        profile: AcpProfile,
+        notices_enabled: bool,
+        subagents_supported: bool,
+    ) {
+        self.profile = profile;
+        self.notices_enabled = notices_enabled;
+        self.subagents_supported = subagents_supported;
+    }
+
+    /// Adopt the daemon-assigned session id on a mapper constructed for a
+    /// probe session before subscribe/attach completed.
+    pub(super) fn set_session_id(&mut self, session_id: String) {
+        self._session_id = session_id;
     }
 
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
@@ -49,6 +78,7 @@ impl EventMapper {
         }
         match event {
             ServerEvent::TextDelta { text } => vec![agent_message_chunk(text)],
+            ServerEvent::ReasoningDelta { text } => vec![agent_thought_chunk(text)],
             ServerEvent::TextReplace { text } => vec![agent_message_chunk(text)],
             // ACP chunks cannot retract prior output. Surface the corrected
             // source links rather than silently discarding provider metadata.
@@ -141,6 +171,8 @@ impl EventMapper {
                     }
                 }]
             })],
+            ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
+            ServerEvent::Todos { payload, .. } => todos_plan_update(&payload),
             ServerEvent::Compaction { trigger, .. } if self.profile.is_extended() => vec![json!({
                 "sessionUpdate": "agent_message_chunk",
                 "content": {
@@ -258,6 +290,146 @@ impl EventMapper {
             _ => Vec::new(),
         }
     }
+
+    /// Map a daemon swarm snapshot to ACP `subagent_update` notifications for
+    /// the members this session spawned. The ACP spec requires the client to
+    /// advertise the `subagents` capability first, an announcing update before
+    /// any state patch, and one state snapshot per lifecycle change rather
+    /// than one per broadcast.
+    fn map_swarm_status(&mut self, members: &[crate::protocol::SwarmMemberStatus]) -> Vec<Value> {
+        if !self.subagents_supported {
+            return Vec::new();
+        }
+        // Same ownership rule as the TUI inline gallery: only members whose
+        // report-back chain reaches this session, excluding the session
+        // itself. Unrelated members sharing the swarm stay invisible.
+        let session_id = &self._session_id;
+        let mut updates = Vec::new();
+        for member in members {
+            if member.session_id == *session_id
+                || member.report_back_to_session_id.as_deref() != Some(session_id.as_str())
+            {
+                continue;
+            }
+            let state = subagent_state(&member.status);
+            if self.announced_subagents.insert(member.session_id.clone()) {
+                let mut update = json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": member.session_id,
+                    "state": state_json(state, &member.status),
+                });
+                if let Some(object) = update.as_object_mut() {
+                    let title = member
+                        .task_label
+                        .clone()
+                        .or_else(|| member.friendly_name.clone());
+                    if let Some(title) = title {
+                        object.insert("title".to_string(), json!(title));
+                    }
+                    let description = member.detail.clone();
+                    if let Some(description) = description {
+                        object.insert("description".to_string(), json!(description));
+                    }
+                }
+                self.subagent_states
+                    .insert(member.session_id.clone(), state);
+                updates.push(update);
+                continue;
+            }
+            if self.subagent_states.get(&member.session_id) != Some(&state) {
+                updates.push(json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": member.session_id,
+                    "state": state_json(state, &member.status),
+                }));
+                self.subagent_states
+                    .insert(member.session_id.clone(), state);
+            }
+        }
+        updates
+    }
+}
+
+/// Map a daemon swarm member lifecycle status onto the ACP subagent state
+/// vocabulary. Active statuses are `running`; terminal statuses report
+/// `idle` with a stop reason; anything unrecognized stays `unknown` instead
+/// of inventing activity.
+fn subagent_state(status: &str) -> &'static str {
+    match status {
+        "running" | "streaming" | "thinking" | "queued" | "running_stale" => "running",
+        "ready" | "completed" | "done" => "idle",
+        "failed" | "crashed" => "idle",
+        "stopped" => "idle",
+        "closed" | "disconnected" => "idle",
+        _ => "unknown",
+    }
+}
+
+/// Build the ACP state snapshot for a subagent. Terminal states carry a stop
+/// reason so clients can tell success (`end_turn`) from cancellation and
+/// failure.
+fn state_json(state: &'static str, status: &str) -> Value {
+    match (state, status) {
+        ("idle", "completed" | "done") => json!({
+            "state": "idle",
+            "stopReason": "end_turn",
+        }),
+        ("idle", "failed" | "crashed") => json!({
+            "state": "idle",
+            "stopReason": "error",
+        }),
+        ("idle", "stopped") => json!({
+            "state": "idle",
+            "stopReason": "cancelled",
+        }),
+        ("idle", _) => json!({ "state": "idle" }),
+        ("running", _) => json!({ "state": "running" }),
+        _ => json!({ "state": "unknown" }),
+    }
+}
+
+fn agent_thought_chunk(text: String) -> Value {
+    json!({
+        "sessionUpdate": "agent_thought_chunk",
+        "content": {
+            "type": "text",
+            "text": text,
+        }
+    })
+}
+
+/// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
+/// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
+/// accept pending/in_progress/completed, so cancelled todos are dropped the
+/// same way the TUI todo view drops them.
+fn todos_plan_update(payload: &str) -> Vec<Value> {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return Vec::new();
+    };
+    let Some(todos) = value.get("todos").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let entries: Vec<Value> = todos
+        .iter()
+        .filter(|todo| {
+            let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+            !crate::todo::todo_status_is_cancelled(status)
+        })
+        .map(|todo| {
+            json!({
+                "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
+                "status": todo.get("status").and_then(Value::as_str).unwrap_or("pending"),
+                "priority": todo.get("priority").and_then(Value::as_str).unwrap_or("medium"),
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        "sessionUpdate": "plan",
+        "entries": entries,
+    })]
 }
 
 /// ACP notice descriptions are plain text (session-notices RFD), while daemon
