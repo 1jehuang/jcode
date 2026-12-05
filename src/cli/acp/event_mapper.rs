@@ -7,6 +7,7 @@ impl EventMapper {
             profile,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
+            open_tools: Vec::new(),
             subagents_supported,
             announced_subagents: HashSet::new(),
             subagent_states: HashMap::new(),
@@ -41,6 +42,8 @@ impl EventMapper {
             ServerEvent::ToolStart { id, name } => {
                 self.current_tool_id = Some(id.clone());
                 self.tool_inputs.entry(id.clone()).or_default();
+                self.open_tools.retain(|open| open != &id);
+                self.open_tools.push(id.clone());
                 vec![json!({
                     "sessionUpdate": "tool_call",
                     "toolCallId": id,
@@ -91,6 +94,7 @@ impl EventMapper {
             } => {
                 // Long sessions would otherwise retain every tool input buffer.
                 let input = self.tool_inputs.remove(&id);
+                self.open_tools.retain(|open| open != &id);
                 let mut update = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": id,
@@ -157,6 +161,26 @@ impl EventMapper {
             })],
             _ => Vec::new(),
         }
+    }
+
+    /// End-of-turn cleanup. V1 ToolCallStatus has no `cancelled`, so an
+    /// abandoned tool needs a v1-terminal status or the client spinner stays
+    /// `in_progress` forever. Client-initiated cancels are excluded because
+    /// the client pre-marked those tools itself (v1 prompt-turn spec).
+    pub(super) fn turn_ended(&mut self, close_open_tools: bool) -> Vec<Value> {
+        self.current_tool_id = None;
+        let mut updates = Vec::new();
+        for id in std::mem::take(&mut self.open_tools) {
+            self.tool_inputs.remove(&id);
+            if close_open_tools {
+                updates.push(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "status": "failed",
+                }));
+            }
+        }
+        updates
     }
 
     /// Map a daemon swarm snapshot to ACP `subagent_update` notifications for
