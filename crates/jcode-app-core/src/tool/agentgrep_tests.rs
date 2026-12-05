@@ -515,6 +515,49 @@ fn build_find_args_still_rejects_unscoped_empty_query() {
 }
 
 #[test]
+fn build_grep_args_missing_query_shows_a_working_example() {
+    // gt1130-05: a bare `agentgrep grep` call with no query failed instantly
+    // with only "agentgrep grep requires 'query'", which named the missing
+    // field but gave no example to copy on the next try. The message now
+    // includes a one-line working call and points to mode: "find"/"outline"
+    // for when there is no search term yet.
+    let ctx = test_ctx(Path::new("/tmp/root"));
+    let params = AgentGrepInput {
+        mode: "grep".to_string(),
+        query: None,
+        file: None,
+        terms: None,
+        regex: None,
+        path: None,
+        glob: None,
+        file_type: None,
+        hidden: None,
+        no_ignore: None,
+        max_files: None,
+        max_regions: None,
+        full_region: None,
+        debug_plan: None,
+        debug_score: None,
+        paths_only: None,
+    };
+
+    let error = build_grep_args(&params, &ctx).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.starts_with("agentgrep grep requires 'query'"),
+        "message should still name the missing field first: {message}"
+    );
+    assert!(
+        message.contains("mode: \"grep\", query: \"TODO\", path: \"src\""),
+        "message should show a one-line working example: {message}"
+    );
+    assert!(
+        message.contains("mode: \"find\"") && message.contains("mode: \"outline\""),
+        "message should point to find/outline for when there is no search term yet: {message}"
+    );
+}
+
+#[test]
 fn build_smart_args_uses_terms() {
     let ctx = test_ctx(Path::new("/workspace"));
     let params = AgentGrepInput {
