@@ -73,6 +73,14 @@ pub(super) async fn idle_live_agent(
     let agent =
         super::worker_revive::live_or_revived_agent(session_id, sessions, swarm_members).await?;
 
+    reserve_live_agent(session_id, agent, swarm_members).await
+}
+
+pub(super) async fn reserve_live_agent(
+    session_id: &str,
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
     // restored from disk after a server restart carry a closed placeholder
     // channel. Both are still server-drivable, so they must remain wakeable:
@@ -189,6 +197,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         &turn_lease,
     );
     let event_tx = events.sender();
+    let peer_agent = Arc::clone(OwnedMutexGuard::mutex(&agent));
     let session_id = session_id.to_string();
     crate::runtime_activity::spawn_session(&session_id.clone(), async move {
         let start_message_index = agent.message_count();
@@ -282,6 +291,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         drop(reservation);
         events.finish().await;
         drop(turn_lease);
+        super::background_tasks::run_pending_peer_messages(&session_id, peer_agent, swarm).await;
     })
     .is_some()
 }
@@ -580,3 +590,7 @@ mod durable_error_tests {
         drop(agent.lock().await);
     }
 }
+
+#[cfg(test)]
+#[path = "peer_message_tests.rs"]
+mod peer_message_tests;
