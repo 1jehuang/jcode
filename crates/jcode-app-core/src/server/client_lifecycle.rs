@@ -1060,7 +1060,7 @@ pub(super) async fn handle_client(
                     | Request::RunSubagent { .. }
             )
         {
-            agent.lock().await.activate_concurrency_tracking();
+            crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async { agent.lock().await.activate_concurrency_tracking(); }).await;
             provisional_session = false;
         }
 
@@ -1686,7 +1686,7 @@ pub(super) async fn handle_client(
                         }
                     } else {
                         if provisional_session {
-                            agent.lock().await.activate_concurrency_tracking();
+                            crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async { agent.lock().await.activate_concurrency_tracking(); }).await;
                         }
                         handle_subscribe(
                             id,
@@ -1718,7 +1718,7 @@ pub(super) async fn handle_client(
                     }
                 } else {
                     if provisional_session {
-                        agent.lock().await.activate_concurrency_tracking();
+                        crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async { agent.lock().await.activate_concurrency_tracking(); }).await;
                     }
                     handle_subscribe(
                         id,
@@ -2405,14 +2405,16 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) {
+                            crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
                             // processing state, task ownership, fanout, cancel,
                             // failover, completion and disconnected continuation.
                             if provisional_session {
-                                agent.lock().await.activate_concurrency_tracking();
+                                crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async { agent.lock().await.activate_concurrency_tracking(); }).await;
                                 provisional_session = false;
                             }
                             if !client_is_processing {
