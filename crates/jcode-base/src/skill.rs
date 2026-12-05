@@ -814,7 +814,7 @@ impl SkillRegistry {
 
     fn insert_shared_skill(&mut self, skill: Arc<Skill>) {
         if let Some(shadowed) = self.skills.get(&skill.name)
-            && shadowed.path != skill.path
+            && Self::is_different_skill_file(&shadowed.path, &skill.path)
         {
             crate::logging::warn(&format!(
                 "Skill '{}' from '{}' shadows '{}'",
@@ -824,6 +824,20 @@ impl SkillRegistry {
             ));
         }
         self.skills.insert(skill.name.clone(), skill);
+    }
+
+    /// Whether two skill paths name different files. One file can be reached
+    /// through two skill roots (e.g. `.claude/skills/<name>` symlinked to
+    /// `.agents/skills/<name>`), and then replacing one spelling with the other
+    /// hides nothing. Paths that cannot be resolved are compared as written.
+    fn is_different_skill_file(a: &Path, b: &Path) -> bool {
+        if a == b {
+            return false;
+        }
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a != b,
+            _ => true,
+        }
     }
 
     /// Parse `/skill-name` and `/skill-name prompt...` invocations.

@@ -318,6 +318,30 @@ fn project_skill_precedence_covers_all_source_combinations() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn one_skill_file_reached_through_a_symlink_is_not_a_different_file() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let agents = temp.path().join(".agents/skills");
+    let content = "---\nname: demo\ndescription: demo\n---\nbody\n";
+    let real = write_skill_file(&agents, "demo", content);
+    let claude = temp.path().join(".claude/skills");
+    std::fs::create_dir_all(&claude).expect("create claude skills");
+    std::os::unix::fs::symlink(agents.join("demo"), claude.join("demo")).expect("symlink");
+    let linked = claude.join("demo/SKILL.md");
+    // Same bytes, another file: that one really is hidden.
+    let copy = write_skill_file(&temp.path().join("copy"), "demo", content);
+    let missing = temp.path().join("missing/SKILL.md");
+
+    assert!(!SkillRegistry::is_different_skill_file(&linked, &real));
+    assert!(!SkillRegistry::is_different_skill_file(&missing, &missing));
+    assert!(SkillRegistry::is_different_skill_file(&copy, &real));
+    assert!(SkillRegistry::is_different_skill_file(&missing, &real));
+    // Only the warning changes: the clash still resolves to `.agents`.
+    let overlay = SkillRegistry::load_project_overlay(Some(temp.path())).unwrap();
+    assert_eq!(overlay.get("demo").unwrap().path, real);
+}
+
 #[test]
 fn global_skill_precedence_is_identical_on_load_and_reload() {
     let _guard = crate::storage::lock_test_env();
