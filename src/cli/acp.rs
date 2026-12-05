@@ -1,6 +1,6 @@
 use super::dispatch;
 use super::provider_init::ProviderChoice;
-use crate::protocol::{Request, ServerEvent};
+use crate::protocol::{MemoryActivitySnapshot, MemoryStateSnapshot, Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -387,6 +387,7 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    notices_enabled: Arc<AtomicBool>,
 }
 
 impl AcpRuntime {
@@ -403,6 +404,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            notices_enabled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -454,6 +456,9 @@ impl AcpRuntime {
         match method {
             "initialize" => {
                 if let Some(id) = message.id {
+                    let notices_enabled = client_supports_notices(message.params.as_object());
+                    self.notices_enabled
+                        .store(notices_enabled, Ordering::Relaxed);
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
                 }
@@ -1297,7 +1302,11 @@ impl AcpRuntime {
             return Err(err);
         }
 
-        let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
+        let mut mapper = EventMapper::new(
+            session.session_id.clone(),
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
+        );
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
@@ -1718,6 +1727,8 @@ async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Re
 struct EventMapper {
     _session_id: String,
     profile: AcpProfile,
+    notices_enabled: bool,
+    last_memory_state: Option<&'static str>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
 }
@@ -1754,6 +1765,14 @@ fn compatibility_option_value(
                 value_fields.join(" or ")
             )
         })
+}
+
+fn client_supports_notices(params: Option<&serde_json::Map<String, Value>>) -> bool {
+    params
+        .and_then(|params| params.get("clientCapabilities"))
+        .and_then(|caps| caps.get("session"))
+        .and_then(|session| session.get("notices"))
+        .is_some_and(|notices| notices.is_object())
 }
 
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
