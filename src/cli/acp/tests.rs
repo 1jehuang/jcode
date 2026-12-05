@@ -442,6 +442,59 @@ fn event_mapper_maps_tool_lifecycle() {
 }
 
 #[test]
+fn turn_ended_closes_abandoned_tools_as_failed() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "straggler".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolExec {
+        id: "straggler".to_string(),
+        name: "bash".to_string(),
+    });
+    let updates = mapper.turn_ended(true);
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "straggler",
+            "status": "failed",
+        })]
+    );
+    // Completed tools are not re-closed and a second turn starts clean.
+    assert!(mapper.turn_ended(true).is_empty());
+}
+
+#[test]
+fn turn_ended_after_client_cancel_only_clears_buffers() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "cancelled".to_string(),
+        name: "bash".to_string(),
+    });
+    let updates = mapper.turn_ended(false);
+    assert!(updates.is_empty());
+    assert!(mapper.tool_inputs.is_empty());
+    assert!(mapper.open_tools.is_empty());
+}
+
+#[test]
+fn turn_ended_leaves_finished_tools_alone() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "done".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolDone {
+        id: "done".to_string(),
+        name: "bash".to_string(),
+        output: "ok".to_string(),
+        error: None,
+    });
+    assert!(mapper.turn_ended(true).is_empty());
+}
+
+#[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     for id in ["a", "b"] {
