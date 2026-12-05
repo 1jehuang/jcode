@@ -260,6 +260,122 @@ pub(super) fn member_status_is_dead(status: &str) -> bool {
     matches!(status, "failed" | "stopped" | "crashed")
 }
 
+/// How long a `spawned` member may sit without subscribing before the sweep
+/// gives up on it. Matches the task staleness window so one knob bounds both.
+pub(super) fn swarm_spawned_member_timeout() -> Duration {
+    Duration::from_secs(configured_positive_u64(
+        "JCODE_SWARM_SPAWNED_MEMBER_TIMEOUT_SECS",
+        DEFAULT_SWARM_TASK_STALE_AFTER_SECS,
+    ))
+}
+
+/// Owning PID recorded in the `active_pids` registry for `session_id`.
+/// Read and parse failures both mean "no marker", same as a missing file.
+pub(super) fn member_owner_pid(session_id: &str) -> Option<u32> {
+    let dir = crate::storage::active_pids_dir()?;
+    if let Ok(raw) = std::fs::read_to_string(dir.join(session_id))
+        && let Ok(pid) = raw.trim().parse::<u32>()
+    {
+        return Some(pid);
+    }
+    None
+}
+
+/// Pure classification so the sweep's decisions stay unit-testable without
+/// filesystem or process state: which non-terminal members must transition.
+///
+/// - `spawned` members that never subscribed past the timeout window: the
+///   child either failed to launch or died before reaching the server, so it
+///   can never report by itself.
+/// - `running` members whose owning process is gone: silent death outside
+///   turn processing never reaches disconnect cleanup, so the sweep is the
+///   only witness.
+pub(super) fn stuck_member_transitions(
+    members: &HashMap<String, SwarmMember>,
+    spawned_timeout: Duration,
+    owner_pid_alive: impl Fn(&SwarmMember) -> bool,
+) -> Vec<(String, &'static str, &'static str)> {
+    let mut transitions = Vec::new();
+    for member in members.values() {
+        if member.status == "spawned" && member.last_status_change.elapsed() >= spawned_timeout {
+            transitions.push((
+                member.session_id.clone(),
+                "failed",
+                "spawned client never subscribed",
+            ));
+        } else if member.status == "running"
+            && member.last_status_change.elapsed() >= spawned_timeout
+            && !owner_pid_alive(member)
+        {
+            transitions.push((
+                member.session_id.clone(),
+                "crashed",
+                "owning process exited",
+            ));
+        }
+    }
+    transitions
+}
+
+/// Periodic backstop for member statuses nothing else can move: reuses the
+/// staleness sweep's interval so no new timer is introduced.
+async fn sweep_stuck_swarm_members(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+) {
+    let timeout = swarm_spawned_member_timeout();
+    let candidates = {
+        let members = swarm_members.read().await;
+        stuck_member_transitions(&members, timeout, |member| {
+            member_owner_pid(&member.session_id)
+                .map(crate::server::lifecycle::process_alive)
+                .unwrap_or(true)
+        })
+    };
+    for (session_id, status, detail) in candidates {
+        log_swarm_lifecycle(
+            "member_stuck_sweep_transition",
+            vec![
+                ("session_id", session_id.clone()),
+                ("new_status", status.to_string()),
+            ],
+        );
+        update_member_status(
+            &session_id,
+            status,
+            Some(detail.to_string()),
+            swarm_members,
+            swarms_by_id,
+            None,
+            None,
+            None,
+        )
+        .await;
+        // A crashed running member cannot finish its assignments; release
+        // them through the same salvage path a disconnect-while-processing
+        // death uses.
+        let swarm_id = {
+            let members = swarm_members.read().await;
+            members
+                .get(&session_id)
+                .and_then(|member| member.swarm_id.clone())
+        };
+        if let Some(swarm_id) = swarm_id {
+            salvage_assignments_of_dead_member(
+                &session_id,
+                &swarm_id,
+                swarm_members,
+                swarms_by_id,
+                swarm_plans,
+                swarm_coordinators,
+            )
+            .await;
+        }
+    }
+}
+
 /// How long a finished spawned worker may sit idle before the server reaps it
 /// (closes its client and removes the member). `0` disables reaping.
 ///
@@ -563,6 +679,7 @@ pub(super) async fn refresh_swarm_task_staleness(
     swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
 ) {
+    sweep_stuck_swarm_members(swarm_members, swarms_by_id, swarm_plans, swarm_coordinators).await;
     let now_ms = now_unix_ms();
     let stale_after_ms = swarm_task_stale_after().as_millis() as u64;
     let changed_swarm_ids = {

@@ -425,6 +425,56 @@ fn spawn_assigned_task_run(
                 crate::logging::warn(&format!(
                     "Assigned task {task_id} could not reserve {target_session}: {error}"
                 ));
+                // No retry path exists; leaving the member `queued` strands it
+                // because nothing else will ever claim this assignment.
+                let now_ms = now_unix_ms();
+                {
+                    let mut plans = swarm_plans.write().await;
+                    if let Some(plan) = plans.get_mut(&swarm_id)
+                        && let Some(item) = plan.items.iter_mut().find(|item| item.id == task_id)
+                    {
+                        item.status = "failed".to_string();
+                        let progress = plan.task_progress.entry(task_id.clone()).or_default();
+                        progress.last_heartbeat_unix_ms = Some(now_ms);
+                        progress.last_checkpoint_unix_ms = Some(now_ms);
+                        progress.checkpoint_summary = Some(truncate_detail(
+                            &format!("lease claim failed: {error}"),
+                            120,
+                        ));
+                        progress.completed_at_unix_ms = Some(now_ms);
+                        progress.stale_since_unix_ms = None;
+                        plan.version += 1;
+                    }
+                }
+                update_member_status(
+                    &target_session,
+                    "failed",
+                    Some(truncate_detail(
+                        &format!("could not reserve session for task: {error}"),
+                        120,
+                    )),
+                    &swarm_members,
+                    &swarms_by_id,
+                    Some(&event_history),
+                    Some(&event_counter),
+                    Some(&swarm_event_tx),
+                )
+                .await;
+                let swarm_state = SwarmState {
+                    members: Arc::clone(&swarm_members),
+                    swarms_by_id: Arc::clone(&swarms_by_id),
+                    plans: Arc::clone(&swarm_plans),
+                    coordinators: Arc::clone(&swarm_coordinators),
+                };
+                persist_swarm_state_for(&swarm_id, &swarm_state).await;
+                broadcast_swarm_plan(
+                    &swarm_id,
+                    Some("task_lease_claim_failed".to_string()),
+                    &swarm_plans,
+                    &swarm_members,
+                    &swarms_by_id,
+                )
+                .await;
                 return;
             }
         };
