@@ -85,6 +85,8 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
+#[path = "tests/client_reload_policy.rs"]
+mod client_reload_policy;
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {

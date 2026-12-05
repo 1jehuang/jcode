@@ -782,7 +782,10 @@ fn process_remote_followups_respects_disabled_auto_server_reload() {
     assert!(!app.pending_server_reload);
     let last = app.display_messages().last().expect("missing info message");
     assert_eq!(last.role, "system");
-    assert!(last.content.contains("display.auto_server_reload = false"));
+    assert!(
+        last.content
+            .contains("Auto-reload is disabled for this client")
+    );
 }
 
 #[test]
