@@ -77,6 +77,12 @@ pub enum Role {
     Border,
     /// Selected row background.
     SelectionBg,
+    /// Markdown link text.
+    Link,
+    /// Inline `code` span foreground.
+    InlineCode,
+    /// Inline `code` span background.
+    CodeBg,
 }
 
 /// All roles, in declaration order. Used by `/colors` listings and harmony
@@ -104,6 +110,9 @@ pub const ALL_ROLES: &[Role] = &[
     Role::Info,
     Role::Border,
     Role::SelectionBg,
+    Role::Link,
+    Role::InlineCode,
+    Role::CodeBg,
 ];
 
 impl Role {
@@ -132,6 +141,9 @@ impl Role {
             Role::Info => "info",
             Role::Border => "border",
             Role::SelectionBg => "selection_bg",
+            Role::Link => "link",
+            Role::InlineCode => "inline_code",
+            Role::CodeBg => "code_bg",
         }
     }
 
@@ -169,13 +181,16 @@ impl Role {
             Role::Info => (140, 180, 255),
             Role::Border => (100, 100, 110),
             Role::SelectionBg => (60, 60, 80),
+            Role::Link => (120, 180, 240),
+            Role::InlineCode => (180, 180, 180),
+            Role::CodeBg => (45, 45, 45),
         }
     }
 
     /// Whether this role is used as a background. Backgrounds are graded on
     /// different harmony criteria than foreground text.
     pub const fn is_background(self) -> bool {
-        matches!(self, Role::UserBg | Role::SelectionBg)
+        matches!(self, Role::UserBg | Role::SelectionBg | Role::CodeBg)
     }
 }
 
@@ -381,9 +396,18 @@ pub(crate) fn configured_native_color(palette: &Palette, color: Color) -> Option
 /// color here would let
 /// the same cell be remapped twice (once by the accessor, once by the buffer
 /// pass), which compounds the hue/lightness offsets.
+///
+/// While overrides are active, the default is returned as exact RGB even on
+/// 256-color terminals, so the buffer pass can tell roles apart whose
+/// defaults quantize to the same xterm index (`user`, `info` and `link` all
+/// land on 111). The buffer pass quantizes afterwards.
 pub fn role_color(role: Role) -> Color {
     let (r, g, b) = role.default_rgb();
-    crate::color::rgb(r, g, b)
+    if HAS_OVERRIDES.load(Ordering::Relaxed) {
+        Color::Rgb(r, g, b)
+    } else {
+        crate::color::rgb(r, g, b)
+    }
 }
 
 /// Map a terminal-named color (`Color::White`, `Color::Red`, ...) onto the
@@ -585,6 +609,41 @@ mod buffer_tests {
         crate::color::pin_truecolor_for_tests();
         set_palette(palette);
         body();
+    }
+
+    /// `user`, `info` and `link` defaults all quantize to xterm index 111.
+    /// With several of them configured on a 256-color terminal, each role's
+    /// cells must still follow their own override, not the first configured
+    /// role that shares the index.
+    #[test]
+    fn roles_sharing_a_256_color_index_keep_their_own_overrides() {
+        let mut palette = Palette::default();
+        palette.set(Role::User, (255, 0, 0));
+        palette.set(Role::Link, (0, 255, 0));
+        palette.set(Role::Info, (0, 0, 255));
+        with_palette(palette, || {
+            crate::color::pin_color256_for_tests();
+            struct Truecolor;
+            impl Drop for Truecolor {
+                fn drop(&mut self) {
+                    crate::color::pin_truecolor_for_tests();
+                }
+            }
+            let _truecolor = Truecolor;
+            let mut buf = buffer_with(&[
+                role_color(Role::User),
+                role_color(Role::Link),
+                role_color(Role::Info),
+                role_color(Role::Dim),
+            ]);
+            adapt_buffer_for_display(&mut buf);
+            let q = |(r, g, b)| Color::Indexed(crate::color::rgb_to_xterm256(r, g, b));
+            assert_eq!(buf.content[0].fg, q((255, 0, 0)), "user");
+            assert_eq!(buf.content[1].fg, q((0, 255, 0)), "link");
+            assert_eq!(buf.content[2].fg, q((0, 0, 255)), "info");
+            // Unconfigured roles are still quantized, never leaked as RGB.
+            assert_eq!(buf.content[3].fg, q(Role::Dim.default_rgb()), "dim");
+        });
     }
 
     fn buffer_with(colors: &[Color]) -> Buffer {
@@ -841,6 +900,9 @@ mod default_palette_is_frozen {
         (Role::Info, (140, 180, 255)),
         (Role::Border, (100, 100, 110)),
         (Role::SelectionBg, (60, 60, 80)),
+        (Role::Link, (120, 180, 240)),
+        (Role::InlineCode, (180, 180, 180)),
+        (Role::CodeBg, (45, 45, 45)),
     ];
 
     #[test]
