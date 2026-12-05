@@ -3552,9 +3552,6 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
 
 include!("gmail_drafts_tests.rs");
 
-#[path = "discovery_tests.rs"]
-mod discovery_cards;
-
 #[path = "tool_render_tests.rs"]
 mod tool_render;
 

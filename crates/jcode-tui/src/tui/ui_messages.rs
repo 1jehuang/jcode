@@ -4203,8 +4203,6 @@ pub(super) fn edit_tool_inline_diff_is_expandable(
 }
 
 #[path = "ui_messages/discovery.rs"]
-mod discovery;
-use discovery::render_discovery_card;
 
 /// Fit diff chrome to one row, preserving the filename before path prefixes.
 fn inline_diff_header(
