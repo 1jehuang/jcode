@@ -4263,6 +4263,7 @@ dependencies = [
  "aws-sdk-bedrock",
  "aws-sdk-bedrockruntime",
  "aws-sdk-sts",
+ "aws-smithy-runtime-api",
  "aws-smithy-types",
  "aws-types",
  "base64 0.22.1",
