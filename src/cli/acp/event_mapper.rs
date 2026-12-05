@@ -428,13 +428,12 @@ impl EventMapper {
                 if snapshot.contains("stopReason") {
                     continue;
                 }
-                // Vanish while running = silent GC, anything else reads as
-                // cancelled by the client.
-                let stop_reason = if snapshot.contains("\"state\":\"running\"") {
-                    "error"
-                } else {
-                    "cancelled"
-                };
+                // Absence alone is not proof of failure: swarm stops
+                // remove the member before the next broadcast, so a
+                // vanished running worker reads as cancelled, matching a
+                // deliberate stop rather than a crash the client cannot
+                // distinguish anyway.
+                let stop_reason = "cancelled";
                 updates.push(json!({
                     "sessionUpdate": "subagent_update",
                     "sessionId": id,

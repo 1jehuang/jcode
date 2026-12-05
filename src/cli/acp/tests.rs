@@ -1205,7 +1205,7 @@ fn event_mapper_emits_terminal_update_once_for_a_vanished_member() {
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["sessionId"], "child-1");
     assert_eq!(updates[0]["state"]["state"], "idle");
-    assert_eq!(updates[0]["state"]["stopReason"], "error");
+    assert_eq!(updates[0]["state"]["stopReason"], "cancelled");
 
     // The terminal update is emitted once; repeats stay silent.
     let updates = mapper.map_event(ServerEvent::SwarmStatus {
