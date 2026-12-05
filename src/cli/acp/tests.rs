@@ -803,3 +803,136 @@ fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     o.observe(&ServerEvent::Interrupted, 9);
     assert_eq!(o.stop_reason(false), "cancelled");
 }
+
+fn save_session_with_working_dir(id: &str, title: Option<&str>, working_dir: &str) {
+    let mut session =
+        crate::session::Session::create_with_id(id.into(), None, title.map(str::to_string));
+    session.working_dir = Some(working_dir.to_string());
+    session.save_prepared().expect("save session");
+}
+
+#[test]
+fn session_list_returns_persisted_sessions_newest_first() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    save_session_with_working_dir("session_list_older", Some("older title"), "/tmp");
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    save_session_with_working_dir("session_list_newer", Some("newer title"), "/tmp");
+
+    let result = session_list::session_list_result(&json!({})).expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert!(
+        sessions.len() >= 2,
+        "session/list should include both persisted sessions"
+    );
+    let ids: Vec<&str> = sessions
+        .iter()
+        .map(|session| session["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert!(
+        ids.iter().position(|id| *id == "session_list_newer")
+            < ids.iter().position(|id| *id == "session_list_older"),
+        "sessions must be ordered newest first"
+    );
+    let first = sessions
+        .iter()
+        .find(|session| session["sessionId"] == "session_list_newer")
+        .expect("newer session info");
+    assert_eq!(first["cwd"], "/tmp");
+    assert_eq!(first["title"], "newer title");
+    assert!(
+        first["updatedAt"]
+            .as_str()
+            .is_some_and(|value| value.contains('T')),
+        "updatedAt must be ISO 8601"
+    );
+    assert!(result["nextCursor"].is_null());
+}
+
+#[test]
+fn session_list_filters_by_cwd() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let working_dir = std::path::Path::new("/tmp")
+        .canonicalize()
+        .expect("canonical working dir");
+    let working_dir = working_dir.to_str().expect("utf-8 working dir");
+    save_session_with_working_dir("session_list_cwd_match", None, working_dir);
+    // A dir with no sessions also exercises the empty branch of the filter.
+    save_session_with_working_dir("session_list_cwd_other", None, "/nonexistent-acp-dir");
+
+    let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
+        .expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "cwd filter must keep only matching sessions"
+    );
+    assert_eq!(sessions[0]["sessionId"], "session_list_cwd_match");
+    assert_eq!(sessions[0]["cwd"], working_dir);
+    assert!(
+        sessions[0]["updatedAt"]
+            .as_str()
+            .is_some_and(|value| value.contains('T')),
+        "updatedAt must be ISO 8601"
+    );
+
+    let result = session_list::session_list_result(&json!({ "cwd": "/acp-no-sessions-here" }))
+        .expect("session/list result");
+    assert!(
+        result["sessions"].as_array().is_some_and(Vec::is_empty),
+        "no matches must return an empty sessions array"
+    );
+}
+
+#[test]
+fn session_list_rejects_invalid_cursor() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+
+    let error = session_list::session_list_result(&json!({ "cursor": "not-a-cursor" }))
+        .expect_err("invalid cursor must be rejected");
+    assert!(
+        error.to_string().contains("invalid session/list cursor"),
+        "cursor error should explain the problem"
+    );
+}
+
+#[test]
+fn session_list_paginates_with_next_cursor() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    for index in 0..(session_list::PAGE_SIZE + 2) {
+        save_session_with_working_dir(&format!("session_list_page_{index}"), None, "/tmp");
+    }
+
+    let first = session_list::session_list_result(&json!({})).expect("first session/list result");
+    let first_page = first["sessions"].as_array().expect("sessions");
+    assert_eq!(first_page.len(), session_list::PAGE_SIZE);
+    let next_cursor = first["nextCursor"].as_str().expect("nextCursor");
+
+    let second = session_list::session_list_result(&json!({ "cursor": next_cursor }))
+        .expect("second session/list result");
+    let second_page = second["sessions"].as_array().expect("sessions");
+    assert_eq!(second_page.len(), 2);
+    assert!(
+        !second_page
+            .iter()
+            .any(|session| first_page.contains(session)),
+        "pages must not overlap"
+    );
+    assert!(second["nextCursor"].is_null());
+}
+
+#[test]
+fn session_list_empty_store_returns_empty_array() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+
+    let result = session_list::session_list_result(&json!({})).expect("session/list result");
+    assert!(
+        result["sessions"].as_array().is_some_and(Vec::is_empty),
+        "empty store must return an empty sessions array"
+    );
+}
