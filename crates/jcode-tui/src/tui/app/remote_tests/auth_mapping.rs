@@ -199,3 +199,12 @@ fn auth_changed_event_for_cerebras_login_carries_runtime_and_catalog_identity() 
         Some("cerebras")
     );
 }
+
+#[test]
+fn copilot_auth_refresh_preserves_model_and_provider_identity() {
+    for (provider, preserve_model) in [("copilot", true), ("claude", false), ("Cerebras", false)] {
+        let auth = super::auth_changed_event_for_login_provider(provider).unwrap();
+        assert_eq!(auth.preserve_model, preserve_model, "{provider}");
+        assert_eq!(auth.provider.as_str(), provider.to_ascii_lowercase());
+    }
+}

@@ -370,11 +370,11 @@ fn test_notify_auth_changed_typed_auth_payload_roundtrip() -> Result<()> {
         id: 11,
         provider: Some("cerebras".to_string()),
         auth: Some(AuthChanged {
-            provider: AuthProviderId::new("cerebras"),
             credential_source: Some(AuthCredentialSource::ApiKeyFile),
             auth_method: Some(AuthMethod::RemoteTuiPasteApiKey),
             expected_runtime: Some(RuntimeProviderKey::new("openai-compatible")),
             expected_catalog_namespace: Some(CatalogNamespace::new("cerebras")),
+            ..AuthChanged::new("cerebras")
         }),
         prefer_strongest: false,
     };
@@ -1037,10 +1037,9 @@ fn history_prefix_fingerprint_is_stable_and_streaming_consistent() {
 
 #[test]
 fn history_delta_fields_are_backward_compatible() {
-    let event: ServerEvent = serde_json::from_str(
-        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
-    )
-    .expect("legacy History without messages_base_count");
+    let event: ServerEvent =
+        serde_json::from_str(r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#)
+            .expect("legacy History without messages_base_count");
     let ServerEvent::History {
         messages_base_count,
         ..
@@ -1049,4 +1048,20 @@ fn history_delta_fields_are_backward_compatible() {
         panic!("expected history");
     };
     assert_eq!(messages_base_count, None);
+}
+
+#[test]
+fn auth_refresh_preserve_model_is_optional_and_roundtrips() -> Result<()> {
+    let legacy: AuthChanged = serde_json::from_str(r#"{"provider":"copilot"}"#)?;
+    assert!(!legacy.preserve_model);
+    assert_eq!(
+        serde_json::to_value(&legacy)?,
+        serde_json::json!({"provider":"copilot"})
+    );
+    let mut refresh = AuthChanged::new("copilot");
+    refresh.preserve_model = true;
+    let encoded = serde_json::to_value(&refresh)?;
+    assert_eq!(encoded["preserve_model"], true);
+    assert_eq!(serde_json::from_value::<AuthChanged>(encoded)?, refresh);
+    Ok(())
 }

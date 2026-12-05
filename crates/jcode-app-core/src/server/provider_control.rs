@@ -2,7 +2,7 @@
 
 use crate::agent::Agent;
 use crate::auth::lifecycle::{AuthActivationRequest, AuthActivationResult};
-use crate::protocol::{AuthChanged, NotificationType, ServerEvent};
+use crate::protocol::{AuthChanged, ServerEvent};
 use crate::provider::{ModelCatalogRefreshSummary, ModelRoute, Provider, RouteSelection};
 use jcode_provider_core::ModelCatalogSnapshot;
 use std::collections::HashMap;
@@ -90,7 +90,7 @@ pub(super) async fn try_available_models_catalog_offloaded(
 
 #[path = "provider_control/catalog_activity.rs"]
 mod catalog_activity;
-use catalog_activity::format_auth_catalog_refresh_complete;
+use catalog_activity::{format_auth_catalog_refresh_complete, send_catalog_activity};
 
 #[path = "provider_control/deferred_operations.rs"]
 mod deferred_operations;
@@ -546,19 +546,6 @@ pub(super) async fn handle_refresh_models(
     let _ = client_event_tx.send(ServerEvent::Done { id });
 }
 
-fn send_catalog_activity(client_event_tx: &mpsc::UnboundedSender<ServerEvent>, message: &str) {
-    let _ = client_event_tx.send(ServerEvent::Notification {
-        from_session: "jcode".to_string(),
-        from_name: Some("Jcode".to_string()),
-        notification_type: NotificationType::Message {
-            scope: Some("catalog_activity".to_string()),
-            channel: None,
-            tldr: None,
-        },
-        message: message.to_string(),
-    });
-}
-
 /// Apply at a turn boundary, without blocking the connection's request reader.
 pub(super) async fn handle_set_context_cap(
     id: u64,
@@ -851,6 +838,7 @@ pub(super) async fn handle_notify_auth_changed(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
+    let preserve_model = auth.as_ref().is_some_and(|auth| auth.preserve_model);
     let refresh_started = Instant::now();
     crate::auth::AuthStatus::invalidate_cache();
     let (session_id, before_snapshot) = if let Ok(agent_guard) = agent.try_lock() {
@@ -920,7 +908,11 @@ pub(super) async fn handle_notify_auth_changed(
             }
         }
         for provider in providers {
-            provider.on_auth_changed();
+            if preserve_model {
+                provider.on_auth_changed_preserve_current_provider();
+            } else {
+                provider.on_auth_changed();
+            }
         }
         for provider in session_providers {
             provider.on_auth_changed_preserve_current_provider();
@@ -930,7 +922,7 @@ pub(super) async fn handle_notify_auth_changed(
         // configured credentials, but the automatic post-login model switch is
         // session-local. A user logging Groq/Cerebras into one workspace should
         // not silently move unrelated sessions off their chosen provider/model.
-        if auth_refresh_is_current(&session_id, auth_refresh_generation) {
+        if !preserve_model && auth_refresh_is_current(&session_id, auth_refresh_generation) {
             apply_auth_runtime_model_to_agent(
                 &activation,
                 activation.activated_model.as_deref(),
@@ -1023,11 +1015,16 @@ pub(super) async fn handle_notify_auth_changed(
             let agent_guard = agent_clone.lock().await;
             agent_guard.user_selected_provider_model_after(auth_selection_generation)
         };
-        if manual_model_selected_during_auth_refresh {
+        if preserve_model || manual_model_selected_during_auth_refresh {
+            let reason = if preserve_model {
+                "preserve_model_requested"
+            } else {
+                "user_selected_provider_model_during_refresh"
+            };
             crate::logging::auth_event(
-                "auth_changed_auto_model_skipped_after_manual_switch",
+                "auth_changed_auto_model_skipped",
                 activation.provider_id.as_deref().unwrap_or("auth"),
-                &[("reason", "user_selected_provider_model_during_refresh")],
+                &[("reason", reason)],
             );
             latest_snapshot = available_models_snapshot(&agent_clone).await;
             let _ = client_event_tx_clone.send(available_models_snapshot_into_event(
@@ -1073,11 +1070,14 @@ pub(super) async fn handle_notify_auth_changed(
             before_snapshot.model_routes,
             latest_snapshot.model_routes.clone(),
         );
-        let catalog_invariants = crate::auth::lifecycle::validate_catalog_invariants(
+        let mut catalog_invariants = crate::auth::lifecycle::validate_catalog_invariants(
             &activation,
             latest_snapshot.provider_model.as_deref(),
             &latest_snapshot.model_routes,
         );
+        if preserve_model && catalog_invariants.selectable_provider_routes > 0 {
+            catalog_invariants.applicable = false;
+        }
         let catalog_warning = catalog_invariants.warning_message();
         let catalog_message = format_auth_catalog_refresh_complete(
             activation

@@ -18,13 +18,28 @@ pub fn load_all() -> BTreeMap<String, ProviderValidationRecord> {
 }
 
 pub fn get(provider_id: &str) -> Option<ProviderValidationRecord> {
-    load_all().get(provider_id).cloned()
+    let Ok(key) = storage_key(provider_id) else {
+        return None;
+    };
+    load_all().get(&key).cloned()
 }
 
 pub fn save(provider_id: &str, record: ProviderValidationRecord) -> Result<()> {
+    save_for_key(&storage_key(provider_id)?, record)
+}
+
+pub(crate) fn save_for_key(key: &str, record: ProviderValidationRecord) -> Result<()> {
     let mut records = load_all();
-    records.insert(provider_id.to_string(), record);
+    records.insert(key.to_string(), record);
     crate::storage::write_json(&status_path()?, &records)
+}
+
+fn storage_key(provider_id: &str) -> Result<String> {
+    if provider_id == "copilot" {
+        Ok(super::copilot::CopilotEndpoints::load()?.validation_key())
+    } else {
+        Ok(provider_id.to_string())
+    }
 }
 
 pub fn status_label(provider_id: &str) -> Option<String> {

@@ -376,6 +376,9 @@ pub enum AuthMethod {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthChanged {
     pub provider: AuthProviderId,
+    /// Refresh credentials/catalogs without automatically selecting another model.
+    #[serde(default, skip_serializing_if = "wire::is_false")]
+    pub preserve_model: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_source: Option<AuthCredentialSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +393,7 @@ impl AuthChanged {
     pub fn new(provider: impl Into<String>) -> Self {
         Self {
             provider: AuthProviderId::new(provider),
+            preserve_model: false,
             credential_source: None,
             auth_method: None,
             expected_runtime: None,
