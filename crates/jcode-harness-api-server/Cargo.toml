@@ -33,3 +33,6 @@ jcode-background-types = { path = "../jcode-background-types" }
 [[bin]]
 name = "jcode-harness-api-bridge"
 path = "src/bin/bridge.rs"
+
+[lints]
+workspace = true

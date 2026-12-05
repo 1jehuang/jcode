@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 //! OpenAI provider runtime (Codex OAuth + API key, Responses API over SSE and
 //! persistent WebSocket), moved out of `jcode-base` so provider edits compile
 //! only this crate plus a binary relink instead of rebuilding the

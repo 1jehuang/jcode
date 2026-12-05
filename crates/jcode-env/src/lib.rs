@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! In-process environment overlay.
 //!
 //! Rust 2024 marks `std::env::set_var`/`remove_var` unsafe because mutating

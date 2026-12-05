@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;

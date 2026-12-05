@@ -57,3 +57,6 @@ tokio = { version = "1", features = ["test-util"] }
 [[example]]
 name = "voice_startup_profile"
 required-features = ["voice-capture"]
+
+[lints]
+workspace = true

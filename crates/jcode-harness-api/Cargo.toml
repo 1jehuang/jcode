@@ -17,3 +17,6 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }
 
 [dev-dependencies]
+
+[lints]
+workspace = true

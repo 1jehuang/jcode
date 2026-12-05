@@ -54,3 +54,6 @@ aws-sdk = [
     "dep:aws-smithy-types",
     "dep:aws-types",
 ]
+
+[lints]
+workspace = true

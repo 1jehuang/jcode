@@ -16,3 +16,6 @@ jcode-serverless = { path = "../jcode-serverless" }
 ratatui = "0.29"
 serde_json = "1"
 unicode-width = "0.2"
+
+[lints]
+workspace = true

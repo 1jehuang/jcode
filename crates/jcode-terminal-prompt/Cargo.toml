@@ -20,3 +20,6 @@ qrcode = { version = "0.14.1", default-features = false }
 
 [dev-dependencies]
 libc = "0.2"
+
+[lints]
+workspace = true

@@ -14,3 +14,6 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 tract-hir = "0.23"
 tract-onnx = "0.23"
+
+[lints]
+workspace = true

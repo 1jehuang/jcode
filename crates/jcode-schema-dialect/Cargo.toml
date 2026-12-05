@@ -23,3 +23,6 @@ test-support = []
 [dev-dependencies]
 tempfile = "3"
 jcode-schema-dialect = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

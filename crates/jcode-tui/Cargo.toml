@@ -133,3 +133,6 @@ global-hotkey = "0.7"
 # need no ALSA development headers.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 jcode-voice = { path = "../jcode-voice", features = ["voice-capture"] }
+
+[lints]
+workspace = true

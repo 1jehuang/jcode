@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Platform setup hints shown on startup.
 //!
 //! - Windows: suggest native Alt launch hotkeys plus Copilot-key setup and terminal setup.

@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;

@@ -137,6 +137,8 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .truncate(false)
         .open(path)?;
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this call and then moves
+    // into the guard. flock only takes an advisory lock and touches no memory.
     let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if ret == 0 {
         Ok(Some(SpawnLockGuard {

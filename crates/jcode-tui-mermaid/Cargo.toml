@@ -30,3 +30,6 @@ usvg = "0.46"
 
 [dev-dependencies]
 jcode-plan = { path = "../jcode-plan" }
+
+[lints]
+workspace = true

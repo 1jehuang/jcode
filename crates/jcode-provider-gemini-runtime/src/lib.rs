@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 //! Gemini provider runtime (Google Code Assist OAuth + official Developer API
 //! key), moved out of `jcode-base` so provider edits compile only this crate
 //! plus a binary relink instead of rebuilding the base -> app-core -> tui

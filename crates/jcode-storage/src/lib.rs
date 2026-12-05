@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;

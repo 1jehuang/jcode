@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! OpenRouter / OpenAI-compatible provider runtime (aggregator with
 //! provider-routing features, plus direct profile endpoints like DeepSeek and
 //! NVIDIA NIM), moved out of `jcode-base` so provider edits compile only this

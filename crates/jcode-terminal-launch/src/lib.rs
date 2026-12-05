@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

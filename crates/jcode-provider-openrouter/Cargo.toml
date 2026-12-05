@@ -16,3 +16,6 @@ jcode-core = { path = "../jcode-core" }
 jcode-logging = { path = "../jcode-logging" }
 jcode-message-types = { path = "../jcode-message-types" }
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+
+[lints]
+workspace = true

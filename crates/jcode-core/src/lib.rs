@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod console;
 pub mod env;
 pub mod fs;

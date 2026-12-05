@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Native Nari streaming and subscription-backed WAV transcription.
 //!
 //! Capability checks never open a microphone. Call `MicrophoneRecording::start` only

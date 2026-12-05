@@ -12,3 +12,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 jcode-sys = { path = "../jcode-sys" }
+
+[dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }

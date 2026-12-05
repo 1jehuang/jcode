@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Unified local-first and multi-tenant serverless primitives for Jcode.
 //!
 //! Both local `jcode` and a hosted multi-tenant runtime share the exact same

@@ -21,3 +21,6 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

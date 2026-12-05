@@ -30,5 +30,6 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["sync", "time", "macros", "io-util"] }
 
 [dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "io-util"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

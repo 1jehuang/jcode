@@ -25,3 +25,6 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 open = "5"
+
+[lints]
+workspace = true

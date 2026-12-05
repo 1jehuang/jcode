@@ -662,3 +662,13 @@ jcode-tui = { path = "crates/jcode-tui", default-features = false, features = ["
 [patch.crates-io]
 ratatui-core = { path = "vendor/ratatui-jcode/ratatui-core" }
 ratatui-widgets = { path = "vendor/ratatui-jcode/ratatui-widgets" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+
+[lints]
+workspace = true

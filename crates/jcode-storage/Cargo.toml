@@ -17,3 +17,6 @@ serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

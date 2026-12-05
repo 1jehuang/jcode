@@ -29,3 +29,6 @@ global-hotkey = "0.7"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

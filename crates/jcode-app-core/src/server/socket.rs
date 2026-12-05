@@ -537,6 +537,9 @@ pub(super) fn signal_ready_fd() {
         if let Ok(fd_str) = jcode_env::var("JCODE_READY_FD") {
             crate::env::remove_var("JCODE_READY_FD");
             if let Ok(fd) = fd_str.parse::<i32>() {
+                // SAFETY: JCODE_READY_FD names a pipe write end that the spawning parent
+                // handed only to this process. The variable is removed above, so this is
+                // the only place that takes ownership and closes it.
                 let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
                 let _ = std::io::Write::write_all(&mut file, b"R");
                 // file is dropped here which closes the fd

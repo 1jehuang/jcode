@@ -32,3 +32,6 @@ jcode-sys = { path = "../jcode-sys" }
 [dev-dependencies]
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[lints]
+workspace = true

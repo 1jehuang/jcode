@@ -40,3 +40,6 @@ cloud = ["dep:ureq", "dep:jcode-logging"]
 ssh-native = ["cloud", "dep:russh", "dep:rand", "dep:tokio"]
 
 [dev-dependencies]
+
+[lints]
+workspace = true

@@ -13,3 +13,6 @@ jcode-env = { path = "../jcode-env" }
 unicode-segmentation = "1"
 unicode-properties = { version = "0.1", features = ["emoji"] }
 
+
+[lints]
+workspace = true
