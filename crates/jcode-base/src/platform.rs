@@ -266,20 +266,7 @@ pub fn is_process_running(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let mut exit_code = 0u32;
-            let ok = GetExitCodeProcess(handle, &mut exit_code);
-            CloseHandle(handle);
-            ok != 0 && exit_code == STILL_ACTIVE as u32
-        }
+        jcode_sys::windows::is_process_running(pid)
     }
 }
 
@@ -301,10 +288,7 @@ pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<(
     {
         let _ = signal;
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            CREATE_NO_WINDOW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
-        };
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
         // Detached commands commonly run through cmd.exe or PowerShell. Killing
         // only that shell leaves compilers, test runners, and other descendants
@@ -329,19 +313,7 @@ pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<(
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
 
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                return Err(std::io::Error::last_os_error());
-            }
-            let ok = TerminateProcess(handle, 1);
-            CloseHandle(handle);
-            if ok == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        }
+        jcode_sys::windows::terminate_process(pid, 1)
     }
 }
 

@@ -178,36 +178,20 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
 
 #[cfg(windows)]
 pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot {
-    use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
     let source = source.into();
-    // SAFETY: This C structure contains only integer fields, so zero is valid.
-    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
-    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    // SAFETY: GetCurrentProcess returns a borrowed pseudo-handle (do not close it).
-    // The API accepts an EX structure through the base pointer, with its full size.
-    let success = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
-            counters.cb,
-        )
-    };
-    let snapshot = if success != 0 {
-        windows_memory_snapshot(
-            counters.WorkingSetSize as u64,
-            counters.PeakWorkingSetSize as u64,
-            counters.PrivateUsage as u64,
-        )
-    } else {
-        let error = std::io::Error::last_os_error();
+    let memory = jcode_sys::windows::current_process_memory();
+    let snapshot = match memory {
+        Ok(counters) => windows_memory_snapshot(
+            counters.working_set_bytes,
+            counters.peak_working_set_bytes,
+            counters.private_bytes,
+        ),
+        Err(error) => {
         logging::warn(&format!(
-            "process memory snapshot source={source} GetProcessMemoryInfo failed: {error}"
-        ));
-        ProcessMemorySnapshot::default()
+                "process memory snapshot source={source} GetProcessMemoryInfo failed: {error}"
+            ));
+            ProcessMemorySnapshot::default()
+        }
     };
     record_snapshot(source, snapshot.clone());
     snapshot
