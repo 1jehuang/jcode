@@ -178,6 +178,13 @@ pub struct CompactionManager {
     /// Used to trigger compaction with real token counts instead of only heuristics.
     observed_input_tokens: Option<u64>,
 
+    /// Learned `observed / char-estimate` ratio (f32 bits, 0 = unset).
+    /// The chars/4 heuristic undercounts code, JSON and tool schemas, which made
+    /// post-compaction reports claim ~69K while the next request was ~198K.
+    /// Kept across compactions (observed tokens are reset there) so estimates
+    /// stay honest until the provider reports again.
+    estimate_calibration: std::sync::atomic::AtomicU32,
+
     /// Last compaction event (if any)
     last_compaction: Option<CompactionEvent>,
 
@@ -232,6 +239,7 @@ impl CompactionManager {
             model_token_budget: DEFAULT_TOKEN_BUDGET,
             context_cap_override: None,
             observed_input_tokens: None,
+            estimate_calibration: std::sync::atomic::AtomicU32::new(0),
             last_compaction: None,
             mode,
             compaction_config: cfg,
@@ -907,11 +915,34 @@ impl CompactionManager {
 
     /// Get current token estimate using the caller's message list
     pub fn token_estimate_with(&self, all_messages: &[Message]) -> usize {
+        let raw = self.raw_token_estimate_with(all_messages);
+        (raw as f64 * self.estimate_calibration() as f64) as usize
+    }
+
+    fn raw_token_estimate_with(&self, all_messages: &[Message]) -> usize {
         estimate_compaction_tokens(
             self.active_summary.as_ref(),
             self.active_message_chars_with(all_messages),
             self.token_budget,
         )
+    }
+
+    /// Multiplier applied to the char heuristic, learned from provider usage.
+    pub fn estimate_calibration(&self) -> f32 {
+        let bits = self
+            .estimate_calibration
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if bits == 0 { 1.0 } else { f32::from_bits(bits) }
+    }
+
+    fn learn_estimate_calibration(&self, raw_estimate: usize, observed: usize) {
+        // Ignore tiny samples where fixed overhead dominates the ratio.
+        if raw_estimate < 2_000 || observed == 0 {
+            return;
+        }
+        let ratio = (observed as f32 / raw_estimate as f32).clamp(1.0, 3.0);
+        self.estimate_calibration
+            .store(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Get current token estimate (backward compat — uses 0 messages, only summary + observed)
@@ -926,12 +957,16 @@ impl CompactionManager {
 
     /// Best-effort current token count using the caller's messages.
     pub fn effective_token_count_with(&self, all_messages: &[Message]) -> usize {
-        let estimate = self.token_estimate_with(all_messages);
         let observed = self
             .observed_input_tokens
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0);
-        estimate.max(observed)
+        if observed > 0 {
+            let raw = self.raw_token_estimate_with(all_messages);
+            self.learn_estimate_calibration(raw, observed);
+            return raw.max(observed);
+        }
+        self.token_estimate_with(all_messages)
     }
 
     /// Best-effort token count without message data (uses only observed tokens)

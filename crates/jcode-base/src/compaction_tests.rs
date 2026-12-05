@@ -1272,3 +1272,19 @@ async fn context_cap_is_soft_and_hard_compact_waits_for_model_window() {
     let action = manager.ensure_context_fits(&messages, provider);
     assert!(matches!(action, CompactionAction::HardCompacted(_)));
 }
+
+#[test]
+fn estimate_calibrates_from_observed_and_survives_reset_of_observed() {
+    let manager = CompactionManager::new().with_budget(200_000);
+    let mut manager = manager;
+    let messages: Vec<Message> = (0..10)
+        .map(|i| make_text_message(Role::User, &format!("{i} {}", "z".repeat(40_000))))
+        .collect();
+    let raw = manager.token_estimate_with(&messages);
+    manager.update_observed_input_tokens((raw * 2) as u64);
+    assert_eq!(manager.effective_token_count_with(&messages), raw * 2);
+    // Compaction clears observed tokens; the estimate must stay honest.
+    manager.observed_input_tokens = None;
+    let calibrated = manager.token_estimate_with(&messages);
+    assert!(calibrated >= raw * 19 / 10, "calibrated {calibrated} vs raw {raw}");
+}

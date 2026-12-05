@@ -145,26 +145,48 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
                 );
             }
+            // Serverless sessions are served by a server owned by this run on
+            // its own socket, booted with the grant so its provider routes
+            // turns to the gateway. `startup` already applied `--socket`, so
+            // point the client at the per-run socket here.
+            let sock = format!("/tmp/jcode-serverless-{}.sock", std::process::id());
+            server::set_socket_path(&sock);
+            args.socket = Some(sock);
+            SERVERLESS_SERVER_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::startup_profile::mark("serverless_exchange_spawned");
-            let provider_arg = args.provider.as_arg_value().to_string();
+            // The exchange (~850ms on a grant cache miss) and server boot run
+            // in the background so the TUI renders immediately; it shows the
+            // server as starting and connects once the socket is up.
+            let provider = args.provider.clone();
+            let model = args.model.clone();
+            let provider_profile = args.provider_profile.clone();
             tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                match crate::serverless_client::bootstrap_serverless_tui_env(
+                if let Err(error) = crate::serverless_client::bootstrap_serverless_tui_env(
                     &gateway_url,
-                    &provider_arg,
+                    provider.as_arg_value(),
                 )
                 .await
                 {
-                    Ok(_) => crate::logging::info(&format!(
-                        "[TIMING] serverless grant ready in background: {}ms",
-                        started.elapsed().as_millis()
-                    )),
-                    Err(error) => crate::logging::warn(&format!(
-                        "serverless grant exchange failed: {error:#}"
-                    )),
+                    crate::logging::warn(&format!("serverless grant exchange failed: {error:#}"));
+                    return;
                 }
+                crate::logging::info(&format!(
+                    "[TIMING] serverless grant ready: {}ms",
+                    started.elapsed().as_millis()
+                ));
+                if let Err(error) =
+                    spawn_owned_server(&provider, model.as_deref(), provider_profile.as_deref())
+                        .await
+                {
+                    crate::logging::warn(&format!("serverless server failed to start: {error:#}"));
+                    return;
+                }
+                crate::logging::info(&format!(
+                    "[TIMING] serverless server ready: {}ms",
+                    started.elapsed().as_millis()
+                ));
             });
-            args.socket = Some(format!("/tmp/jcode-serverless-{}.sock", std::process::id()));
         }
     }
     if let Some(threshold) = args.mcp_tools_token_threshold {
@@ -1031,14 +1053,19 @@ async fn run_default_command(args: Args) -> Result<()> {
     if jcode_env::var_os("JCODE_RESUMING").is_none() {
         crate::tui::theme_detect::prewarm_theme_mode();
     }
+    // A serverless run's owned server is being started in the background;
+    // render now and let the client connect when its socket comes up.
+    let serverless_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
     let mut server_running = if args.fresh_spawn {
         true
+    } else if serverless_pending {
+        false
     } else {
         server_is_running().await
     };
     startup_profile::mark("server_check");
 
-    if !server_running {
+    if !server_running && !serverless_pending {
         server_running = wait_for_existing_reload_server("client startup").await;
     }
 
@@ -1076,7 +1103,7 @@ async fn run_default_command(args: Args) -> Result<()> {
         );
     }
 
-    if !server_running {
+    if !server_running && !serverless_pending {
         // No live server and no in-flight reload/resume. If a dead socket was
         // left behind by a crashed or upgraded daemon, reap it now so the spawn
         // below binds cleanly instead of wedging the client in a connect-retry
@@ -1164,8 +1191,8 @@ pub(crate) use server_lifecycle::{
     maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
 };
 use server_lifecycle::{
-    register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_server_with_executable,
-    wait_for_existing_reload_server,
+    register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_owned_server,
+    spawn_server_with_executable, wait_for_existing_reload_server,
 };
 #[cfg(all(test, unix))]
 use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
@@ -1186,6 +1213,11 @@ pub(crate) fn should_default_to_serverless(
 ) -> bool {
     !explicit_serverless && !no_serverless && !has_command && !has_socket && default_enabled()
 }
+
+/// Set when a `--serverless` launch is starting its owned server in the
+/// background, so client startup neither waits for nor spawns a daemon.
+static SERVERLESS_SERVER_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {

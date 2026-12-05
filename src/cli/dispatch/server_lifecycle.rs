@@ -433,8 +433,22 @@ pub(super) async fn spawn_server_with_lifetime(
         .map(Ok)
         .unwrap_or_else(std::env::current_exe)
         .context("Could not determine executable path for server spawn")?;
-    let mut cmd = ProcessCommand::new(&exe);
+    // Inherit the in-process env overlay (`jcode_env::set_var`), e.g. the
+    // serverless grant an owned server needs to reach the gateway.
+    let mut cmd = jcode_env::command(&exe);
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
+    // The shared daemon outlives whichever client happened to start it, and it
+    // is the process that creates sessions — so a serverless client's inherited
+    // `JCODE_SERVERLESS_*` would pin *every* later session on that daemon to
+    // serverless, including ones that asked for `--no-serverless`. An owned
+    // server is different: a serverless run spawns it on its own per-pid socket
+    // and it needs the grant to reach the gateway, so only the shared daemon is
+    // sanitised.
+    if lifetime == ServerLifetime::Shared {
+        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+            cmd.env_remove(key);
+        }
+    }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
     }
