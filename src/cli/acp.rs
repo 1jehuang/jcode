@@ -341,6 +341,7 @@ impl AcpRuntime {
                 }
             }
             "session/new" => self.handle_session_new(message).await?,
+            "session/list" => self.handle_session_list(message).await?,
             "session/load" => self.handle_session_load(message, true).await?,
             "session/resume" => self.handle_session_load(message, false).await?,
             "session/prompt" => self.handle_session_prompt(message).await?,
@@ -429,6 +430,20 @@ impl AcpRuntime {
                     format!("Failed to create Jcode session: {err:#}"),
                 )
                 .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_session_list(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        match session_list::session_list_result(&message.params) {
+            Ok(result) => self.write_result(id, result).await?,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, format!("{err:#}"))
+                    .await?;
             }
         }
         Ok(())
@@ -1677,6 +1692,7 @@ struct EventMapper {
 }
 
 mod event_mapper;
+mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1748,6 +1764,7 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         "sessionCapabilities": {
             "close": {},
             "fork": {},
+            "list": {},
             "resume": {},
         }
     });
