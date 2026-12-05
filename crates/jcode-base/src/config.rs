@@ -1077,6 +1077,21 @@ pub struct DictationConfig {
     /// Show live voice input (waveform and streaming transcript) inside the
     /// input box. False puts it in the status line instead.
     pub composer_preview: bool,
+    /// Full OpenAI-compatible transcription URL (multipart `file` upload,
+    /// JSON `{"text"}` reply), e.g. a local whisper.cpp or speaches server at
+    /// `http://127.0.0.1:8080/v1/audio/transcriptions`. When set, built-in
+    /// voice input and Jarvis listening use it instead of Nari, and no Nari key
+    /// is needed. Plain HTTP is accepted only for loopback hosts.
+    pub transcription_endpoint: Option<String>,
+    /// Model name sent with each transcription upload.
+    pub transcription_model: String,
+    /// Name of an environment variable holding a bearer key for the
+    /// transcription endpoint, never the secret itself. Unset sends no key.
+    pub transcription_api_key_env: Option<String>,
+    /// Show text as you speak by re-transcribing the audio so far about
+    /// every 0.7 s while recording. Each preview re-uploads the buffer, so
+    /// turn this off for metered endpoints.
+    pub transcription_live_preview: bool,
 }
 
 impl Default for DictationConfig {
@@ -1090,6 +1105,10 @@ impl Default for DictationConfig {
             recorder: String::new(),
             global_devices: Vec::new(),
             composer_preview: true,
+            transcription_endpoint: None,
+            transcription_model: "whisper-1".to_string(),
+            transcription_api_key_env: None,
+            transcription_live_preview: true,
         }
     }
 }

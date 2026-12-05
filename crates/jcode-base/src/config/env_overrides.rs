@@ -12,6 +12,10 @@ impl Config {
             // rather than silently changing the selected voice to eSpeak.
             self.jarvis.speech.endpoint = Some(endpoint);
         }
+        if let Ok(endpoint) = std::env::var("JCODE_TRANSCRIPTION_ENDPOINT") {
+            // Same rule: an explicitly empty value is an error, not Nari.
+            self.dictation.transcription_endpoint = Some(endpoint);
+        }
         if let Ok(value) = std::env::var("JCODE_BROWSER_HANDOFF") {
             self.tools.browser_handoff = value == "1" || value.eq_ignore_ascii_case("true");
         }

@@ -1,5 +1,6 @@
 //! Push-to-talk through an external recorder, the path terminal builds use.
-//! Streams to Nari, so it uses credits.
+//! Streams to Nari (uses credits), or to `[dictation] transcription_endpoint`
+//! when one is configured.
 //!
 //! cargo run -p jcode-base --example voice_recorder -- <seconds> [recorder]
 //!
@@ -10,7 +11,7 @@
 //!   ... -- 4 "ffmpeg -loglevel error -re -i /tmp/s.wav -ac 1 -ar 16000 -f s16le -"
 //!
 //! Prints stage timings and the final transcript.
-use jcode_voice::{NariEvent, NariRecording, nari_api_key, timing};
+use jcode_voice::{NariEvent, NariRecording, timing, transcription_key};
 use std::{
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
@@ -22,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let secs: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(4);
     let recorder = args.next();
-    let key = nari_api_key().ok_or(jcode_voice::VoiceError::NariNotConfigured)?;
+    let key = transcription_key().ok_or(jcode_voice::VoiceError::NariNotConfigured)?;
     timing::begin();
     let recording = NariRecording::start_auto(
         Arc::new(AtomicBool::new(false)),

@@ -113,7 +113,8 @@ not establish a dollar limit or cap the tokens of an accepted coding task.
 Provider billing, rounding and provider-side retention policies remain external
 to Jcode.
 
-Audio and classifier work require configured Nari and Jev credentials/access.
+Audio and classifier work require configured Nari (or a local
+`[dictation] transcription_endpoint`, see JARVIS_MODE.md) and Jev credentials/access.
 No model weights or voice clones are embedded in Jcode. The configured external
 speech-output endpoint continues to supply spoken replies.
 
