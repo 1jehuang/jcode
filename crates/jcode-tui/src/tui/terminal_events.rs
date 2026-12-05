@@ -52,6 +52,11 @@ struct ColorReports {
     held: Vec<Event>,
     body: String,
     started: Option<Instant>,
+    /// When the last report byte was held. Fragmented replies over ssh or a
+    /// slow pty can stretch the whole introducer far past the stray-input
+    /// timeout, so expiry measures inactivity, not total duration; a genuine
+    /// lone Escape with no follow-up byte still replays on the short clock.
+    last_held: Option<Instant>,
     ready: VecDeque<Event>,
     mode: Option<ThemeMode>,
     expecting_until: Option<Instant>,
@@ -71,17 +76,27 @@ impl ColorReports {
         }
         self.body.clear();
         self.started = None;
+        self.last_held = None;
         self.split_escape = false;
     }
 
-    /// When the in-flight report (if any) must be expired.
+    /// When the in-flight report (if any) must be expired. The unrecognized
+    /// prefix keeps its inactivity clock: a slow pty can stretch the whole
+    /// introducer past the stray-input timeout. A recognized report must not
+    /// gain time from later typing, or ordinary keys after a stalled reply
+    /// would be held until they overflow MAX_REPORT_LEN and get dropped.
     fn deadline(&self) -> Option<Instant> {
+        let anchor = if self.recognized() {
+            self.started
+        } else {
+            self.last_held
+        };
         let timeout = if self.recognized() {
             REPORT_TIMEOUT
         } else {
             PREFIX_TIMEOUT
         };
-        self.started.map(|started| started + timeout)
+        anchor.map(|at| at + timeout)
     }
 
     fn expire(&mut self, now: Instant) {
@@ -112,6 +127,7 @@ impl ColorReports {
             if self.body.is_empty() && key.code == KeyCode::Char(']') && plain {
                 self.split_escape = false;
                 self.held.push(event);
+                self.last_held = Some(now);
                 return;
             }
             if self.recognized() && key.code == KeyCode::Char('\\') && plain {
@@ -139,12 +155,14 @@ impl ColorReports {
             self.started.get_or_insert(now);
             self.split_escape = true;
             self.held.push(event);
+            self.last_held = Some(now);
             return;
         }
         if key.code == KeyCode::Char(']') && key.modifiers == KeyModifiers::ALT {
             self.reset(!self.recognized());
             self.started = Some(now);
             self.held.push(event);
+            self.last_held = Some(now);
             return;
         }
         if self.started.is_none() {
@@ -165,6 +183,7 @@ impl ColorReports {
         {
             self.body.push(ch);
             self.held.push(event);
+            self.last_held = Some(now);
             let prefix = "11;rgb:".starts_with(&self.body) || "11;rgba:".starts_with(&self.body);
             if self.body.len() > MAX_REPORT_LEN || (!prefix && !self.recognized()) {
                 self.reset(!self.recognized());
@@ -612,6 +631,31 @@ mod tests {
         report(&mut filter, "11;rgb:00/00/00", true, now);
         assert_eq!(filter.mode.take(), Some(ThemeMode::Dark));
         assert!(filter.ready.is_empty());
+    }
+
+    #[test]
+    fn typing_during_a_stalled_recognized_report_reaches_the_composer() {
+        let mut filter = ColorReports::default();
+        let now = Instant::now();
+        // The terminal stalls after a recognizable OSC 11 prefix.
+        filter.push(key(']', KeyModifiers::ALT), now);
+        for ch in "11;rgb:ff/".chars() {
+            filter.push(key(ch, KeyModifiers::NONE), now);
+        }
+        assert!(filter.recognized());
+        // Typing must not hand the stalled report more time: at
+        // REPORT_TIMEOUT from the first held byte the report is dropped
+        // and the later key reaches the composer instead of being held
+        // until MAX_REPORT_LEN overflow discards it.
+        let late = now + REPORT_TIMEOUT + Duration::from_millis(500);
+        filter.push(key('x', KeyModifiers::NONE), late);
+        assert_eq!(
+            filter.ready.len(),
+            1,
+            "typing after a stalled report reaches the composer"
+        );
+        assert!(filter.held.is_empty());
+        assert!(filter.body.is_empty());
     }
 
     #[test]
