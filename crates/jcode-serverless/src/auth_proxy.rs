@@ -16,6 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+mod routing;
+use routing::{VaultImport, VaultState};
+
 pub const GRANT_HEADER: &str = "x-jcode-tenant-grant";
 pub const PROVIDER_HEADER: &str = "x-jcode-provider";
 
@@ -90,7 +93,7 @@ impl TenantGrantSigner {
 /// Secret vault held exclusively inside the Auth Proxy process.
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
-    secrets: Arc<RwLock<HashMap<(String, String), SecretString>>>,
+    state: Arc<RwLock<VaultState>>,
 }
 
 impl TenantSecretVault {
@@ -99,22 +102,32 @@ impl TenantSecretVault {
     }
 
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
-        let mut map = self.secrets.write().unwrap_or_else(|e| e.into_inner());
-        map.insert(
+        let mut map = self.state.write().unwrap_or_else(|e| e.into_inner());
+        map.secrets.insert(
             (tenant_id.as_key().to_string(), provider.to_string()),
             secret,
         );
+        // Only an atomic snapshot can authorize alternate identities. A legacy
+        // mutation must revoke policy rather than reuse stale slot metadata.
+        map.routing.remove(tenant_id.as_key());
+        let revision = map
+            .revisions
+            .entry(tenant_id.as_key().to_string())
+            .or_default();
+        *revision = revision.saturating_add(1);
     }
 
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
-        let map = self.secrets.read().unwrap_or_else(|e| e.into_inner());
-        map.get(&(tenant_key.to_string(), provider.to_string()))
+        let map = self.state.read().unwrap_or_else(|e| e.into_inner());
+        map.secrets
+            .get(&(tenant_key.to_string(), provider.to_string()))
             .cloned()
     }
 
     pub fn providers_for(&self, tenant_key: &str) -> Vec<String> {
-        let map = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        let map = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<String> = map
+            .secrets
             .keys()
             .filter(|(t, _)| t == tenant_key)
             .map(|(_, p)| p.clone())
@@ -125,10 +138,10 @@ impl TenantSecretVault {
 
     /// Non-secret summary of tenants and their stored provider names.
     pub fn summary(&self) -> Vec<(String, Vec<String>)> {
-        let map = self.secrets.read().unwrap_or_else(|e| e.into_inner());
+        let map = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut grouped: std::collections::BTreeMap<String, Vec<String>> =
             std::collections::BTreeMap::new();
-        for (t, p) in map.keys() {
+        for (t, p) in map.secrets.keys() {
             grouped.entry(t.clone()).or_default().push(p.clone());
         }
         grouped
@@ -275,19 +288,15 @@ async fn handle_connection(
     };
 
     if request_line.starts_with("POST /v1/vault/import ") {
-        let Ok(creds) = serde_json::from_slice::<HashMap<String, String>>(&body) else {
+        let Ok(creds) = serde_json::from_slice::<VaultImport>(&body) else {
             return write_error(&mut client, "400 Bad Request", "invalid credentials json").await;
         };
         let Ok(tenant_id) = TenantId::remote(tenant_key) else {
             return write_error(&mut client, "403 Forbidden", "invalid tenant id").await;
         };
-        let mut count = 0usize;
-        for (prov, secret) in creds {
-            if !prov.trim().is_empty() && !secret.trim().is_empty() {
-                vault.insert(&tenant_id, prov.trim(), SecretString::new(secret));
-                count += 1;
-            }
-        }
+        let Ok(count) = vault.import(&tenant_id, creds) else {
+            return write_error(&mut client, "400 Bad Request", "invalid routing snapshot").await;
+        };
         let providers = vault.providers_for(tenant_id.as_key());
         let resp_body = serde_json::json!({
             "imported": count,
@@ -300,6 +309,17 @@ async fn handle_connection(
             resp_body
         );
         client.write_all(resp.as_bytes()).await?;
+        client.flush().await?;
+        return Ok(());
+    }
+    if request_line.starts_with("GET /v1/vault/routing ") {
+        let body = vault.routing_snapshot(&tenant_key).to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        client.write_all(response.as_bytes()).await?;
         client.flush().await?;
         return Ok(());
     }
@@ -317,7 +337,7 @@ async fn handle_connection(
     }
     if request_line.starts_with("GET /v1/vault/credential ") {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
-        let Some(secret) = vault.get(&tenant_key, lookup_provider) else {
+        let Some(snapshot) = vault.credential_snapshot(&tenant_key, lookup_provider) else {
             return write_error(
                 &mut client,
                 "404 Not Found",
@@ -325,7 +345,7 @@ async fn handle_connection(
             )
             .await;
         };
-        let resp_body = serde_json::json!({ "secret": secret.expose() }).to_string();
+        let resp_body = snapshot.to_string();
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             resp_body.len(),

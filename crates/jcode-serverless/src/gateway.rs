@@ -53,6 +53,7 @@ pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
@@ -63,6 +64,7 @@ pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_TURN_CONTEXT_V1,
+    CAP_ACCOUNT_ROUTING_V1,
     CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
     CAP_OUTPUT_CHUNK_V1,
@@ -162,6 +164,8 @@ pub struct AuthExchangeRequest {
     /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
     #[serde(default)]
     pub credentials: HashMap<String, String>,
+    #[serde(default)]
+    pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
 }
 
 #[derive(Clone, Default)]
@@ -628,7 +632,7 @@ async fn handle_request(
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if !req.credentials.is_empty() {
+        if !req.credentials.is_empty() || req.routing.is_some() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
                 return respond(
                     &mut stream,
@@ -638,7 +642,12 @@ async fn handle_request(
                 )
                 .await;
             };
-            let cred_json = serde_json::to_string(&req.credentials)?;
+            let cred_json = match &req.routing {
+                Some(routing) => serde_json::to_string(
+                    &serde_json::json!({"credentials": req.credentials, "routing": routing}),
+                )?,
+                None => serde_json::to_string(&req.credentials)?,
+            };
             let http_req = format!(
                 "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 GRANT_HEADER,
