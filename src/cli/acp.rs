@@ -1,6 +1,6 @@
 use super::dispatch;
 use super::provider_init::ProviderChoice;
-use crate::protocol::{MemoryActivitySnapshot, MemoryStateSnapshot, Request, ServerEvent};
+use crate::protocol::{MemoryStateSnapshot, NotificationType, Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -1727,6 +1727,9 @@ struct EventMapper {
     profile: AcpProfile,
     notices_enabled: bool,
     last_memory_state: Option<&'static str>,
+    /// Last consecutive notification message, so identical repeats (progress
+    /// spam) are dropped instead of re-notifying.
+    last_notification_message: Option<String>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
 }
