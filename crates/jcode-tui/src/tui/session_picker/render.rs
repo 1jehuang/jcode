@@ -994,7 +994,7 @@ impl SessionPicker {
 pub(super) fn compact_dir(dir: &str) -> String {
     const MAX: usize = 28;
     let dir = dir.trim_end_matches('/');
-    let dir = match dirs::home_dir() {
+    let dir = match jcode_env::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
             match dir.strip_prefix(home.as_ref()) {

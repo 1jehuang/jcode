@@ -303,7 +303,7 @@ fn tmux_passthrough_enabled() -> bool {
         {
             return false;
         }
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let Ok(mut child) = jcode_env::command("tmux")
             .args(["show-options", "-Apv", "allow-passthrough"])
             .stdin(Stdio::null())

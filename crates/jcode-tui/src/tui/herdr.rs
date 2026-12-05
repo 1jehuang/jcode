@@ -11,7 +11,7 @@
 //! has a short timeout, and failures are ignored so herdr can never slow down
 //! or break the TUI. Outside herdr every entry point is a no-op.
 
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

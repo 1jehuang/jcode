@@ -36,7 +36,7 @@ const TRANSCRIPT_SEARCH_CHUNK_BYTES: usize = 64 * 1024;
 pub(super) const PREVIEW_MESSAGE_LIMIT: usize = 400;
 
 fn session_scan_limit() -> usize {
-    std::env::var("JCODE_SESSION_PICKER_MAX_SESSIONS")
+    jcode_env::var("JCODE_SESSION_PICKER_MAX_SESSIONS")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .map(|n| n.clamp(MIN_SESSION_SCAN_LIMIT, MAX_SESSION_SCAN_LIMIT))
@@ -61,7 +61,7 @@ fn include_external_sessions() -> bool {
 }
 
 fn include_old_saved_sessions_on_initial_load() -> bool {
-    std::env::var("JCODE_SESSION_PICKER_INCLUDE_OLD_SAVED")
+    jcode_env::var("JCODE_SESSION_PICKER_INCLUDE_OLD_SAVED")
         .ok()
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }

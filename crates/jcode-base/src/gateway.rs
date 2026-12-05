@@ -635,7 +635,7 @@ fn default_client_working_dir() -> String {
         }
     }
     .filter(|p| p.is_absolute())
-    .or_else(dirs::home_dir)
+    .or_else(jcode_env::home_dir)
     .map(|p| p.to_string_lossy().to_string())
     .unwrap_or_else(|| "/".to_string())
 }

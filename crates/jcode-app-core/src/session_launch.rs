@@ -429,7 +429,7 @@ pub fn focus_session_window_best_effort_with_env(
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn focus_title_best_effort(title: &str) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let mut cmd = jcode_env::command("sh");
     cmd.arg("-c")
@@ -553,7 +553,7 @@ pub fn spawn_selfdev_in_new_terminal_with_context(
 
 #[cfg(not(unix))]
 fn find_wezterm_gui_binary() -> Option<String> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     if let Ok(exe) = jcode_env::var("WEZTERM_EXECUTABLE") {
         let p = std::path::Path::new(&exe);
@@ -658,7 +658,7 @@ pub fn spawn_resume_in_new_terminal_with_context(
     provider_key: Option<&str>,
     context: &SessionSpawnContext,
 ) -> Result<bool> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let mut jcode_args: Vec<String> = Vec::new();
     if let Some(provider_arg) = resume_provider_arg(provider_key) {
@@ -783,7 +783,7 @@ pub fn spawn_selfdev_in_new_terminal_with_context(
     provider_key: Option<&str>,
     context: &SessionSpawnContext,
 ) -> Result<bool> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let mut jcode_args: Vec<String> = Vec::new();
     if let Some(provider_arg) = resume_provider_arg(provider_key) {

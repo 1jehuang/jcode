@@ -2,7 +2,7 @@
 use super::*;
 use std::{
     io::Write,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 #[derive(Default)]
 pub(super) struct HistoryControl {
