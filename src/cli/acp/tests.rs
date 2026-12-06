@@ -1032,7 +1032,8 @@ fn event_mapper_emits_subagent_update_only_when_client_advertises_subagents() {
     assert_eq!(updates[0]["state"]["state"], "running");
     assert_eq!(updates[0]["title"], "task for child-1");
 
-    let mut unsupported = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let mut unsupported =
+        EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     let updates = unsupported.map_event(ServerEvent::SwarmStatus { members });
     assert!(
         updates.is_empty(),
@@ -1803,10 +1804,7 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
     // The notification went through the session mapper, and the trailing
     // Done event reset its dedupe memory: a later identical message still
     // notifies.
-    let mapper = session
-        .mapper
-        .lock()
-        .expect("notice mapper poisoned");
+    let mapper = session.mapper.lock().expect("notice mapper poisoned");
     assert!(mapper.last_notification.is_none());
 
     // Clients can only read notices inside the session/update envelope.
