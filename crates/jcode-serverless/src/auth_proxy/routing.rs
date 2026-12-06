@@ -122,6 +122,9 @@ impl TenantSecretVault {
     ) -> Option<serde_json::Value> {
         self.flush_pending().ok()?;
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if !self.persistence_ready() {
+            return None;
+        }
         let secret = state.secrets.get(&(tenant.to_string(), slot.to_string()))?;
         Some(serde_json::json!({
             "secret": secret.expose(),

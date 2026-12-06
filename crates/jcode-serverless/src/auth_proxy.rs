@@ -134,6 +134,9 @@ impl TenantSecretVault {
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
         self.flush_pending().ok()?;
         let map = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if !self.persistence_ready() {
+            return None;
+        }
         map.secrets
             .get(&(tenant_key.to_string(), provider.to_string()))
             .cloned()

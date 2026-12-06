@@ -143,6 +143,15 @@ impl TenantSecretVault {
         }
         Ok(())
     }
+
+    // Call while holding the state read lock so a concurrent failed rotation
+    // cannot mark the vault dirty between this check and serving a credential.
+    pub(super) fn persistence_ready(&self) -> bool {
+        !self
+            .persistence
+            .as_ref()
+            .is_some_and(|file| file.dirty.load(Ordering::Acquire))
+    }
 }
 
 fn reject_symlink(path: &Path) -> Result<()> {
