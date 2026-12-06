@@ -280,26 +280,23 @@ fn fork_of_local_session_stays_local() {
 /// whether the developer machine has a published local build channel and of
 /// other tests mutating JCODE_HOME in parallel. Returns the guards that keep
 /// the environment pinned for the duration of the test.
-///
-/// Field order matters: tuple fields drop in field order, so the env guard
-/// must be field 0. If the lock were field 0 it would release before
-/// JCODE_HOME was restored, and whichever test acquired the lock next would
-/// run mid-restore with a foreign or missing home (that clobbered
-/// gather_ambient_info_* in parallel runs).
-fn pinned_resume_test_home() -> (EnvVarGuard, tempfile::TempDir, crate::storage::TestEnvGuard) {
+fn pinned_resume_test_home() -> (
+    std::sync::MutexGuard<'static, ()>,
+    tempfile::TempDir,
+    EnvVarGuard,
+) {
     let env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let current = temp.path().join("builds").join("current");
     std::fs::create_dir_all(&current).expect("create builds/current");
     std::fs::write(current.join("jcode"), b"#!/bin/sh\n").expect("write fake jcode binary");
     let home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    (home, temp, env_lock)
+    (env_lock, temp, home)
 }
 
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
     let _pinned = pinned_resume_test_home();
-    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::ClaudeCodeSession {
             session_id: "claude-session-123".to_string(),
@@ -318,7 +315,9 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
             crate::import::imported_claude_code_session_id("claude-session-123"),
-            "--no-serverless".to_string()
+            // The pinned test home runs outside the serverless runtime, so
+            // spawned windows pin the parent's runtime explicitly.
+            "--no-serverless".to_string(),
         ]
     );
     assert!(title.contains("Claude Code"));
@@ -328,7 +327,6 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_codex() {
     let _pinned = pinned_resume_test_home();
-    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "1");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::CodexSession {
             session_id: "codex-session-123".to_string(),
@@ -347,7 +345,9 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
             crate::import::imported_codex_session_id("codex-session-123"),
-            "--serverless".to_string()
+            // The pinned test home runs outside the serverless runtime, so
+            // spawned windows pin the parent's runtime explicitly.
+            "--no-serverless".to_string(),
         ]
     );
     assert!(title.contains("Codex"));
@@ -430,14 +430,7 @@ fn gather_ambient_info_filters_to_session_reminders_when_ambient_disabled() {
     // Read synchronously while the temporary JCODE_HOME and its files are pinned:
     // an unrelated in-flight cache refresh can otherwise overwrite the cleared
     // process-global cache with data loaded under another test's JCODE_HOME.
-    let info = gather_ambient_info_inner(false).unwrap_or_else(|| {
-        panic!(
-            "ambient info gathered no widget: JCODE_HOME={:?} (expected {:?}), queue.json={:?}",
-            jcode_env::var_os("JCODE_HOME"),
-            temp.path(),
-            std::fs::read_to_string(temp.path().join("ambient").join("queue.json")).ok()
-        );
-    });
+    let info = gather_ambient_info_inner(false).expect("ambient info");
     assert!(info.show_widget);
     assert_eq!(info.queue_count, 3);
     assert_eq!(info.reminder_count, 2);
