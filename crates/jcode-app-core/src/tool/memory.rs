@@ -161,6 +161,7 @@ impl Tool for MemoryTool {
                 } else {
                     manager.remember_project(entry)?
                 };
+                let deduped = input.id.as_deref().is_some_and(|supplied| supplied != id);
                 // The agent just wrote this memory itself; the content is in
                 // the transcript (tool call + result), so auto-recall should
                 // not inject it back into this session.
@@ -175,10 +176,17 @@ impl Tool for MemoryTool {
                     category: category.to_string(),
                 });
                 memory::set_state(MemoryState::Idle);
-                Ok(ToolOutput::new(format!(
-                    "Remembered {} ({}): \"{}\" [id: {}]",
-                    category, scope, content, id
-                )))
+                if deduped {
+                    Ok(ToolOutput::new(format!(
+                        "Remembered {} ({}): \"{}\" [id: {}] (dedup: exact duplicate matched an existing entry)",
+                        category, scope, content, id
+                    )))
+                } else {
+                    Ok(ToolOutput::new(format!(
+                        "Remembered {} ({}): \"{}\" [id: {}]",
+                        category, scope, content, id
+                    )))
+                }
             }
             "recall" => {
                 let limit = input.limit.unwrap_or(10);

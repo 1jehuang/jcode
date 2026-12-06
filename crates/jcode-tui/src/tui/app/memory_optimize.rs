@@ -10,6 +10,10 @@ use super::*;
 #[derive(Debug, Default)]
 pub(super) struct MemoryOptimizeRuntime {
     pub(super) last_poll: Option<Instant>,
+    /// In-memory copy of `MemoryOptimizeState::last_run_at` when the persisted
+    /// stamp could not be saved (read-only home). Kept so the next poll still
+    /// sees the attempt and the cooldown holds within this process.
+    pub(super) last_attempt: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Common guards + trigger decision for automatic passes. Returns true when a
@@ -59,7 +63,13 @@ fn memory_optimize_should_fire(
     .flatten()
     .max();
     let idle_secs = last_activity.map_or(0, |last| now.duration_since(last).as_secs());
-    let state = crate::memory_optimize::MemoryOptimizeState::load();
+    let mut state = crate::memory_optimize::MemoryOptimizeState::load();
+    // A stamp that failed to persist still counts inside this process.
+    if state.last_run_at.is_none()
+        && let Some(attempt) = app.memory_optimize.last_attempt
+    {
+        state.last_run_at = Some(attempt);
+    }
     crate::memory_optimize::should_auto_run(cfg, &state, idle_secs, bg_running, utc)
 }
 
@@ -97,8 +107,13 @@ impl App {
             return false;
         }
         // Cooldown stamp first: a failed save still counts as attempted, so a
-        // read-only home cannot loop-queue passes every tick.
-        let _ = crate::memory_optimize::mark_started(utc).save();
+        // read-only home cannot loop-queue passes every tick. Retain the
+        // attempt in memory too, so a persistently failing save does not
+        // re-queue a pass every poll once the same process loaded the state.
+        let stamped = crate::memory_optimize::mark_started(utc);
+        if stamped.save().is_err() {
+            self.memory_optimize.last_attempt = Some(utc);
+        }
         super::commands::queue_memory_optimize_turn(
             self,
             "Memory optimize: queued automatic pass.".to_string(),
