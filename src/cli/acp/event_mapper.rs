@@ -37,6 +37,8 @@ impl EventMapper {
             _session_id: session_id,
             profile,
             notices_enabled,
+            compaction_enabled: false,
+            compaction_ids: HashMap::new(),
             last_memory_state: None,
             last_notification: None,
             current_tool_id: None,
@@ -57,10 +59,12 @@ impl EventMapper {
         profile: AcpProfile,
         notices_enabled: bool,
         subagents_supported: bool,
+        compaction_enabled: bool,
     ) {
         self.profile = profile;
         self.notices_enabled = notices_enabled;
         self.subagents_supported = subagents_supported;
+        self.compaction_enabled = compaction_enabled;
     }
 
     /// Adopt the daemon-assigned session id on a mapper constructed for a
@@ -188,13 +192,7 @@ impl EventMapper {
             })],
             ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
             ServerEvent::Todos { payload, .. } => todos_plan_update(&payload),
-            ServerEvent::Compaction { trigger, .. } if self.profile.is_extended() => vec![json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": format!("\n[Jcode compacted context: {trigger}]\n"),
-                }
-            })],
+            ServerEvent::Compaction { trigger, .. } => self.map_compaction(&trigger),
             ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
                 "sessionUpdate": "session_info_update",
                 "title": display_title,
@@ -304,6 +302,44 @@ impl EventMapper {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Map a daemon compaction report. The daemon emits one event after the
+    /// compaction finished, but ACP models compactions as id-addressed
+    /// timeline entities with an in-progress phase and a terminal status, so
+    /// both updates are emitted back to back under one fresh id.
+    ///
+    /// Requires the client's `session.compaction` capability. Clients
+    /// without it keep the previous behavior: a plain agent message in the
+    /// extended profile, nothing otherwise.
+    fn map_compaction(&mut self, trigger: &str) -> Vec<Value> {
+        if !self.compaction_enabled {
+            if self.profile.is_extended() {
+                return vec![agent_message_chunk(format!(
+                    "\n[Jcode compacted context: {trigger}]\n"
+                ))];
+            }
+            return Vec::new();
+        }
+        let sequence = self.compaction_ids.len() as u64 + 1;
+        let compaction_id = format!("jcode-compaction-{}-{sequence}", self._session_id);
+        self.compaction_ids.insert(sequence, compaction_id.clone());
+        vec![
+            json!({
+                "sessionUpdate": "compaction_update",
+                "compactionId": compaction_id,
+                "status": "in_progress",
+            }),
+            json!({
+                "sessionUpdate": "compaction_update",
+                "compactionId": compaction_id,
+                "status": "completed",
+                "summary": [{
+                    "type": "text",
+                    "text": format!("Context compacted ({trigger})."),
+                }],
+            }),
+        ]
     }
 
     /// End-of-turn cleanup. V1 ToolCallStatus has no `cancelled`, so an
