@@ -161,6 +161,10 @@ fn scan_session_store(
         if header.internal {
             continue;
         }
+        // A `parent_id` alone does not mean internal: user-facing forks
+        // (`session/fork`) copy a saved parent, while spawned workers are
+        // flagged by the runtime `internal_pids` marker, which is the
+        // authoritative signal and was already checked above.
         let updated_at = metadata
             .modified()
             .ok()
@@ -180,8 +184,9 @@ fn scan_session_store(
 struct SessionHeader {
     working_dir: String,
     title: Option<String>,
-    /// Set for spawned children (subagents) and debug sessions, which
-    /// `session/list` must not report as top-level loadable sessions.
+    /// Debug/test sessions, which `session/list` must not report as
+    /// top-level loadable sessions. A `parent_id` alone is not enough:
+    /// user-created forks also carry one.
     internal: bool,
 }
 
@@ -204,13 +209,9 @@ fn read_session_header(path: &std::path::Path) -> Option<SessionHeader> {
         .filter(|value| !value.trim().is_empty())
         .map(str::to_string);
     let internal = map
-        .get("parent_id")
-        .map(|value| !value.is_null())
-        .unwrap_or(false)
-        || map
-            .get("is_debug")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        .get("is_debug")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Some(SessionHeader {
         working_dir,
         title,

@@ -71,6 +71,13 @@ impl EventMapper {
         self.plan_supported = plan_supported;
     }
 
+    /// Whether the client advertised the notices capability, so daemon
+    /// notifications map to `session/update/notice` instead of conversation
+    /// text.
+    pub(super) fn notices_enabled(&self) -> bool {
+        self.notices_enabled
+    }
+
     /// Adopt the daemon-assigned session id on a mapper constructed for a
     /// probe session before subscribe/attach completed.
     pub(super) fn set_session_id(&mut self, session_id: String) {

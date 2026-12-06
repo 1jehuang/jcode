@@ -581,15 +581,11 @@ impl AcpRuntime {
 
         match self.create_new_session(cwd).await {
             Ok(session) => {
-                let session = match connect_session_mcp_servers(&mcp_servers).await {
-                    Ok(pool) if !mcp_servers.is_empty() => session.with_mcp_pool(pool).await,
-                    Ok(_) => session,
-                    Err(err) => {
-                        self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
-                            .await?;
-                        return Ok(());
-                    }
-                };
+                if let Err(err) = connect_session_mcp_servers(&mcp_servers).await {
+                    self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
+                        .await?;
+                    return Ok(());
+                }
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
@@ -697,15 +693,11 @@ impl AcpRuntime {
             .await
         {
             Ok(session) => {
-                let session = match connect_session_mcp_servers(&mcp_servers).await {
-                    Ok(pool) if !mcp_servers.is_empty() => session.with_mcp_pool(pool).await,
-                    Ok(_) => session,
-                    Err(err) => {
-                        self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
-                            .await?;
-                        return Ok(());
-                    }
-                };
+                if let Err(err) = connect_session_mcp_servers(&mcp_servers).await {
+                    self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
+                        .await?;
+                    return Ok(());
+                }
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
                     .lock()
@@ -1345,6 +1337,20 @@ impl AcpRuntime {
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
         let mut session = DaemonSession::new(String::new(), reader, writer, 2);
+        // Saved todos replay before the load response; configure the mapper
+        // up front so a plan-capable client receives `plan_update` (not the
+        // baseline `plan`) for the restored plan.
+        session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reconfigure(
+                self.profile,
+                self.notices_enabled.load(Ordering::Relaxed),
+                self.subagents_supported(),
+                self.compaction_supported(),
+                self.plan_supported(),
+            );
         let resume_id = 1;
         session
             .send(&Request::Subscribe {
