@@ -186,6 +186,9 @@ pub struct Session {
     /// (`jcode cloud move` / `return`). Zero for sessions that never moved.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub migration_epoch: u64,
+    /// Origin marker for sessions created via an adapter client, e.g. "acp".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_instance_id: Option<String>,
     #[serde(skip)]
     persist_state: SessionPersistState,
     /// Set by the gateway, never by the transcript or client.
@@ -278,6 +281,8 @@ struct SessionStartupStub {
     save_label: Option<String>,
     #[serde(default)]
     migration_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_instance_id: Option<String>,
 }
 
 const MAX_SESSION_JOURNAL_BYTES: u64 = 512 * 1024;
@@ -362,6 +367,7 @@ impl Session {
         session.saved = stub.saved;
         session.save_label = stub.save_label;
         session.migration_epoch = stub.migration_epoch;
+        session.client_instance_id = stub.client_instance_id;
         session.messages.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -405,6 +411,7 @@ impl Session {
         session.is_debug = snapshot.is_debug;
         session.saved = snapshot.saved;
         session.save_label = snapshot.save_label;
+        session.client_instance_id = snapshot.client_instance_id;
         session.replay_events.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -615,6 +622,7 @@ impl Session {
             is_debug: self.is_debug,
             saved: self.saved,
             save_label: self.save_label.clone(),
+            client_instance_id: self.client_instance_id.clone(),
         }
     }
 
@@ -826,6 +834,7 @@ impl Session {
         self.is_debug = meta.is_debug;
         self.saved = meta.saved;
         self.save_label = meta.save_label;
+        self.client_instance_id = meta.client_instance_id;
         self.mark_memory_profile_dirty();
     }
 
@@ -882,6 +891,7 @@ impl Session {
             is_debug,
             saved: false,
             save_label: None,
+            client_instance_id: None,
             env_snapshots: Vec::new(),
             memory_injections: Vec::new(),
             replay_events: Vec::new(),
