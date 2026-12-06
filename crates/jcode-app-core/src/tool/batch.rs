@@ -11,6 +11,16 @@ const MAX_PARALLEL: usize = 10;
 
 const BATCH_DESCRIPTION: &str = "Run independent tool calls in parallel (1-10). Each tool_calls entry contains tool, intent, and the tool's normal arguments as sibling fields. Do not batch dependent calls or nest batch.";
 
+/// Tool names that providers execute server-side (Anthropic/OpenAI native
+/// search, Anthropic web fetch and code execution). They are offered to the
+/// model on the request, not registered locally.
+fn is_provider_server_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "web_search" | "web_search_preview" | "web_fetch" | "code_execution"
+    )
+}
+
 pub(crate) fn generic_batch_schema() -> Value {
     json!({
         "type": "object",
@@ -214,9 +224,21 @@ impl Tool for BatchTool {
         }
 
         // Check for disallowed tools
+        let local_tools = registry.tool_names().await;
         for tc in &params.tool_calls {
-            if Registry::resolve_tool_name(&tc.tool) == "batch" {
+            let name = Registry::resolve_tool_name(&tc.tool);
+            if name == "batch" {
                 return Err(anyhow::anyhow!("Cannot batch the 'batch' tool"));
+            }
+            // Provider server-side tools (e.g. native `web_search`) run on the
+            // provider and never reach the local registry, so a batch subcall
+            // can only fail with "Unknown tool". Say how to call them instead.
+            if is_provider_server_tool_name(name) && !local_tools.iter().any(|t| t == name) {
+                return Err(anyhow::anyhow!(
+                    "'{name}' is a provider server-side tool and cannot run inside batch. \
+                     Call '{name}' directly as its own tool call (several direct calls in one \
+                     response are fine). Nothing in this batch was run."
+                ));
             }
         }
 
