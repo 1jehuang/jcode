@@ -2866,6 +2866,11 @@
       "let_underscore": 4,
       "unwrap_or_default": 6
     },
+    "crates/jcode-tui/src/tui/session_picker/canvas.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
     "crates/jcode-tui/src/tui/session_picker/cloud_preview/cache.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
