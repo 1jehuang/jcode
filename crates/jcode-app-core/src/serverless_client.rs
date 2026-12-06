@@ -1040,6 +1040,15 @@ pub async fn exchange_grant_with_routing(
         "provider": provider,
         "credentials": credentials,
     });
+    // Cosmetic operator metadata, never an authentication or routing input.
+    if let Some(email) = crate::provider_catalog::load_env_value_from_env_or_config(
+        crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV,
+        crate::subscription_catalog::JCODE_ENV_FILE,
+    )
+    .filter(|email| !email.trim().is_empty())
+    {
+        body["account_email"] = serde_json::Value::String(email.trim().to_owned());
+    }
     if let Some(routing) = routing {
         let oauth_credentials =
             credential_lifecycle::collect_oauth_credentials(&credentials, &routing);
