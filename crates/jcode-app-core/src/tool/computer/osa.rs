@@ -12,7 +12,7 @@
 
 use anyhow::{Result, bail};
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Default wall-clock limit for a scripting call.

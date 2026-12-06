@@ -260,6 +260,191 @@ pub(super) fn member_status_is_dead(status: &str) -> bool {
     matches!(status, "failed" | "stopped" | "crashed")
 }
 
+/// How long a `spawned` member may sit without subscribing before the sweep
+/// gives up on it. Matches the task staleness window so one knob bounds both.
+pub(super) fn swarm_spawned_member_timeout() -> Duration {
+    Duration::from_secs(configured_positive_u64(
+        "JCODE_SWARM_SPAWNED_MEMBER_TIMEOUT_SECS",
+        DEFAULT_SWARM_TASK_STALE_AFTER_SECS,
+    ))
+}
+
+/// Owning PID recorded in the `active_pids` registry for `session_id`.
+/// Read and parse failures both mean "no marker", same as a missing file.
+pub(super) fn member_owner_pid(session_id: &str) -> Option<u32> {
+    let dir = crate::storage::active_pids_dir()?;
+    if let Ok(raw) = std::fs::read_to_string(dir.join(session_id))
+        && let Ok(pid) = raw.trim().parse::<u32>()
+    {
+        return Some(pid);
+    }
+    None
+}
+
+/// Pure classification so the sweep's decisions stay unit-testable without
+/// filesystem or process state: which non-terminal members must transition.
+///
+/// - `spawned` members that never subscribed past the timeout window: the
+///   child either failed to launch or died before reaching the server, so it
+///   can never report by itself.
+/// - `running` members still carrying the `startup queued` marker: visible
+///   children that got a startup message are registered `running` before
+///   their first turn, so the launch timeout must cover them too or a child
+///   that exits pre-connect stays busy forever.
+/// - `running` members whose owning process is gone: silent death outside
+///   turn processing never reaches disconnect cleanup, so the sweep is the
+///   only witness.
+pub(super) fn stuck_member_transitions(
+    members: &HashMap<String, SwarmMember>,
+    spawned_timeout: Duration,
+    owner_pid_alive: impl Fn(&SwarmMember) -> Option<bool>,
+) -> Vec<(String, &'static str, &'static str)> {
+    let mut transitions = Vec::new();
+    for member in members.values() {
+        if let Some((status, detail)) =
+            stuck_member_transition(member, spawned_timeout, &owner_pid_alive)
+        {
+            transitions.push((member.session_id.clone(), status, detail));
+        }
+    }
+    transitions
+}
+
+/// Single-member form of [`stuck_member_transitions`], used both to collect
+/// sweep candidates and to re-verify each one under the write lock so a slow
+/// child that connected in the meantime is not failed on a stale snapshot.
+pub(super) fn stuck_member_transition(
+    member: &SwarmMember,
+    spawned_timeout: Duration,
+    owner_pid_alive: impl Fn(&SwarmMember) -> Option<bool>,
+) -> Option<(&'static str, &'static str)> {
+    if member.status == "spawned" && member.last_status_change.elapsed() >= spawned_timeout {
+        return Some(("failed", "spawned client never subscribed"));
+    }
+    if member.status == "running"
+        && member.detail.as_deref() == Some("startup queued")
+        && member.last_status_change.elapsed() >= spawned_timeout
+    {
+        return Some(("failed", "startup queued but client never connected"));
+    }
+    if member.status == "running"
+        && member.last_status_change.elapsed() >= spawned_timeout
+        && !owner_pid_alive(member).unwrap_or(true)
+    {
+        return Some(("crashed", "owning process exited"));
+    }
+    None
+}
+
+/// Reverse lookup for a member whose `swarm_id` field was never set (spawn
+/// registered it in `swarms_by_id` before the join handshake filled the
+/// field). Returns the swarm that still lists the session, if any.
+async fn untracked_swarm_id_of(
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    session_id: &str,
+) -> Option<String> {
+    let swarms = swarms_by_id.read().await;
+    swarms
+        .iter()
+        .find(|(_, members)| members.contains(session_id))
+        .map(|(swarm_id, _)| swarm_id.clone())
+}
+
+/// Periodic backstop for member statuses nothing else can move: reuses the
+/// staleness sweep's interval so no new timer is introduced.
+///
+/// Event sinks are optional so unit tests can run the sweep without them;
+/// production passes the real history/counter/broadcast so `await_members`
+/// watchers see the sweep's StatusChange events.
+async fn sweep_stuck_swarm_members(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
+    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
+    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
+) {
+    let timeout = swarm_spawned_member_timeout();
+    // None means "cannot tell" (missing or invalid pid marker, e.g. the
+    // register write failed): a live worker must not be reclaimed on a
+    // missing marker, so it is not treated as a confirmed-dead owner.
+    let owner_pid_alive = |member: &SwarmMember| {
+        member_owner_pid(&member.session_id).map(crate::server::lifecycle::process_alive)
+    };
+    let candidates = {
+        let members = swarm_members.read().await;
+        stuck_member_transitions(&members, timeout, owner_pid_alive)
+    };
+    for (session_id, status, detail) in candidates {
+        // The guard re-verifies the transition under the write lock, right
+        // before the status is applied, so a slow child that connected while
+        // earlier candidates were processed is not failed on a stale
+        // snapshot, and salvage stays tied to an actually applied one.
+        let still_stuck = |member: &SwarmMember| {
+            stuck_member_transition(member, timeout, owner_pid_alive).is_some()
+        };
+        let applied = update_member_status_if(
+            &session_id,
+            status,
+            Some(detail.to_string()),
+            swarm_members,
+            swarms_by_id,
+            event_history,
+            event_counter,
+            swarm_event_tx,
+            Some(&still_stuck),
+        )
+        .await;
+        if !applied {
+            continue;
+        }
+        log_swarm_lifecycle(
+            "member_stuck_sweep_transition",
+            vec![
+                ("session_id", session_id.clone()),
+                ("new_status", status.to_string()),
+            ],
+        );
+        let swarm_id = {
+            let members = swarm_members.read().await;
+            members
+                .get(&session_id)
+                .and_then(|member| member.swarm_id.clone())
+        };
+        // A dead member cannot finish its assignments; release them through
+        // the same salvage path a disconnect-while-processing death uses.
+        if let Some(ref swarm_id) = swarm_id {
+            salvage_assignments_of_dead_member(
+                &session_id,
+                swarm_id,
+                swarm_members,
+                swarms_by_id,
+                swarm_plans,
+                swarm_coordinators,
+            )
+            .await;
+        }
+        // Salvage persists swarm state only when it found assignments to
+        // release; the sweep must persist the transition itself, so a swept
+        // status survives a restart instead of re-failing after another
+        // timeout window.
+        let swarm_state = SwarmState {
+            members: Arc::clone(swarm_members),
+            swarms_by_id: Arc::clone(swarms_by_id),
+            plans: Arc::clone(swarm_plans),
+            coordinators: Arc::clone(swarm_coordinators),
+        };
+        let persisted_swarm_id = match swarm_id {
+            Some(ref id) => Some(id.clone()),
+            None => untracked_swarm_id_of(swarms_by_id, &session_id).await,
+        };
+        if let Some(swarm_id) = persisted_swarm_id {
+            persist_swarm_state_for(&swarm_id, &swarm_state).await;
+        }
+    }
+}
+
 /// How long a finished spawned worker may sit idle before the server reaps it
 /// (closes its client and removes the member). `0` disables reaping.
 ///
@@ -562,7 +747,20 @@ pub(super) async fn refresh_swarm_task_staleness(
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
     swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
+    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
+    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) {
+    sweep_stuck_swarm_members(
+        swarm_members,
+        swarms_by_id,
+        swarm_plans,
+        swarm_coordinators,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+    )
+    .await;
     let now_ms = now_unix_ms();
     let stale_after_ms = swarm_task_stale_after().as_millis() as u64;
     let changed_swarm_ids = {
@@ -909,6 +1107,25 @@ pub(super) async fn broadcast_swarm_status(
             break;
         }
     });
+}
+
+/// Publish a swarm status snapshot right away, bypassing the debounce path.
+/// Terminal transitions need this: callers such as `handle_comm_stop` remove
+/// the member as soon as `update_member_status` returns, so the snapshot must
+/// already be queued or the removal swallows the member's final status.
+async fn broadcast_swarm_status_immediate(
+    swarm_id: &str,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+) {
+    let session_ids: Vec<String> = {
+        let swarms = swarms_by_id.read().await;
+        swarms
+            .get(swarm_id)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    broadcast_swarm_status_now(session_ids, swarm_members).await;
 }
 
 /// Broadcast the authoritative swarm plan snapshot.
@@ -1557,19 +1774,55 @@ pub(super) async fn update_member_status(
     event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
     event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
-) {
-    update_member_status_with_report(
+) -> bool {
+    update_member_status_if(
         session_id,
         status,
         detail,
+        swarm_members,
+        swarms_by_id,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+        None,
+    )
+    .await
+}
+
+/// Guarded form used by the staleness sweep: the guard is re-evaluated under
+/// the write lock, right before the status is applied, so a member that
+/// stopped qualifying between candidate collection and the write is left
+/// untouched. Returns whether the member was found, passed the guard, and
+/// now carries the requested status.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "member status updates need swarm membership, broadcast state, the sweep guard, and event history sinks"
+)]
+pub(super) async fn update_member_status_if(
+    session_id: &str,
+    status: &str,
+    detail: Option<String>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
+    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
+    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
+    guard: Option<&(dyn Fn(&SwarmMember) -> bool + Send + Sync)>,
+) -> bool {
+    update_member_status_guarded(
+        session_id,
+        status,
+        detail,
+        None,
         None,
         swarm_members,
         swarms_by_id,
         event_history,
         event_counter,
         swarm_event_tx,
+        guard,
     )
-    .await;
+    .await
 }
 
 #[expect(
@@ -1586,8 +1839,8 @@ pub(super) async fn update_member_status_with_report(
     event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
     event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
-) {
-    update_member_status_with_report_tldr(
+) -> bool {
+    update_member_status_guarded(
         session_id,
         status,
         detail,
@@ -1598,6 +1851,7 @@ pub(super) async fn update_member_status_with_report(
         event_history,
         event_counter,
         swarm_event_tx,
+        None,
     )
     .await
 }
@@ -1617,10 +1871,48 @@ pub(super) async fn update_member_status_with_report_tldr(
     event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
     event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
-) {
+) -> bool {
+    update_member_status_guarded(
+        session_id,
+        status,
+        detail,
+        completion_report,
+        report_tldr,
+        swarm_members,
+        swarms_by_id,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+        None,
+    )
+    .await
+}
+
+/// Core of every member status update. `guard` is re-evaluated under the
+/// members write lock right before the status is applied, so the sweep can
+/// re-verify its stale candidates while holding the lock. Returns whether the
+/// member was found, passed the guard, and now carries the requested status.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "member status updates need swarm membership, broadcast state, optional report text, the sweep guard, and event history sinks"
+)]
+async fn update_member_status_guarded(
+    session_id: &str,
+    status: &str,
+    detail: Option<String>,
+    completion_report: Option<String>,
+    report_tldr: Option<String>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
+    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
+    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
+    guard: Option<&(dyn Fn(&SwarmMember) -> bool + Send + Sync)>,
+) -> bool {
     let completion_report = normalize_completion_report(completion_report);
     let detail_present = detail.is_some();
     let (
+        member_found,
         swarm_id,
         agent_name,
         member_changed,
@@ -1631,6 +1923,13 @@ pub(super) async fn update_member_status_with_report_tldr(
     ) = {
         let mut members = swarm_members.write().await;
         if let Some(member) = members.get_mut(session_id) {
+            // The guard re-verifies sweep decisions under the write lock so
+            // a member that stopped qualifying is left untouched.
+            if let Some(guard) = guard
+                && !guard(member)
+            {
+                return false;
+            }
             // The live gallery buffer mixes tool activity and partial prose.
             // Never promote it to the worker's final response on interruption.
             let previous_status = member.status.clone();
@@ -1687,6 +1986,7 @@ pub(super) async fn update_member_status_with_report_tldr(
                 member.latest_completion_report = completion_report.clone();
             }
             (
+                true,
                 member.swarm_id.clone(),
                 name,
                 member_changed,
@@ -1696,12 +1996,12 @@ pub(super) async fn update_member_status_with_report_tldr(
                 report_back_to_session_id,
             )
         } else {
-            (None, None, false, false, String::new(), false, None)
+            (false, None, None, false, false, String::new(), false, None)
         }
     };
     if let Some(ref id) = swarm_id {
         if !member_changed {
-            return;
+            return member_found;
         }
 
         log_swarm_lifecycle(
@@ -1745,7 +2045,11 @@ pub(super) async fn update_member_status_with_report_tldr(
             .await;
         }
 
-        broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
+        if member_status_is_terminal(status) {
+            broadcast_swarm_status_immediate(id, swarm_members, swarms_by_id).await;
+        } else {
+            broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
+        }
 
         let should_notify_coordinator = status_changed
             && ((status == "completed")
@@ -1823,6 +2127,7 @@ pub(super) async fn update_member_status_with_report_tldr(
             }
         }
     }
+    member_found
 }
 
 /// Inline workers have no entry in the server's live-session map. Clean their

@@ -20,8 +20,6 @@ pub(crate) use std::io::Read;
 pub(crate) use std::net::TcpListener as StdTcpListener;
 #[cfg(unix)]
 use std::os::fd::FromRawFd;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 pub(crate) use std::process::{Child, Command, Stdio};
 pub(crate) use std::sync::Arc;
 pub(crate) use std::sync::Mutex;
@@ -996,6 +994,7 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
         ws_ypixel: 0,
     };
 
+    // SAFETY: openpty writes through valid out-pointers; winsize is a plain struct.
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
@@ -1009,7 +1008,9 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
         return Err(std::io::Error::last_os_error().into());
     }
 
+    // SAFETY: openpty returned two owned fds; each is adopted exactly once.
     let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    // SAFETY: openpty returned two owned fds; each is adopted exactly once.
     let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
     let writer = master.try_clone()?;
 

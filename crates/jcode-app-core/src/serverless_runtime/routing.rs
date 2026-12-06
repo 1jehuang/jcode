@@ -193,7 +193,7 @@ impl RoutingState {
         Some(routes)
     }
 
-    pub fn rotate_after<'a>(&self, routes: &mut Vec<&'a VaultAccountRoute>, current: &str) {
+    pub fn rotate_after(&self, routes: &mut Vec<&VaultAccountRoute>, current: &str) {
         jcode_provider_core::order_account_candidates(routes, |route| {
             account_routing_rank(route.priority, route.known_available)
         });

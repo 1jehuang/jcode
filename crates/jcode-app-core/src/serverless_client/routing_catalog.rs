@@ -20,14 +20,13 @@ fn initial_selection_with(
     catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
 ) -> super::exact_route::Selection {
     let selection = super::exact_route::Selection::new(provider.to_owned());
-    let Some(primary) = keys
-        .iter()
-        .find(|key| match (provider, key.split(':').next()) {
-            ("anthropic", Some("claude" | "anthropic-api")) => true,
-            ("openai", Some("openai" | "openai-api")) => true,
-            _ => false,
-        })
-    else {
+    let Some(primary) = keys.iter().find(|key| {
+        matches!(
+            (provider, key.split(':').next()),
+            ("anthropic", Some("claude" | "anthropic-api"))
+                | ("openai", Some("openai" | "openai-api"))
+        )
+    }) else {
         return selection;
     };
     if matches!(primary.as_str(), "claude" | "openai") {

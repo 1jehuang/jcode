@@ -344,7 +344,7 @@ fn parse_pmset_sleep_disabled(output: &str) -> bool {
 mod macos {
     use super::{LidBackend, LidSnapshot};
     use std::io;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     pub(super) struct MacosPmset;
 

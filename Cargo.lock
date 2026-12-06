@@ -3635,7 +3635,6 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm 0.29.0",
- "dirs",
  "futures",
  "global-hotkey",
  "hex",
@@ -3716,7 +3715,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "core-graphics",
- "dirs",
  "flate2",
  "futures",
  "global-hotkey",
@@ -3740,7 +3738,9 @@ dependencies = [
  "jcode-pdf",
  "jcode-plan",
  "jcode-productivity-core",
+ "jcode-provider-anthropic-runtime",
  "jcode-provider-core",
+ "jcode-provider-openai-runtime",
  "jcode-schema-dialect",
  "jcode-selfdev-types",
  "jcode-serverless",
@@ -4299,7 +4299,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
  "jcode-base",
  "jcode-env",
@@ -4490,7 +4489,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
  "jcode-alloc-counter",
  "jcode-base",
@@ -4516,7 +4514,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "dirs",
  "futures",
  "jcode-core",
  "jcode-env",
@@ -4566,7 +4563,6 @@ dependencies = [
 name = "jcode-schema-dialect"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "jcode-env",
  "jcode-schema-dialect",
  "serde",
@@ -4621,6 +4617,7 @@ dependencies = [
  "hex",
  "jcode-env",
  "jcode-provider-core",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4659,7 +4656,6 @@ name = "jcode-setup-hints"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "global-hotkey",
  "jcode-build-meta",
  "jcode-config-types",
@@ -4687,11 +4683,9 @@ name = "jcode-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jcode-core",
  "jcode-env",
  "jcode-sys",
- "libc",
  "rand 0.9.3",
  "serde",
  "serde_json",
@@ -4761,7 +4755,6 @@ name = "jcode-terminal-launch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jcode-env",
 ]
 
@@ -4831,7 +4824,6 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm 0.29.0",
- "dirs",
  "futures",
  "global-hotkey",
  "hex",
@@ -4912,7 +4904,6 @@ dependencies = [
 name = "jcode-tui-markdown"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "image",
  "jcode-env",
  "jcode-render-core",
@@ -4936,7 +4927,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "crossterm 0.29.0",
- "dirs",
  "image",
  "jcode-env",
  "jcode-plan",
@@ -5033,7 +5023,6 @@ dependencies = [
 name = "jcode-tui-visual-debug"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "jcode-env",
  "jcode-logging",
  "ratatui 0.30.0",
