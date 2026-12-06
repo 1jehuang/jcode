@@ -129,6 +129,7 @@ impl App {
     }
 
     #[cfg(test)]
+    #[cfg_attr(test, allow(dead_code))]
     pub(super) fn start_background_client_update(&mut self, session_id: String) {
         self.start_background_client_update_with_channel(session_id, None);
     }
