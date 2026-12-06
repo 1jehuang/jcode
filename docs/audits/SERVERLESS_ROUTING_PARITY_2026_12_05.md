@@ -64,3 +64,62 @@ December 6 implementation validation recorded so far:
 Final integrated tests, immutable artifact identity, vault migration counts,
 production switch and running-service acceptance remain to be appended after
 they have actually completed. Existing production turns must not be restarted.
+
+## Production rollout acceptance, 2026-12-06 04:55 UTC
+
+The parity gateway and durable auth proxy are deployed. The production binary
+was built from `3724c3fa6` (native policy/transport integration `95e652850`).
+Client-only model-switch followup `81afa7c15` was subsequently tested, rebuilt,
+and activated atomically in the local launcher, without restarting the daemon.
+The standalone HTTPS acceptance example explicitly initializes Rustls, matching
+the main binary's existing process-level initialization.
+
+Immutable runtime archive SHA-256:
+`3efa3d94ef04fa5a16d391d982fd6080f56657fcf38a6d3d85d5829c0ffcca38`.
+Runtime binary SHA-256:
+`a28957a9b00bc359fafac6a86979acbae785973fd6ee24ad91fc81bff4f34bb6`.
+Proxy archive SHA-256:
+`ebfdd20968c6aa1677af2ab6559d5ef6f53805b0ba8b66973aaa78df95beb9ec`.
+Activated client binary SHA-256:
+`318c31ffdf9a300be6c83fdc33f588e1a747ec23f280cdb886d6d5a455004002`.
+Artifacts are pinned under `/opt/jcode-serverless/releases/parity-*`.
+
+Acceptance evidence:
+
+- Hosted integrated app-core serverless regression suite and authoritative
+  fresh-session route-identity regression passed. Final gateway library suite
+  passed, with its existing ignored test retained. Final native-specific tests
+  included 48 runtime and 9 OpenAI tenant tests.
+- Staged proxy `8792` and gateway `8793` preserved all **4 tenants and 12
+  credential slots** from both legacy generations. Rollback generation was
+  backfilled with missing legacy tenants, never overwriting its current tenant.
+- Real staged Anthropic and OpenAI requests each returned exactly `PARITY_OK`,
+  using uploaded account-scoped credentials, explicit model selection, attached
+  reverse workers and private disposable workspaces.
+- Before public cutover, both idle staged services were restarted. The private
+  mode-0600 vault retained **4 tenants, 12 slots, 3 OAuth metadata entries**.
+  A real Anthropic request passed again after restart. Original gateway PID
+  `91234` remained unchanged. Recovery of legacy in-flight checkpoints remains
+  explicitly disabled for the new generation to avoid replaying stale tools.
+- New Caddy connections now go to `8793` via the narrow owner-scoped OUTPUT NAT
+  rule installed by `jcode-serverless-parity-switch`. No Caddy reload, legacy
+  gateway restart, auth-proxy restart, or daemon restart was performed. Existing
+  legacy connections and active turns were left intact.
+- Both providers then passed real inference round trips over the public HTTPS
+  endpoint. Public health advertises `account_routing.v1`, `exact_route.v1`,
+  `turn_context.v1`, `turns.cancel.v1`, and `turn_controls.v1`.
+- Mobile readiness returned `compatible: true`, `companion_compatible: true`,
+  and an empty missing-capabilities list. This protocol check is supplemental
+  to, not a substitute for, the two real public inference requests above.
+
+Rollback new traffic with `systemctl stop jcode-serverless-parity-switch`.
+Do not stop a generation with active turns. Persistent vault state is at
+`/var/lib/jcode-serverless-parity/vault.json`. Admin `active_workers` snapshots
+in this revision are cumulative, not a reliable live-socket liveness check.
+Restart acceptance checked zero active turns and zero established gateway TCP
+sockets instead.
+
+This rollout supplies native Anthropic/OpenAI routing, same-provider consented
+account failover, strict manual pins, reasoning controls, OAuth renewal, and
+restart-safe tenant state. It does not claim native transport parity for every
+other local provider. Unsupported provider requests still fail explicitly.
