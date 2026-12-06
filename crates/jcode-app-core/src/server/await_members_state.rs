@@ -280,6 +280,81 @@ pub(super) fn ensure_pending_state(
     state
 }
 
+fn same_awaited_members(left: &[AwaitedMemberStatus], right: &[AwaitedMemberStatus]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right.iter()).all(|(a, b)| {
+            a.session_id == b.session_id
+                && a.friendly_name == b.friendly_name
+                && a.status == b.status
+                && a.done == b.done
+                && a.completion_report == b.completion_report
+        })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "satisfied await state mirrors persisted fields and existing call sites"
+)]
+pub(super) fn persist_satisfied_state(
+    key: &str,
+    session_id: &str,
+    swarm_id: &str,
+    requested_ids: &[String],
+    target_status: &[String],
+    mode: Option<&str>,
+    deadline_unix_ms: u64,
+    background: bool,
+    notify: bool,
+    wake: bool,
+    members: Vec<AwaitedMemberStatus>,
+    summary: String,
+) {
+    let _guard = STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let existing = load_state(key);
+    if existing
+        .as_ref()
+        .is_some_and(PersistedAwaitMembersState::is_pending)
+    {
+        return;
+    }
+    if existing
+        .as_ref()
+        .and_then(|state| state.final_response.as_ref())
+        .is_some_and(|final_response| {
+            final_response.completed
+                && same_awaited_members(&final_response.members, &members)
+                && final_response.summary == summary
+        })
+    {
+        return;
+    }
+
+    let now = now_unix_ms();
+    let created_at_unix_ms = existing
+        .map(|old| now.max(old.created_at_unix_ms.saturating_add(1)))
+        .unwrap_or(now);
+    let state = PersistedAwaitMembersState {
+        key: key.to_string(),
+        session_id: session_id.to_string(),
+        swarm_id: swarm_id.to_string(),
+        target_status: target_status.to_vec(),
+        requested_ids: requested_ids.to_vec(),
+        mode: mode.map(str::to_string),
+        created_at_unix_ms,
+        deadline_unix_ms,
+        background,
+        notify,
+        wake,
+        final_response: Some(PersistedAwaitMembersResult {
+            completed: true,
+            members,
+            summary,
+            resolved_at_unix_ms: now,
+        }),
+    };
+    save_state_unlocked(&state);
+}
+
 pub(super) fn persist_final_response(
     state: &PersistedAwaitMembersState,
     completed: bool,
