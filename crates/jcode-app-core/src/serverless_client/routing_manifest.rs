@@ -163,8 +163,10 @@ mod tests {
 
     #[test]
     fn manifest_preserves_partition_priority_order_and_slot_identity() {
-        let mut pool = AccountPool::default();
-        pool.members = vec!["claude:b".into(), "claude:a".into()];
+        let pool = AccountPool {
+            members: vec!["claude:b".into(), "claude:a".into()],
+            ..Default::default()
+        };
         pool.set_priority("claude:a", 4);
         pool.set_priority("claude:b", 4);
         let manifest = build(&pool, &accounts(), true, |_| (false, false, None));

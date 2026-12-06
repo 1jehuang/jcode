@@ -486,41 +486,6 @@ fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
     );
 }
 
-    app.open_model_picker();
-
-    match prev_home {
-        Some(value) => crate::env::set_var("JCODE_HOME", value),
-        None => crate::env::remove_var("JCODE_HOME"),
-    }
-    match prev_key {
-        Some(value) => crate::env::set_var(crate::provider::bedrock::API_KEY_ENV, value),
-        None => crate::env::remove_var(crate::provider::bedrock::API_KEY_ENV),
-    }
-    match prev_region {
-        Some(value) => crate::env::set_var(crate::provider::bedrock::REGION_ENV, value),
-        None => crate::env::remove_var(crate::provider::bedrock::REGION_ENV),
-    }
-    crate::auth::AuthStatus::invalidate_cache();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let nova_entry = picker
-        .entries
-        .iter()
-        .find(|m| m.name == "us.amazon.nova-micro-v1:0")
-        .expect("Bedrock Nova model should be in picker");
-
-    assert!(
-        nova_entry
-            .options
-            .iter()
-            .any(|r| { r.provider == "AWS Bedrock" && r.api_method == "bedrock" && r.available }),
-        "Bedrock route should be available with credentials, got: {:?}",
-        nova_entry.options
-    );
-}
 
 #[test]
 fn test_model_picker_preserves_recommendation_priority_order() {
