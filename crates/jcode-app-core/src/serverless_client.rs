@@ -324,7 +324,10 @@ impl ServerlessGatewayProvider {
             )),
             gateway_url,
             grant,
-            selection: std::sync::Mutex::new(exact_route::Selection::new(provider_name)),
+            selection: std::sync::Mutex::new(routing_catalog::initial_selection(
+                &provider_name,
+                &Self::vault_provider_keys(),
+            )),
             execution: exec_worker::ExecutionWorker::new(
                 std::env::current_dir().context("cannot determine execution workspace")?,
             ),
@@ -418,7 +421,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // is not a local session id and must never select an execution workspace.
         let sid = self
             .execution
-            .ensure_ready(&self.gateway_url, &grant)
+            .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
         let reply = send_turn_with_context(
             &self.gateway_url,
@@ -479,6 +482,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .account_label()
+    }
+
+    fn active_route_api_method(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .route
+            .as_ref()
+            .and_then(|route| route.api_method.clone())
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {

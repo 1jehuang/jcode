@@ -7,6 +7,58 @@ pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
     build(keys, models_for_key)
 }
 
+/// Bootstrap from the uploaded slot ordering, never from the current global
+/// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
+/// that route unbound rather than silently choosing a different saved login.
+pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
+    initial_selection_with(provider, keys, routes)
+}
+
+fn initial_selection_with(
+    provider: &str,
+    keys: &[String],
+    catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
+) -> super::exact_route::Selection {
+    let selection = super::exact_route::Selection::new(provider.to_owned());
+    let Some(primary) = keys
+        .iter()
+        .find(|key| match (provider, key.split(':').next()) {
+            ("anthropic", Some("claude" | "anthropic-api")) => true,
+            ("openai", Some("openai" | "openai-api")) => true,
+            _ => false,
+        })
+    else {
+        return selection;
+    };
+    if matches!(primary.as_str(), "claude" | "openai") {
+        return selection;
+    }
+    let method = ServerlessGatewayProvider::pool_key_to_api_method(primary);
+    if primary.contains(':') && jcode_provider_core::oauth_account_label(&method).is_none() {
+        return selection;
+    }
+    let routes = catalog(std::slice::from_ref(primary));
+    let preferred = if provider == "openai" {
+        jcode_provider_core::DEFAULT_OPENAI_MODEL
+    } else {
+        jcode_provider_core::DEFAULT_CLAUDE_MODEL
+    };
+    let route = routes
+        .iter()
+        .find(|route| route.model == preferred && route.available)
+        .or_else(|| routes.iter().find(|route| route.available));
+    let Some(route) = route else {
+        return selection;
+    };
+    super::exact_route::Selection {
+        provider: provider.to_owned(),
+        route: Some(jcode_serverless::gateway::TurnRoute {
+            model: route.model.clone(),
+            api_method: Some(method),
+        }),
+    }
+}
+
 /// Refresh the same local credential-scoped catalogs used by the native
 /// providers. Discovery does not mutate the session's remote account/model pin.
 pub(super) async fn refresh(keys: &[String], force: bool) -> anyhow::Result<()> {
@@ -212,6 +264,59 @@ fn build(keys: &[String], models: impl Fn(&str) -> Vec<String>) -> Vec<ModelRout
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_session_pins_uploaded_primary_account_and_actual_model() {
+        let keys = [
+            "claude:uploaded",
+            "claude:other",
+            "anthropic-api",
+            "openai:work",
+        ]
+        .map(str::to_owned);
+        let selected = initial_selection_with("anthropic", &keys, |keys| {
+            assert_eq!(keys, &["claude:uploaded"]);
+            build(keys, |_| vec!["claude-future-2099".into()])
+        });
+        assert_eq!(selected.account_label().as_deref(), Some("uploaded"));
+        assert_eq!(selected.route.unwrap().model, "claude-future-2099");
+        let selected = initial_selection_with("openai", &keys, |keys| {
+            assert_eq!(keys, &["openai:work"]);
+            build(keys, |_| vec!["gpt-future-2099".into()])
+        });
+        assert_eq!(selected.account_label().as_deref(), Some("work"));
+        assert_eq!(
+            selected.route.unwrap().api_method.as_deref(),
+            Some("openai-oauth@work")
+        );
+    }
+
+    #[test]
+    fn default_session_never_guesses_a_different_login_or_credential() {
+        let keys = ["claude", "claude:other", "anthropic-api"].map(str::to_owned);
+        assert!(
+            initial_selection_with("anthropic", &keys, |_| panic!(
+                "unidentified primary must stay unbound"
+            ))
+            .route
+            .is_none()
+        );
+        let keys = ["claude:primary", "claude:other"].map(str::to_owned);
+        assert!(
+            initial_selection_with("anthropic", &keys, |_| Vec::new())
+                .route
+                .is_none()
+        );
+        let keys = ["openai-api"].map(str::to_owned);
+        let selected = initial_selection_with("openai", &keys, |keys| {
+            build(keys, |_| vec!["gpt-future-2099".into()])
+        });
+        assert_eq!(
+            selected.explicit_credential(),
+            Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        );
+        assert_eq!(selected.account_label(), None);
+    }
 
     #[test]
     fn cached_future_models_are_discovered_without_cross_account_leakage() {
