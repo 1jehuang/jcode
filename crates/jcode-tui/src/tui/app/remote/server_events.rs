@@ -3028,6 +3028,7 @@ fn handle_server_event_inner(
             display_prompt,
             prompt_chars: _,
             computed_age_ms,
+            entries: _,
         } => {
             // The server confirms actual context injection. A stale local
             // toggle must not hide what the model received.

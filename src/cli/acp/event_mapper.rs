@@ -237,10 +237,11 @@ impl EventMapper {
             })],
             ServerEvent::MemoryInjected {
                 count,
+                entries,
                 display_prompt,
                 prompt_chars,
                 computed_age_ms,
-                ..
+                prompt,
             } => {
                 if self.notices_enabled {
                     let mut description = format!(
@@ -252,12 +253,22 @@ impl EventMapper {
                         description.push('\n');
                         description.push_str(&display);
                     }
-                    vec![json!({
+                    let mut notice = json!({
                         "sessionUpdate": "notice",
                         "severity": "info",
                         "title": "Memory injected",
                         "description": description,
-                    })]
+                    });
+                    notice["_meta"] = json!({
+                        "com.jcode/memoryInjection": {
+                            "count": count,
+                            "prompt_chars": prompt_chars,
+                            "computed_age_ms": computed_age_ms,
+                            "prompt": prompt,
+                            "entries": entries.map(|list| json!(list)).unwrap_or(json!([])),
+                        }
+                    });
+                    vec![notice]
                 } else {
                     vec![agent_message_chunk(format!(
                         "\n[Jcode memory injected: {count} memories, {prompt_chars} chars]\n"
@@ -286,6 +297,37 @@ impl EventMapper {
                     vec![agent_message_chunk(format!("\n[Jcode memory: {label}]\n"))]
                 } else {
                     Vec::new()
+                }
+            }
+            ServerEvent::KvCacheMiss {
+                reason,
+                harness_caused,
+                missed_tokens,
+                expected_tokens,
+                read_tokens,
+                documented_cause,
+                message,
+            } => {
+                if self.notices_enabled {
+                    let mut notice = json!({
+                        "sessionUpdate": "notice",
+                        "severity": "info",
+                        "title": "KV cache miss",
+                        "description": message,
+                    });
+                    notice["_meta"] = json!({
+                        "com.jcode/kvCacheMiss": {
+                            "reason": reason,
+                            "harness_caused": harness_caused,
+                            "missed_tokens": missed_tokens,
+                            "expected_tokens": expected_tokens,
+                            "read_tokens": read_tokens,
+                            "documented_cause": documented_cause,
+                        }
+                    });
+                    vec![notice]
+                } else {
+                    vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
                 }
             }
             ServerEvent::Notification {

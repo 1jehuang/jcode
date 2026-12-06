@@ -133,6 +133,16 @@ impl Agent {
                     display_prompt: memory.display_prompt.clone(),
                     prompt_chars: memory.prompt.chars().count(),
                     computed_age_ms,
+                    entries: (!memory.entry_scopes.is_empty()).then(|| {
+                        memory
+                            .entry_scopes
+                            .iter()
+                            .map(|(id, is_global)| crate::protocol::MemoryInjectionEntry {
+                                id: id.clone(),
+                                scope: if *is_global { "global" } else { "project" }.to_string(),
+                            })
+                            .collect()
+                    }),
                 });
                 let (memory_msg, persisted) = self.prepare_memory_injection_message(memory);
                 if !persisted {
