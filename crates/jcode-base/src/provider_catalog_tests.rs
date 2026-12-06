@@ -8,7 +8,7 @@ impl EnvGuard {
     fn save(keys: &[&str]) -> Self {
         let vars = keys
             .iter()
-            .map(|k| (k.to_string(), jcode_env::var(k).ok())) (fix: isolate master test environment)
+            .map(|k| (k.to_string(), jcode_env::var(k).ok()))
             .collect();
         Self { vars }
     }
