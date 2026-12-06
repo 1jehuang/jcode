@@ -172,6 +172,7 @@ pub(super) fn restore(
     Ok(())
 }
 
+#[allow(clippy::type_complexity)]
 pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
     // Run the turn already assembled above. The ordinary capture API appends a
     // text-only user message and would duplicate/drop the native current input.
@@ -234,6 +235,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
+    #[allow(clippy::type_complexity)]
     struct ObservingProvider {
         requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
         tool_first: bool,
