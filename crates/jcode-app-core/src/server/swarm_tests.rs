@@ -2,9 +2,9 @@ use super::{
     broadcast_swarm_plan, broadcast_swarm_plan_with_previous, broadcast_swarm_status,
     broadcast_swarm_status_now, member_in_status_broadcast, member_status_is_dead,
     monitor_wait_status, now_unix_ms, parse_swarm_tasks, refresh_swarm_task_staleness,
-    remove_session_from_swarm, salvage_assignments_of_dead_member, stuck_member_transitions,
-    swarm_ancestors, swarm_is_self_or_ancestor, swarm_spawn_depth, touch_swarm_task_progress,
-    update_member_status, update_member_status_with_report,
+    remove_session_from_swarm, salvage_assignments_of_dead_member, stuck_member_transition,
+    stuck_member_transitions, swarm_ancestors, swarm_is_self_or_ancestor, swarm_spawn_depth,
+    touch_swarm_task_progress, update_member_status, update_member_status_with_report,
 };
 use crate::plan::PlanItem;
 use crate::protocol::{NotificationType, ServerEvent};
@@ -1279,6 +1279,49 @@ fn stuck_member_transitions_crash_running_member_with_dead_owner() {
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].0, dead);
     assert_eq!(transitions[0].1, "crashed");
+}
+
+#[test]
+fn stuck_member_transitions_fail_startup_queued_child_past_timeout() {
+    // A visible child that got a startup message is registered `running`
+    // before its first turn; the launch timeout must cover it too, or a
+    // child that exits pre-connect stays busy forever.
+    let mut members = HashMap::new();
+    let (mut queued, _rx) = swarm_member("startup-queued", "agent", false);
+    queued.status = "running".to_string();
+    queued.detail = Some("startup queued".to_string());
+    queued.last_status_change = Instant::now() - Duration::from_secs(120);
+    let (mut turned, _rx) = swarm_member("already-working", "agent", false);
+    turned.status = "running".to_string();
+    turned.detail = Some("summarizing files".to_string());
+    turned.last_status_change = Instant::now() - Duration::from_secs(120);
+    members.insert(queued.session_id.clone(), queued);
+    members.insert(turned.session_id.clone(), turned);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| true);
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].0, "startup-queued");
+    assert_eq!(transitions[0].1, "failed");
+    assert_eq!(
+        transitions[0].2,
+        "startup queued but client never connected"
+    );
+}
+
+#[test]
+fn guard_leaves_healthy_member_that_connected_after_collection() {
+    // A slow child that connects after the sweep collected its candidate
+    // must not be failed on the stale snapshot: the guard re-checks under
+    // the write lock and finds `ready`.
+    let (mut member, _rx) = swarm_member("slow-child", "agent", false);
+    member.status = "spawned".to_string();
+    member.last_status_change = Instant::now() - Duration::from_secs(120);
+    let stuck = stuck_member_transition(&member, Duration::from_secs(45), |_| false);
+    assert!(stuck.is_some());
+
+    member.status = "ready".to_string();
+    member.last_status_change = Instant::now();
+    assert!(stuck_member_transition(&member, Duration::from_secs(45), |_| false).is_none());
 }
 
 #[test]
