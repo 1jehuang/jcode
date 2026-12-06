@@ -101,7 +101,6 @@ impl Provider for MockProvider {
 
 fn ensure_test_jcode_home_if_unset() {
     crate::storage::ensure_shared_test_jcode_home_if_unset();
->>>>>>> 5ed7bbd75 (fix: stop JCODE_HOME test racers from flipping locked tests mid-body)
 }
 
 fn create_test_app() -> crate::tui::app::App {
