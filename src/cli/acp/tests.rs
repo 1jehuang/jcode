@@ -11,7 +11,6 @@ use tokio::io::AsyncBufReadExt;
 #[tokio::test]
 async fn acp_resume_forwards_saved_todo_plan() {
     use tokio::io::AsyncWriteExt;
-    use tokio::net::UnixStream;
     let (client, server) = tokio::net::UnixStream::pair().unwrap();
     let (reader, writer) = client.into_split();
     let (buffer_tx, mut buffer_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
