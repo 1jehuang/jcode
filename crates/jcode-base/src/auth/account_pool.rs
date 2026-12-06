@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn priority_tiers_precede_order_and_never_enroll_manual_accounts() {
-        let pool = AccountPool {
+        let mut pool = AccountPool {
             members: vec![
                 "openai-api".into(),
                 "work".into(),

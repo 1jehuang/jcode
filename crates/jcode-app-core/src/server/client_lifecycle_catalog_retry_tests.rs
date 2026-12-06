@@ -24,7 +24,7 @@ impl Provider for TestProvider {
 }
 
 #[tokio::test]
-#[expect(clippy::await_holding_lock, reason = "isolated test home")]
+#[allow(clippy::await_holding_lock, reason = "isolated test home")]
 async fn queued_catalog_retry_recovers_after_agent_unlocks() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
