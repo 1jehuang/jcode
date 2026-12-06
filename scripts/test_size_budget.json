@@ -24,7 +24,7 @@
     "crates/jcode-telemetry-core/src/tests.rs": 1736,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1288,
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1307,
-    "crates/jcode-tui/src/tui/app/tests.rs": 1890,
+    "crates/jcode-tui/src/tui/app/tests.rs": 1891,
     "crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_01.rs": 1561,
     "crates/jcode-tui/src/tui/app/tests/commands_accounts_02/part_01.rs": 1215,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3337,
