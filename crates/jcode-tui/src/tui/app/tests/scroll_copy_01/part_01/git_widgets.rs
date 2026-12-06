@@ -165,6 +165,13 @@ fn changes_widget_end_to_end_on_real_git_repo() {
     // Real App frame: transcript edited src/lib.rs relative to the repo.
     crate::tui::app::helpers::seed_git_info_cache_for_tests(Some(info));
     crate::tui::info_widget::clear_widget_placements_for_tests();
+    // The Updates box renders whatever the build's changelog says the user
+    // has not seen yet. On a fresh HOME (CI runners) that is always several
+    // entries, and the box eats top-band rows until the Changes dock can no
+    // longer fit its full height, so the frame would depend on machine-local
+    // ~/.jcode state. Pin it empty for both render phases.
+    let _no_updates =
+        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
     let (mut app, mut terminal) = create_scroll_test_app(140, 40, 0, 0);
     app.session.working_dir = Some(root.join("src").to_string_lossy().into_owned());
     app.display_messages.push(DisplayMessage::tool(
