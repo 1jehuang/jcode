@@ -259,7 +259,21 @@ impl Sidecar {
                         "provider" | "openai" | "claude"
                     )
                 });
-        if explicit_backend.is_some() {
+        if let Some(backend) = explicit_backend {
+            // Dedicated OpenAI/Claude clients take a bare API model, so strip
+            // the transport route prefix an Alt+M choice may carry
+            // (`openai-api:gpt-5.5`). The provider backend keeps routed
+            // names for set_model dispatch. (Greptile 4818206252)
+            let model = if backend.eq_ignore_ascii_case("provider") {
+                model
+            } else {
+                model.map(|model| {
+                    model
+                        .split_once(':')
+                        .map(|(_, id)| id.to_string())
+                        .unwrap_or(model)
+                })
+            };
             return Self::with_session_memory_model(
                 model,
                 cfg.memory_sidecar_backend.clone(),
@@ -1762,6 +1776,46 @@ mod tests {
         assert_eq!(
             Sidecar::for_session(&session).model_name(),
             "override-memory-model"
+        );
+    }
+    /// A routed Alt+M memory model (`openai-api:gpt-5.5`) must reach a forced
+    /// dedicated backend as a bare API model, not as a transport route name.
+    /// The provider backend keeps the routed name for set_model dispatch.
+    #[test]
+    fn session_sidecar_strips_route_prefix_for_forced_dedicated_backend() {
+        let _guard = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("create temp jcode home");
+        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        let _openai = EnvVarGuard::unset("OPENAI_API_KEY");
+        std::fs::write(
+            temp.path().join("config.toml"),
+            "[agents]\nmemory_sidecar_backend = \"openai\"\n",
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+
+        let mut session =
+            crate::session::Session::create_with_id("sidecar_routed_dedicated".into(), None, None);
+        session.save_prepared().unwrap();
+        session.memory_model = Some("openai-api:gpt-5.5".into());
+        let sidecar = Sidecar::for_session(&session);
+        assert_eq!(sidecar.backend, SidecarBackend::OpenAI);
+        assert_eq!(sidecar.model, "gpt-5.5");
+
+        std::fs::write(
+            temp.path().join("config.toml"),
+            "[agents]\nmemory_sidecar_backend = \"provider\"\n",
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        crate::provider::set_active_provider(std::sync::Arc::new(SwitchableProvider(
+            std::sync::Mutex::new("coordinator-model".into()),
+        )));
+        let sidecar = Sidecar::for_session(&session);
+        assert_eq!(sidecar.backend, SidecarBackend::Provider);
+        assert_eq!(
+            sidecar.provider_model_override.as_deref(),
+            Some("openai-api:gpt-5.5")
         );
     }
     /// With NO OpenAI/Claude credentials, the sidecar must select the live
