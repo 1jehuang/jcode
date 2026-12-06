@@ -1479,6 +1479,9 @@ pub fn global() -> &'static BackgroundTaskManager {
     BACKGROUND_MANAGER.get_or_init(BackgroundTaskManager::new)
 }
 
+#[cfg(test)]
+mod tests;
+
 #[path = "background/cleanup.rs"]
 mod cleanup;
 
