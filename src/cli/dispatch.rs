@@ -221,10 +221,13 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 await_serverless_startup(startup).await?;
                 SERVERLESS_SERVER_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
             } else {
+                crate::server_spawn::BACKGROUND_STARTUP.begin();
                 tokio::spawn(async move {
-                    if let Err(error) = startup.await {
+                    let result = await_serverless_startup(startup).await;
+                    if let Err(error) = &result {
                         crate::logging::warn(&format!("serverless startup failed: {error:#}"));
                     }
+                    crate::server_spawn::BACKGROUND_STARTUP.finish(result);
                 });
             }
         }
