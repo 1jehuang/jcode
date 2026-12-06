@@ -73,11 +73,17 @@ impl DaemonSession {
         profile: AcpProfile,
         notices_enabled: bool,
         subagents_supported: bool,
+        compaction_enabled: bool,
     ) -> Self {
         self.mapper
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconfigure(profile, notices_enabled, subagents_supported);
+            .reconfigure(
+                profile,
+                notices_enabled,
+                subagents_supported,
+                compaction_enabled,
+            );
         self
     }
 
@@ -86,7 +92,7 @@ impl DaemonSession {
         self.mapper
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconfigure(AcpProfile::Standard, notices_enabled, false);
+            .reconfigure(AcpProfile::Standard, notices_enabled, false, false);
         self
     }
 
