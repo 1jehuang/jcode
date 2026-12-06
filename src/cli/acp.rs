@@ -99,6 +99,10 @@ struct DaemonSession {
     /// Sticky skill selection, resent with every prompt. The daemon treats a
     /// missing `active_skill` as "clear the selection", mirroring the TUI.
     active_skill: Mutex<Option<String>>,
+    /// Dedupes notifications read outside a prompt (model/effort switches,
+    /// catalog fetches) so the same notice is not repeated, while distinct
+    /// messages still notify.
+    notice_mapper: std::sync::Mutex<EventMapper>,
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
@@ -317,7 +321,15 @@ impl SessionUiState {
 }
 
 impl DaemonSession {
-    fn new(session_id: String, reader: ReadHalf, writer: WriteHalf, next_request_id: u64) -> Self {
+    fn new(
+        session_id: String,
+        reader: ReadHalf,
+        writer: WriteHalf,
+        next_request_id: u64,
+        profile: AcpProfile,
+        notices_enabled: bool,
+    ) -> Self {
+        let notice_mapper = EventMapper::new(session_id.clone(), profile, notices_enabled);
         Self {
             session_id,
             reader: Mutex::new(BufReader::new(reader)),
@@ -329,6 +341,7 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            notice_mapper: std::sync::Mutex::new(notice_mapper),
         }
     }
 
@@ -893,7 +906,7 @@ impl AcpRuntime {
                         model: value.clone(),
                     })
                     .await?;
-                wait_for_model_changed(&session, request_id).await
+                self.wait_for_model_changed(&session, request_id).await
             }
             CONFIG_ID_EFFORT => {
                 session
@@ -903,7 +916,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                wait_for_effort_changed(&session, request_id).await
+                self.wait_for_effort_changed(&session, request_id).await
             }
             other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
         };
@@ -1024,7 +1037,14 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(String::new(), reader, writer, 2);
+        let session = DaemonSession::new(
+            String::new(),
+            reader,
+            writer,
+            2,
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
+        );
         let subscribe_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1048,8 +1068,8 @@ impl AcpRuntime {
                 client_name: None,
             })
             .await?;
-        wait_for_done(&session, subscribe_id).await?;
-        let history = request_history(&session).await?;
+        self.wait_for_done(&session, subscribe_id).await?;
+        let history = self.request_history(&session).await?;
         let (session_id, ui_state) = match history {
             ServerEvent::History {
                 session_id,
@@ -1074,6 +1094,8 @@ impl AcpRuntime {
             session.reader.into_inner().into_inner(),
             session.writer.into_inner(),
             session.next_request_id.load(Ordering::Relaxed),
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
         )
         .with_ui_state(ui_state)
         .with_working_dir(cwd))
@@ -1104,7 +1126,14 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(String::new(), reader, writer, 2);
+        let session = DaemonSession::new(
+            String::new(),
+            reader,
+            writer,
+            2,
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
+        );
         let resume_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1173,6 +1202,8 @@ impl AcpRuntime {
             session.reader.into_inner().into_inner(),
             session.writer.into_inner(),
             session.next_request_id.load(Ordering::Relaxed),
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
         )
         .with_ui_state(ui_state)
         .with_working_dir(cwd))
@@ -1458,13 +1489,13 @@ impl AcpRuntime {
                         model: model.clone(),
                     })
                     .await?;
-                wait_for_model_changed(session, id).await?;
+                self.wait_for_model_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session.ui_state.lock().await.model.clone().unwrap_or(model);
                 Ok(format!("Switched model to `{selected}`."))
             }
             AcpSlashCommand::Models => {
-                let event = request_model_catalog(session).await?;
+                let event = self.request_model_catalog(session).await?;
                 let ServerEvent::History {
                     provider_name,
                     provider_model,
@@ -1517,7 +1548,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                wait_for_effort_changed(session, id).await?;
+                self.wait_for_effort_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session
                     .ui_state
@@ -1576,6 +1607,28 @@ impl AcpRuntime {
         .await
     }
 
+    /// Reads the next daemon event outside a prompt, forwarding notification
+    /// updates instead of dropping them: model/effort switches and catalog
+    /// fetches can land while a background task is spamming notices.
+    async fn read_event_mapped(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let event = session.read_event().await?;
+        if matches!(event, ServerEvent::Notification { .. }) {
+            let updates = {
+                // Poisoning only happens after a panic while holding the
+                // lock, which would have already torn down the runtime.
+                let mut mapper = session
+                    .notice_mapper
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                mapper.map_event(event.clone())
+            };
+            for update in updates {
+                self.write_notification("session/update", update).await?;
+            }
+        }
+        Ok(event)
+    }
+
     async fn write_jcode_extension_event(
         &self,
         session_id: &str,
@@ -1599,6 +1652,62 @@ impl AcpRuntime {
         stdout.flush().await?;
         Ok(())
     }
+
+    async fn wait_for_done(&self, session: &DaemonSession, request_id: u64) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::Done { id } if id == request_id => return Ok(()),
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn request_history(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let id = session.next_id();
+        session.send(&Request::GetHistory { id }).await?;
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
+                    return Ok(event);
+                }
+                ServerEvent::Error {
+                    id: event_id,
+                    message,
+                    ..
+                } if event_id == id => anyhow::bail!(message),
+                _ => {}
+            }
+        }
+    }
+
+    async fn request_model_catalog(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let id = session.next_id();
+        session
+            .send(&Request::GetModelCatalog {
+                id,
+                subscribe_usage_updates: false,
+            })
+            .await?;
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
+                    return Ok(event);
+                }
+                ServerEvent::Error {
+                    id: event_id,
+                    message,
+                    ..
+                } if event_id == id => anyhow::bail!(message),
+                _ => {}
+            }
+        }
+    }
 }
 
 async fn cleanup_prompt_state(session: &DaemonSession) {
@@ -1610,116 +1719,68 @@ async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
-async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::Done { id } if id == request_id => return Ok(()),
-            ServerEvent::Error { id, message, .. } if id == request_id => anyhow::bail!(message),
-            _ => {}
-        }
-    }
-}
-
-async fn request_history(session: &DaemonSession) -> Result<ServerEvent> {
-    let id = session.next_id();
-    session.send(&Request::GetHistory { id }).await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
-                return Ok(event);
-            }
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            _ => {}
-        }
-    }
-}
-
-async fn request_model_catalog(session: &DaemonSession) -> Result<ServerEvent> {
-    let id = session.next_id();
-    session
-        .send(&Request::GetModelCatalog {
-            id,
-            subscribe_usage_updates: false,
-        })
-        .await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
-                return Ok(event);
-            }
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            _ => {}
-        }
-    }
-}
-
 mod session_configuration;
 use session_configuration::*;
 
-async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::ModelChanged {
-                id,
-                model,
-                provider_name,
-                error,
-                ..
-            } if id == request_id => {
-                if let Some(error) = error {
-                    anyhow::bail!(error);
+impl AcpRuntime {
+    async fn wait_for_model_changed(&self, session: &DaemonSession, request_id: u64) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::ModelChanged {
+                    id,
+                    model,
+                    provider_name,
+                    error,
+                    ..
+                } if id == request_id => {
+                    if let Some(error) = error {
+                        anyhow::bail!(error);
+                    }
+                    let mut state = session.ui_state.lock().await;
+                    state.model = Some(model);
+                    if provider_name.is_some() {
+                        state.provider_name = provider_name;
+                    }
+                    return Ok(());
                 }
-                let mut state = session.ui_state.lock().await;
-                state.model = Some(model);
-                if provider_name.is_some() {
-                    state.provider_name = provider_name;
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
                 }
-                return Ok(());
+                _ => {}
             }
-            ServerEvent::Error { id, message, .. } if id == request_id => {
-                anyhow::bail!(message)
-            }
-            _ => {}
         }
     }
-}
 
-async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::ReasoningEffortChanged {
-                id,
-                effort,
-                model,
-                error,
-            } if id == request_id => {
-                if let Some(error) = error {
-                    anyhow::bail!(error);
+    async fn wait_for_effort_changed(
+        &self,
+        session: &DaemonSession,
+        request_id: u64,
+    ) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::ReasoningEffortChanged {
+                    id,
+                    effort,
+                    model,
+                    error,
+                } if id == request_id => {
+                    if let Some(error) = error {
+                        anyhow::bail!(error);
+                    }
+                    let mut state = session.ui_state.lock().await;
+                    state.reasoning_effort = effort;
+                    if let Some(model) = model {
+                        state.model = Some(model);
+                    }
+                    return Ok(());
                 }
-                let mut state = session.ui_state.lock().await;
-                state.reasoning_effort = effort;
-                if let Some(model) = model {
-                    state.model = Some(model);
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
                 }
-                return Ok(());
+                _ => {}
             }
-            ServerEvent::Error { id, message, .. } if id == request_id => {
-                anyhow::bail!(message)
-            }
-            _ => {}
         }
     }
 }
@@ -1729,9 +1790,11 @@ struct EventMapper {
     profile: AcpProfile,
     notices_enabled: bool,
     last_memory_state: Option<&'static str>,
-    /// Last consecutive notification message, so identical repeats (progress
-    /// spam) are dropped instead of re-notifying.
-    last_notification_message: Option<String>,
+    /// Last consecutive notification identity (sender, type tag, message), so
+    /// identical repeats (progress spam) are dropped instead of
+    /// re-notifying. Any other event clears it: only an unbroken run of the
+    /// same notification is treated as a repeat.
+    last_notification: Option<(Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
 }
