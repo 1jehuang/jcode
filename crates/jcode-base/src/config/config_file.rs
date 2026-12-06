@@ -26,6 +26,18 @@ impl Config {
         jcode_dir().ok().map(|d| d.join("config.toml"))
     }
 
+    /// The saved default from config.toml alone, ignoring
+    /// `JCODE_RISK_GATE_ENABLED` and every other env override. The `/settings`
+    /// display needs the persisted value so an env override never masks what
+    /// the file actually says.
+    pub fn saved_risk_gate_enabled() -> bool {
+        match Self::load_from_file_strict() {
+            // A missing or malformed config keeps the built-in default.
+            Err(_) | Ok(None) => true,
+            Ok(Some(config)) => config.provider.risk_gate_enabled,
+        }
+    }
+
     /// Load config from file, with environment variable overrides
     pub fn load() -> Self {
         let mut config = Self::load_from_file().unwrap_or_default();

@@ -29,6 +29,13 @@ impl App {
             return;
         };
 
+        if crate::tui::is_ssh_remote() {
+            // The sidecar model is a laptop-side memory-extraction setting;
+            // writing it from the SSH picker would silently change the wrong
+            // host's config while the remote session keeps its own setup.
+            self.set_status_notice("Sidecar selection is laptop-only; not available in SSH mode");
+            return;
+        }
         match crate::config::Config::set_memory_model(&model_spec) {
             Ok(()) => {
                 self.set_status_notice(format!("Sidecar → {}", model_spec));
