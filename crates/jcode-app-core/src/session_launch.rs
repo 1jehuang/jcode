@@ -128,6 +128,7 @@ impl SessionSpawnContext {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod runtime_context_tests {
     use super::*;
 

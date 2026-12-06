@@ -164,6 +164,7 @@ fn delivered_replay_is_reminder_only(content: &str, image_count: usize) -> bool 
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod delivered_replay_tests {
     use super::delivered_replay_is_reminder_only;
 
