@@ -210,6 +210,8 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         response,
         context: Some(TurnContext {
             route: None,
+            allow_account_failover: false,
+            reasoning_effort: session.reasoning_effort.clone(),
             history: messages
                 .iter()
                 .map(serde_json::to_value)
@@ -490,6 +492,8 @@ mod tests {
         assert_eq!(session.messages.len(), 3);
         req.context = Some(TurnContext {
             route: None,
+            allow_account_failover: false,
+            reasoning_effort: None,
             history: Vec::new(),
             system: None,
             current_message: None,
@@ -526,6 +530,8 @@ mod tests {
             .unwrap();
         req.context = Some(TurnContext {
             route: None,
+            allow_account_failover: false,
+            reasoning_effort: None,
             history: baseline.as_array().unwrap().clone(),
             system: Some("current system".into()),
             current_message: None,

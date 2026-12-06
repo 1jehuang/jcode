@@ -17,6 +17,7 @@ below. A successful build alone is not production acceptance.
 | Native OpenAI | Explicit tenant credentials feed the existing Responses request builder and SSE parser, including Codex OAuth endpoint and account identity. No Chat Completions approximation. |
 | OAuth lifecycle | Exact-slot refresh metadata is uploaded by the local client. Auth proxy refresh locks, conditional forced refresh and stale-upload protection keep renewal tenant-scoped. The shared runtime never receives refresh tokens. |
 | Grant lifecycle | Client clones serialize short-lived grant renewal, reject tenant/provider changes and avoid uploading stale credential snapshots on renewal. |
+| Restart vault | Auth proxy versioned snapshots persist every tenant's credentials, OAuth rotations, policy and revision with mode-0600 atomic writes, a single-writer lock and fail-closed recovery. Legacy seeds are upgraded without dropping tenants. |
 | Restart health | Tenant-scoped atomic snapshots persist account cooldowns and sticky identities, with expiry pruning and late-success protection. No credentials or grants are written to health snapshots. |
 | Catalog behavior | Available routes retain real account-scoped model identities, including arbitrary future model names. Provider display names are not invented model IDs. |
 
@@ -51,7 +52,11 @@ December 6 implementation validation recorded so far:
   native factory registration and explicit credentials.
 - Client lifecycle: nine focused tests for grant renewal, identity guards and
   exact-account metadata collection.
-- Integrated client: 64 focused tests passed.
+- Integrated client: 70 focused tests passed, including automatic/default versus
+  strict manual routes, per-turn reasoning controls and per-turn worker reconnect.
+- Durable auth proxy: 20 focused tests passed. The compiled release binary also
+  passed a real two-tenant HTTP import, process restart, OAuth metadata/policy/
+  revision recovery and mode-0600 file check in an isolated sandbox.
 - Gateway: 36 focused tests passed, one existing ignored.
 - Tenant routing health: seven focused tests passed, including restart roundtrip,
   tenant isolation, corrupt-state rejection and slot reorder safety.

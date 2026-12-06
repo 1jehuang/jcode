@@ -172,6 +172,15 @@ async fn relay_upstream_identity_wins_over_generic_name_and_stale_session_route(
     for method in ["openai-oauth@work", "claude-oauth@work", "openai-api-key"] {
         let provider: Arc<dyn Provider> = Arc::new(ExplicitRelayRouteProvider(method));
         let mut agent = Agent::new(provider, Registry::empty());
+        assert_eq!(agent.session.route_api_method.as_deref(), Some(method));
+        agent.persist_session_now().unwrap();
+        assert_eq!(
+            crate::session::Session::load(&agent.session.id)
+                .unwrap()
+                .route_api_method
+                .as_deref(),
+            Some(method)
+        );
         agent.session.route_api_method = Some("claude-oauth@stale".into());
         assert_eq!(agent.session_route_api_method().as_deref(), Some(method));
         agent.set_model("gpt-future-2099").unwrap();

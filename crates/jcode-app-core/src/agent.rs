@@ -493,6 +493,7 @@ impl Agent {
         mark("mark_active", &mut lap);
         agent.session.model = Some(agent.provider_model());
         agent.session.provider_key = agent.provider_key_for_new_session();
+        agent.session.route_api_method = agent.provider.active_route_api_method();
         agent.reconcile_explicit_provider_pin_route();
         mark("provider", &mut lap);
         // A provisional Agent is usually replaced by a resumed session (every

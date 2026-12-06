@@ -1520,6 +1520,9 @@ pub async fn init_provider_quiet(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
     init_provider_with_options(choice, model, false, true, false).await
 }
 
