@@ -125,7 +125,10 @@ pub(super) async fn handle_notify_session(
     } else {
         let _ = ctx.client_event_tx.send(ServerEvent::Error {
             id,
-            message: format!("Session '{}' is not currently live", session_id),
+            message: format!(
+                "Session '{}' is not currently live and the message could not be persisted",
+                session_id
+            ),
             retry_after_secs: None,
         });
     }
