@@ -1,6 +1,5 @@
 {
   "threshold_loc": 1200,
-  "total": 93437,
   "tracked_files": {
     "crates/jcode-app-core/src/agent_tests.rs": 3156,
     "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": 1519,
@@ -37,7 +36,7 @@
     "crates/jcode-tui/src/tui/app/tests/scroll_copy_03.rs": 1742,
     "crates/jcode-tui/src/tui/app/tests/state_model_poke_01/part_01.rs": 1379,
     "crates/jcode-tui/src/tui/app/tests/state_model_poke_02/part_01.rs": 1537,
-    "crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs": 3085,
+    "crates/jcode-tui/src/tui/app/tests/state_model_poke_03.rs": 3086,
     "crates/jcode-tui/src/tui/app/tests/swarm_plan_graph_inline.rs": 1858,
     "crates/jcode-tui/src/tui/info_widget_tests.rs": 1604,
     "crates/jcode-tui/src/tui/session_picker/loading_tests.rs": 1497,
