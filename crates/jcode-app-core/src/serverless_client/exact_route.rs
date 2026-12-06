@@ -96,6 +96,20 @@ impl Selection {
             .and_then(jcode_provider_core::oauth_account_label)
             .map(str::to_string)
     }
+
+    pub fn explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
+        let method = self.route.as_ref()?.api_method.as_deref()?;
+        match ModelRouteApiMethod::parse(method) {
+            ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth => {
+                Some(ResolvedCredential::Oauth)
+            }
+            ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey => {
+                Some(ResolvedCredential::ApiKey)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +176,36 @@ mod tests {
         );
         assert_eq!(fork.model(), "gpt-future");
         assert_eq!(fork.oauth_account_label().as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn explicit_credential_metadata_tracks_session_pin_not_local_login() {
+        use jcode_provider_core::ResolvedCredential;
+        let provider = gateway();
+        assert_eq!(provider.active_resolved_credential(), None);
+        provider.set_model("claude-oauth@work:opus").unwrap();
+        assert_eq!(
+            provider.active_explicit_credential(),
+            Some(ResolvedCredential::Oauth)
+        );
+        let fork = provider.fork();
+        fork.set_model("openai-api:gpt-future").unwrap();
+        assert_eq!(
+            fork.active_resolved_credential(),
+            Some(ResolvedCredential::ApiKey)
+        );
+        assert_eq!(
+            provider.active_resolved_credential(),
+            Some(ResolvedCredential::Oauth)
+        );
+        provider.set_model("sonnet-future").unwrap();
+        assert_eq!(
+            provider.active_resolved_credential(),
+            Some(ResolvedCredential::Oauth)
+        );
+        provider.set_model("openai").unwrap();
+        assert_eq!(provider.active_resolved_credential(), None);
+        assert_eq!(provider.oauth_account_label(), None);
     }
 
     #[test]

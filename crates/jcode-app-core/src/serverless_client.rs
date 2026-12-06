@@ -19,6 +19,8 @@ mod cancellation;
 pub mod conversation;
 mod exact_route;
 mod routing_capability;
+mod routing_catalog;
+mod routing_consent;
 mod routing_manifest;
 mod usage_notice;
 
@@ -320,6 +322,66 @@ impl ServerlessGatewayProvider {
         })
     }
 
+    /// Return the uploaded provider keys for this session from the environment.
+    /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
+    /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
+    fn vault_provider_keys() -> Vec<String> {
+        jcode_env::var(SERVERLESS_VAULT_KEYS_ENV)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Map a vault pool key to the api_method string used in model routes.
+    fn pool_key_to_api_method(key: &str) -> String {
+        let (base, label) = key
+            .split_once(':')
+            .map_or((key, None), |(base, label)| (base, Some(label)));
+        match base {
+            "claude" => label.map_or_else(
+                || "claude-oauth".to_string(),
+                |label| format!("claude-oauth@{label}"),
+            ),
+            "anthropic-api" => "anthropic-api-key".to_string(),
+            "openai" => label.map_or_else(
+                || "openai-oauth".to_string(),
+                |label| format!("openai-oauth@{label}"),
+            ),
+            "openai-api" => "openai-api-key".to_string(),
+            "openrouter" => "openrouter".to_string(),
+            "gemini" => "gemini".to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// A display-friendly label for a vault pool key.
+    fn pool_key_display(key: &str) -> String {
+        let base = key.split(':').next().unwrap_or(key);
+        match base {
+            "claude" => {
+                if let Some(label) = key.split(':').nth(1) {
+                    format!("Claude ({})", label)
+                } else {
+                    "Claude".to_string()
+                }
+            }
+            "openai" => {
+                if let Some(label) = key.split(':').nth(1) {
+                    format!("OpenAI ({})", label)
+                } else {
+                    "OpenAI".to_string()
+                }
+            }
+            "anthropic-api" => "Claude (API key)".to_string(),
+            "openai-api" => "OpenAI (API key)".to_string(),
+            "openrouter" => "OpenRouter".to_string(),
+            "gemini" => "Gemini".to_string(),
+            other => other.to_string(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -404,6 +466,48 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .account_label()
+    }
+
+    fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .explicit_credential()
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        // Only an explicit session pin is authoritative here. An unqualified
+        // gateway default must not be resolved from credentials on this client.
+        self.active_explicit_credential()
+    }
+
+    fn available_models_display(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.model_routes()
+            .into_iter()
+            .map(|route| route.model)
+            .filter(|model| seen.insert(model.clone()))
+            .collect()
+    }
+
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        routing_catalog::routes(&Self::vault_provider_keys())
+    }
+
+    async fn prefetch_models(&self) -> Result<()> {
+        routing_catalog::refresh(&Self::vault_provider_keys(), false).await
+    }
+
+    async fn refresh_model_catalog(&self) -> Result<crate::provider::ModelCatalogRefreshSummary> {
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
+        Ok(crate::provider::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
     }
 
     fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
@@ -959,6 +1063,9 @@ pub async fn send_turn_with_context(
             .text()
             .await
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
+        if let Some(prompt) = routing_consent::from_response(&body) {
+            anyhow::bail!("{}", prompt.to_error_message());
+        }
         let status = effective_turn_failure_status(status, &body);
         if let Some(notice) = usage_notice::from_response(status, &body) {
             // The next launch must reverify account entitlements after an
