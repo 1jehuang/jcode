@@ -257,7 +257,7 @@ pub fn adapt_foreground_for_display(color: Color, background: Color) -> Color {
     {
         return chosen;
     }
-    adapt_foreground_for_theme(color, background)
+    crate::color::quantize_for_terminal(adapt_foreground_for_theme(color, background))
 }
 
 /// Explicit-mode variant of [`adapt_buffer_for_theme`]. Useful for tests and
@@ -303,9 +303,11 @@ fn adapt_buffer_impl(buf: &mut Buffer, mode: ThemeMode, palette: Option<&crate::
         let (fg, fg_override) = adapt(cell.fg);
         let (bg, bg_override) = adapt(cell.bg);
         let (underline, underline_override) = adapt(cell.underline_color);
-        cell.fg = fg;
-        cell.bg = bg;
-        cell.underline_color = underline;
+        // Role accessors emit exact RGB while overrides are active (see
+        // `palette::role_color`); quantize whatever no override claimed.
+        cell.fg = crate::color::quantize_for_terminal(fg);
+        cell.bg = crate::color::quantize_for_terminal(bg);
+        cell.underline_color = crate::color::quantize_for_terminal(underline);
         if mode != ThemeMode::Light {
             continue;
         }
