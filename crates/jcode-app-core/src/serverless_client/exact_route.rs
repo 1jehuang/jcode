@@ -8,6 +8,8 @@ use jcode_serverless::gateway::TurnRoute;
 pub(super) struct Selection {
     pub provider: String,
     pub route: Option<TurnRoute>,
+    pub allow_account_failover: bool,
+    pub reasoning_effort: Option<String>,
 }
 
 impl Selection {
@@ -15,6 +17,8 @@ impl Selection {
         Self {
             provider,
             route: None,
+            allow_account_failover: false,
+            reasoning_effort: None,
         }
     }
 
@@ -85,6 +89,8 @@ impl Selection {
                 model,
                 api_method: method,
             }),
+            allow_account_failover: false,
+            reasoning_effort: self.reasoning_effort.clone(),
         })
     }
 
@@ -168,7 +174,10 @@ mod tests {
         provider
             .set_model("claude-oauth@claude-otter:claude-opus-5-5")
             .unwrap();
+        provider.set_reasoning_effort("high").unwrap();
         let fork = provider.fork();
+        assert_eq!(fork.reasoning_effort().as_deref(), Some("high"));
+        fork.set_reasoning_effort("low").unwrap();
         fork.set_model("openai-oauth@personal:gpt-future").unwrap();
         assert_eq!(provider.model(), "claude-opus-5-5");
         assert_eq!(
@@ -177,6 +186,9 @@ mod tests {
         );
         assert_eq!(fork.model(), "gpt-future");
         assert_eq!(fork.oauth_account_label().as_deref(), Some("personal"));
+        assert_eq!(fork.reasoning_effort().as_deref(), Some("low"));
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+        assert!(provider.set_reasoning_effort("not-an-effort").is_err());
     }
 
     #[test]

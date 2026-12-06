@@ -59,6 +59,7 @@ pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 /// Exact model and saved-account pins are honored rather than silently dropped.
 pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
+pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
@@ -68,6 +69,7 @@ pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
     CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,
@@ -115,6 +117,13 @@ pub struct TurnRoute {
 pub struct TurnContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<TurnRoute>,
+    /// A default source account may use its existing consented same-provider
+    /// pool. Explicit/manual routes and old clients remain exact by default.
+    #[serde(default)]
+    pub allow_account_failover: bool,
+    /// Per-session requested effort, applied by the native tenant provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// Native application Message values. An explicit empty list starts fresh.
     #[serde(default)]
     pub history: Vec<serde_json::Value>,

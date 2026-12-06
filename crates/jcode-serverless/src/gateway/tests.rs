@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn legacy_turn_context_never_grants_automatic_account_rotation() {
+    let context: TurnContext = serde_json::from_value(serde_json::json!({
+        "route":{"model":"gpt-future","api_method":"openai-oauth@work"}
+    }))
+    .unwrap();
+    assert!(!context.allow_account_failover);
+    assert_eq!(context.reasoning_effort, None);
+}
+
+#[test]
 fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
     let metadata = serde_json::json!({"anthropic#2": {
         "provider":"anthropic", "refresh_token":"private-refresh",

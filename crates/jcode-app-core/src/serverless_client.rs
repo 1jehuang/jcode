@@ -413,6 +413,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
         context.route = selection.route;
+        context.allow_account_failover = selection.allow_account_failover;
+        context.reasoning_effort = selection.reasoning_effort;
         let grant = match &self.grant_lifecycle {
             Some(lifecycle) => lifecycle.grant().await?,
             None => self.grant.clone(),
@@ -491,6 +493,37 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .route
             .as_ref()
             .and_then(|route| route.api_method.clone())
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reasoning_effort
+            .clone()
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let normalized = effort.trim().to_ascii_lowercase();
+        let effort = if normalized == "swarm" {
+            "swarm"
+        } else {
+            jcode_provider_core::canonical_reasoning_effort(&normalized)
+                .ok_or_else(|| anyhow::anyhow!("Invalid reasoning effort '{effort}'"))?
+        };
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reasoning_effort = Some(effort.to_owned());
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&selection.provider),
+            selection.route.as_ref().map(|route| route.model.as_str()),
+        )
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
@@ -1060,6 +1093,9 @@ pub async fn send_turn_with_context(
             context
                 .as_ref()
                 .is_some_and(|context| context.route.is_some()),
+            context.as_ref().is_some_and(|context| {
+                context.allow_account_failover || context.reasoning_effort.is_some()
+            }),
         )
         .await?;
     }

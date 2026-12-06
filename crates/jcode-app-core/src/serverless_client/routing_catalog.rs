@@ -52,6 +52,8 @@ fn initial_selection_with(
     };
     super::exact_route::Selection {
         provider: provider.to_owned(),
+        allow_account_failover: true,
+        reasoning_effort: None,
         route: Some(jcode_serverless::gateway::TurnRoute {
             model: route.model.clone(),
             api_method: Some(method),
@@ -279,6 +281,15 @@ mod tests {
             build(keys, |_| vec!["claude-future-2099".into()])
         });
         assert_eq!(selected.account_label().as_deref(), Some("uploaded"));
+        assert!(selected.allow_account_failover);
+        let manual = selected
+            .select(
+                "claude-oauth@uploaded:claude-future-2099",
+                "https://runtime.jcode.sh",
+            )
+            .unwrap();
+        assert!(!manual.allow_account_failover);
+        assert_eq!(manual.account_label(), selected.account_label());
         assert_eq!(selected.route.unwrap().model, "claude-future-2099");
         let selected = initial_selection_with("openai", &keys, |keys| {
             assert_eq!(keys, &["openai:work"]);
