@@ -2,6 +2,7 @@ use super::*;
 use crate::protocol::MemoryActivitySnapshot;
 use std::ffi::OsString;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
