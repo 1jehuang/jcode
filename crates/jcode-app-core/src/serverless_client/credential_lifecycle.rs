@@ -115,10 +115,18 @@ pub(super) fn collect_oauth_credentials(
     collect_oauth_with(credentials, routing, |kind, label| match kind {
         "claude" => crate::auth::claude::load_credentials_for_account(label)
             .ok()
-            .map(|c| (c.access_token, c.refresh_token, c.expires_at)),
+            .map(|c| (c.access_token, c.refresh_token, c.expires_at, None, None)),
         "openai" => crate::auth::codex::load_credentials_for_account(label)
             .ok()
-            .map(|c| (c.access_token, c.refresh_token, c.expires_at.unwrap_or(0))),
+            .map(|c| {
+                (
+                    c.access_token,
+                    c.refresh_token,
+                    c.expires_at.unwrap_or(0),
+                    c.account_id,
+                    c.id_token,
+                )
+            }),
         _ => None,
     })
 }
@@ -126,7 +134,7 @@ pub(super) fn collect_oauth_credentials(
 fn collect_oauth_with(
     credentials: &HashMap<String, String>,
     routing: &jcode_provider_core::VaultRoutingManifest,
-    mut load: impl FnMut(&str, &str) -> Option<(String, String, i64)>,
+    mut load: impl FnMut(&str, &str) -> Option<(String, String, i64, Option<String>, Option<String>)>,
 ) -> HashMap<String, serde_json::Value> {
     let mut metadata = HashMap::new();
     for route in &routing.routes {
@@ -142,7 +150,9 @@ fn collect_oauth_with(
         ) {
             continue;
         }
-        let Some((access_token, refresh_token, expires_at)) = load(kind, label) else {
+        let Some((access_token, refresh_token, expires_at, account_id, id_token)) =
+            load(kind, label)
+        else {
             continue;
         };
         if access_token == *uploaded && !refresh_token.trim().is_empty() {
@@ -152,6 +162,8 @@ fn collect_oauth_with(
                     "provider": route.provider,
                     "refresh_token": refresh_token,
                     "expires_at_unix_ms": u64::try_from(expires_at).unwrap_or(0),
+                    "account_id": account_id,
+                    "id_token": id_token,
                 }),
             );
         }
@@ -272,11 +284,34 @@ mod tests {
                 format!("current-{label}"),
                 format!("refresh-{label}"),
                 123_000,
+                None,
+                None,
             ))
         });
         assert_eq!(metadata.len(), 1);
         assert_eq!(metadata["anthropic"]["refresh_token"], "refresh-a");
         assert_eq!(metadata["anthropic"]["expires_at_unix_ms"], 123_000);
+    }
+
+    #[test]
+    fn openai_identity_metadata_is_bound_to_uploaded_access_token() {
+        let routing = serde_json::from_value(serde_json::json!({
+            "version":1,"routes":[{"slot":"openai","account_key":"openai:work","provider":"openai"}]
+        }))
+        .unwrap();
+        let credentials = HashMap::from([("openai".into(), "selected-access".into())]);
+        let metadata = collect_oauth_with(&credentials, &routing, |kind, label| {
+            assert_eq!((kind, label), ("openai", "work"));
+            Some((
+                "selected-access".into(),
+                "selected-refresh".into(),
+                123_000,
+                Some("selected-account".into()),
+                Some("selected-id".into()),
+            ))
+        });
+        assert_eq!(metadata["openai"]["account_id"], "selected-account");
+        assert_eq!(metadata["openai"]["id_token"], "selected-id");
     }
     #[tokio::test]
     async fn expired_failure_never_returns_stale_grant() {
