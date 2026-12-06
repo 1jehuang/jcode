@@ -1,6 +1,7 @@
 //! Ignored optimized CPU/allocation probe. Run with:
 //! justrust test -p jcode-session-types --release tokenization_probe -- --ignored --nocapture
 #[cfg(target_os = "linux")]
+use super::*;
 #[cfg(target_os = "linux")]
 use std::hint::black_box;
 #[cfg(target_os = "linux")]
