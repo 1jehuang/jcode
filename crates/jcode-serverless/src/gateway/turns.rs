@@ -335,6 +335,22 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
 /// Build a client-facing error body that carries the upstream cause, with
 /// credential-looking tokens redacted and length bounded.
 fn client_error_body(detail: &str) -> String {
+    // This is a typed control message, not upstream error prose. Preserve its
+    // JSON first line for the local consent UI rather than whitespace-folding
+    // or truncating it. The reason still contains untrusted upstream error
+    // prose, so redact and bound that field before serializing the envelope.
+    if let Some(mut prompt) = jcode_provider_core::parse_failover_prompt_message(detail) {
+        prompt.reason = sanitized_error_detail(&prompt.reason);
+        return prompt.to_error_message();
+    }
+
+    format!(
+        "turn execution or persistence failed: {}",
+        sanitized_error_detail(detail)
+    )
+}
+
+fn sanitized_error_detail(detail: &str) -> String {
     const MAX: usize = 600;
     let redacted: Vec<String> = detail
         .split_whitespace()
@@ -364,12 +380,40 @@ fn client_error_body(detail: &str) -> String {
         detail.truncate(cut);
         detail.push_str("...");
     }
-    format!("turn execution or persistence failed: {detail}")
+    detail
 }
 
 #[cfg(test)]
 mod client_error_body_tests {
     use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn structured_consent_preserves_route_while_sanitizing_reason() {
+        let mut prompt = jcode_provider_core::ProviderFailoverPrompt {
+            from_provider: "claude".into(),
+            from_label: "Claude (work account)".into(),
+            to_provider: "openai".into(),
+            to_label: "OpenAI (personal account)".into(),
+            target_route: Some("openai-oauth@personal:gpt-future".into()),
+            reason: format!(
+                "upstream key sk-secret token=private {}",
+                "usage window exhausted ".repeat(50)
+            ),
+            estimated_input_chars: 32000,
+            estimated_input_tokens: 8000,
+        };
+        let body = client_error_body(&prompt.to_error_message());
+        assert!(!body.contains("sk-secret"));
+        assert!(!body.contains("token=private"));
+        let recovered = jcode_provider_core::parse_failover_prompt_message(&body).unwrap();
+        assert!(recovered.reason.len() <= 603);
+        assert!(recovered.reason.contains("[redacted]"));
+        prompt.reason = recovered.reason.clone();
+        assert_eq!(
+            jcode_provider_core::parse_failover_prompt_message(&body),
+            Some(prompt)
+        );
+    }
 
     #[test]
     fn upstream_rate_limits_map_to_429() {
