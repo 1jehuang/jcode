@@ -15,7 +15,7 @@ mod tests {
     fn legacy_seed_upgrades_and_full_snapshot_restores_policy_revisions_and_origins() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("vault.json");
-        std::fs::write(&path, r#"{"existing":{"openai":"existing-canary"}}"#).unwrap();
+        std::fs::write(&path, r#"{"existing":{"openai":"existing-canary"},"format":{"openai":"format-tenant-canary"}}"#).unwrap();
         let vault = TenantSecretVault::open(&path).unwrap();
         let tenant = TenantId::remote("new-tenant").unwrap();
         vault.import(&tenant, upload("new-canary")).unwrap();
@@ -39,6 +39,10 @@ mod tests {
         }
         drop(vault);
         let restored = TenantSecretVault::open(&path).unwrap();
+        assert_eq!(
+            restored.get("format", "openai").unwrap().expose(),
+            "format-tenant-canary"
+        );
         assert_eq!(
             restored.get("new-tenant", "anthropic").unwrap().expose(),
             "new-canary"

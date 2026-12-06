@@ -242,7 +242,10 @@ fn decode(raw: &[u8]) -> Result<VaultState> {
     // details, which can include fragments of secret-bearing input.
     let value: serde_json::Value =
         serde_json::from_slice(raw).map_err(|_| anyhow::anyhow!("invalid vault snapshot"))?;
-    if value.get("format").is_none() {
+    if !value
+        .get("format")
+        .is_some_and(serde_json::Value::is_string)
+    {
         let legacy: HashMap<String, HashMap<String, String>> = serde_json::from_value(value)
             .map_err(|_| anyhow::anyhow!("invalid legacy vault seed"))?;
         let mut state = VaultState::default();
