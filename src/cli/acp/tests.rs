@@ -1,6 +1,8 @@
 use super::*;
 use crate::protocol::MemoryActivitySnapshot;
 use std::ffi::OsString;
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 
 #[cfg(unix)]
@@ -1105,6 +1107,7 @@ async fn reader_unwraps_terminal_events_before_request_waiters() {
     .unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn wait_loops_forward_notifications_instead_of_dropping() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
@@ -1144,13 +1147,23 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
         .unwrap();
 
     let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        runtime.wait_for_done(&session, 42),
-    )
-    .await
-    .expect("Done must terminate request waiter")
-    .unwrap();
+    let (stdout_reader, stdout_writer) = jcode_sys::pipe().unwrap();
+    {
+        let saved = jcode_sys::dup_stdout().unwrap();
+        // SAFETY: fd 1 is our process's own stdout; the saved duplicate keeps
+        // it reachable after the test swaps it back.
+        jcode_sys::dup2_raw(stdout_writer.as_raw_fd(), 1).unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.wait_for_done(&session, 42),
+        )
+        .await
+        .expect("Done must terminate request waiter");
+        // SAFETY: fd 1 is the pipe's write end installed above; restore the
+        // original stdout regardless of the wait outcome.
+        jcode_sys::dup2_raw(saved.as_raw_fd(), 1).unwrap();
+        outcome.unwrap();
+    }
 
     // The notification went through the session mapper: an identical
     // repeat would be deduped, and the mapper saw the event at all.
@@ -1159,4 +1172,19 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
         .lock()
         .expect("notice mapper poisoned");
     assert!(mapper.last_notification.is_some());
+
+    // Clients can only read notices inside the session/update envelope.
+    drop(stdout_writer);
+    let mut emitted = String::new();
+    std::fs::File::from(stdout_reader)
+        .read_to_string(&mut emitted)
+        .unwrap();
+    let line = emitted
+        .lines()
+        .find(|l| l.contains("\"session/update\""))
+        .expect("notice forwarded as session/update");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(value["method"], "session/update");
+    assert_eq!(value["params"]["sessionId"], "session");
+    assert_eq!(value["params"]["update"]["sessionUpdate"], "notice");
 }
