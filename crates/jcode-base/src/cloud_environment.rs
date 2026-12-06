@@ -351,23 +351,21 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
         // briefly instead of surfacing a spurious "cannot lock private state".
         // One deadline bounds the openat retry and the flock wait together.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let fd = loop {
-            let fd = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_RDWR
-                        | libc::O_CREAT
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC
-                        | libc::O_NONBLOCK,
-                    0o600,
-                )
-            };
-            if fd >= 0 {
-                break fd;
+        let file = loop {
+            let file = jcode_sys::openat(
+                &dir,
+                &name,
+                libc::O_RDWR
+                    | libc::O_CREAT
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC
+                    | libc::O_NONBLOCK,
+                0o600,
+            );
+            if let Ok(file) = file {
+                break file;
             }
-            let error = std::io::Error::last_os_error();
+            let error = file.unwrap_err();
             ensure!(
                 error.kind() == std::io::ErrorKind::NotFound,
                 "cannot lock private state"
