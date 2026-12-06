@@ -54,6 +54,8 @@ pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
+/// Exact model and saved-account pins are honored rather than silently dropped.
+pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
@@ -65,6 +67,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_TURN_CONTEXT_V1,
     CAP_ACCOUNT_ROUTING_V1,
+    CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
     CAP_OUTPUT_CHUNK_V1,
@@ -99,8 +102,17 @@ pub fn check_capabilities(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct TurnRoute {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_method: Option<String>,
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<TurnRoute>,
     /// Native application Message values. An explicit empty list starts fresh.
     #[serde(default)]
     pub history: Vec<serde_json::Value>,

@@ -1,0 +1,226 @@
+//! Exact model/account selection for the gateway relay. Never infer account
+//! identity from a numeric vault slot or discard a saved OAuth label.
+
+use anyhow::{Result, bail, ensure};
+use jcode_serverless::gateway::TurnRoute;
+
+#[derive(Clone)]
+pub(super) struct Selection {
+    pub provider: String,
+    pub route: Option<TurnRoute>,
+}
+
+impl Selection {
+    pub fn new(provider: String) -> Self {
+        Self {
+            provider,
+            route: None,
+        }
+    }
+
+    pub fn select(&self, request: &str, gateway_url: &str) -> Result<Self> {
+        let request = request.trim();
+        ensure!(!request.is_empty(), "Serverless model must not be empty");
+        let host = gateway_url
+            .strip_prefix("https://")
+            .or_else(|| gateway_url.strip_prefix("http://"))
+            .unwrap_or(gateway_url);
+        // Old serverless sessions saved the relay's display name as a model.
+        // It is a provider default, not an upstream model identifier.
+        let legacy = request.strip_suffix(&format!(" ({host})"));
+        let request = legacy.unwrap_or(request);
+        if matches!(request, "anthropic" | "claude" | "openai") {
+            return Ok(Self::new(
+                if request == "claude" {
+                    "anthropic"
+                } else {
+                    request
+                }
+                .into(),
+            ));
+        }
+        let (provider, model, method) = if let Some((prefix, model)) = request.split_once(':') {
+            ensure!(
+                !model.trim().is_empty(),
+                "Serverless model must not be empty"
+            );
+            let base = prefix.split_once('@').map_or(prefix, |(base, _)| base);
+            if prefix.contains('@') {
+                ensure!(
+                    jcode_provider_core::oauth_account_label(prefix).is_some(),
+                    "Invalid saved-account route '{prefix}'"
+                );
+            }
+            let provider = match base {
+                "claude" | "anthropic" | "claude-oauth" | "claude-api" | "anthropic-api"
+                | "anthropic-api-key" => "anthropic",
+                "openai" | "openai-oauth" | "openai-api" | "openai-api-key" => "openai",
+                _ => bail!("Unsupported serverless model route '{prefix}'"),
+            };
+            let method = if prefix.contains('@') {
+                Some(prefix.to_string())
+            } else {
+                jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(prefix)
+                    .map(|route| route.route_api_method().to_string())
+            };
+            (provider.to_string(), model.trim().to_string(), method)
+        } else {
+            // Bare model switches stay on this provider and credential route.
+            // Restoring a persisted session uses the qualified request helper.
+            (
+                self.provider.clone(),
+                request.to_string(),
+                self.route
+                    .as_ref()
+                    .and_then(|route| route.api_method.clone()),
+            )
+        };
+        ensure!(
+            !model.chars().any(char::is_control),
+            "Invalid serverless model"
+        );
+        Ok(Self {
+            provider,
+            route: Some(TurnRoute {
+                model,
+                api_method: method,
+            }),
+        })
+    }
+
+    pub fn account_label(&self) -> Option<String> {
+        self.route
+            .as_ref()?
+            .api_method
+            .as_deref()
+            .and_then(jcode_provider_core::oauth_account_label)
+            .map(str::to_string)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::Provider;
+
+    fn gateway() -> super::super::ServerlessGatewayProvider {
+        super::super::ServerlessGatewayProvider {
+            gateway_url: "https://runtime.jcode.sh".into(),
+            grant: "test-grant".into(),
+            selection: std::sync::Mutex::new(Selection::new("anthropic".into())),
+            execution: super::super::exec_worker::ExecutionWorker::new(
+                std::env::current_dir().unwrap(),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn restored_serverless_saved_account_passes_lease_guard_without_local_login() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let provider = std::sync::Arc::new(gateway());
+        let mut session = crate::session::Session::create(None, None);
+        session.model = Some("claude-opus-5-5".into());
+        session.provider_key = Some("claude-oauth".into());
+        session.route_api_method = Some("claude-oauth@claude-otter".into());
+        let agent = crate::agent::Agent::new_with_session(
+            provider.clone(),
+            crate::tool::Registry::empty(),
+            session,
+            None,
+        );
+        assert_eq!(provider.model(), "claude-opus-5-5");
+        assert_eq!(
+            provider.oauth_account_label().as_deref(),
+            Some("claude-otter")
+        );
+        assert!(agent.ensure_session_lease().is_ok());
+        // A real missing/wrong binding must still fail closed.
+        provider
+            .set_model("claude-oauth@other:claude-opus-5-5")
+            .unwrap();
+        assert!(
+            agent
+                .ensure_session_lease()
+                .unwrap_err()
+                .to_string()
+                .contains("Saved account 'claude-otter'")
+        );
+    }
+
+    #[test]
+    fn fork_model_switch_does_not_change_parent_account_or_model() {
+        let provider = gateway();
+        provider
+            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
+            .unwrap();
+        let fork = provider.fork();
+        fork.set_model("openai-oauth@personal:gpt-future").unwrap();
+        assert_eq!(provider.model(), "claude-opus-5-5");
+        assert_eq!(
+            provider.oauth_account_label().as_deref(),
+            Some("claude-otter")
+        );
+        assert_eq!(fork.model(), "gpt-future");
+        assert_eq!(fork.oauth_account_label().as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn saved_account_identity_and_exact_model_survive_restore() {
+        let selected = Selection::new("anthropic".into())
+            .select(
+                "claude-oauth@claude-otter:claude-opus-5-5",
+                "https://runtime.jcode.sh",
+            )
+            .unwrap();
+        assert_eq!(selected.provider, "anthropic");
+        assert_eq!(selected.account_label().as_deref(), Some("claude-otter"));
+        assert_eq!(selected.route.as_ref().unwrap().model, "claude-opus-5-5");
+        let changed = selected
+            .select("claude-sonnet-5", "https://runtime.jcode.sh")
+            .unwrap();
+        assert_eq!(changed.account_label(), selected.account_label());
+        assert_eq!(changed.route.unwrap().model, "claude-sonnet-5");
+    }
+
+    #[test]
+    fn switching_provider_drops_old_pin_but_api_route_remains_explicit() {
+        let selected = Selection::new("anthropic".into())
+            .select("claude-oauth@work:opus", "https://runtime.jcode.sh")
+            .unwrap();
+        let openai = selected
+            .select("openai-api:gpt-future", "https://runtime.jcode.sh")
+            .unwrap();
+        assert_eq!(openai.provider, "openai");
+        assert_eq!(openai.account_label(), None);
+        assert_eq!(
+            openai.route.unwrap().api_method.as_deref(),
+            Some("openai-api-key")
+        );
+        assert!(
+            selected
+                .select("openai", "https://runtime.jcode.sh")
+                .unwrap()
+                .route
+                .is_none()
+        );
+        assert!(
+            selected
+                .select("cursor:model", "https://runtime.jcode.sh")
+                .is_err()
+        );
+        assert!(
+            selected
+                .select("claude-oauth@work@other:model", "https://runtime.jcode.sh")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_gateway_display_is_not_sent_as_upstream_model() {
+        let selected = Selection::new("openai".into())
+            .select("anthropic (runtime.jcode.sh)", "https://runtime.jcode.sh")
+            .unwrap();
+        assert_eq!(selected.provider, "anthropic");
+        assert!(selected.route.is_none());
+    }
+}

@@ -142,6 +142,7 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    route: None,
                     history: Vec::new(),
                     system: None,
                     current_message: None,

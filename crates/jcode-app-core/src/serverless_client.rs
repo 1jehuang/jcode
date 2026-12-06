@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod conversation;
+mod exact_route;
 mod routing_capability;
 mod routing_manifest;
 
@@ -295,7 +296,8 @@ mod exec_worker;
 pub struct ServerlessGatewayProvider {
     gateway_url: String,
     grant: String,
-    provider_name: String,
+    /// The upstream model and credential route are one atomic session-local selection.
+    selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
 }
 
@@ -310,12 +312,13 @@ impl ServerlessGatewayProvider {
         Ok(Self {
             gateway_url,
             grant,
-            provider_name,
+            selection: std::sync::Mutex::new(exact_route::Selection::new(provider_name)),
             execution: exec_worker::ExecutionWorker::new(
                 std::env::current_dir().context("cannot determine execution workspace")?,
             ),
         })
     }
+
 }
 
 #[async_trait::async_trait]
@@ -328,7 +331,13 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let (prompt, context) = conversation::prepare_turn(messages, _system)?;
+        let selection = self
+            .selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.route = selection.route;
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let sid = self
@@ -339,7 +348,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             &self.gateway_url,
             &sid,
             &self.grant,
-            &self.provider_name,
+            &selection.provider,
             &prompt,
             Some(context),
         )
@@ -375,14 +384,37 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .strip_prefix("https://")
             .or_else(|| self.gateway_url.strip_prefix("http://"))
             .unwrap_or(&self.gateway_url);
-        format!("{} ({host})", self.provider_name)
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        selection
+            .route
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| format!("{} ({host})", selection.provider))
+    }
+
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        *selection = selection.select(model, &self.gateway_url)?;
+        Ok(())
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .account_label()
     }
 
     fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
-            provider_name: self.provider_name.clone(),
+            selection: std::sync::Mutex::new(
+                self.selection
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             execution: self.execution.fork(),
         })
     }
@@ -887,7 +919,13 @@ pub async fn send_turn_with_context(
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
     if context.is_some() {
-        conversation::require_context_support(gateway_url).await?;
+        conversation::require_context_support(
+            gateway_url,
+            context
+                .as_ref()
+                .is_some_and(|context| context.route.is_some()),
+        )
+        .await?;
     }
     let client = build_http_client(gateway_url)?;
     let url = format!(

@@ -344,7 +344,9 @@ mod tests {
         let provider = super::super::ServerlessGatewayProvider {
             gateway_url: gateway,
             grant: "grant".to_string(),
-            provider_name: "anthropic".to_string(),
+            selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
+                "anthropic".into(),
+            )),
             execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
         };
         provider.set_session_id("mobile_session");
