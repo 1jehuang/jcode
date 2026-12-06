@@ -954,10 +954,10 @@ fn test_handle_post_connect_marker_without_reload_context_does_not_queue_selfdev
     );
     assert!(app.reload_info.is_empty());
     assert!(
-        app.display_messages()
+        !app.display_messages()
             .iter()
             .any(|m| m.content.contains("✓ Reconnected successfully.")),
-        "reconnect success message should still be shown"
+        "routine reconnect success should stay out of the transcript"
     );
 
     if let Some(prev_home) = prev_home {

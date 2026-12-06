@@ -819,18 +819,11 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
             return Ok(PostConnectOutcome::Quit);
         }
 
-        let reload_details = if !app.reload_info.is_empty() {
-            format!(" {}", app.reload_info.join(" · "))
+        if !app.reload_info.is_empty() {
+            app.push_display_message(DisplayMessage::system(app.reload_info.join(" · ")));
         } else if has_reload_ctx_for_session {
-            " Reload context restored.".to_string()
-        } else {
-            String::new()
-        };
-
-        app.push_display_message(DisplayMessage::system(format!(
-            "✓ Reconnected successfully.{}",
-            reload_details
-        )));
+            app.push_display_message(DisplayMessage::system("Reload context restored.".to_string()));
+        }
     }
 
     let reload_ctx_available = hints.reload_ctx_for_session.is_some();
