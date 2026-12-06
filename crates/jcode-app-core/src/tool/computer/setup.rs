@@ -5,7 +5,6 @@ use super::osa;
 use anyhow::Result;
 use jcode_tool_types::ToolOutput;
 use serde_json::json;
-use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 

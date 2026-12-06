@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const HELPER: &str = "/opt/jcode-cloud/runtime-update";
 /// Must match `jcode-app-core`'s managed live reload capability marker. A

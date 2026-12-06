@@ -10,7 +10,6 @@ path = "src/lib.rs"
 
 [dependencies]
 jcode-env = { path = "../jcode-env" }
-dirs = "5"
 jcode-logging = { path = "../jcode-logging" }
 ratatui = "0.30"
 regex = "1"

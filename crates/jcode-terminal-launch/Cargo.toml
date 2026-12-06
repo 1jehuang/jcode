@@ -7,7 +7,6 @@ publish = false
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 anyhow = "1"
-dirs = "5"
 
 [lints]
 workspace = true
