@@ -217,16 +217,20 @@ impl Provider for ByokTenantProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         require_supported_byok_provider(&self.provider_name)?;
-        let snapshot = self.fetch_routing().await?;
-        let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
-        let manifest = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.routing.as_ref());
         let exact = self
             .exact_route
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let model = exact
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| self.model());
+        let snapshot = self.fetch_routing().await?;
+        let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
+        let manifest = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.routing.as_ref());
         if let Some(exact) = exact {
             if self.provider_name == "openai" && exact.oauth == Some(true) {
                 anyhow::bail!(
@@ -241,6 +245,18 @@ impl Provider for ByokTenantProvider {
                 self.provider_name != "openai" || route.account_key == "openai-api",
                 "serverless OpenAI OAuth transport is unavailable, exact route cannot use the API-key transport"
             );
+            // Explicit manual accounts need not be pool members, but shared
+            // runtime cooldowns still apply to their stable account identity.
+            let mut health_route = route.clone();
+            health_route.auto_switch = true;
+            let request_started_at = routing::now_unix_ms();
+            anyhow::ensure!(
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ready(&health_route, request_started_at),
+                "exact route account unavailable"
+            );
             let secret = self.fetch_secret_slot(&route.slot, revision).await?;
             if let Some(oauth) = exact.oauth {
                 let actual_oauth = if self.provider_name == "anthropic" {
@@ -253,9 +269,30 @@ impl Provider for ByokTenantProvider {
                     "exact route authentication type unavailable in selected account"
                 );
             }
-            return self
-                .complete_with_secret(&secret, messages, tools, system)
+            let result = self
+                .complete_with_secret(&secret, &model, messages, tools, system)
                 .await;
+            match &result {
+                Ok(_) => self
+                    .routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_success(route, request_started_at),
+                Err(error) if byok_error_should_rotate(error) => {
+                    let observed_at = routing::now_unix_ms();
+                    let until = observed_at.saturating_add(
+                        byok_failure_cooldown(error)
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64,
+                    );
+                    self.routing_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_unavailable(route, until, observed_at);
+                }
+                Err(_) => {}
+            }
+            return result;
         }
         let candidates = manifest.and_then(|manifest| {
             self.routing_state
@@ -269,7 +306,7 @@ impl Provider for ByokTenantProvider {
                 .fetch_secret_slot(&self.provider_name, revision)
                 .await?;
             return self
-                .complete_with_secret(&secret, messages, tools, system)
+                .complete_with_secret(&secret, &model, messages, tools, system)
                 .await;
         };
         let mut attempted = std::collections::BTreeSet::new();
@@ -292,7 +329,7 @@ impl Provider for ByokTenantProvider {
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
-                .complete_with_secret(&secret, messages, tools, system)
+                .complete_with_secret(&secret, &model, messages, tools, system)
                 .await
             {
                 Ok(stream) => {
@@ -406,6 +443,7 @@ impl ByokTenantProvider {
     async fn complete_with_secret(
         &self,
         secret: &str,
+        model: &str,
         messages: &[crate::message::Message],
         tools: &[crate::message::ToolDefinition],
         system: &str,
@@ -436,7 +474,7 @@ impl ByokTenantProvider {
                 }
             }
             let body = serde_json::json!({
-                "model": self.model(),
+                "model": model,
                 "messages": api_msgs,
             });
             let resp = self
@@ -545,7 +583,6 @@ impl ByokTenantProvider {
             })
             .collect();
 
-        let model = self.model();
         let mut payload = serde_json::json!({
             "model": model,
             "max_tokens": 4096,
@@ -955,6 +992,7 @@ mod tests {
                 429,
                 "rate limited".into(),
             ),
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
         ])
         .await;
         provider
@@ -964,6 +1002,13 @@ mod tests {
         assert_eq!(provider.oauth_account_label().as_deref(), Some("b"));
         let error = provider.complete(&[], &[], "", None).await.err().unwrap();
         assert!(error.to_string().contains("429"));
+        let fork = provider.fork();
+        let error = fork.complete(&[], &[], "", None).await.err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("exact route account unavailable")
+        );
         server.await.unwrap();
     }
 
