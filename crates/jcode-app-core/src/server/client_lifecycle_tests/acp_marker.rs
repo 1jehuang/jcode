@@ -231,6 +231,33 @@ async fn acp_subscribe_marks_new_session_but_not_attach_or_non_acp() {
         "attach must not stamp ACP origin on an existing session"
     );
 
+    // A repeated ACP Subscribe on the same connection (no target) still
+    // resolves to the attached existing session and must not stamp it either.
+    send(
+        &mut acp_writer,
+        json!({"type":"subscribe","id":209,
+        "working_dir":home._home.path(),"client_instance_id":"acp"}),
+    )
+    .await;
+    until(&mut acp_reader, |e| {
+        matches!(e, ServerEvent::Done { id: 209 })
+    })
+    .await;
+    send(
+        &mut acp_writer,
+        json!({"type":"message","id":210,"content":"repeat subscribe"}),
+    )
+    .await;
+    until(&mut acp_reader, |e| {
+        matches!(e, ServerEvent::Done { id: 210 })
+    })
+    .await;
+    let saved = crate::session::Session::load(&plain_session_id).unwrap();
+    assert_eq!(
+        saved.client_instance_id, None,
+        "repeated Subscribe must not stamp ACP origin on an existing session"
+    );
+
     acp_task.abort();
     plain_task.abort();
 }
