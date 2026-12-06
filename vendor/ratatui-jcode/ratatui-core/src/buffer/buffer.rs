@@ -1191,8 +1191,8 @@ mod tests {
     fn diff_skip() {
         let prev = Buffer::with_lines(["123"]);
         let mut next = Buffer::with_lines(["456"]);
-        for i in 1..3 {
-            next.content[i].set_skip(true);
+        for item in next.content.iter_mut().take(3).skip(1) {
+            item.set_skip(true);
         }
 
         let diff = prev.diff(&next);
