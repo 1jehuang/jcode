@@ -1,5 +1,5 @@
 //! Process-level regressions for clap's CLI exit status and output streams.
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn invoke(args: &[&str]) -> Output {
     let root = tempfile::tempdir().unwrap();
