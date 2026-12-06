@@ -1612,16 +1612,19 @@ impl AcpRuntime {
     /// fetches can land while a background task is spamming notices.
     async fn read_event_mapped(&self, session: &DaemonSession) -> Result<ServerEvent> {
         let event = session.read_event().await?;
+        // Every event updates the mapper (its dedupe memory resets on
+        // non-notifications); only notifications are forwarded, since wait
+        // loops answer a single request and must not emit its other events.
+        let updates = {
+            // Poisoning only happens after a panic while holding the lock,
+            // which would already have torn down the runtime.
+            let mut mapper = session
+                .notice_mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            mapper.map_event(event.clone())
+        };
         if matches!(event, ServerEvent::Notification { .. }) {
-            let updates = {
-                // Poisoning only happens after a panic while holding the
-                // lock, which would have already torn down the runtime.
-                let mut mapper = session
-                    .notice_mapper
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                mapper.map_event(event.clone())
-            };
             for update in updates {
                 self.write_notification(
                     "session/update",
