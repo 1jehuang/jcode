@@ -920,6 +920,49 @@ fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
 }
 
 #[test]
+fn notification_dedupe_distinguishes_senders_and_types() {
+    fn named_notification(from: &str, scope: Option<&str>, message: &str) -> ServerEvent {
+        ServerEvent::Notification {
+            from_session: "background_task".to_string(),
+            from_name: Some(from.to_string()),
+            notification_type: crate::protocol::NotificationType::Message {
+                scope: scope.map(str::to_string),
+                channel: None,
+                tldr: None,
+            },
+            message: message.to_string(),
+        }
+    }
+
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    // Same message from two different senders: both notify.
+    mapper.map_event(named_notification(
+        "worker",
+        Some("background_activity"),
+        "done",
+    ));
+    let second = mapper.map_event(named_notification(
+        "other",
+        Some("background_activity"),
+        "done",
+    ));
+    assert_eq!(second.len(), 1);
+
+    // Same sender and message but a different scope: both notify.
+    mapper.map_event(named_notification(
+        "worker",
+        Some("background_activity"),
+        "progress",
+    ));
+    let task = mapper.map_event(named_notification(
+        "worker",
+        Some("background_task"),
+        "progress",
+    ));
+    assert_eq!(task.len(), 1);
+}
+
+#[test]
 fn memory_activity_dedupes_repeated_state() {
     let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
     let first = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
@@ -967,4 +1010,118 @@ fn client_supports_notices_parsing() {
         json!({"clientCapabilities": {"session": {}}}).as_object(),
     ));
     assert!(!client_supports_notices(None));
+}
+
+fn turn_envelope(event: ServerEvent) -> ServerEvent {
+    use crate::protocol::TurnIdentity;
+    ServerEvent::TurnEvent {
+        identity: TurnIdentity {
+            runtime_generation: "runtime-test".into(),
+            turn_id: 7,
+        },
+        event: Box::new(event),
+    }
+}
+
+#[test]
+fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
+    for event in [
+        ServerEvent::TextDelta {
+            text: "hello".into(),
+        },
+        ServerEvent::ToolStart {
+            id: "tool-1".into(),
+            name: "read".into(),
+        },
+    ] {
+        let plain = EventMapper::new("session".into(), AcpProfile::Standard, false)
+            .map_event(event.clone());
+        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false)
+            .map_event(turn_envelope(turn_envelope(event)));
+        assert!(!plain.is_empty());
+        assert_eq!(wrapped, plain);
+    }
+}
+
+#[tokio::test]
+async fn reader_unwraps_terminal_events_before_request_waiters() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        false,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+    let event = turn_envelope(turn_envelope(ServerEvent::Done { id: 42 }));
+    let mut json = serde_json::to_string(&event).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        runtime.wait_for_done(&session, 42),
+    )
+    .await
+    .expect("wrapped Done must terminate request waiter")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn wait_loops_forward_notifications_instead_of_dropping() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        true,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+
+    let feed = |event: ServerEvent| {
+        let mut json = serde_json::to_string(&turn_envelope(event)).unwrap();
+        json.push('\n');
+        json
+    };
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: Some("worker".to_string()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    peer_writer
+        .write_all(feed(notification).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 42 }).as_bytes())
+        .await
+        .unwrap();
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        runtime.wait_for_done(&session, 42),
+    )
+    .await
+    .expect("Done must terminate request waiter")
+    .unwrap();
+
+    // The notification went through the session mapper: an identical
+    // repeat would be deduped, and the mapper saw the event at all.
+    let mapper = session
+        .notice_mapper
+        .lock()
+        .expect("notice mapper poisoned");
+    assert!(mapper.last_notification.is_some());
 }
