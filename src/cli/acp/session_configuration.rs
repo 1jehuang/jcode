@@ -32,23 +32,25 @@ pub(super) fn insert_session_configuration(result: &mut Value, state: &SessionUi
     if !config_options.is_empty() {
         object.insert("configOptions".to_string(), Value::Array(config_options));
     }
-    if let Some(models) = session_models(state) {
-        object.insert("models".to_string(), models);
-    }
 }
 
-pub(super) fn session_models(state: &SessionUiState) -> Option<Value> {
+/// Model catalog summary carried under the model option's `_meta`, so the
+/// `session/new` result stays inside the spec's root keys. Nothing is lost:
+/// `_meta` is the spec's channel for exactly this kind of custom data.
+pub(super) fn session_models_meta(state: &SessionUiState) -> Option<Value> {
     let current = state.model.as_deref()?;
     let mut models = state.available_models.clone();
     if !models.iter().any(|candidate| candidate == current) {
         models.insert(0, current.to_string());
     }
     Some(json!({
-        "availableModels": models
-            .into_iter()
-            .map(|model| json!({ "modelId": model, "name": model }))
-            .collect::<Vec<_>>(),
-        "currentModelId": current,
+        "com.jcode/models": {
+            "availableModels": models
+                .into_iter()
+                .map(|model| json!({ "modelId": model, "name": model }))
+                .collect::<Vec<_>>(),
+            "currentModelId": current,
+        }
     }))
 }
 
@@ -78,14 +80,18 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
             .collect();
-        options.push(json!({
+        let mut option = json!({
             "type": "select",
             "id": CONFIG_ID_MODEL,
             "name": "Model",
             "category": "model",
             "currentValue": model,
             "options": select_options,
-        }));
+        });
+        if let Some(meta) = session_models_meta(state) {
+            option["_meta"] = meta;
+        }
+        options.push(option);
     }
 
     let efforts = available_efforts(state);
