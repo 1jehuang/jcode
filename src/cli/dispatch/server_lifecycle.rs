@@ -297,6 +297,7 @@ pub(super) async fn spawn_server_with_executable(
         provider_profile,
         executable,
         ServerLifetime::Shared,
+        true,
     )
     .await
 }
@@ -319,12 +320,25 @@ pub(crate) async fn spawn_owned_server(
     model: Option<&str>,
     provider_profile: Option<&str>,
 ) -> Result<()> {
+    spawn_owned_server_with_announce(provider_choice, model, provider_profile, true).await
+}
+
+/// Like [`spawn_owned_server`], but lets callers that run after the TUI has
+/// taken over the terminal (the background serverless boot) keep the startup
+/// notice out of stderr, where it would be painted over the alternate screen.
+pub(crate) async fn spawn_owned_server_with_announce(
+    provider_choice: &ProviderChoice,
+    model: Option<&str>,
+    provider_profile: Option<&str>,
+    announce: bool,
+) -> Result<()> {
     spawn_server_with_lifetime(
         provider_choice,
         model,
         provider_profile,
         Some(std::env::current_exe().context("Cannot locate executable for owned server")?),
         ServerLifetime::OwnedByThisProcess,
+        announce,
     )
     .await
 }
@@ -387,6 +401,7 @@ pub(super) async fn spawn_server_with_lifetime(
     provider_profile: Option<&str>,
     executable: Option<std::path::PathBuf>,
     lifetime: ServerLifetime,
+    announce: bool,
 ) -> Result<()> {
     let socket_path = server::socket_path();
     if server_is_running_at(&socket_path).await {
@@ -418,12 +433,17 @@ pub(super) async fn spawn_server_with_lifetime(
     }
 
     startup_profile::mark("server_spawn_start");
-    match lifetime {
-        ServerLifetime::Shared => output::stderr_info("Starting server..."),
-        ServerLifetime::OwnedByThisProcess => output::stderr_info(format!(
+    let notice = match lifetime {
+        ServerLifetime::Shared => "Starting server...".to_string(),
+        ServerLifetime::OwnedByThisProcess => format!(
             "Starting a temporary server on {} for this run...",
             socket_path.display()
-        )),
+        ),
+    };
+    if announce {
+        output::stderr_info(notice);
+    } else {
+        crate::logging::info(&notice);
     }
     let client_requested_selfdev = selfdev::client_selfdev_requested();
     let exe = executable

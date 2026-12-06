@@ -181,6 +181,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Interactive launches run exchange and boot in the background so
             // the TUI paints immediately. API bridges await this same startup
             // before accepting clients.
+            #[cfg(unix)]
+            let interactive_background_boot = !headless_serverless_run
+                && !matches!(&args.command, Some(Command::ApiBridge { .. }));
+            #[cfg(not(unix))]
+            let interactive_background_boot = !headless_serverless_run;
             let provider = args.provider.clone();
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
@@ -199,9 +204,16 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 // Headless turns run through the gateway provider in-process.
                 // Do not boot a daemon unless a tool explicitly needs one.
                 if !headless_serverless_run {
-                    spawn_owned_server(&provider, model.as_deref(), provider_profile.as_deref())
-                        .await
-                        .context("serverless server failed to start")?;
+                    // Interactive launches boot this after the TUI owns the
+                    // terminal, so a stderr notice would be drawn over it.
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        provider_profile.as_deref(),
+                        !interactive_background_boot,
+                    )
+                    .await
+                    .context("serverless server failed to start")?;
                 }
                 crate::logging::info(&format!(
                     "[TIMING] serverless runtime ready: {}ms",
@@ -1245,7 +1257,8 @@ pub(crate) use server_lifecycle::{
 };
 use server_lifecycle::{
     register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_owned_server,
-    spawn_server_with_executable, wait_for_existing_reload_server,
+    spawn_owned_server_with_announce, spawn_server_with_executable,
+    wait_for_existing_reload_server,
 };
 #[cfg(all(test, unix))]
 use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
