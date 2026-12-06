@@ -473,11 +473,16 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
     // Ambient named-profile env would replace the counting provider's
     // routes with the profile's (2 entries instead of 401). Hold the env
     // lock so the provider stays the only route source.
+    // Enter confirms a SubagentModelChoice, which persists the session under
+    // JCODE_HOME; keep that write inside a private home.
     with_temp_jcode_home(|| {
         ensure_test_jcode_home_if_unset();
         clear_persisted_test_ui_state();
+        // The helper clears env + persisted UI state but not the render-state
+        // layout snapshots this test reads through the picker rendering path;
+        // reset them so a sibling's leaked scroll/layout globals cannot skew
+        // the cached-picker assertions below.
         crate::tui::ui::clear_test_render_state_for_tests();
-
         let calls = StdArc::new(AtomicUsize::new(0));
         let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
             calls: StdArc::clone(&calls),
@@ -489,6 +494,8 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
         let mut app = App::new_for_test_harness(provider, registry);
         app.queue_mode = false;
         app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+
 
         for c in "/subagent-model".chars() {
             app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
@@ -1877,6 +1884,8 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
     // Same ambient-profile hazard; hold the env lock.
+    // Enter confirms an AgentModelChoice in session scope, which persists the
+    // session under JCODE_HOME; keep that write inside a private home.
     with_temp_jcode_home(|| {
         let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 

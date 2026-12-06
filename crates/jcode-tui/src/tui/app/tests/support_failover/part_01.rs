@@ -500,6 +500,11 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     // The ambient named-profile / OpenRouter runtime env is process-global
     // and other tests mutate it, so a verdict would depend on which tests ran
     // before it and on the dev machine's shell. Guard and clear it here.
+    // Named-profile and openrouter env decides which providers count as
+    // configured. On daemon shells these can be exported globally, and a
+    // leaked profile flips openai-compatible models onto the profile
+    // route before copilot fallback, breaking copilot picker tests the
+    // same way auth_tests guard their OPENAI_COMPAT family.
     let _env_guard = EnvRestoreGuard::capture([
         "JCODE_HOME",
         "JCODE_NAMED_PROVIDER_PROFILE",
@@ -514,6 +519,7 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "JCODE_OPENROUTER_PROVIDER",
         "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_STATIC_MODELS",
         "JCODE_API_BASE",
         "JCODE_API_KEY",
     ]);
@@ -531,6 +537,7 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "JCODE_OPENROUTER_PROVIDER",
         "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_STATIC_MODELS",
         "JCODE_API_BASE",
         "JCODE_API_KEY",
     ] {
