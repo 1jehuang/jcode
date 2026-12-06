@@ -385,49 +385,15 @@ fn test_side_panel_snapshot(page_id: &str, title: &str) -> crate::side_panel::Si
 /// ambient, header, and model-picker tests, which all read files under
 /// `JCODE_HOME` mid-assertion.
 ///
-/// Taking the same lock those tests use makes the check-then-set atomic with
-/// respect to them. The lock is released on return, which is correct: it only
-/// needs to cover this read-modify-write, not the caller's whole test.
-///
-/// The lock is acquired with `try_lock`, never blocking: tests like
-/// `with_temp_jcode_home` hold this same non-reentrant mutex for their whole
-/// body and may call `create_*_test_app` inside it, so a blocking lock here
-/// self-deadlocks (this hung CI's TUI test step at the job timeout). When
-/// `try_lock` fails because this thread holds the lock, the caller's own
-/// exclusion already covers the transition; a cross-thread `try_lock` miss
-/// falls back to the pre-serialization benign race for that one call.
-/// The shared per-process test home that `create_test_app` installs when no
-/// test has scoped its own `JCODE_HOME`.
-fn shared_test_jcode_home() -> &'static std::path::Path {
-    static TEST_HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    TEST_HOME.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("jcode-test-home-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&path);
-        path
-    })
-}
-
+/// The canonical implementation lives in `jcode-base` storage. It never
+/// blocks on the shared env lock (that would deadlock render-locked tests
+/// that build apps) and never overwrites an existing value: it sets only
+/// when `JCODE_HOME` is unset, and its check and set are serialized against
+/// the one-time install in `lock_test_env()` through the install lock, so a
+/// set can never land after a locked test scoped its own temporary home.
+/// See `ensure_shared_test_jcode_home_if_unset`.
 fn ensure_test_jcode_home_if_unset() {
-    if jcode_env::var_os("JCODE_HOME").is_some() {
-        return;
-    }
-
-    // Serialize the unset -> set transition against tests that scope their
-    // own JCODE_HOME under `lock_test_env`. The mutex is not reentrant and
-    // several tests hold it while calling `create_test_app` (e.g. the
-    // pinned-todo-band test), so a blocking `lock_test_env()` here would
-    // self-deadlock whenever a preceding test removed JCODE_HOME on drop.
-    // `try_lock` keeps the serialization when the lock is free and degrades
-    // to the caller's own exclusion when this thread already holds it: if
-    // try_lock fails because *we* hold the lock, no other thread can race
-    // this read-modify-write anyway.
-    let _env_lock = crate::storage::test_env_lock().try_lock();
-
-    if jcode_env::var_os("JCODE_HOME").is_some() {
-        return;
-    }
-
-    crate::env::set_var("JCODE_HOME", shared_test_jcode_home());
+    crate::storage::ensure_shared_test_jcode_home_if_unset();
 }
 
 fn clear_persisted_test_ui_state() {
@@ -437,14 +403,28 @@ fn clear_persisted_test_ui_state() {
     // to be set to deleted the ambient queue of a concurrently running test
     // that scoped its own temporary home (#1142). A scoped home starts from an
     // empty tempdir and has no stale ambient state to clear anyway.
-    let home_is_shared = jcode_env::var_os("JCODE_HOME")
-        .is_some_and(|home| std::path::Path::new(&home) == shared_test_jcode_home());
+    let home_is_shared = jcode_env::var_os("JCODE_HOME").is_some_and(|home| {
+        std::path::Path::new(&home) == crate::storage::shared_test_jcode_home()
+    });
     if home_is_shared {
-        let ambient_dir = shared_test_jcode_home().join("ambient");
+        let ambient_dir = crate::storage::shared_test_jcode_home().join("ambient");
         let _ = std::fs::remove_file(ambient_dir.join("queue.json"));
         let _ = std::fs::remove_file(ambient_dir.join("state.json"));
         let _ = std::fs::remove_file(ambient_dir.join("directives.json"));
         let _ = std::fs::remove_file(ambient_dir.join("visible_cycle.json"));
+        // A remote-mode test that handled AvailableModelsUpdated persisted
+        // its mock catalog (e.g. Copilot claude-opus-4.6) into the shared
+        // home. Any later test whose picker hydrates the cache (empty
+        // remote_model_options + is_remote) then preselects those ghost
+        // models instead of its own configured ones. The cache is ambient
+        // per-run state, so drop it alongside the other ambient files. No
+        // test hydrates across app instances from this home.
+        let _ = std::fs::remove_file(
+            crate::storage::shared_test_jcode_home()
+                .join("config")
+                .join("jcode")
+                .join("remote_model_catalog_cache.json"),
+        );
     }
     crate::tui::app::helpers::clear_ambient_info_cache_for_tests();
     crate::auth::AuthStatus::invalidate_cache();
@@ -484,8 +464,52 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let _provider_env = ProviderEnvGuard::clear();
     let temp = tempfile::tempdir().expect("tempdir");
-    let _env_guard = EnvRestoreGuard::capture(["JCODE_HOME"]);
+    // The ambient named-profile / OpenRouter runtime env is process-global
+    // and other tests mutate it, so a verdict would depend on which tests ran
+    // before it and on the dev machine's shell. Guard and clear it here.
+    // Named-profile and openrouter env decides which providers count as
+    // configured. On daemon shells these can be exported globally, and a
+    // leaked profile flips openai-compatible models onto the profile
+    // route before copilot fallback, breaking copilot picker tests the
+    // same way auth_tests guard their OPENAI_COMPAT family.
+    let _env_guard = EnvRestoreGuard::capture([
+        "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_OPENROUTER_PROVIDER_FEATURES",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_API_BASE",
+        "JCODE_API_KEY",
+    ]);
     crate::env::set_var("JCODE_HOME", temp.path());
+    for key in [
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_OPENROUTER_PROVIDER_FEATURES",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_API_BASE",
+        "JCODE_API_KEY",
+    ] {
+        crate::env::remove_var(key);
+    }
     // Preserve inherited telemetry opt-out env. In this crate telemetry-core is
     // a dependency, so cfg(test) does not stub its HTTP delivery path; inherited
     // opt-out must keep blocking delivery for tests that exercise onboarding.
@@ -507,6 +531,60 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     // test, which is process-global state shared across this suite.
     crate::config::invalidate_config_cache();
     result
+}
+
+/// Removes the named-provider-profile runtime env vars for the duration of
+/// the guard and restores them on drop.
+///
+/// When a named `[providers.<name>]` profile is active
+/// (`JCODE_NAMED_PROVIDER_PROFILE` set, e.g. inherited by the test process from
+/// a session launched with `--provider-profile`),
+/// `openai_compatible_profile_is_configured` reports every built-in
+/// OpenAI-compatible profile as configured, so their static model lists claim
+/// models that should otherwise fall through to a Copilot route. Model-picker
+/// tests that assert Copilot fallback routing must scrub these vars.
+struct NamedProfileEnvGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl NamedProfileEnvGuard {
+    fn new() -> Self {
+        let keys = [
+            "JCODE_NAMED_PROVIDER_PROFILE",
+            "JCODE_PROVIDER_PROFILE_ACTIVE",
+            "JCODE_PROVIDER_PROFILE_NAME",
+            "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+            "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        ];
+        let saved = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        for key in keys {
+            crate::env::remove_var(key);
+        }
+        // Auth and config caches may hold state computed while a named
+        // profile was active; drop them so the scrubbed env is observed.
+        crate::auth::AuthStatus::invalidate_cache();
+        crate::config::invalidate_config_cache();
+        Self { saved }
+    }
+}
+
+impl Drop for NamedProfileEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..) {
+            if let Some(value) = value {
+                crate::env::set_var(key, value);
+            } else {
+                crate::env::remove_var(key);
+            }
+        }
+        crate::auth::AuthStatus::invalidate_cache();
+        crate::config::invalidate_config_cache();
+    }
 }
 
 /// Run `f` in a hermetic `JCODE_HOME` with reasoning display pinned to

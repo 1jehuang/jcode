@@ -2309,6 +2309,12 @@ impl App {
     }
 
     pub(super) fn open_session_picker(&mut self) {
+        self.open_session_picker_with_query(None);
+    }
+
+    /// Open the session picker, optionally starting in search mode with the
+    /// given initial query (from `/sessions <query>` and aliases).
+    pub(super) fn open_session_picker_with_query(&mut self, query: Option<&str>) {
         if super::commands_dispatch::ssh_local_action_blocked(self, "Local session picker") {
             return;
         }
@@ -2319,7 +2325,10 @@ impl App {
         picker.set_current_dir(current_dir);
         picker.set_current_session_id(Some(super::commands::active_session_id(self)));
         picker.apply_resume_project_scope_default();
-        picker.activate_search();
+        match query {
+            Some(query) => picker.start_search(query),
+            None => picker.activate_search(),
+        }
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Resume;
         self.set_status_notice("Loading sessions...");
