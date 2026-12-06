@@ -239,6 +239,12 @@ pub fn tui_policy_for(
         linked_side_panel_refresh_interval = std::time::Duration::from_millis(1000);
     }
 
+    // iTerm2's partial Kitty protocol implementation can split or reject the
+    // enhanced-reporting sequences and leak their tails into the composer.
+    if matches!(profile.terminal.as_str(), "iterm.app" | "iterm2") {
+        enable_keyboard_enhancement = false;
+    }
+
     match profile.tier {
         PerformanceTier::Full => {}
         PerformanceTier::Reduced => {
@@ -785,6 +791,19 @@ mod tests {
             policy.linked_side_panel_refresh_interval,
             std::time::Duration::from_millis(250)
         );
+    }
+
+    #[test]
+    fn test_tui_policy_disables_keyboard_enhancement_for_iterm() {
+        for terminal in ["iterm.app", "iterm2"] {
+            let profile = SystemProfile {
+                terminal: terminal.to_string(),
+                ..synthetic_profile(SyntheticSystemProfile::Native)
+            };
+            let display = crate::config::DisplayConfig::default();
+            let policy = tui_policy_for(&profile, &display);
+            assert!(!policy.enable_keyboard_enhancement, "{terminal}");
+        }
     }
 
     #[test]
