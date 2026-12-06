@@ -60,13 +60,13 @@ impl TenantSecretVault {
                     .is_some_and(|(new, old)| {
                         new.account_key == old.account_key && new.provider == old.provider
                     });
-            if same_identity && state.import_origins.get(&key) == Some(&origin) {
-                if let (Some(current), Some(secret)) =
+            if same_identity
+                && state.import_origins.get(&key) == Some(&origin)
+                && let (Some(current), Some(secret)) =
                     (state.oauth.get(&key), state.secrets.get(&key))
-                {
-                    *incoming = current.clone();
-                    credentials.insert(slot.clone(), secret.expose().to_string());
-                }
+            {
+                *incoming = current.clone();
+                credentials.insert(slot.clone(), secret.expose().to_string());
             }
             origins.push((key, origin));
         }

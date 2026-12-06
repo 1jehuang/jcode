@@ -83,6 +83,18 @@ impl BodyCacheState {
 }
 
 pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
+    // In test builds every draw mutates the same process-global render state
+    // (LAST_MAX_SCROLL, layout snapshots, idle-animation area, flicker history)
+    // that other tests assert on. Tests that render are supposed to hold the
+    // shared render-state lock, but `ui::draw` is reachable from unlocked
+    // helpers too, and one unlocked draw interleaving with a locked test is
+    // exactly how the parallel suite produced load-dependent flakes: a wheel-up
+    // read a sibling's scroll extent, and a frame comparison picked up a
+    // sibling's flicker notice. Serialize here so no call site can forget.
+    // Reentrant per thread, so tests that already hold the lock pay nothing.
+    #[cfg(test)]
+    let _render_guard = render_state_test_lock();
+
     if !secondary_render_active() {
         record_idle_animation_area(None);
     }
@@ -141,11 +153,9 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
         Ok(()) => layout_support::draw_side_panel_restore(frame, app),
         Err(payload) => render_recovered_panic_frame(frame, &payload),
     }
-    // Adapt the finished frame at buffer level so every widget and overlay
-    // follows the same policy. User-configured colors remain exact.
-    // Attribute explicit palette overrides before light-theme contrast repair
-    // can make distinct muted source grays converge to the same rendered ink.
-    jcode_tui_style::adapt_buffer_for_display(frame.buffer_mut());
+    // Shared explicit-background + adapter pass (see
+    // jcode_tui_style::finish_frame).
+    jcode_tui_style::finish_frame(frame.buffer_mut());
     adapt_buffer_for_emoji_preference(frame.buffer_mut());
     // Classic Kitty placements must follow all text writes. Unlike Unicode
     // placeholders they survive scrolling, so finalize even an image-free frame.

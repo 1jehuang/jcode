@@ -28,7 +28,6 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["sync", "time", "rt", "net", "io-util", "process"] }
 tokio-stream = "0.1"
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
-dirs = "5"
 # permessage-deflate WebSocket connector: same TLS stack tokio-tungstenite
 # already pulls in, used directly so a compression layer can sit above TLS.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
