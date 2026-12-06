@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use crate::recent_session_index::{self, RecentSessionMetadata};
 
 pub(super) const PAGE_SIZE: usize = 50;
-const PEEK_WINDOW: usize = 64 * 1024;
 
 pub(super) struct ListedSession {
     pub session_id: String,
@@ -67,7 +66,10 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
     let mut sessions: Vec<ListedSession> = Vec::new();
     let mut indexed: std::collections::HashSet<String> = Default::default();
 
-    for entry in recent_session_index::recent(usize::MAX)? {
+    // The index can be missing or corrupt (pre-index installs, a broken
+    // sqlite file); the snapshot scan below still finds those sessions, so
+    // a bad index degrades to a full scan instead of failing the request.
+    for entry in recent_session_index::recent(usize::MAX).unwrap_or_default() {
         let RecentSessionMetadata {
             ref session_id,
             ref working_dir,
@@ -99,7 +101,7 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         indexed.insert(session_id.clone());
     }
 
-    for session in scan_session_store(cwd_filter)? {
+    for session in scan_session_store(cwd_filter, &indexed)? {
         if !indexed.contains(&session.session_id) {
             sessions.push(session);
         }
@@ -116,7 +118,10 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
 /// Persisted sessions not covered by the recent-session index, read from
 /// `sessions/session_*.json` without parsing message payloads: the fields we
 /// need live in the snapshot header, and records can be hundreds of MB.
-fn scan_session_store(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
+fn scan_session_store(
+    cwd_filter: Option<&str>,
+    indexed_ids: &std::collections::HashSet<String>,
+) -> Result<Vec<ListedSession>> {
     let dir = crate::storage::jcode_dir()?.join("sessions");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
@@ -133,13 +138,18 @@ fn scan_session_store(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         {
             continue;
         }
+        // Indexed sessions were resolved above; reopening their snapshots
+        // here would reread megabytes per page just to discard the result.
+        if indexed_ids.contains(stem) {
+            continue;
+        }
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let Some(working_dir) = peek_json_string(&path, "working_dir") else {
+        let Some(header) = read_session_header(&path) else {
             continue;
         };
-        if cwd_filter.is_some_and(|filter| filter != working_dir) {
+        if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
             continue;
         }
         let updated_at = metadata
@@ -150,34 +160,38 @@ fn scan_session_store(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
             .unwrap_or(DateTime::UNIX_EPOCH);
         sessions.push(ListedSession {
             session_id: stem.to_string(),
-            working_dir,
-            title: peek_json_string(&path, "custom_title")
-                .or_else(|| peek_json_string(&path, "title")),
+            working_dir: header.working_dir,
+            title: header.title,
             updated_at,
         });
     }
     Ok(sessions)
 }
 
-/// First value of a string field in a JSON record, read from a bounded head
-/// window so multi-megabyte transcripts are not parsed to find a header.
-fn peek_json_string(path: &std::path::Path, field: &str) -> Option<String> {
-    use std::io::Read;
+struct SessionHeader {
+    working_dir: String,
+    title: Option<String>,
+}
 
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let head_len = usize::try_from(len.min(PEEK_WINDOW as u64)).ok()?;
-    let mut head = vec![0; head_len];
-    file.read_exact(&mut head).ok()?;
-    let needle = format!("\"{field}\":");
-    let at = head
-        .windows(needle.len())
-        .position(|window| window == needle.as_bytes())?
-        + needle.len();
-    Option::<String>::deserialize(&mut serde_json::Deserializer::from_slice(&head[at..]))
-        .ok()
-        .flatten()
+/// Top-level string fields of a session snapshot, read by skipping nested
+/// values so megabyte `messages` arrays do not hide header fields or leak a
+/// matching key from inside a saved tool call (e.g. `session_search`).
+fn read_session_header(path: &std::path::Path) -> Option<SessionHeader> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    let map = serde_json::Map::deserialize(&mut de).ok()?;
+    let working_dir = map
+        .get("working_dir")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.trim().is_empty())?
+        .to_string();
+    let title = map
+        .get("custom_title")
+        .or_else(|| map.get("title"))
+        .and_then(|value| value.as_str())
         .filter(|value| !value.trim().is_empty())
+        .map(str::to_string);
+    Some(SessionHeader { working_dir, title })
 }
 
 /// Opaque pagination token; carries only an offset so it stays valid while
