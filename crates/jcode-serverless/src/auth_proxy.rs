@@ -549,6 +549,17 @@ mod tests {
         grant: Option<&str>,
         provider: Option<&str>,
     ) -> String {
+        send_raw_proxy_request(proxy, grant, provider, "Content-Length: 0\r\n")
+    }
+
+    /// Issue a raw request with caller-controlled extra headers, to exercise
+    /// the framing rules the proxy must enforce before forwarding upstream.
+    async fn send_raw_proxy_request(
+        proxy: SocketAddr,
+        grant: Option<&str>,
+        provider: Option<&str>,
+        extra_headers: &str,
+    ) -> String {
         let mut sock = TcpStream::connect(proxy).await.unwrap();
         let mut req = String::from("POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n");
         if let Some(g) = grant {
@@ -557,7 +568,8 @@ mod tests {
         if let Some(p) = provider {
             req.push_str(&format!("{PROVIDER_HEADER}: {p}\r\n"));
         }
-        req.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
+        req.push_str(extra_headers);
+        req.push_str("\r\n");
         sock.write_all(req.as_bytes()).await.unwrap();
         sock.flush().await.unwrap();
         let mut resp = String::new();
@@ -718,5 +730,61 @@ mod tests {
         // Absent header still yields the granted primary secret.
         let primary = send_credential_request(proxy.addr(), Some(grant.expose()), None).await;
         assert!(primary.contains("ANTHROPIC_PRIMARY"), "{primary}");
+    }
+
+    #[tokio::test]
+    async fn conflicting_te_and_cl_is_rejected_with_400() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+        )
+        .await;
+        assert!(resp.contains("400 Bad Request"), "{resp}");
+        assert!(resp.contains("unsupported transfer encoding"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn invalid_content_length_is_rejected_with_400() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Content-Length: 12abc\r\n",
+        )
+        .await;
+        assert!(resp.contains("400 Bad Request"), "{resp}");
+        assert!(resp.contains("invalid content length"), "{resp}");
     }
 }
