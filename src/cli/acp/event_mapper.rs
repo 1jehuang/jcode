@@ -33,14 +33,21 @@ impl EventMapper {
             profile,
             notices_enabled,
             last_memory_state: None,
-            last_notification_message: None,
+            last_notification: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
         }
     }
 
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
-        match super::super::commands::unwrap_turn_event(event) {
+        let event = super::super::commands::unwrap_turn_event(event);
+        // Only an unbroken run of the same notification counts as a repeat;
+        // anything else ends the chain so a later identical message still
+        // notifies.
+        if !matches!(event, ServerEvent::Notification { .. }) {
+            self.last_notification = None;
+        }
+        match event {
             ServerEvent::TextDelta { text } => vec![agent_message_chunk(text)],
             ServerEvent::TextReplace { text } => vec![agent_message_chunk(text)],
             // ACP chunks cannot retract prior output. Surface the corrected
@@ -211,10 +218,18 @@ impl EventMapper {
                 notification_type,
                 message,
             } => {
-                if self.last_notification_message.as_deref() == Some(message.as_str()) {
+                let type_tag = match &notification_type {
+                    NotificationType::Message { scope, .. } => {
+                        format!("message:{}", scope.as_deref().unwrap_or(""))
+                    }
+                    NotificationType::FileConflict { .. } => "file_conflict".to_string(),
+                    NotificationType::SharedContext { .. } => "shared_context".to_string(),
+                };
+                let identity = (from_name.clone(), Some(type_tag), message.clone());
+                if self.last_notification.as_ref() == Some(&identity) {
                     return Vec::new();
                 }
-                self.last_notification_message = Some(message.clone());
+                self.last_notification = Some(identity);
                 if self.notices_enabled {
                     let title = match &notification_type {
                         NotificationType::Message { scope, .. } => match scope.as_deref() {
