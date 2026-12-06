@@ -163,7 +163,7 @@ fn parser_handles_unicode_and_fenced_code_boundaries() {
 fn overview_command_persists_choice_to_config() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::config::Config::invalidate_cache();
 
@@ -237,9 +237,9 @@ fn overview_command_persists_choice_to_config() {
 fn overview_command_reports_pinned_layout_when_env_overrides() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
-    let prev_overview = std::env::var_os("JCODE_SINGLE_OVERVIEW");
+    let prev_overview = jcode_env::var_os("JCODE_SINGLE_OVERVIEW");
     crate::env::set_var("JCODE_SINGLE_OVERVIEW", "1");
     crate::config::Config::invalidate_cache();
 
@@ -293,8 +293,8 @@ fn overview_command_reports_pinned_layout_when_env_overrides() {
 fn overview_pin_command_persists_placement_choice() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_env = std::env::var_os("JCODE_OVERVIEW_PINNED");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_env = jcode_env::var_os("JCODE_OVERVIEW_PINNED");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::remove_var("JCODE_OVERVIEW_PINNED");
     crate::config::Config::invalidate_cache();

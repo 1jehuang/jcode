@@ -963,7 +963,7 @@ use response_helpers::{openai_sidecar_response_model, parse_openai_usage};
 /// instead of constants; it is ignored outside `cfg(test)`.
 fn openai_responses_base(is_chatgpt_mode: bool) -> String {
     #[cfg(test)]
-    if let Ok(base) = std::env::var("JCODE_SIDECAR_TEST_API_BASE")
+    if let Ok(base) = jcode_env::var("JCODE_SIDECAR_TEST_API_BASE")
         && !base.trim().is_empty()
     {
         return base.trim().trim_end_matches('/').to_string();
@@ -1557,7 +1557,7 @@ mod tests {
         // strings, so a raw `" low "` would break the pin lookup.
         // Drives the real config file parse via the global config cache.
         let _guard = crate::storage::lock_test_env();
-        let saved_home = std::env::var_os("JCODE_HOME");
+        let saved_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
         std::fs::write(

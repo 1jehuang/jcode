@@ -5,7 +5,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 async fn next_event(events: &mut EventStream) -> Event {
     use futures::StreamExt;
@@ -71,20 +71,19 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         ws_ypixel: 0,
     };
     // SAFETY: openpty initializes both descriptors, with no name or termios.
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        },
-        0
-    );
+    let openpty_result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    assert_eq!(openpty_result, 0);
     // SAFETY: these descriptors are newly allocated and exclusively owned.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    // SAFETY: same openpty allocation, the slave end is exclusively owned.
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
@@ -100,14 +99,18 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
     // SAFETY: child-only controlling-terminal setup immediately before exec.
-    // No allocation, locks, or runtime activity occurs in this closure.
-    unsafe {
-        command.pre_exec(|| {
+    let pre_exec = || {
+        // SAFETY: no allocation, locks, or runtime activity in this closure.
+        unsafe {
             if libc::login_tty(libc::STDIN_FILENO) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(())
-        });
+        }
+        Ok(())
+    };
+    // SAFETY: pre_exec registers a callback that only runs post-fork, pre-exec, in the child.
+    unsafe {
+        command.pre_exec(pre_exec);
     }
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

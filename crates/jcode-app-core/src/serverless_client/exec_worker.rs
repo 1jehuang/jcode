@@ -354,11 +354,11 @@ mod tests {
                 );
                 let mut saw_bound_session = false;
                 while let Ok(event) = bus_events.try_recv() {
-                    if let crate::bus::BusEvent::FileTouch(touch) = event {
-                        if touch.path == expected_dir.join("worker-scope.txt") {
-                            assert_eq!(touch.session_id, "actual_mobile_session");
-                            saw_bound_session = true;
-                        }
+                    if let crate::bus::BusEvent::FileTouch(touch) = event
+                        && touch.path == expected_dir.join("worker-scope.txt")
+                    {
+                        assert_eq!(touch.session_id, "actual_mobile_session");
+                        saw_bound_session = true;
                     }
                 }
                 assert!(

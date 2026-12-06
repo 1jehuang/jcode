@@ -41,7 +41,7 @@ fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
 fn test_show_tps_disabled_hides_tps_from_status_line_and_info_panel() {
     let _env_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     std::fs::write(
         temp.path().join("config.toml"),
@@ -124,7 +124,7 @@ fn test_show_tps_disabled_hides_tps_from_status_line_and_info_panel() {
 fn test_build_turn_footer_hides_tps_when_show_tps_disabled() {
     let _env_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     // Drop guard, not a tail restore: an assertion failure must not leave
     // JCODE_HOME pointing at a deleted TempDir with a stale config cache

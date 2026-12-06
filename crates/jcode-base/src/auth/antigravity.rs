@@ -679,6 +679,32 @@ fn extract_project_id(value: Option<serde_json::Value>) -> Option<String> {
     }
 }
 
+/// A fresh Google id token for the stored Antigravity login, for proving its
+/// email to the Jcode account service.
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Antigravity",
+        &antigravity_client_id(),
+        &antigravity_client_secret(),
+        &tokens.refresh_token,
+        Some(GOOGLE_OAUTH_USER_AGENT),
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Antigravity refresh returned no id token"))?;
+    save_tokens(&AntigravityTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+        project_id: tokens.project_id.clone(),
+    })?;
+    Ok((tokens.email, id_token))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -955,30 +981,4 @@ mod tests {
             None
         );
     }
-}
-
-/// A fresh Google id token for the stored Antigravity login, for proving its
-/// email to the Jcode account service.
-pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
-    let tokens = load_tokens()?;
-    let refreshed = crate::auth::google_oauth::refresh_access_token(
-        "Antigravity",
-        &antigravity_client_id(),
-        &antigravity_client_secret(),
-        &tokens.refresh_token,
-        Some(GOOGLE_OAUTH_USER_AGENT),
-    )
-    .await?;
-    let id_token = refreshed
-        .id_token
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("Antigravity refresh returned no id token"))?;
-    save_tokens(&AntigravityTokens {
-        access_token: refreshed.access_token,
-        refresh_token: refreshed.refresh_token,
-        expires_at: refreshed.expires_at_ms,
-        email: tokens.email.clone(),
-        project_id: tokens.project_id.clone(),
-    })?;
-    Ok((tokens.email, id_token))
 }

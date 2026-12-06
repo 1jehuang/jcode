@@ -580,34 +580,33 @@ mod tests {
             ],
         });
         let cancel = AtomicBool::new(false);
-        let never = |_: &Segments, _: &str, _: &AtomicBool, _: bool| -> Option<Option<Hit>> {
+        let mut never = |_: &Segments, _: &str, _: &AtomicBool, _: bool| -> Option<Option<Hit>> {
             panic!("extension must reuse its prefix's segments")
         };
-        let resolve_one =
-            |token: &str,
-             scan: &dyn Fn(&Segments, &str, &AtomicBool, bool) -> Option<Option<Hit>>| {
-                resolve(&cache, &text, &tokens(&[token]), &cancel, false, scan).unwrap()[0]
-            };
+        type Scan<'a> = dyn FnMut(&Segments, &str, &AtomicBool, bool) -> Option<Option<Hit>> + 'a;
+        let resolve_one = |token: &str, scan: &mut Scan| {
+            resolve(&cache, &text, &tokens(&[token]), &cancel, false, scan).unwrap()[0]
+        };
         let user = Some(Hit {
             score: 0,
             source: Source::User,
         });
-        assert_eq!(resolve_one("al", &never), user);
-        assert_eq!(resolve_one("alp", &never), user);
-        assert_eq!(resolve_one("alpha", &never), user);
+        assert_eq!(resolve_one("al", &mut never), user);
+        assert_eq!(resolve_one("alp", &mut never), user);
+        assert_eq!(resolve_one("alpha", &mut never), user);
         assert_eq!(
-            resolve_one("alpine", &never),
+            resolve_one("alpine", &mut never),
             Some(Hit {
                 score: 0,
                 source: Source::Other
             })
         );
-        assert_eq!(resolve_one("alphax", &never), None);
+        assert_eq!(resolve_one("alphax", &mut never), None);
         // Narrowed evidence agrees with a full scan.
         for token in ["alp", "alpha", "alpine", "alphax", "alpha tool"] {
             assert_eq!(
                 scan_token(&text, token, &cancel, false).unwrap(),
-                resolve_one(token, &never),
+                resolve_one(token, &mut never),
                 "{token}"
             );
         }

@@ -14,6 +14,7 @@ pub enum Tone {
     Warn,
     Bad,
     Plain,
+    #[expect(dead_code)]
     Dim,
 }
 
