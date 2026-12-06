@@ -121,15 +121,21 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     }
 
     // The initial remote snapshot normally supplies the tier row.
-    // Keep one transient slot so applying it does not push Changes down. Never
-    // guess the value, and never retain the slot after the owner clears pending.
-    if data.startup_runtime_pending && rows.is_empty() {
-        rows.push(RuntimeRow {
-            icon: "",
-            icon_color: muted,
-            text: "Loading…".into(),
-            text_color: muted,
-        });
+    // Keep two transient slots so applying it does not push Changes down. Never
+    // guess either value, and never retain slots after the owner clears pending.
+    if data.startup_runtime_pending {
+        while rows.len() < 2 {
+            rows.push(RuntimeRow {
+                icon: "",
+                icon_color: muted,
+                text: if rows.is_empty() {
+                    "Loading…".into()
+                } else {
+                    String::new()
+                },
+                text_color: muted,
+            });
+        }
     }
 
     rows
@@ -286,8 +292,8 @@ mod tests {
             d.service_tier = tier.map(str::to_string);
             d.startup_runtime_pending = true;
             let (rows, footer) = runtime_frame_rows(&d);
-            assert_eq!(rows.len(), 1);
-            assert_eq!(runtime_height(&d), 1);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(runtime_height(&d), 2);
             assert!(footer.is_none());
         }
     }
@@ -319,7 +325,7 @@ mod tests {
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
             overview_runtime_height(&d)
         );
-        assert_eq!(overview_runtime_height(&d), 1);
+        assert_eq!(overview_runtime_height(&d), 2);
     }
 
     #[test]
