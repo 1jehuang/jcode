@@ -2259,6 +2259,170 @@ fn session_list_empty_store_returns_empty_array() {
 }
 
 #[test]
+fn session_list_keeps_forked_conversations_but_hides_debug_children() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    // A user fork (`session/fork`) copies a saved parent: it carries a
+    // parent_id and must stay loadable, so the snapshot scan must not treat
+    // a parent link as an internal marker.
+    let mut fork = crate::session::Session::create_with_id(
+        "session_list_fork".into(),
+        Some("session_list_parent".into()),
+        None,
+    );
+    fork.working_dir = Some("/tmp".to_string());
+    fork.save_prepared().expect("save fork");
+    // Debug/test children stay hidden: is_debug is the authoritative flag for
+    // non-worker snapshots the scan can detect on its own.
+    let mut debug_child = crate::session::Session::create_with_id(
+        "session_list_debug_child".into(),
+        Some("session_list_parent".into()),
+        None,
+    );
+    debug_child.working_dir = Some("/tmp".to_string());
+    debug_child.set_debug(true);
+    debug_child.save_prepared().expect("save debug child");
+
+    let result = session_list::session_list_result(&json!({})).expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    let ids: Vec<&str> = sessions
+        .iter()
+        .map(|session| session["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert!(
+        ids.contains(&"session_list_fork"),
+        "user-created forks must stay listed"
+    );
+    assert!(
+        !ids.contains(&"session_list_debug_child"),
+        "debug children must stay hidden from session/list"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn notification_notices_client_defers_only_history_events() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
+    let (_, mut peer_writer) = peer.into_split();
+
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: None,
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    let mut json = serde_json::to_string(&turn_envelope(notification)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+    let text = ServerEvent::TextDelta {
+        text: "conversation".to_string(),
+    };
+    let mut json = serde_json::to_string(&turn_envelope(text)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    // Split the pumped events the way drain_idle_sessions does: history
+    // events defer, notices map to session/update/notice updates. Events the
+    // drain would forward immediately are recorded as forwarded.
+    let mut forwarded: Vec<ServerEvent> = Vec::new();
+    let mut deferred_seen = false;
+    for _ in 0..50 {
+        while let Some(event) = session.try_read_event() {
+            if session.event_carries_history(&event) {
+                session
+                    .deferred_history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(event);
+            } else {
+                forwarded.push(event);
+            }
+        }
+        if session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+            == 1
+        {
+            deferred_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        deferred_seen,
+        "text deltas must be deferred while idle, exactly one"
+    );
+    // A notices-capable client's notifications do not carry history: they
+    // are forwarded immediately instead of queueing behind the next prompt.
+    assert_eq!(forwarded.len(), 1, "exactly one forwarded event");
+    assert!(
+        matches!(forwarded[0], ServerEvent::Notification { .. }),
+        "notices-capable notifications must be forwarded, not deferred"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn notification_no_notices_client_defers_with_history() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new("session".into(), reader, writer, 1);
+    let (_, mut peer_writer) = peer.into_split();
+
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: None,
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    let mut json = serde_json::to_string(&turn_envelope(notification)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    // Split the pumped event the way drain_idle_sessions does.
+    let mut deferred_seen = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event()
+            && session.event_carries_history(&event)
+        {
+            session
+                .deferred_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event);
+        }
+        if session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+            == 1
+        {
+            deferred_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        deferred_seen,
+        "clients without the notices capability receive notifications as text, so they defer"
+    );
+}
+
+#[test]
 fn initialize_advertises_compaction_and_notices_capabilities_parsed_together() {
     let capabilities = ClientCapabilities::from_params(&json!({
         "clientCapabilities": {
