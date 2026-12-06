@@ -1,5 +1,9 @@
 use super::*;
+use crate::protocol::MemoryActivitySnapshot;
 use std::ffi::OsString;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 
 #[cfg(unix)]
@@ -380,7 +384,7 @@ fn initialize_full_advertises_jcode_extension_meta() {
 
 #[test]
 fn event_mapper_maps_tool_lifecycle() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
         name: "bash".to_string(),
@@ -406,7 +410,7 @@ fn event_mapper_maps_tool_lifecycle() {
 
 #[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     for id in ["a", "b"] {
         mapper.map_event(ServerEvent::ToolStart {
             id: id.to_string(),
@@ -449,7 +453,7 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
 
 #[test]
 fn event_mapper_suppresses_incomplete_legacy_tool_input() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
     assert!(
         mapper
             .map_event(ServerEvent::ToolInput {
@@ -802,4 +806,495 @@ fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     assert_eq!(o.stop_reason(false), "end_turn");
     o.observe(&ServerEvent::Interrupted, 9);
     assert_eq!(o.stop_reason(false), "cancelled");
+}
+
+#[test]
+fn memory_injected_notices_enabled_emits_notice() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(ServerEvent::MemoryInjected {
+        count: 3,
+        prompt: "p".into(),
+        display_prompt: None,
+        prompt_chars: 120,
+        computed_age_ms: 50,
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
+    assert_eq!(updates[0]["title"], "Memory injected");
+    assert!(updates[0]["description"].as_str().unwrap().contains("3"));
+}
+
+#[test]
+fn memory_injected_notices_disabled_falls_back_to_chunk() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let updates = mapper.map_event(ServerEvent::MemoryInjected {
+        count: 2,
+        prompt: String::new(),
+        display_prompt: None,
+        prompt_chars: 40,
+        computed_age_ms: 10,
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
+    let text = updates[0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("memory injected"));
+}
+
+fn memory_activity(state: MemoryStateSnapshot) -> ServerEvent {
+    ServerEvent::MemoryActivity {
+        activity: MemoryActivitySnapshot {
+            state,
+            state_age_ms: 0,
+            pipeline: None,
+        },
+    }
+}
+
+fn notification_event(scope: Option<&str>, message: &str) -> ServerEvent {
+    ServerEvent::Notification {
+        from_session: "background_task".to_string(),
+        from_name: Some("worker".to_string()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: scope.map(str::to_string),
+            channel: None,
+            tldr: None,
+        },
+        message: message.to_string(),
+    }
+}
+
+#[test]
+fn notification_notice_drops_heading_repeated_in_title() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task** `abc123` · `bash` · ✓ completed · 12.5s · exit 0\n\n```text\nCompiling...\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
+    assert_eq!(updates[0]["title"], "Background task");
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(!description.contains("**Background task**"));
+    assert!(description.starts_with("abc123 · bash"));
+    assert!(description.contains("Compiling..."));
+    assert!(description.contains("Full output:"));
+    assert!(description.contains("bg action=\"output\" task_id=\"abc123\""));
+    assert!(!description.contains("_Full output:_"));
+    assert!(!description.contains("**"));
+    assert!(!description.contains('`'));
+    assert!(!description.contains("```"));
+}
+
+#[test]
+fn notification_notice_keeps_headings_with_extra_detail() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let stalled = "**Background task stalled** `abc` · `bash` · no output for 30s\n\n_No output captured yet._";
+    let updates = mapper.map_event(notification_event(Some("background_task"), stalled));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(description.contains("Background task stalled"));
+    assert!(!description.contains("**"));
+
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "**Background task**",
+    ));
+    assert_eq!(updates[0]["description"], "Background task");
+}
+
+#[test]
+fn notification_notice_completed_task_preview_is_plain() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task**\n\n```text\nstep one done\nstep two done\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(!description.contains("```"));
+    assert!(!description.contains("**"));
+    assert!(!description.contains("_Full output:_"));
+    assert!(!description.contains('`'));
+    assert!(description.contains("step one done"));
+    assert!(description.contains("step two done"));
+    assert!(description.contains("Full output:"));
+    assert!(description.contains("bg action=\"output\" task_id=\"abc123\""));
+}
+
+#[test]
+fn notification_notice_strips_links_and_single_asterisk_emphasis() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task** `abc123` · rerouted *temporarily*, see [run log](https://example.com/logs)";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(description.contains("abc123 · rerouted temporarily, see run log"));
+    assert!(!description.contains('*'));
+    assert!(!description.contains('['));
+    assert!(!description.contains("https://"));
+}
+
+#[test]
+fn notification_notice_strips_paired_underscores_fully() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "_temporarily_ rerouted",
+    ));
+    assert_eq!(updates[0]["description"], "temporarily rerouted");
+}
+
+#[test]
+fn notification_notice_keeps_inline_code_content_verbatim() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "cleaned logs: `rm *.log` in _tmp_",
+    ));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert_eq!(description, "cleaned logs: rm *.log in tmp");
+    assert!(!description.contains('`'));
+    assert!(!description.contains('_'));
+}
+
+#[test]
+fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    assert_eq!(
+        mapper
+            .map_event(notification_event(Some("background_activity"), "working"))
+            .len(),
+        1
+    );
+    assert!(
+        mapper
+            .map_event(notification_event(Some("background_activity"), "working"))
+            .is_empty()
+    );
+    let from_name = mapper.map_event(notification_event(None, "hello"));
+    assert_eq!(from_name[0]["title"], "worker");
+
+    let mut fallback = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let updates = fallback.map_event(notification_event(Some("background_task"), "progress"));
+    assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
+    assert!(
+        updates[0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[Jcode:")
+    );
+}
+
+#[test]
+fn notification_dedupe_distinguishes_senders_and_types() {
+    fn named_notification(from: &str, scope: Option<&str>, message: &str) -> ServerEvent {
+        ServerEvent::Notification {
+            from_session: "background_task".to_string(),
+            from_name: Some(from.to_string()),
+            notification_type: crate::protocol::NotificationType::Message {
+                scope: scope.map(str::to_string),
+                channel: None,
+                tldr: None,
+            },
+            message: message.to_string(),
+        }
+    }
+
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    // Same message from two different senders: both notify.
+    mapper.map_event(named_notification(
+        "worker",
+        Some("background_activity"),
+        "done",
+    ));
+    let second = mapper.map_event(named_notification(
+        "other",
+        Some("background_activity"),
+        "done",
+    ));
+    assert_eq!(second.len(), 1);
+
+    // Same sender and message but a different scope: both notify.
+    mapper.map_event(named_notification(
+        "worker",
+        Some("background_activity"),
+        "progress",
+    ));
+    let task = mapper.map_event(named_notification(
+        "worker",
+        Some("background_task"),
+        "progress",
+    ));
+    assert_eq!(task.len(), 1);
+}
+
+#[test]
+fn memory_activity_dedupes_repeated_state() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let first = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
+        reason: "turn end".into(),
+    }));
+    assert_eq!(first[0]["sessionUpdate"], "notice");
+    assert!(
+        mapper
+            .map_event(memory_activity(MemoryStateSnapshot::Extracting {
+                reason: "turn end".into(),
+            }))
+            .is_empty()
+    );
+    let idle = mapper.map_event(memory_activity(MemoryStateSnapshot::Idle));
+    assert_eq!(idle[0]["sessionUpdate"], "notice");
+    assert_eq!(idle[0]["description"], "idle");
+}
+
+#[test]
+fn memory_activity_fallback_only_for_long_running_states() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let extracting = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
+        reason: "turn end".into(),
+    }));
+    assert_eq!(extracting[0]["sessionUpdate"], "agent_message_chunk");
+    assert!(
+        mapper
+            .map_event(memory_activity(MemoryStateSnapshot::Idle))
+            .is_empty()
+    );
+}
+
+#[test]
+fn client_supports_notices_parsing() {
+    assert!(client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": {}}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": null}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {"notices": true}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(
+        json!({"clientCapabilities": {"session": {}}}).as_object(),
+    ));
+    assert!(!client_supports_notices(None));
+}
+
+fn turn_envelope(event: ServerEvent) -> ServerEvent {
+    use crate::protocol::TurnIdentity;
+    ServerEvent::TurnEvent {
+        identity: TurnIdentity {
+            runtime_generation: "runtime-test".into(),
+            turn_id: 7,
+        },
+        event: Box::new(event),
+    }
+}
+
+#[test]
+fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
+    for event in [
+        ServerEvent::TextDelta {
+            text: "hello".into(),
+        },
+        ServerEvent::ToolStart {
+            id: "tool-1".into(),
+            name: "read".into(),
+        },
+    ] {
+        let plain = EventMapper::new("session".into(), AcpProfile::Standard, false)
+            .map_event(event.clone());
+        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false)
+            .map_event(turn_envelope(turn_envelope(event)));
+        assert!(!plain.is_empty());
+        assert_eq!(wrapped, plain);
+    }
+}
+
+#[tokio::test]
+async fn reader_unwraps_terminal_events_before_request_waiters() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        false,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+    let event = turn_envelope(turn_envelope(ServerEvent::Done { id: 42 }));
+    let mut json = serde_json::to_string(&event).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        runtime.wait_for_done(&session, 42),
+    )
+    .await
+    .expect("wrapped Done must terminate request waiter")
+    .unwrap();
+}
+
+// Both fd-swapping tests redirect fd 1; the lock keeps them off each other's
+// stdout while cargo runs tests in parallel threads.
+static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wait_loops_reemit_notice_after_unrelated_event() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        true,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+
+    let feed = |event: ServerEvent| {
+        let mut json = serde_json::to_string(&turn_envelope(event)).unwrap();
+        json.push('\n');
+        json
+    };
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: None,
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    peer_writer
+        .write_all(feed(notification.clone()).as_bytes())
+        .await
+        .unwrap();
+    // Any non-notification event ends the repeat chain.
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 7 }).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(notification).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 42 }).as_bytes())
+        .await
+        .unwrap();
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    let (stdout_reader, stdout_writer) = jcode_sys::pipe().unwrap();
+    {
+        let _guard = STDOUT_SWAP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let saved = jcode_sys::dup_stdout().unwrap();
+        // SAFETY: fd 1 is our process's own stdout; the saved duplicate keeps
+        // it reachable after the test swaps it back.
+        jcode_sys::dup2_raw(stdout_writer.as_raw_fd(), 1).unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.wait_for_done(&session, 42),
+        )
+        .await
+        .expect("Done must terminate request waiter");
+        // SAFETY: fd 1 is the pipe's write end installed above; restore the
+        // original stdout regardless of the wait outcome.
+        jcode_sys::dup2_raw(saved.as_raw_fd(), 1).unwrap();
+        outcome.unwrap();
+    }
+
+    drop(stdout_writer);
+    let mut emitted = String::new();
+    std::fs::File::from(stdout_reader)
+        .read_to_string(&mut emitted)
+        .unwrap();
+    let notices = emitted
+        .lines()
+        .filter(|l| l.contains("\"sessionUpdate\":\"notice\""))
+        .count();
+    assert_eq!(notices, 2, "second identical notice must not be deduped");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wait_loops_forward_notifications_instead_of_dropping() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        true,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+
+    let feed = |event: ServerEvent| {
+        let mut json = serde_json::to_string(&turn_envelope(event)).unwrap();
+        json.push('\n');
+        json
+    };
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: Some("worker".to_string()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    peer_writer
+        .write_all(feed(notification).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 42 }).as_bytes())
+        .await
+        .unwrap();
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    let (stdout_reader, stdout_writer) = jcode_sys::pipe().unwrap();
+    {
+        let _guard = STDOUT_SWAP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let saved = jcode_sys::dup_stdout().unwrap();
+        // SAFETY: fd 1 is our process's own stdout; the saved duplicate keeps
+        // it reachable after the test swaps it back.
+        jcode_sys::dup2_raw(stdout_writer.as_raw_fd(), 1).unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.wait_for_done(&session, 42),
+        )
+        .await
+        .expect("Done must terminate request waiter");
+        // SAFETY: fd 1 is the pipe's write end installed above; restore the
+        // original stdout regardless of the wait outcome.
+        jcode_sys::dup2_raw(saved.as_raw_fd(), 1).unwrap();
+        outcome.unwrap();
+    }
+
+    // The notification went through the session mapper, and the trailing
+    // Done event reset its dedupe memory: a later identical message still
+    // notifies.
+    let mapper = session
+        .notice_mapper
+        .lock()
+        .expect("notice mapper poisoned");
+    assert!(mapper.last_notification.is_none());
+
+    // Clients can only read notices inside the session/update envelope.
+    drop(stdout_writer);
+    let mut emitted = String::new();
+    std::fs::File::from(stdout_reader)
+        .read_to_string(&mut emitted)
+        .unwrap();
+    let line = emitted
+        .lines()
+        .find(|l| l.contains("\"session/update\""))
+        .expect("notice forwarded as session/update");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(value["method"], "session/update");
+    assert_eq!(value["params"]["sessionId"], "session");
+    assert_eq!(value["params"]["update"]["sessionUpdate"], "notice");
 }
