@@ -820,6 +820,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn conflicting_duplicate_content_length_is_rejected_with_400() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        // Either ordering of the two values must hit the reject branch; the
+        // proxy must never silently pick one of the lengths.
+        for extra in [
+            "Content-Length: 5\r\nContent-Length: 6\r\n",
+            "Content-Length: 6\r\nContent-Length: 5\r\n",
+        ] {
+            let resp =
+                send_raw_proxy_request(proxy.addr(), Some(grant.expose()), None, extra).await;
+            assert!(resp.contains("400 Bad Request"), "{resp}");
+            assert!(
+                resp.contains("conflicting duplicate content-length"),
+                "{resp}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn equal_duplicate_content_length_is_forwarded_with_body_intact() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        // Same value twice is a legal if redundant framing; the request goes
+        // through with the body read per the single agreed length.
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Content-Length: 0\r\nContent-Length: 0\r\n",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "{resp}");
+        assert!(resp.contains("Bearer CANARY_SECRET_A"), "{resp}");
+    }
+
+    #[tokio::test]
     async fn te_only_request_is_forwarded_without_transfer_encoding() {
         let (upstream_addr, _upstream) = start_mock_upstream().await;
         let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
