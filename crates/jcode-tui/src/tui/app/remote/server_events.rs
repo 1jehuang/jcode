@@ -1145,6 +1145,12 @@ fn handle_server_event_inner(
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
+            // Auto-retry disabled: do not arm a timed hold the client would
+            // only cancel when the deadline expires. Skip straight to the
+            // terminal error path so the failed prompt returns immediately.
+            if !app.effective_auto_retry_enabled() {
+                crate::tui::app::auto_retry_config::drop_pending_remote_retry(app);
+            }
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
