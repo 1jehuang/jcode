@@ -102,14 +102,18 @@ pub fn ensure_shared_test_jcode_home_if_unset() {
 #[cfg(any(test, feature = "test-support"))]
 fn install_shared_test_home_if_unset() {
     static INSTALL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    if std::env::var_os("JCODE_HOME").is_some() {
+    // Tests scope JCODE_HOME through the jcode_env overlay (crate::env::set_var
+    // never touches the real process env), so the unset checks must read the
+    // overlay too. std::env::var_os always saw "unset" under tests and the
+    // install then clobbered a scoped temp home with the shared home mid-test.
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
     let _install = INSTALL_LOCK
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if std::env::var_os("JCODE_HOME").is_none() {
+    if jcode_env::var_os("JCODE_HOME").is_none() {
         crate::env::set_var("JCODE_HOME", shared_test_jcode_home());
     }
 }

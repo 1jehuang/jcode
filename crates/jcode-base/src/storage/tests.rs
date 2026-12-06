@@ -97,14 +97,14 @@ fn ensure_helper_never_overwrites_a_scoped_home() {
     // scoped homes"). After the fix both entry points re-check inside the
     // install lock, so a scoped home survives a concurrent helper call.
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     // The helper must observe the scoped home and leave it untouched.
     ensure_shared_test_jcode_home_if_unset();
     assert_eq!(
-        std::env::var_os("JCODE_HOME"),
+        jcode_env::var_os("JCODE_HOME"),
         Some(temp.path().as_os_str().to_os_string())
     );
 
@@ -122,12 +122,12 @@ fn ensure_helper_installs_shared_home_when_unset() {
     // while still unset). The once-done install inside `lock_test_env` is a
     // separate guarantee: later lock acquisitions never re-fire it.
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::remove_var("JCODE_HOME");
 
     ensure_shared_test_jcode_home_if_unset();
     assert_eq!(
-        std::env::var_os("JCODE_HOME"),
+        jcode_env::var_os("JCODE_HOME"),
         Some(shared_test_jcode_home().as_os_str().to_os_string())
     );
 

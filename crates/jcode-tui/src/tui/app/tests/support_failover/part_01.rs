@@ -393,7 +393,7 @@ fn test_side_panel_snapshot(page_id: &str, title: &str) -> crate::side_panel::Si
 /// set can never land after a locked test scoped its own temporary home.
 /// See `ensure_shared_test_jcode_home_if_unset`.
 fn ensure_test_jcode_home_if_unset() {
-    crate::storage::ensure_shared_test_jcode_home_if_unset(); (fix: stop JCODE_HOME test racers from flipping locked tests mid-body)
+    crate::storage::ensure_shared_test_jcode_home_if_unset();
 }
 
 fn clear_persisted_test_ui_state() {
@@ -406,7 +406,6 @@ fn clear_persisted_test_ui_state() {
     let home_is_shared = jcode_env::var_os("JCODE_HOME").is_some_and(|home| {
         std::path::Path::new(&home) == crate::storage::shared_test_jcode_home()
     });
->>>>>>> 5ed7bbd75 (fix: stop JCODE_HOME test racers from flipping locked tests mid-body)
     if home_is_shared {
         let ambient_dir = crate::storage::shared_test_jcode_home().join("ambient");
         let _ = std::fs::remove_file(ambient_dir.join("queue.json"));
