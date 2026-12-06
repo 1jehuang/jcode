@@ -166,6 +166,10 @@ pub struct AuthExchangeRequest {
     pub credentials: HashMap<String, String>,
     #[serde(default)]
     pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
+    /// Account email, used to label this tenant in the operator dashboard.
+    /// Never used for auth; purely cosmetic metadata stored in account.json.
+    #[serde(default)]
+    pub account_email: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -508,9 +512,22 @@ async fn handle_request(
                     && raw.starts_with("HTTP/1.1 200")
                     && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
-                    && let Ok(tenants) =
+                    && let Ok(mut tenants) =
                         serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
                 {
+                    // Enrich each tenant entry with their account email from disk.
+                    for entry in &mut tenants {
+                        let meta_path = storage_root
+                            .join("tenants")
+                            .join(&entry.tenant_id)
+                            .join("account.json");
+                        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+                            && let Some(email) = v["email"].as_str()
+                        {
+                            entry.email = Some(email.to_string());
+                        }
+                    }
                     snap.vault = tenants;
                 }
             }
@@ -706,6 +723,18 @@ async fn handle_request(
             .unwrap_or_else(|e| e.into_inner())
             .tenants_seen
             .insert(tenant_id.as_key().to_string());
+        // Persist cosmetic account metadata (email) so the operator dashboard can
+        // display it instead of the opaque tenant ID key.
+        if let Some(ref email) = req.account_email {
+            if let TenantId::Remote(ref id) = tenant_id {
+                let meta_path = storage_root.join("tenants").join(id).join("account.json");
+                if let Some(parent) = meta_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let meta = serde_json::json!({ "email": email });
+                let _ = std::fs::write(&meta_path, meta.to_string());
+            }
+        }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,

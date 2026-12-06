@@ -358,6 +358,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         vault: vec![VaultTenantSummary {
             tenant_id: "jeremy".to_string(),
             providers: vec!["anthropic".to_string(), "openai".to_string()],
+            email: Some("jeremy@example.com".to_string()),
         }],
     }
 }
@@ -578,11 +579,17 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             for (idx, client) in snap.connected_clients.iter().enumerate() {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
+                let tenant_label = snap
+                    .vault
+                    .iter()
+                    .find(|v| v.tenant_id == client.tenant_id)
+                    .and_then(|v| v.email.as_deref())
+                    .unwrap_or(&client.tenant_id);
                 row.push(s(
                     format!(
                         " {:<12} {:<12} {:<16} ",
                         clip_str(&client.kind, 12),
-                        clip_str(&client.tenant_id, 12),
+                        clip_str(tenant_label, 12),
                         clip_str(&client.session_id, 16)
                     ),
                     INK,
@@ -613,10 +620,16 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             for (idx, worker) in snap.active_workers.iter().enumerate() {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
+                let tenant_label = snap
+                    .vault
+                    .iter()
+                    .find(|v| v.tenant_id == worker.tenant_id)
+                    .and_then(|v| v.email.as_deref())
+                    .unwrap_or(&worker.tenant_id);
                 row.push(s(
                     format!(
                         " {:<12} {:<16} ",
-                        clip_str(&worker.tenant_id, 12),
+                        clip_str(tenant_label, 12),
                         clip_str(&worker.session_id, 16)
                     ),
                     INK,
@@ -696,10 +709,16 @@ fn render_turns(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSta
                     if t.ok { "ok   " } else { "err  " },
                     if t.ok { Tone::Ok } else { Tone::Bad },
                 ));
+                let tenant_label = snap
+                    .vault
+                    .iter()
+                    .find(|v| v.tenant_id == t.tenant_id)
+                    .and_then(|v| v.email.as_deref())
+                    .unwrap_or(&t.tenant_id);
                 row.push(s(
                     format!(
                         " {:<12} {:<16} {:<11} {}ms",
-                        clip_str(&t.tenant_id, 12),
+                        clip_str(tenant_label, 12),
                         clip_str(&t.session_id, 16),
                         clip_str(&t.provider, 11),
                         t.latency_ms
@@ -907,9 +926,10 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     w,
                 ));
                 for entry in snap.vault.iter().take(8) {
+                    let label = entry.email.as_deref().unwrap_or(&entry.tenant_id);
                     lines.push(fit_line(
                         vec![
-                            s(format!("{:<36} ", clip_str(&entry.tenant_id, 36)), INK),
+                            s(format!("{:<36} ", clip_str(label, 36)), INK),
                             bold(entry.providers.join(", "), ACCENT),
                         ],
                         w,
