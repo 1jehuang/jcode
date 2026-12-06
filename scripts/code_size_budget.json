@@ -8,7 +8,7 @@
     "crates/jcode-app-core/src/overnight.rs": 1275,
     "crates/jcode-app-core/src/server.rs": 2237,
     "crates/jcode-app-core/src/server/client_actions.rs": 1231,
-    "crates/jcode-app-core/src/server/client_lifecycle.rs": 3560,
+    "crates/jcode-app-core/src/server/client_lifecycle.rs": 3563,
     "crates/jcode-app-core/src/server/client_session.rs": 2057,
     "crates/jcode-app-core/src/server/client_state.rs": 1367,
     "crates/jcode-app-core/src/server/comm_control.rs": 2581,
