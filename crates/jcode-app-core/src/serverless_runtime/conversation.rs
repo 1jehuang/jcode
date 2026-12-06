@@ -234,6 +234,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
+    #[allow(clippy::type_complexity)]
     struct ObservingProvider {
         requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
         tool_first: bool,

@@ -138,9 +138,11 @@ fn automatic_reset_defers_to_ready_pool_route_before_any_redemption() {
                 &[],
                 CompletionMode::Unified { system: "" },
             ))
-            .err()
-            .expect("ready alternate must route, not redeem");
-        assert!(error.to_string().contains("openai-api:gpt-5.4"));
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("openai-api:gpt-5.4"),
+            "ready alternate must route, not redeem: {error}"
+        );
         assert!(
             models::provider_unavailability_detail_for_account_label(
                 "claude",

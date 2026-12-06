@@ -588,10 +588,15 @@ mod tests {
         let gate = Arc::new(ActivityGate::default());
         let selected = BTreeSet::from(["selected".into()]);
         let other_gate = gate.clone();
+        let pending = std::future::pending::<()>;
         let child = gate
-            .spawn_session("selected", async move {
-                other_gate.spawn(std::future::pending::<()>()).unwrap()
-            })
+            .spawn_session(
+                "selected",
+                #[allow(clippy::async_yields_async)]
+                async move {
+                    other_gate.spawn(pending()).unwrap()
+                },
+            )
             .unwrap()
             .await
             .unwrap();
