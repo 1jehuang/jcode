@@ -136,17 +136,32 @@ async fn decision_channel_wiring_follows_supports_decisions_capability() {
         matches!(e, ServerEvent::Done { id: 2 })
     })
     .await;
-    let sessions_guard = sessions.read().await;
-    let agent = sessions_guard
-        .get(&session_id)
-        .expect("target session remains registered");
-    assert!(
-        agent.lock().await.has_decision_request_tx(),
-        "reattaching a supports_decisions client must wire the target agent"
-    );
+    // The server task wires the decision channel after sending Done (the
+    // configure call follows the resume/subscribe handling), so poll briefly
+    // instead of asserting once and racing the reader task.
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let wired = {
+                let sessions_guard = sessions.read().await;
+                sessions_guard
+                    .get(&session_id)
+                    .expect("target session remains registered")
+                    .lock()
+                    .await
+                    .has_decision_request_tx()
+            };
+            if wired {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("reattaching a supports_decisions client must wire the target agent");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
     drop(client_writer);
     drop(client_reader);
-    drop(sessions_guard);
     drop(first_client_writer);
     drop(first_client_reader);
 }
