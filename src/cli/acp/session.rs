@@ -38,10 +38,6 @@ pub(super) struct DaemonSession {
     /// them would silently discard conversation content (F-3), so they wait
     /// here and replay at the next turn start.
     pub(super) deferred_history: std::sync::Mutex<Vec<ServerEvent>>,
-    /// Session-scoped MCP servers the ACP client passed on `session/new` /
-    /// `session/load`. Kept alive for the session's lifetime so their stdio
-    /// child processes and tools stay connected.
-    pub(super) mcp_pool: tokio::sync::Mutex<Option<crate::mcp::SharedMcpPool>>,
 }
 
 impl DaemonSession {
@@ -65,7 +61,6 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
-            mcp_pool: Mutex::new(None),
             mapper: std::sync::Mutex::new(EventMapper::new(
                 mapper_session_id,
                 AcpProfile::Standard,
@@ -74,12 +69,6 @@ impl DaemonSession {
             )),
             deferred_history: std::sync::Mutex::new(Vec::new()),
         }
-    }
-
-    /// Attach a pool of session-scoped MCP servers connected for this session.
-    pub(super) async fn with_mcp_pool(self, pool: crate::mcp::SharedMcpPool) -> Self {
-        *self.mcp_pool.lock().await = Some(pool);
-        self
     }
 
     /// Configure the session's mapper after the profile and client
@@ -189,7 +178,18 @@ impl DaemonSession {
     /// Structural check for conversation-content events without touching the
     /// mapper (map_event mutates dedup and tool bookkeeping, so calling it
     /// twice for one event would corrupt that state).
+    ///
+    /// Notifications become conversation text only for clients without the
+    /// notices capability; a notices-capable client receives a notice, which
+    /// is legal outside a turn and must not wait for the next prompt.
     pub(super) fn event_carries_history(&self, event: &ServerEvent) -> bool {
+        if matches!(event, ServerEvent::Notification { .. }) {
+            return !self
+                .mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .notices_enabled();
+        }
         matches!(
             event,
             ServerEvent::TextDelta { .. }
@@ -201,7 +201,6 @@ impl DaemonSession {
                 | ServerEvent::ToolExec { .. }
                 | ServerEvent::ToolDone { .. }
                 | ServerEvent::PeerUserMessage { .. }
-                | ServerEvent::Notification { .. }
         )
     }
 }
