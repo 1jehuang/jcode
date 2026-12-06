@@ -178,12 +178,35 @@ pub struct AuthExchangeRequest {
     /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
     #[serde(default)]
     pub credentials: HashMap<String, String>,
+    /// Exact-slot OAuth refresh metadata, forwarded only to the isolated proxy.
+    /// Never persisted in the gateway or included in client-facing diagnostics.
+    #[serde(default)]
+    pub oauth_credentials: HashMap<String, serde_json::Value>,
     #[serde(default)]
     pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
     /// Account email, used to label this tenant in the operator dashboard.
     /// Never used for auth; purely cosmetic metadata stored in account.json.
     #[serde(default)]
     pub account_email: Option<String>,
+}
+
+impl AuthExchangeRequest {
+    fn vault_import_payload(&self) -> Result<String> {
+        match &self.routing {
+            Some(routing) => Ok(serde_json::to_string(&serde_json::json!({
+                "credentials": self.credentials,
+                "routing": routing,
+                "oauth_credentials": self.oauth_credentials,
+            }))?),
+            None => {
+                anyhow::ensure!(
+                    self.oauth_credentials.is_empty(),
+                    "OAuth metadata requires exact account routing"
+                );
+                Ok(serde_json::to_string(&self.credentials)?)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -671,7 +694,7 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id) = verifier(req.account_token).await else {
+        let Ok(tenant_id) = verifier(req.account_token.clone()).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -691,6 +714,15 @@ async fn handle_request(
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
+        if !req.oauth_credentials.is_empty() && req.routing.is_none() {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"OAuth metadata requires exact account routing",
+            )
+            .await;
+        }
         if !req.credentials.is_empty() || req.routing.is_some() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
                 return respond(
@@ -701,12 +733,7 @@ async fn handle_request(
                 )
                 .await;
             };
-            let cred_json = match &req.routing {
-                Some(routing) => serde_json::to_string(
-                    &serde_json::json!({"credentials": req.credentials, "routing": routing}),
-                )?,
-                None => serde_json::to_string(&req.credentials)?,
-            };
+            let cred_json = req.vault_import_payload()?;
             let http_req = format!(
                 "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 GRANT_HEADER,
