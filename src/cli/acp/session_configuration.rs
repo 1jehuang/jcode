@@ -123,3 +123,55 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
 
     options
 }
+
+pub(super) fn initialize_result(_params: &Value, profile: AcpProfile) -> Value {
+    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
+    // version regardless of the `protocolVersion` the client requested.
+    let protocol_version = ACP_PROTOCOL_VERSION;
+    let mut agent_capabilities = json!({
+        "loadSession": true,
+        "promptCapabilities": {
+            "image": true,
+            "audio": false,
+            "embeddedContext": true,
+        },
+        "mcpCapabilities": {
+            "http": false,
+            "sse": false,
+        },
+        "sessionCapabilities": {
+            "close": {},
+            "list": {},
+            "resume": {},
+            // session/fork is a jcode extension, not stable v1; the root
+            // capability namespace is reserved, so it is advertised under the
+            // _meta extension key for jcode-aware hosts.
+            "_meta": { "com.jcode/fork": {} },
+        }
+    });
+
+    if profile.is_extended()
+        && let Some(object) = agent_capabilities.as_object_mut()
+    {
+        object.insert(
+            "_meta".to_string(),
+            json!({
+                "jcode": {
+                    "profile": profile.as_str(),
+                    "extensions": ["raw_server_event"]
+                }
+            }),
+        );
+    }
+
+    json!({
+        "protocolVersion": protocol_version,
+        "agentCapabilities": agent_capabilities,
+        "agentInfo": {
+            "name": "jcode",
+            "title": "Jcode",
+            "version": jcode_build_meta::pkg_version(),
+        },
+        "authMethods": [],
+    })
+}

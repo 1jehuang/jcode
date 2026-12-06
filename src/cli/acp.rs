@@ -643,6 +643,24 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
+        // Loading a child session the parent announced would attach its
+        // transcript outside the parent turn; the spec routes child access
+        // through the parent, so reject the id like close does.
+        if self.sessions.lock().await.values().any(|session| {
+            session
+                .mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .has_announced_subagent(&session_id)
+        }) {
+            self.write_error_value(
+                id,
+                JSONRPC_INVALID_PARAMS,
+                format!("Cannot load an announced subagent session: {session_id}"),
+            )
+            .await?;
+            return Ok(());
+        }
         let cwd = match required_cwd_from_params(&message.params) {
             Ok(cwd) => cwd,
             Err(err) => {
@@ -882,6 +900,23 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
+        // ACP-LIST/SUBAGENT: announced child sessions are addressed only
+        // through their parent; direct close of a child is invalid params.
+        if self.sessions.lock().await.values().any(|session| {
+            session
+                .mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .has_announced_subagent(&session_id)
+        }) {
+            self.write_error_value(
+                id,
+                JSONRPC_INVALID_PARAMS,
+                format!("Cannot close an announced subagent session: {session_id}"),
+            )
+            .await?;
+            return Ok(());
+        }
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
@@ -1386,10 +1421,16 @@ impl AcpRuntime {
                     }
                     // Replay already covered the conversation; a live message
                     // or tool update forwarded now would arrive after the load
-                    // response, which the spec forbids. Session-state kinds
-                    // (todos, renames, usage) are not conversation content and
-                    // still forward.
-                    if replay_history && self.updates_carry_history(&session, &other) {
+                    // response, which the spec forbids. Defer instead of
+                    // dropping so the next turn replays the content (F-3);
+                    // session-state kinds (todos, renames, usage) still
+                    // forward.
+                    if replay_history && session.event_carries_history(&other) {
+                        session
+                            .deferred_history
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(other);
                         continue;
                     }
                     // The daemon sends the saved todo snapshot before Done on
@@ -1548,6 +1589,23 @@ impl AcpRuntime {
             }
         }
         let active_skill = session.active_skill.lock().await.clone();
+
+        // Replay history-kind events that arrived while idle (post-load
+        // late chunks, swarm notices) now that a turn is open, so the client
+        // keeps the content without spec-illegal out-of-turn updates.
+        let deferred: Vec<ServerEvent> = std::mem::take(
+            &mut *session
+                .deferred_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for event in deferred {
+            self.forward_mapped_event(&session, event.clone()).await?;
+            if self.profile.is_extended() {
+                self.write_jcode_extension_event(&session.session_id, &event)
+                    .await?;
+            }
+        }
 
         let prompt_id = session.next_id();
         session.cancel_requested.store(false, Ordering::SeqCst);
@@ -1747,30 +1805,6 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Whether the event maps to conversation-content updates (message
-    /// chunks, tool calls), which `session/load` must never forward live: the
-    /// replayed history already carries them and a late copy after the load
-    /// response violates the spec's replay ordering.
-    fn updates_carry_history(&self, session: &DaemonSession, event: &ServerEvent) -> bool {
-        let updates = session
-            .mapper
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .map_event(event.clone());
-        updates.iter().any(|update| {
-            matches!(
-                update.get("sessionUpdate").and_then(Value::as_str),
-                Some(
-                    "user_message_chunk"
-                        | "agent_message_chunk"
-                        | "agent_thought_chunk"
-                        | "tool_call"
-                        | "tool_call_update"
-                )
-            )
-        })
-    }
-
     /// Forward queued daemon events for sessions with no prompt in flight.
     /// Unmappable events are discarded, matching the turn loop.
     async fn drain_idle_sessions(&self) -> Result<()> {
@@ -1788,6 +1822,18 @@ impl AcpRuntime {
                 let Some(event) = session.try_read_event() else {
                     break;
                 };
+                // History-kind updates are illegal outside a turn, and a
+                // load replay makes them duplicates of the restored
+                // transcript. Defer instead of dropping: the next prompt
+                // start replays them inside a legal turn (F-3).
+                if session.event_carries_history(&event) {
+                    session
+                        .deferred_history
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(event);
+                    continue;
+                }
                 if self.profile.is_extended() {
                     self.write_jcode_extension_event(&session.session_id, &event)
                         .await?;
@@ -2125,59 +2171,6 @@ fn compatibility_option_value(
                 value_fields.join(" or ")
             )
         })
-}
-
-fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
-    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
-    // version regardless of the `protocolVersion` the client requested.
-    let _ = params;
-    let protocol_version = ACP_PROTOCOL_VERSION;
-    let mut agent_capabilities = json!({
-        "loadSession": true,
-        "promptCapabilities": {
-            "image": true,
-            "audio": false,
-            "embeddedContext": true,
-        },
-        "mcpCapabilities": {
-            "http": false,
-            "sse": false,
-        },
-        "sessionCapabilities": {
-            "close": {},
-            "list": {},
-            "resume": {},
-            // session/fork is a jcode extension, not stable v1; the root
-            // capability namespace is reserved, so it is advertised under the
-            // _meta extension key for jcode-aware hosts.
-            "_meta": { "com.jcode/fork": {} },
-        }
-    });
-
-    if profile.is_extended()
-        && let Some(object) = agent_capabilities.as_object_mut()
-    {
-        object.insert(
-            "_meta".to_string(),
-            json!({
-                "jcode": {
-                    "profile": profile.as_str(),
-                    "extensions": ["raw_server_event"]
-                }
-            }),
-        );
-    }
-
-    json!({
-        "protocolVersion": protocol_version,
-        "agentCapabilities": agent_capabilities,
-        "agentInfo": {
-            "name": "jcode",
-            "title": "Jcode",
-            "version": jcode_build_meta::pkg_version(),
-        },
-        "authMethods": [],
-    })
 }
 
 #[path = "acp_parameter_validation.rs"]

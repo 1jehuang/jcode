@@ -324,13 +324,13 @@ impl EventMapper {
                     // description for hosts that only render that, and carry
                     // the structured id/state pair under `_meta` so capable
                     // hosts can act on the task without parsing prose.
-                    if matches!(
-                        &notification_type,
-                        NotificationType::Message { scope: Some(scope), .. } if scope == "background_task"
-                    ) {
-                        if let Some(task) = background_task_meta(&message) {
-                            notice["_meta"] = task;
-                        }
+                    if let NotificationType::Message {
+                        scope: Some(scope), ..
+                    } = &notification_type
+                        && scope == "background_task"
+                        && let Some(task) = background_task_meta(&message)
+                    {
+                        notice["_meta"] = task;
                     }
                     vec![notice]
                 } else {
