@@ -41,7 +41,6 @@ use crate::test_support::*;
 #[tokio::test]
 #[ignore] // Requires Claude credentials
 async fn binary_integration_independent_claude() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
     let output = jcode_env::command("cargo")
@@ -73,7 +72,6 @@ async fn binary_integration_independent_claude() -> Result<()> {
 #[tokio::test]
 #[ignore] // Requires OpenAI/Codex credentials
 async fn binary_integration_openai_provider() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
     let output = jcode_env::command("cargo")
@@ -111,7 +109,6 @@ async fn binary_integration_openai_provider() -> Result<()> {
 /// Test that jcode version command works
 #[tokio::test]
 async fn binary_version_command() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
     let output = jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
