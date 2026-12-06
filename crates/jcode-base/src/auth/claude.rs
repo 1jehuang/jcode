@@ -330,9 +330,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     }
 
     if relabel_accounts(&mut auth) {
-        crate::logging::info(
-            "Renaming Claude accounts to animal labels (claude-otter, claude-fox, ...)",
-        );
+        crate::logging::info("Migrating legacy Claude account labels");
         save_auth_file(&auth)?;
     }
 
