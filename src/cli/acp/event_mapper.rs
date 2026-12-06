@@ -48,6 +48,7 @@ impl EventMapper {
             plan_supported: false,
             announced_subagents: HashSet::new(),
             subagent_states: HashMap::new(),
+            working_dir: None,
         }
     }
 
@@ -74,6 +75,16 @@ impl EventMapper {
     /// probe session before subscribe/attach completed.
     pub(super) fn set_session_id(&mut self, session_id: String) {
         self._session_id = session_id;
+    }
+
+    /// Adopt the session's working directory for subagent announcements.
+    pub(super) fn set_working_dir(&mut self, working_dir: String) {
+        self.working_dir = Some(working_dir);
+    }
+
+    /// Whether a `subagent_update` announced this child id already.
+    pub(super) fn has_announced_subagent(&self, session_id: &str) -> bool {
+        self.announced_subagents.contains(session_id)
     }
 
     pub(super) fn map_event(&mut self, event: ServerEvent) -> Vec<Value> {
@@ -194,6 +205,16 @@ impl EventMapper {
                 }]
             })],
             ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
+            // A peer client's prompt on a shared session is conversation
+            // history: report it as a user message chunk so a multi-client
+            // attach shows what the other side asked.
+            ServerEvent::PeerUserMessage { content } => vec![json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": content,
+                }
+            })],
             ServerEvent::Todos { payload, .. } => self.todos_plan_update(&payload),
             ServerEvent::Compaction { trigger, .. } => self.map_compaction(&trigger),
             ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
@@ -293,12 +314,25 @@ impl EventMapper {
                     } else {
                         title
                     };
-                    vec![json!({
+                    let mut notice = json!({
                         "sessionUpdate": "notice",
                         "severity": "info",
                         "title": title,
                         "description": notice_plain_description(&message, title),
-                    })]
+                    });
+                    // Background-task notices keep their plain-text
+                    // description for hosts that only render that, and carry
+                    // the structured id/state pair under `_meta` so capable
+                    // hosts can act on the task without parsing prose.
+                    if matches!(
+                        &notification_type,
+                        NotificationType::Message { scope: Some(scope), .. } if scope == "background_task"
+                    ) {
+                        if let Some(task) = background_task_meta(&message) {
+                            notice["_meta"] = task;
+                        }
+                    }
+                    vec![notice]
                 } else {
                     vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
                 }
@@ -416,8 +450,16 @@ impl EventMapper {
                     "sessionUpdate": "subagent_update",
                     "sessionId": member.session_id,
                     "state": snapshot,
+                    // Advertise what the client may do with this child:
+                    // jcode cancels spawned workers through the swarm stop
+                    // path, so `session/cancel` on the child id is honored.
+                    "capabilities": { "cancel": {} },
                 });
                 if let Some(object) = update.as_object_mut() {
+                    // Spawned workers inherit the parent session's root.
+                    if let Some(cwd) = self.working_dir.clone() {
+                        object.insert("cwd".to_string(), json!(cwd));
+                    }
                     let title = member
                         .task_label
                         .clone()
@@ -710,4 +752,27 @@ fn strip_repeated_notice_heading<'a>(message: &'a str, title: &str) -> &'a str {
     };
     let rest = rest.trim_start();
     if rest.is_empty() { message } else { rest }
+}
+
+/// Extract `{taskId, state}` from a background-task notification message.
+/// The daemon renders `**Background task** `taskId` · `tool` · state · ...`,
+/// so the first backticked token is the task id and the dot-separated third
+/// segment is the terminal state. Unparseable messages return None and the
+/// notice ships without `_meta`.
+fn background_task_meta(message: &str) -> Option<Value> {
+    let task_id = message.split('`').nth(1)?.trim();
+    if task_id.is_empty() {
+        return None;
+    }
+    let state = message
+        .split('·')
+        .nth(2)
+        .map(str::trim)
+        .unwrap_or("completed");
+    Some(json!({
+        "com.jcode/backgroundTask": {
+            "taskId": task_id,
+            "state": state,
+        }
+    }))
 }
