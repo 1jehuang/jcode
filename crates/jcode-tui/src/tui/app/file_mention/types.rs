@@ -159,8 +159,8 @@ impl Frecency {
         // Under cargo test (without an explicit state dir) persistence is
         // disabled so parallel tests never share or clobber a real log.
         let persist = !(cfg!(test)
-            && std::env::var_os("JCODE_HOME").is_none()
-            && std::env::var_os("JCODE_RUNTIME_DIR").is_none());
+            && jcode_env::var_os("JCODE_HOME").is_none()
+            && jcode_env::var_os("JCODE_RUNTIME_DIR").is_none());
         let file = persist.then(|| Self::state_file(cwd)).flatten();
         let mut frecency = Self {
             data: HashMap::new(),
