@@ -119,7 +119,7 @@ impl App {
                     cache_write_tokens: None,
                     output_tps,
                     limit_reached: false,
-                    available: usage.last_error.is_none(),
+                    available: usage.display_error().is_none(),
                     account_hint: None,
                 })
             }
