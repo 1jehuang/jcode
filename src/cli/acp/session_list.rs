@@ -88,6 +88,12 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         if !crate::session::session_exists(session_id) {
             continue;
         }
+        // Spawned children (subagents, forks-in-progress) are announced via
+        // subagent updates, not listed as top-level sessions the client can
+        // load; the internal-session marker is the authoritative flag.
+        if crate::storage::session_is_internal(session_id) {
+            continue;
+        }
         let updated_at_ms = last_active_at_ms
             .or(Some(*updated_at_ms))
             .unwrap_or_default();
@@ -152,6 +158,9 @@ fn scan_session_store(
         if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
             continue;
         }
+        if header.internal {
+            continue;
+        }
         let updated_at = metadata
             .modified()
             .ok()
@@ -171,6 +180,9 @@ fn scan_session_store(
 struct SessionHeader {
     working_dir: String,
     title: Option<String>,
+    /// Set for spawned children (subagents) and debug sessions, which
+    /// `session/list` must not report as top-level loadable sessions.
+    internal: bool,
 }
 
 /// Top-level string fields of a session snapshot, read by skipping nested
@@ -191,7 +203,19 @@ fn read_session_header(path: &std::path::Path) -> Option<SessionHeader> {
         .and_then(|value| value.as_str())
         .filter(|value| !value.trim().is_empty())
         .map(str::to_string);
-    Some(SessionHeader { working_dir, title })
+    let internal = map
+        .get("parent_id")
+        .map(|value| !value.is_null())
+        .unwrap_or(false)
+        || map
+            .get("is_debug")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    Some(SessionHeader {
+        working_dir,
+        title,
+        internal,
+    })
 }
 
 /// Opaque pagination token; carries only an offset so it stays valid while
