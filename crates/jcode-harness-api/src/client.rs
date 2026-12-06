@@ -98,6 +98,7 @@ fn read_frame_with_limit<R: BufRead, T: serde::de::DeserializeOwned>(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod framing_limits {
     use super::*;
     use std::io::Cursor;

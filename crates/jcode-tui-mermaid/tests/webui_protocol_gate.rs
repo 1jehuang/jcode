@@ -113,6 +113,7 @@ fn open_pty_pair() -> io::Result<PtyPair> {
     // SAFETY: openpty returned owned file descriptors and we wrap each exactly
     // once so they close automatically.
     let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: same as above for the slave end.
     let slave = unsafe { OwnedFd::from_raw_fd(slave) };
     Ok(PtyPair { master, slave })
 }
@@ -280,7 +281,7 @@ fn require_probe_child(mode: &'static str, expected: &str) {
 fn herdr_webui_gate_picks_halfblocks_and_control_picks_kitty() {
     // Child mode: initialize the picker under the inherited environment and
     // report the resulting protocol; the parent asserts on the marker.
-    if let Ok(mode) = std::env::var(CHILD_MODE_VAR) {
+    if let Ok(mode) = jcode_env::var(CHILD_MODE_VAR) {
         let expected = match mode.as_str() {
             "webui" => "Some(Halfblocks)",
             "control" => "Some(Kitty)",
@@ -304,7 +305,7 @@ fn successful_native_probe_respects_herdr_webui_gate() {
     // while the parent pty answers the real ratatui-image Kitty/cell-size/status
     // protocol. This covers the successful native-probe path, not just the
     // default environment fast path.
-    if let Ok(mode) = std::env::var(CHILD_MODE_VAR) {
+    if let Ok(mode) = jcode_env::var(CHILD_MODE_VAR) {
         let expected = match mode.as_str() {
             "webui_probe" => "Some(Halfblocks)",
             "control_probe" => "Some(Kitty)",

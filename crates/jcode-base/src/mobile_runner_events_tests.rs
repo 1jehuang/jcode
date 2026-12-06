@@ -18,6 +18,7 @@ async fn fixture() -> (Wakeups, WebSocketStream<TcpStream>) {
         .unwrap()
         .unwrap();
     let socket = accept_hdr_async(
+        stream,
         #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
@@ -57,6 +58,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .unwrap()
         .unwrap();
     let mut old_socket = accept_hdr_async(
+        stream,
         #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
@@ -82,6 +84,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .expect("changed source must leave the old subscription and its cooldown")
         .unwrap();
     let mut new_socket = accept_hdr_async(
+        stream,
         #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(

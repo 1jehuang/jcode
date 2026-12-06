@@ -15,7 +15,7 @@ fn spec(oauth: bool) -> TenantNativeProviderSpec {
 #[test]
 fn tenant_routes_and_native_tools_images_do_not_touch_environment() {
     let _guard = jcode_base::storage::lock_test_env();
-    let before: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+    let before: std::collections::BTreeMap<_, _> = jcode_env::vars_os().collect();
     let oauth = TenantOpenAIProvider::new(spec(true)).unwrap();
     assert_eq!(
         oauth.endpoint,
@@ -44,7 +44,7 @@ fn tenant_routes_and_native_tools_images_do_not_touch_environment() {
             .contains("data:image/png;base64,aGVsbG8=")
     );
     assert_eq!(api.fork().model(), api.model());
-    assert_eq!(before, std::env::vars_os().collect());
+    assert_eq!(before, jcode_env::vars_os().collect());
 }
 
 async fn mock(status: u16, body: String) -> (String, tokio::task::JoinHandle<(String, Value)>) {
@@ -102,7 +102,7 @@ fn sse() -> String {
 #[tokio::test]
 async fn tenant_native_streams_tools_and_isolates_credentials() {
     let _guard = jcode_base::storage::lock_test_env();
-    let before: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+    let before: std::collections::BTreeMap<_, _> = jcode_env::vars_os().collect();
     let mut jobs = Vec::new();
     for (oauth, token, account) in [
         (true, "tenant-a", "account-a"),
@@ -131,7 +131,7 @@ async fn tenant_native_streams_tools_and_isolates_credentials() {
     for job in jobs {
         job.await.unwrap();
     }
-    assert_eq!(before, std::env::vars_os().collect());
+    assert_eq!(before, jcode_env::vars_os().collect());
 }
 
 #[tokio::test]
