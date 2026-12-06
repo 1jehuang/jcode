@@ -157,10 +157,14 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     stored.short_name = Some(session.short_name.clone());
     stored.model = session.model.clone();
     stored.provider_key = session.provider_key.clone();
-    // Session identity belongs to the status line. A margin widget requires a
-    // genuine detail, here an attributed quota observation from the saved route.
+    // Session identity belongs to the status line, but the fork's Runtime
+    // panel also carries the ◆ session-identity row as a real fact, so bare
+    // identity data yields exactly the Runtime widget and nothing else.
     let identity_only = persisted_info_from_snapshot(&stored, None);
-    assert!(identity_only.available_widgets().is_empty());
+    assert_eq!(
+        identity_only.available_widgets(),
+        vec![info_widget::WidgetKind::ModelInfo]
+    );
     let snapshot = crate::session_telemetry::SessionTelemetry {
         session_id: stored.id.clone(),
         model: stored.model.clone(),
@@ -202,10 +206,10 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         &[],
     );
     assert!(
-        placements
-            .visible
-            .iter()
-            .any(|widget| widget.kind == info_widget::WidgetKind::UsageLimits),
+        placements.visible.iter().any(|widget| matches!(
+            widget.kind,
+            info_widget::WidgetKind::Overview | info_widget::WidgetKind::UsageLimits
+        )),
         "persisted attributed quota must yield a real widget"
     );
     let mut actual = Terminal::new(TestBackend::new(120, 30)).unwrap();

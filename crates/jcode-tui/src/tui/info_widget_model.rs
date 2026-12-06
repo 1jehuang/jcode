@@ -365,24 +365,9 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         });
     }
 
-    // The initial remote snapshot normally supplies the tier and session rows.
-    // Keep two transient slots so applying it does not push Changes down. Never
-    // guess either value, and never retain slots after the owner clears pending.
-    if data.startup_runtime_pending {
-        while rows.len() < 2 {
-            rows.push(RuntimeRow {
-                icon: "",
-                icon_color: muted,
-                text: if rows.is_empty() {
-                    "Loading…".into()
-                } else {
-                    String::new()
-                },
-                text_color: muted,
-                wrap: false,
-            });
-        }
-    }
+    // The overview reserves startup "Loading…" rows in its own tier and
+    // identity sections, so runtime_rows needs no pending reservation: the
+    // remote snapshot lands in place without pushing Changes down.
 
     rows
 }
@@ -564,8 +549,12 @@ mod tests {
             d.service_tier = tier.map(str::to_string);
             d.startup_runtime_pending = true;
             let (rows, footer) = runtime_frame_rows(&d);
-            assert_eq!(rows.len(), 2);
-            assert_eq!(runtime_height(&d), 2);
+            // The pending placeholder lives in the Overview's tier and
+            // identity sections now, so the runtime body only carries real
+            // facts: the tier row when a tier is set, nothing otherwise.
+            let expected = usize::from(tier.is_some());
+            assert_eq!(rows.len(), expected);
+            assert_eq!(runtime_height(&d), expected as u16);
             assert_eq!(footer.text, "tok/s pending");
             assert!(rows.iter().all(|row| row.text != footer.text));
         }
@@ -611,11 +600,12 @@ mod tests {
         d.connection_type = None;
         d.tokens_per_second = None;
         d.session_name = None;
-        // Two transient slots even when the identity row exists: the remote
-        // snapshot replaces the "Loading…" slot without pushing rows down.
+        // No transient slot here: the overview's tier and identity sections
+        // carry their own "Loading…" reservations while the snapshot is
+        // pending, so the snapshot lands in place without pushing rows down.
         assert_eq!(
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
-            2
+            1
         );
         assert_eq!(overview_models_height(&d, 80), 1);
     }
