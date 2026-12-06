@@ -219,6 +219,22 @@ fn is_telemetry_subcommand_invocation(
 /// registration in this one function so the composition-root wiring stays
 /// discoverable as more providers move out of the base crate.
 pub fn register_external_provider_runtimes() {
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::OPENAI_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_openai_runtime::TenantOpenAIProvider::new(spec)?,
+            ))
+        },
+    );
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::ANTHROPIC_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_anthropic_runtime::AnthropicProvider::new_tenant(spec)?,
+            ))
+        },
+    );
     crate::provider::external::register_external_provider(
         crate::provider::external::GROK_BUILD_RUNTIME,
         || std::sync::Arc::new(jcode_provider_grok_build_runtime::GrokBuildProvider::new()),

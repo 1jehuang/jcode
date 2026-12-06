@@ -1475,3 +1475,9 @@ mod tests;
 
 #[cfg(test)]
 mod account_binding_tests;
+
+mod tenant;
+pub use tenant::TenantOpenAIProvider;
+
+#[cfg(test)]
+mod tenant_native_tests;
