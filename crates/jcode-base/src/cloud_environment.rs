@@ -355,7 +355,11 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
             let opened = jcode_sys::openat(
                 &dir,
                 &name,
-                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                libc::O_RDWR
+                    | libc::O_CREAT
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC
+                    | libc::O_NONBLOCK,
                 0o600,
             );
             match opened {

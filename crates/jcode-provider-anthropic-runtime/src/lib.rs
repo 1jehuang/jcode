@@ -86,11 +86,36 @@ fn direct_api_url() -> String {
 }
 
 fn configured_direct_headers() -> Result<HeaderMap> {
+    // Named-profile bridge wins (the profile launcher serializes its merged
+    // headers into JCODE_ANTHROPIC_HEADERS). Otherwise fall back to the global
+    // `[provider].user_agent` and `[provider.headers]` config.
+    let config_fallback = || -> HeaderMap {
+        let mut result = HeaderMap::new();
+        let config = jcode_base::config::config();
+        if let Some(user_agent) = config.provider.user_agent.as_deref() {
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(b"User-Agent"),
+                HeaderValue::from_str(user_agent),
+            ) {
+                result.insert(name, value);
+            }
+        }
+        for (name, value) in &config.provider.headers {
+            let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            ) else {
+                continue;
+            };
+            result.insert(name, value);
+        }
+        result
+    };
     let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
-        return Ok(HeaderMap::new());
+        return Ok(config_fallback());
     };
     let headers: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw)
         .context("JCODE_ANTHROPIC_HEADERS must be a JSON object of string values")?;
@@ -2196,7 +2221,16 @@ async fn stream_response(
                 "invalid JCODE_ANTHROPIC_AUTH value '{value}' (expected bearer, header, or none)"
             ),
         };
-        req = req.header("anthropic-beta", beta_header);
+        // A configured `anthropic-beta` (from JCODE_ANTHROPIC_HEADERS) replaces
+        // the built-in beta list instead of appending a second header.
+        if !direct_transport
+            .headers
+            .as_ref()
+            .map(|headers| headers.contains_key("anthropic-beta"))
+            .unwrap_or(false)
+        {
+            req = req.header("anthropic-beta", beta_header);
+        }
     }
 
     let req =

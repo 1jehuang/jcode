@@ -1,9 +1,9 @@
 {
-  "total": 3853,
+  "total": 3861,
   "totals_by_pattern": {
-    "dot_ok": 1544,
-    "let_underscore": 1379,
-    "unwrap_or_default": 930
+    "unwrap_or_default": 931,
+    "let_underscore": 1382,
+    "dot_ok": 1548
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -1142,9 +1142,9 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/provider/mod.rs": {
-      "dot_ok": 3,
+      "unwrap_or_default": 15,
       "let_underscore": 1,
-      "unwrap_or_default": 15
+      "dot_ok": 3
     },
     "crates/jcode-base/src/provider/model_catalog_service.rs": {
       "dot_ok": 7,
@@ -1152,9 +1152,9 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/provider/models.rs": {
-      "dot_ok": 0,
+      "unwrap_or_default": 4,
       "let_underscore": 0,
-      "unwrap_or_default": 4
+      "dot_ok": 0
     },
     "crates/jcode-base/src/provider/models/model_catalog_state.rs": {
       "dot_ok": 3,
@@ -1197,9 +1197,9 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-base/src/provider_catalog.rs": {
-      "dot_ok": 7,
+      "unwrap_or_default": 0,
       "let_underscore": 0,
-      "unwrap_or_default": 0
+      "dot_ok": 7
     },
     "crates/jcode-base/src/provider_catalog/profile_credentials.rs": {
       "dot_ok": 4,
@@ -1582,9 +1582,9 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-provider-anthropic-runtime/src/lib.rs": {
-      "dot_ok": 9,
+      "unwrap_or_default": 1,
       "let_underscore": 3,
-      "unwrap_or_default": 0
+      "dot_ok": 11
     },
     "crates/jcode-provider-anthropic-runtime/src/lib_stream_retries.rs": {
       "dot_ok": 0,
@@ -1787,9 +1787,9 @@
       "unwrap_or_default": 6
     },
     "crates/jcode-provider-openrouter-runtime/src/lib.rs": {
-      "dot_ok": 22,
+      "unwrap_or_default": 9,
       "let_underscore": 0,
-      "unwrap_or_default": 9
+      "dot_ok": 22
     },
     "crates/jcode-provider-openrouter-runtime/src/models_catalog_parse.rs": {
       "dot_ok": 1,
@@ -1802,14 +1802,14 @@
       "unwrap_or_default": 6
     },
     "crates/jcode-provider-openrouter-runtime/src/openrouter_provider_impl.rs": {
-      "dot_ok": 2,
+      "unwrap_or_default": 2,
       "let_underscore": 2,
-      "unwrap_or_default": 2
+      "dot_ok": 2
     },
     "crates/jcode-provider-openrouter-runtime/src/openrouter_sse_stream.rs": {
-      "dot_ok": 1,
+      "unwrap_or_default": 0,
       "let_underscore": 7,
-      "unwrap_or_default": 0
+      "dot_ok": 1
     },
     "crates/jcode-provider-openrouter-runtime/src/request_headers.rs": {
       "dot_ok": 0,
@@ -1817,9 +1817,9 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-provider-openrouter/src/lib.rs": {
-      "dot_ok": 14,
+      "unwrap_or_default": 0,
       "let_underscore": 4,
-      "unwrap_or_default": 0
+      "dot_ok": 14
     },
     "crates/jcode-provider-openrouter/src/request.rs": {
       "dot_ok": 0,
@@ -2962,9 +2962,9 @@
       "unwrap_or_default": 0
     },
     "src/cli/commands/provider_setup.rs": {
-      "dot_ok": 0,
+      "unwrap_or_default": 1,
       "let_underscore": 0,
-      "unwrap_or_default": 1
+      "dot_ok": 0
     },
     "src/cli/commands/restart.rs": {
       "dot_ok": 1,
@@ -3055,6 +3055,21 @@
       "dot_ok": 3,
       "let_underscore": 4,
       "unwrap_or_default": 1
+    },
+    "crates/jcode-base/src/cloud_environment.rs": {
+      "dot_ok": 0,
+      "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-provider-anthropic-runtime/src/catalog.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-provider-openrouter-runtime/src/ollama_context.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
     }
   },
   "version": 1
