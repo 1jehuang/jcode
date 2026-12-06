@@ -1874,13 +1874,17 @@ fn session_list_returns_persisted_sessions_newest_first() {
 fn session_list_filters_by_cwd() {
     let _guard = crate::storage::lock_test_env();
     let _home = AcpTestHome::new();
-    let working_dir = std::path::Path::new("/tmp")
+    let match_dir = tempfile::tempdir().expect("cwd filter match dir");
+    let working_dir = match_dir
+        .path()
         .canonicalize()
         .expect("canonical working dir");
     let working_dir = working_dir.to_str().expect("utf-8 working dir");
     save_session_with_working_dir("session_list_cwd_match", None, working_dir);
     // A dir with no sessions also exercises the empty branch of the filter.
-    save_session_with_working_dir("session_list_cwd_other", None, "/nonexistent-acp-dir");
+    let no_match = std::path::Path::new(working_dir).join("acp-no-sessions-here");
+    let no_match = no_match.to_str().expect("utf-8 no-match dir");
+    save_session_with_working_dir("session_list_cwd_other", None, no_match);
 
     let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
         .expect("session/list result");
@@ -1899,8 +1903,21 @@ fn session_list_filters_by_cwd() {
         "updatedAt must be ISO 8601"
     );
 
-    let result = session_list::session_list_result(&json!({ "cwd": "/acp-no-sessions-here" }))
+    let result = session_list::session_list_result(&json!({ "cwd": no_match }))
         .expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "the session saved under the other dir must still be its only match"
+    );
+    assert_eq!(sessions[0]["sessionId"], "session_list_cwd_other");
+
+    let empty = std::path::Path::new(working_dir).join("acp-empty-dir");
+    let result = session_list::session_list_result(&json!({
+        "cwd": empty.to_str().expect("utf-8 empty dir")
+    }))
+    .expect("session/list result");
     assert!(
         result["sessions"].as_array().is_some_and(Vec::is_empty),
         "no matches must return an empty sessions array"
