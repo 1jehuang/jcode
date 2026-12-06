@@ -1566,6 +1566,12 @@ pub(super) async fn handle_client(
                     }
                     break;
                 }
+                // Same creation-only rule as the prompt override: ACP origin
+                // is stamped once on the first Subscribe that creates the
+                // session, never on attach/resume of an existing one.
+                if client_instance_id.as_deref() == Some("acp") && target_session_id.is_none() {
+                    agent.lock().await.set_client_instance_id("acp");
+                }
                 // Every Subscribe carries an authoritative snapshot. An empty
                 // snapshot must clear terminal vars inherited by the daemon
                 // rather than retaining a prior pane's values.
