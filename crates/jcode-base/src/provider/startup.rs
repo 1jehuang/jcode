@@ -189,6 +189,25 @@ impl MultiProvider {
             None
         };
 
+        // Cursor ACP has no jcode-managed credentials (it uses the Cursor
+        // CLI's own device login), so we skip eager instantiation unless the
+        // user explicitly selected cursor-acp as their provider. The provider
+        // is created lazily via `ensure_cursor_acp_provider()` on first use.
+        // This avoids spawning the heavy `agent acp` subprocess at startup
+        // for users who never use Cursor ACP.
+        let cursor_acp_is_preferred = initial_provider.is_none()
+            && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+            && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            && provider_state.default_provider_key().is_some_and(|pref| {
+                pref.trim()
+                    .eq_ignore_ascii_case(external::CURSOR_ACP_RUNTIME)
+            });
+        let cursor_acp_provider = if cursor_acp_is_preferred {
+            external::instantiate_expected_external_provider(external::CURSOR_ACP_RUNTIME)
+        } else {
+            None
+        };
+
         let bedrock_provider = if has_bedrock_creds {
             Some(Arc::new(new_bedrock_provider()))
         } else {
@@ -215,7 +234,7 @@ impl MultiProvider {
                     cfg.providers.get(profile_name).map(|profile| {
                         external::OpenRouterRuntimeSpec::NamedProfile {
                             name: profile_name.to_string(),
-                            config: profile.clone(),
+                            config: Box::new(profile.clone()),
                         }
                     })
                 })
