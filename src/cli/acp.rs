@@ -829,6 +829,40 @@ impl AcpRuntime {
                 let cancel_id = session.next_id();
                 let _ = session.send(&Request::Cancel { id: cancel_id }).await;
             }
+        } else {
+            // A cancel for a session this client never created can only be a
+            // announced child: the announcement advertised `cancel`, and the
+            // daemon's comm_stop is the stop path for spawned workers. The
+            // parent's connection carries the coordinator authority.
+            let parent = {
+                let sessions = self.sessions.lock().await;
+                sessions
+                    .values()
+                    .find(|session| {
+                        session
+                            .mapper
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .has_announced_subagent(&session_id)
+                    })
+                    .cloned()
+            };
+            if let Some(parent) = parent {
+                let stop_id = parent.next_id();
+                if let Err(error) = parent
+                    .send(&Request::CommStop {
+                        id: stop_id,
+                        session_id: parent.session_id.clone(),
+                        target_session: session_id.clone(),
+                        force: None,
+                    })
+                    .await
+                {
+                    crate::logging::warn(&format!(
+                        "Failed to forward session/cancel for child {session_id}: {error:#}"
+                    ));
+                }
+            }
         }
         if let Some(id) = message.id {
             self.write_result(id, json!({})).await?;
@@ -2052,6 +2086,9 @@ struct EventMapper {
     /// Last full state snapshot per child, so repeated broadcasts of the
     /// same lifecycle state do not spam identical patch updates.
     subagent_states: HashMap<String, String>,
+    /// Session working directory reported by the ACP client, announced as
+    /// the `cwd` of spawned subagents (they inherit the parent's root).
+    working_dir: Option<String>,
 }
 
 mod event_mapper;
