@@ -84,10 +84,21 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
         }
         "openai" | "openai-api" => {
             let oauth = base == "openai";
+            let oauth_scope = oauth.then(|| {
+                label
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, ""))
+            });
+            if let Some(scope) = &oauth_scope {
+                let _ = provider::cached_openai_model_ids_for_scope(scope);
+                if !force && !provider::should_refresh_openai_model_catalog_for_scope(scope) {
+                    return Ok(());
+                }
+            }
             let token = if oauth {
                 match label {
                     Some(label) => crate::auth::codex::load_credentials_for_account(label)?,
-                    None => crate::auth::codex::load_credentials()?,
+                    None => crate::auth::codex::load_oauth_credentials()?,
                 }
                 .access_token
             } else {
@@ -97,13 +108,9 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                 )
                 .ok_or_else(|| anyhow::anyhow!("OpenAI API credential unavailable for discovery"))?
             };
-            let scope = if oauth {
-                label
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, &token))
-            } else {
-                provider::openai_catalog_scope_for_credential(false, &token)
-            };
+            let scope = oauth_scope
+                .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(false, &token));
+            let _ = provider::cached_openai_model_ids_for_scope(&scope);
             if !force && !provider::should_refresh_openai_model_catalog_for_scope(&scope) {
                 return Ok(());
             }
@@ -354,5 +361,12 @@ mod tests {
         // return an error instead of falsely claiming a successful refresh.
         assert!(refresh_key(key, true).await.is_err());
         assert!(models_for_key(key).contains(&"claude-future-2099".into()));
+
+        let scope = "routing-refresh-openai-no-credential";
+        let key = "openai:routing-refresh-openai-no-credential";
+        provider::populate_account_models_for_scope(scope, vec!["gpt-future-2099".into()]);
+        refresh_key(key, false).await.unwrap();
+        assert!(refresh_key(key, true).await.is_err());
+        assert!(models_for_key(key).contains(&"gpt-future-2099".into()));
     }
 }
