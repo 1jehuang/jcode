@@ -1062,6 +1062,15 @@ fn event_mapper_emits_subagent_update_only_when_client_advertises_subagents() {
     assert_eq!(updates[0]["sessionId"], "child-1");
     assert_eq!(updates[0]["state"]["state"], "running");
     assert_eq!(updates[0]["title"], "task for child-1");
+    assert_eq!(
+        updates[0]["capabilities"]["cancel"],
+        json!({}),
+        "the announcement must advertise the cancel capability"
+    );
+    assert!(
+        supported.has_announced_subagent("child-1"),
+        "announced child ids are queryable for session/cancel forwarding"
+    );
 
     let mut unsupported =
         EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
@@ -1185,6 +1194,43 @@ fn stdio_mcp_servers_parse_acp_entries() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn event_mapper_maps_peer_user_message_to_user_chunk() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let updates = mapper.map_event(ServerEvent::PeerUserMessage {
+        content: "peer prompt".to_string(),
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": "peer prompt" },
+        })]
+    );
+}
+
+#[test]
+fn background_task_notice_carries_meta() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    mapper.reconfigure(AcpProfile::Standard, true, false, false, false);
+    let updates = mapper.map_event(ServerEvent::Notification {
+        from_session: "background_task".to_string(),
+        from_name: Some("background task".to_string()),
+        notification_type: NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "**Background task** `abc123` · `bash` · completed · 1.2s · exit 0".to_string(),
+    });
+    assert_eq!(updates.len(), 1);
+    let meta = &updates[0]["_meta"]["com.jcode/backgroundTask"];
+    assert_eq!(meta["taskId"], "abc123");
+    assert_eq!(meta["state"], "completed");
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
 }
 
 #[test]
