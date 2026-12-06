@@ -1,9 +1,9 @@
 {
-  "total": 3912,
+  "total": 3935,
   "totals_by_pattern": {
-    "dot_ok": 1564,
-    "let_underscore": 1414,
-    "unwrap_or_default": 938
+    "dot_ok": 1573,
+    "let_underscore": 1420,
+    "unwrap_or_default": 942
   },
   "tracked_files": {
     "crates/jcode-alloc-counter/src/lib.rs": {
@@ -2476,6 +2476,31 @@
       "let_underscore": 5,
       "unwrap_or_default": 1
     },
+    "crates/jcode-tui/src/tui/app/file_mention/cache.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-tui/src/tui/app/file_mention/index.rs": {
+      "dot_ok": 1,
+      "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-tui/src/tui/app/file_mention/prompt.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-tui/src/tui/app/file_mention/search.rs": {
+      "dot_ok": 4,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-tui/src/tui/app/file_mention/types.rs": {
+      "dot_ok": 0,
+      "let_underscore": 4,
+      "unwrap_or_default": 1
+    },
     "crates/jcode-tui/src/tui/app/handterm_native_scroll.rs": {
       "dot_ok": 0,
       "let_underscore": 3,
@@ -3195,36 +3220,6 @@
       "dot_ok": 2,
       "let_underscore": 3,
       "unwrap_or_default": 0
-    },
-    "src/cli/dispatch.rs": {
-      "dot_ok": 3,
-      "let_underscore": 4,
-      "unwrap_or_default": 1
-    },
-    "crates/jcode-tui/src/tui/app/file_mention/cache.rs": {
-      "dot_ok": 2,
-      "let_underscore": 0,
-      "unwrap_or_default": 0
-    },
-    "crates/jcode-tui/src/tui/app/file_mention/index.rs": {
-      "dot_ok": 1,
-      "let_underscore": 2,
-      "unwrap_or_default": 0
-    },
-    "crates/jcode-tui/src/tui/app/file_mention/prompt.rs": {
-      "dot_ok": 2,
-      "let_underscore": 0,
-      "unwrap_or_default": 1
-    },
-    "crates/jcode-tui/src/tui/app/file_mention/search.rs": {
-      "dot_ok": 4,
-      "let_underscore": 0,
-      "unwrap_or_default": 1
-    },
-    "crates/jcode-tui/src/tui/app/file_mention/types.rs": {
-      "dot_ok": 0,
-      "let_underscore": 4,
-      "unwrap_or_default": 1
     }
   },
   "version": 1
