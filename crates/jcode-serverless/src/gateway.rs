@@ -229,6 +229,25 @@ pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnChec
     found
 }
 
+fn recovery_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
+}
+
+#[test]
+fn rolling_recovery_requires_explicit_operator_opt_out() {
+    for value in [None, Some(""), Some("1"), Some("true"), Some("typo")] {
+        assert!(recovery_enabled(value));
+    }
+    for value in [Some("0"), Some("false"), Some(" off "), Some("FALSE")] {
+        assert!(!recovery_enabled(value));
+    }
+}
+
 pub struct ServerlessGateway {
     addr: SocketAddr,
     task: tokio::task::JoinHandle<()>,
@@ -260,7 +279,16 @@ impl ServerlessGateway {
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
-        let recovered = scan_inflight_checkpoints(&storage_root);
+        // A rolling replacement can share tenant storage while the previous
+        // generation still owns live turns. Recovery must then be explicitly
+        // disabled to avoid replaying those turns and their tool side effects.
+        // Only the operator's process environment controls this startup policy.
+        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
+        let recovered = if recovery_enabled(recover.as_deref()) {
+            scan_inflight_checkpoints(&storage_root)
+        } else {
+            Vec::new()
+        };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));

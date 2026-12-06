@@ -53,3 +53,16 @@ label against the tenant's fresh vault routing manifest and forwards the exact
 upstream model. Missing, ambiguous, wrong-provider, and exhausted account pins
 fail closed. They never silently select a different account. Older gateways
 must be upgraded before accepting an exact-route client.
+
+## Rolling deployment
+
+Upgrade the auth proxy as well as the gateway. Exact routes require the proxy's
+fresh routing-manifest endpoint, not just a gateway health capability. Reusing
+an old proxy can pass the health check but fail before inference.
+
+When starting a parallel gateway against shared tenant storage, set the trusted
+process environment `JCODE_SERVERLESS_RECOVER_INFLIGHT=off`. This prevents the
+new generation from replaying checkpoints still owned by the old generation.
+Cold starts recover by default. Do not enable recovery on a shared rolling
+generation until the old owner has drained and stale failed checkpoints have
+been inspected. Never restart an active gateway solely to refresh its binary.
