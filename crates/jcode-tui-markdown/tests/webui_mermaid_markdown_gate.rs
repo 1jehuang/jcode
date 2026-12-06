@@ -94,7 +94,7 @@ fn render_completed_mermaid_fence() -> (String, usize) {
 fn webui_mermaid_markdown_gate_child() {
     // Child mode: render a completed Mermaid fence under the inherited
     // environment and report whether the diagram path ran.
-    if let Ok(mode) = std::env::var(CHILD_MODE_VAR) {
+    if let Ok(mode) = jcode_env::var(CHILD_MODE_VAR) {
         let expect_diagram = match mode.as_str() {
             "webui" => true,
             "control" => false,

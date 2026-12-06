@@ -21,7 +21,7 @@ impl Config {
         {
             self.server.wake_mode = parsed;
         }
-        if let Ok(v) = std::env::var("JCODE_TERMINAL_STATUS_OSC9")
+        if let Ok(v) = jcode_env::var("JCODE_TERMINAL_STATUS_OSC9")
             && let Some(parsed) = parse_env_bool(&v)
         {
             self.terminal_status_osc9 = parsed;
