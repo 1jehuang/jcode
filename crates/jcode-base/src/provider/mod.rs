@@ -1743,6 +1743,7 @@ impl Provider for MultiProvider {
         {
             provider.set_working_dir(dir);
         }
+        self.bind_working_dir(dir);
     }
 
     fn owns_agent_loop(&self) -> bool {
@@ -1753,10 +1754,7 @@ impl Provider for MultiProvider {
     }
 
     fn set_session_id(&self, session_id: &str) {
-        *self
-            .session_id
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session_id.to_owned());
+        self.bind_session_id(session_id);
     }
 
     fn catalog_sharing_identity(&self) -> Option<String> {
