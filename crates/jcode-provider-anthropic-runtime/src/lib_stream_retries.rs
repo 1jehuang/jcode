@@ -145,6 +145,14 @@ pub(super) async fn run_stream_with_retries(
                 // Anthropic API", and the retry classifier needs to see it.
                 let error_str = format!("{e:#}").to_lowercase();
 
+                // The cloud router owns request-local account selection and
+                // refresh. Never retry against or consult the host's saved pool
+                // before exposing an initial tenant auth/quota failure.
+                if direct_transport.tenant && !saw_output {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+
                 // OAuth auth failures: force refresh and retry once immediately.
                 if !direct_transport.tenant
                     && is_oauth

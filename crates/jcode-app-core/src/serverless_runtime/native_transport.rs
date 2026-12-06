@@ -48,13 +48,16 @@ pub(super) async fn complete(
         {
             return Err(jcode_provider_core::retry_after::error_with_retry_after(
                 message,
-                retry_after_secs.map(std::time::Duration::from_secs),
+                retry_after_secs
+                    .map(std::time::Duration::from_secs)
+                    .map(jcode_provider_core::retry_after::RetryAfter::from_duration),
             ));
         }
         let setup_only = matches!(
             &event,
             StreamEvent::ConnectionPhase { .. }
                 | StreamEvent::ConnectionType { .. }
+                | StreamEvent::StatusDetail { .. }
                 | StreamEvent::ResolvedModel { .. }
         );
         setup.push(Ok(event));
@@ -70,8 +73,93 @@ pub(super) async fn complete(
 }
 
 fn sanitized_error(error: anyhow::Error, redact: &impl Fn(&str) -> String) -> anyhow::Error {
-    let retry = jcode_provider_core::retry_after::retry_after_from_error(&error);
+    let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
+        .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
     jcode_provider_core::retry_after::error_with_retry_after(redact(&format!("{error:#}")), retry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture(bool);
+    #[async_trait::async_trait]
+    impl Provider for Fixture {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<crate::provider::EventStream> {
+            let terminal = if self.0 {
+                Ok(StreamEvent::TextDelta("response".into()))
+            } else {
+                Err(jcode_provider_core::retry_after::error_with_retry_after(
+                    "429 tenant-token tenant-grant".into(),
+                    Some(jcode_provider_core::retry_after::RetryAfter::from_duration(
+                        std::time::Duration::from_secs(30),
+                    )),
+                ))
+            };
+            Ok(Box::pin(futures::stream::iter(vec![
+                Ok(StreamEvent::StatusDetail {
+                    detail: "connecting".into(),
+                }),
+                terminal,
+            ])))
+        }
+        fn name(&self) -> &str {
+            "fixture"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self(self.0))
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_error_after_status_remains_synchronous_and_redacted() {
+        let error = match complete(
+            Arc::new(Fixture(false)),
+            &[],
+            &[],
+            "",
+            "tenant-token",
+            "tenant-grant",
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => {
+                panic!("upstream error must reach account failover before exposing the stream")
+            }
+        };
+        assert!(error.to_string().contains("429"));
+        assert!(!error.to_string().contains("tenant-token"));
+        assert!(!error.to_string().contains("tenant-grant"));
+        assert!(jcode_provider_core::retry_after::retry_after_from_error(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn successful_preflight_preserves_setup_and_payload_events() {
+        let mut stream = complete(
+            Arc::new(Fixture(true)),
+            &[],
+            &[],
+            "",
+            "tenant-token",
+            "tenant-grant",
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::StatusDetail { .. }
+        ));
+        assert!(
+            matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
+        );
+        assert!(stream.next().await.is_none());
+    }
 }
 
 pub(super) fn instantiate(

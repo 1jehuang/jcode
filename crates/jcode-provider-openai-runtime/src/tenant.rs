@@ -144,5 +144,37 @@ impl Provider for TenantOpenAIProvider {
 }
 
 #[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn tenant_native_oauth_and_api_key_use_distinct_responses_endpoints() {
+        for (oauth, expected) in [
+            (true, "https://chatgpt.com/backend-api/codex/responses"),
+            (false, "https://api.openai.com/v1/responses"),
+        ] {
+            let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
+                model: "gpt-future-arbitrary-model".into(),
+                access_token: "tenant-secret".into(),
+                oauth,
+                account_id: None,
+                endpoint: None,
+            })
+            .unwrap();
+            assert_eq!(provider.endpoint, expected);
+            assert_eq!(provider.model(), "gpt-future-arbitrary-model");
+            assert_eq!(
+                provider.credential_mode(),
+                if oauth {
+                    jcode_provider_core::CredentialMode::OAuth
+                } else {
+                    jcode_provider_core::CredentialMode::ApiKey
+                }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "tenant_tests.rs"]
 mod tests;
