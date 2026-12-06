@@ -1250,7 +1250,7 @@ fn stuck_member_transitions_fail_spawned_member_past_timeout() {
     members.insert(spawned.session_id.clone(), spawned);
     members.insert(fresh.session_id.clone(), fresh);
 
-    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| true);
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(true));
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].0, "never-subscribed");
     assert_eq!(transitions[0].1, "failed");
@@ -1274,11 +1274,26 @@ fn stuck_member_transitions_crash_running_member_with_dead_owner() {
     members.insert(ready.session_id.clone(), ready);
 
     let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |member| {
-        member.session_id != dead
+        Some(member.session_id != dead)
     });
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].0, dead);
     assert_eq!(transitions[0].1, "crashed");
+}
+
+#[test]
+fn stuck_member_transitions_leave_running_member_with_unknown_owner_alone() {
+    // A missing/invalid pid marker means the sweep cannot tell whether the
+    // owner is alive, not that it is dead. Reclaiming on unknown would let
+    // another worker duplicate a live member's assignments.
+    let mut members = HashMap::new();
+    let (mut running_unknown, _rx) = swarm_member("marker-missing", "agent", false);
+    running_unknown.status = "running".to_string();
+    running_unknown.last_status_change = Instant::now() - Duration::from_secs(120);
+    members.insert(running_unknown.session_id.clone(), running_unknown);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| None);
+    assert!(transitions.is_empty());
 }
 
 #[test]
@@ -1298,7 +1313,7 @@ fn stuck_member_transitions_fail_startup_queued_child_past_timeout() {
     members.insert(queued.session_id.clone(), queued);
     members.insert(turned.session_id.clone(), turned);
 
-    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| true);
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(true));
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].0, "startup-queued");
     assert_eq!(transitions[0].1, "failed");
@@ -1316,12 +1331,12 @@ fn guard_leaves_healthy_member_that_connected_after_collection() {
     let (mut member, _rx) = swarm_member("slow-child", "agent", false);
     member.status = "spawned".to_string();
     member.last_status_change = Instant::now() - Duration::from_secs(120);
-    let stuck = stuck_member_transition(&member, Duration::from_secs(45), |_| false);
+    let stuck = stuck_member_transition(&member, Duration::from_secs(45), |_| Some(false));
     assert!(stuck.is_some());
 
     member.status = "ready".to_string();
     member.last_status_change = Instant::now();
-    assert!(stuck_member_transition(&member, Duration::from_secs(45), |_| false).is_none());
+    assert!(stuck_member_transition(&member, Duration::from_secs(45), |_| Some(false)).is_none());
 }
 
 #[test]
@@ -1333,6 +1348,6 @@ fn stuck_member_transitions_leave_terminal_members_alone() {
         member.last_status_change = Instant::now() - Duration::from_secs(600);
         members.insert(member.session_id.clone(), member);
     }
-    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| false);
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(false));
     assert!(transitions.is_empty());
 }
