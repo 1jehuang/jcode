@@ -1,5 +1,5 @@
 {
-  "total": 125,
+  "total": 132,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
