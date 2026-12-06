@@ -314,8 +314,10 @@ impl ServerlessGateway {
         // A rolling replacement can share tenant storage while the previous
         // generation still owns live turns. Recovery must then be explicitly
         // disabled to avoid replaying those turns and their tool side effects.
-        // Only the operator's process environment controls this startup policy.
-        let recover = jcode_env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
+        // Deliberately bypass task/session overlays: recovery is an
+        // operator-only startup policy.
+        #[allow(clippy::disallowed_methods)]
+        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
         let recovered = if recovery_enabled(recover.as_deref()) {
             scan_inflight_checkpoints(&storage_root)
         } else {
