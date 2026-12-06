@@ -1,4 +1,7 @@
 use super::*;
+use crate::server::SwarmEvent;
+use crate::server::SwarmEventType;
+use tokio::sync::broadcast;
 
 #[tokio::test]
 async fn worker_report_publishes_one_owner_wake_without_explicit_await() {
@@ -833,6 +836,9 @@ async fn refresh_swarm_task_staleness_marks_running_tasks_stale_and_heartbeat_re
         &swarms_by_id,
         &swarm_plans,
         &swarm_coordinators,
+        None,
+        None,
+        None,
     )
     .await;
 
@@ -1071,6 +1077,9 @@ async fn staleness_sweep_salvages_tasks_of_vanished_assignee() {
         &swarms_by_id,
         &swarm_plans,
         &swarm_coordinators,
+        None,
+        None,
+        None,
     )
     .await;
 
@@ -1110,6 +1119,9 @@ async fn staleness_sweep_grants_grace_to_recently_crashed_member() {
         &swarms_by_id,
         &swarm_plans,
         &swarm_coordinators,
+        None,
+        None,
+        None,
     )
     .await;
 
@@ -1117,6 +1129,95 @@ async fn staleness_sweep_grants_grace_to_recently_crashed_member() {
     let plan = plans.get("swarm-1").expect("plan");
     assert_eq!(plan.items[0].status, "running");
     assert_eq!(plan.items[0].assigned_to.as_deref(), Some("worker"));
+}
+
+#[tokio::test]
+async fn staleness_sweep_records_status_change_events_and_persisted_state() {
+    // The sweep must feed the same event sinks as every other status
+    // writer (await_members watchers only wake on those) and persist its
+    // transition even when salvage has no assignments to release.
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
+    crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".to_string(),
+        HashSet::from(["worker".to_string()]),
+    )])));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_coordinators = Arc::new(RwLock::new(HashMap::new()));
+    let event_history: Arc<RwLock<std::collections::VecDeque<SwarmEvent>>> =
+        Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let event_counter: Arc<std::sync::atomic::AtomicU64> =
+        Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let (swarm_event_tx, mut event_rx) = broadcast::channel(16);
+
+    let (mut worker, _worker_rx) = swarm_member("worker", "agent", true);
+    worker.status = "spawned".to_string();
+    worker.last_status_change = Instant::now() - Duration::from_secs(120);
+    swarm_members
+        .write()
+        .await
+        .insert("worker".to_string(), worker);
+
+    refresh_swarm_task_staleness(
+        &swarm_members,
+        &swarms_by_id,
+        &swarm_plans,
+        &swarm_coordinators,
+        Some(&event_history),
+        Some(&event_counter),
+        Some(&swarm_event_tx),
+    )
+    .await;
+
+    let members = swarm_members.read().await;
+    let member = members.get("worker").expect("member");
+    assert_eq!(member.status, "failed");
+    drop(members);
+
+    let history = event_history.read().await;
+    let Some(event) = history.front() else {
+        panic!("sweep status change never reached the event history");
+    };
+    match &event.event {
+        SwarmEventType::StatusChange {
+            old_status,
+            new_status,
+        } => {
+            assert_eq!(old_status, "spawned");
+            assert_eq!(new_status, "failed");
+        }
+        other => panic!("unexpected event type: {other:?}"),
+    }
+    drop(history);
+
+    let Ok(broadcast_event) = event_rx.try_recv() else {
+        panic!("sweep status change never reached the broadcast channel");
+    };
+    assert_eq!(broadcast_event.session_id, "worker");
+
+    // The swept status must be durable even though no assignments existed:
+    // after a restart it must not come back as `spawned`.
+    let loaded = crate::server::swarm_persistence::load_runtime_state();
+    let persisted = loaded
+        .members
+        .get("worker")
+        .expect("swept member persisted");
+    assert_eq!(persisted.status, "failed");
+
+    crate::env::remove_var("JCODE_RUNTIME_DIR");
+    if let Some(dir) = previous_runtime {
+        crate::env::set_var("JCODE_RUNTIME_DIR", dir);
+    }
+    crate::env::remove_var("JCODE_HOME");
+    if let Some(home) = previous_home {
+        crate::env::set_var("JCODE_HOME", home);
+    }
 }
 
 #[tokio::test]
