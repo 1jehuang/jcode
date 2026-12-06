@@ -89,6 +89,28 @@ counterexample-producing negative control before being called verified.
 Verus is intentionally deferred. Add another verification stack only when a
 specific stable implementation invariant requires it.
 
+## Initial validation, December 5, 2026
+
+* Kani 0.68.0 / CBMC 6.11.0: four harnesses passed, with all three required
+  production-source mutations rejected. Six checker contract tests passed.
+* TLC 2.19 (v1.7.4): `fixed` (20,568 distinct states) and `recovered-upgrade`
+  (3,338) exhausted with no error. `legacy-upgrade` and `fail-open-account`
+  produced the required `RuntimePreserved` and `NoWrongAccountTurn`
+  counterexamples. Re-run locally on December 5 with identical counts.
+* The proof workflow ran successfully on GitHub Actions, including installation
+  of pinned tooling and retained evidence, rather than only local YAML linting.
+* Hosted `justrust check -p jcode-app-core -p jcode` passed. Targeted policy,
+  saved-account mismatch, hot-exec, startup-default, and runtime-observation
+  regression filters passed.
+* Hosted `justrust clippy -p jcode-app-core --no-deps -- -D warnings` passed.
+  The broader command also targeting `jcode` was blocked by 13 existing root
+  CLI lint errors, including unused imports and disallowed `std::env` calls.
+  Those unrelated errors were not silenced or folded into this change.
+
+These results do not assert that the user's original saved account was
+restored or that a live inference request succeeded. That recovery workflow is
+a separate acceptance requirement.
+
 ## Primary references
 
 * [Kani installation](https://model-checking.github.io/kani/install-guide.html)
