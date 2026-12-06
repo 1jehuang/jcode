@@ -1908,6 +1908,135 @@ fn session_list_filters_by_cwd() {
 }
 
 #[test]
+fn session_list_finds_large_unindexed_snapshots() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let working_dir = tempfile::tempdir()
+        .expect("large snapshot dir")
+        .path()
+        .canonicalize()
+        .expect("canonical working dir");
+    let working_dir = working_dir.to_str().expect("utf-8 working dir").to_string();
+    let mut session =
+        crate::session::Session::create_with_id("session_list_large".into(), None, None);
+    session.working_dir = Some(working_dir.clone());
+    session.save_prepared().expect("save large session");
+    // Bulk data must live before working_dir in the serialized snapshot,
+    // past any bounded head window, so the scan has to skip it instead of
+    // missing the header fields.
+    let snapshot_path = crate::storage::jcode_dir()
+        .expect("home dir")
+        .join("sessions")
+        .join("session_list_large.json");
+    let snapshot = std::fs::read_to_string(&snapshot_path).expect("saved snapshot");
+    let filler = "x".repeat(256 * 1024);
+    let snapshot = snapshot.replace(
+        "\"messages\":[",
+        &format!("\"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\"content\":\"{filler}\"}},"),
+    );
+    assert!(
+        snapshot.len() > 256 * 1024,
+        "injected message payload must exceed the old head window"
+    );
+    std::fs::write(&snapshot_path, snapshot).expect("rewrite large snapshot");
+
+    let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
+        .expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "cwd filter must find the large unindexed session"
+    );
+    assert_eq!(sessions[0]["sessionId"], "session_list_large");
+}
+
+#[test]
+fn session_list_survives_broken_recent_index() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let working_dir = tempfile::tempdir()
+        .expect("broken index dir")
+        .path()
+        .canonicalize()
+        .expect("canonical working dir");
+    let working_dir = working_dir.to_str().expect("utf-8 working dir").to_string();
+    save_session_with_working_dir("session_list_indexed", None, &working_dir);
+    // Corrupt the sqlite index: a read failure must degrade to the snapshot
+    // scan, not fail the whole request.
+    let index_path = crate::storage::jcode_dir()
+        .expect("home dir")
+        .join("session-metadata-v1.sqlite3");
+    std::fs::write(&index_path, b"not a sqlite file").expect("corrupt index");
+
+    let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
+        .expect("session/list result");
+    assert_eq!(
+        result["sessions"].as_array().expect("sessions").len(),
+        1,
+        "scan must find the session despite the unreadable index"
+    );
+}
+
+#[test]
+fn session_list_ignores_nested_working_dir_keys() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let outer = tempfile::tempdir()
+        .expect("outer dir")
+        .path()
+        .canonicalize()
+        .expect("canonical outer dir");
+    let outer = outer.to_str().expect("utf-8 outer dir").to_string();
+    let other = tempfile::tempdir()
+        .expect("other dir")
+        .path()
+        .canonicalize()
+        .expect("canonical other dir");
+    let other = other.to_str().expect("utf-8 other dir").to_string();
+    // A session_search tool call serialized inside the transcript carries a
+    // nested "working_dir" belonging to another directory; the scan must
+    // read the top-level field, not the first matching key in the file.
+    let snapshot = serde_json::json!({
+        "id": "session_list_nested",
+        "messages": [
+            {
+                "role": "user",
+                "content": "search",
+                "tool_calls": [{
+                    "name": "session_search",
+                    "arguments": { "working_dir": other }
+                }]
+            }
+        ],
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "working_dir": outer,
+    });
+    let session_path = crate::storage::jcode_dir()
+        .expect("home dir")
+        .join("sessions")
+        .join("session_list_nested.json");
+    std::fs::create_dir_all(session_path.parent().expect("sessions dir"))
+        .expect("create sessions dir");
+    std::fs::write(
+        &session_path,
+        serde_json::to_vec(&snapshot).expect("snapshot json"),
+    )
+    .expect("write snapshot");
+
+    let result =
+        session_list::session_list_result(&json!({ "cwd": outer })).expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "nested working_dir keys must not attribute the session to another dir"
+    );
+    assert_eq!(sessions[0]["sessionId"], "session_list_nested");
+}
+
+#[test]
 fn session_list_rejects_invalid_cursor() {
     let _guard = crate::storage::lock_test_env();
     let _home = AcpTestHome::new();
