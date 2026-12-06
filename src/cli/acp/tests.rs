@@ -1130,6 +1130,90 @@ async fn reader_unwraps_terminal_events_before_request_waiters() {
     .unwrap();
 }
 
+// Both fd-swapping tests redirect fd 1; the lock keeps them off each other's
+// stdout while cargo runs tests in parallel threads.
+static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wait_loops_reemit_notice_after_unrelated_event() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new(
+        "session".into(),
+        reader,
+        writer,
+        1,
+        AcpProfile::Standard,
+        true,
+    );
+    let (_, mut peer_writer) = peer.into_split();
+
+    let feed = |event: ServerEvent| {
+        let mut json = serde_json::to_string(&turn_envelope(event)).unwrap();
+        json.push('\n');
+        json
+    };
+    let notification = ServerEvent::Notification {
+        from_session: "bg".to_string(),
+        from_name: None,
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("background_task".to_string()),
+            channel: None,
+            tldr: None,
+        },
+        message: "task finished".to_string(),
+    };
+    peer_writer
+        .write_all(feed(notification.clone()).as_bytes())
+        .await
+        .unwrap();
+    // Any non-notification event ends the repeat chain.
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 7 }).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(notification).as_bytes())
+        .await
+        .unwrap();
+    peer_writer
+        .write_all(feed(ServerEvent::Done { id: 42 }).as_bytes())
+        .await
+        .unwrap();
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    let (stdout_reader, stdout_writer) = jcode_sys::pipe().unwrap();
+    {
+        let _guard = STDOUT_SWAP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let saved = jcode_sys::dup_stdout().unwrap();
+        // SAFETY: fd 1 is our process's own stdout; the saved duplicate keeps
+        // it reachable after the test swaps it back.
+        jcode_sys::dup2_raw(stdout_writer.as_raw_fd(), 1).unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            runtime.wait_for_done(&session, 42),
+        )
+        .await
+        .expect("Done must terminate request waiter");
+        // SAFETY: fd 1 is the pipe's write end installed above; restore the
+        // original stdout regardless of the wait outcome.
+        jcode_sys::dup2_raw(saved.as_raw_fd(), 1).unwrap();
+        outcome.unwrap();
+    }
+
+    drop(stdout_writer);
+    let mut emitted = String::new();
+    std::fs::File::from(stdout_reader)
+        .read_to_string(&mut emitted)
+        .unwrap();
+    let notices = emitted
+        .lines()
+        .filter(|l| l.contains("\"sessionUpdate\":\"notice\""))
+        .count();
+    assert_eq!(notices, 2, "second identical notice must not be deduped");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn wait_loops_forward_notifications_instead_of_dropping() {
@@ -1172,6 +1256,7 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
     let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
     let (stdout_reader, stdout_writer) = jcode_sys::pipe().unwrap();
     {
+        let _guard = STDOUT_SWAP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let saved = jcode_sys::dup_stdout().unwrap();
         // SAFETY: fd 1 is our process's own stdout; the saved duplicate keeps
         // it reachable after the test swaps it back.
@@ -1188,13 +1273,14 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
         outcome.unwrap();
     }
 
-    // The notification went through the session mapper: an identical
-    // repeat would be deduped, and the mapper saw the event at all.
+    // The notification went through the session mapper, and the trailing
+    // Done event reset its dedupe memory: a later identical message still
+    // notifies.
     let mapper = session
         .notice_mapper
         .lock()
         .expect("notice mapper poisoned");
-    assert!(mapper.last_notification.is_some());
+    assert!(mapper.last_notification.is_none());
 
     // Clients can only read notices inside the session/update envelope.
     drop(stdout_writer);
