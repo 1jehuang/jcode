@@ -3256,7 +3256,7 @@ fn handle_settings_command(app: &mut App, trimmed: &str) -> bool {
 
     if rest.is_empty() || matches!(rest, "show" | "status") {
         use crate::config::risk_gate;
-        let saved = crate::config::Config::load().provider.risk_gate_enabled;
+        let saved = crate::config::Config::saved_risk_gate_enabled();
         let env_override = risk_gate::env_override_raw();
         let effective = match &env_override {
             Some(raw) => risk_gate::env_allows_gate(raw),

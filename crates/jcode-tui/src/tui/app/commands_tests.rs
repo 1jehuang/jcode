@@ -446,16 +446,25 @@ mod settings {
     }
 
     fn with_clean_config(body: impl FnOnce()) {
-        struct Restore;
+        struct Restore(Option<std::ffi::OsString>, tempfile::TempDir);
         impl Drop for Restore {
             fn drop(&mut self) {
-                let mut config = crate::config::Config::load();
-                config.provider.risk_gate_enabled = true;
-                let _ = config.save();
+                match self.0.take() {
+                    Some(value) => crate::env::set_var("JCODE_HOME", value),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+                crate::config::Config::invalidate_cache();
             }
         }
         let _lock = lock_shared_state();
-        let _restore = Restore;
+        // Scope a throwaway home before the first load/save so these tests
+        // never touch the developer's real ~/.jcode/config.toml, even when
+        // run alone with JCODE_HOME unset.
+        let previous = jcode_env::var_os("JCODE_HOME");
+        let temp = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::config::Config::invalidate_cache();
+        let _restore = Restore(previous, temp);
         {
             let mut config = crate::config::Config::load();
             config.provider.risk_gate_enabled = true;

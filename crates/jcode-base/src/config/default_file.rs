@@ -638,6 +638,13 @@ cross_provider_failover = "countdown"
 # When that provider is active, its profile values take precedence over the
 # global [provider] section. Environment variables override the global
 # [provider] values only; they do not override per-provider profile values.
+#
+# Destructive-command risk gate for the bash tool (issue #604).
+# When enabled (default), catastrophic commands (rm -rf /, rm -rf ~, credential
+# destruction) are denied outright, and risky commands require a justification
+# that matches the user's actual request. When disabled, all commands run
+# without the gate. Also overridable per-launch via JCODE_RISK_GATE_ENABLED.
+# risk_gate_enabled = true
 
 [server]
 # Who executes autonomous wake requests from background completion/stall,
@@ -647,13 +654,6 @@ cross_provider_failover = "countdown"
 # never starts a turn or injects into a running turn.
 # Env override: JCODE_WAKE_MODE
 wake_mode = "internal"
-
-# Destructive-command risk gate for the bash tool (issue #604).
-# When enabled (default), catastrophic commands (rm -rf /, rm -rf ~, credential
-# destruction) are denied outright, and risky commands require a justification
-# that matches the user's actual request. When disabled, all commands run
-# without the gate. Also overridable per-launch via JCODE_RISK_GATE_ENABLED.
-# risk_gate_enabled = true
 
 [agents]
 # Swarm root settings and defaults for helper agents (workers, subagents, sidecars).
