@@ -237,6 +237,13 @@ fn exchange_bounded(
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         })();
+        if result.is_err()
+            && own_process_group
+            && let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn("private transport process group cleanup failed");
+        }
         if result.is_err() {
             if own_process_group
                 && let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
