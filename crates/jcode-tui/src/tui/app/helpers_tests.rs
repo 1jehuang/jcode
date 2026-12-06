@@ -433,7 +433,7 @@ fn gather_ambient_info_filters_to_session_reminders_when_ambient_disabled() {
     let info = gather_ambient_info_inner(false).unwrap_or_else(|| {
         panic!(
             "ambient info gathered no widget: JCODE_HOME={:?} (expected {:?}), queue.json={:?}",
-            jcode_env::var_os("JCODE_HOME"),
+            std::env::var_os("JCODE_HOME"),
             temp.path(),
             std::fs::read_to_string(temp.path().join("ambient").join("queue.json")).ok()
         );
