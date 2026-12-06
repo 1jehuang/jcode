@@ -371,7 +371,7 @@ async fn sweep_stuck_swarm_members(
     };
     let candidates = {
         let members = swarm_members.read().await;
-        stuck_member_transitions(&members, timeout, &owner_pid_alive)
+        stuck_member_transitions(&members, timeout, owner_pid_alive)
     };
     for (session_id, status, detail) in candidates {
         // The guard re-verifies the transition under the write lock, right
@@ -379,7 +379,7 @@ async fn sweep_stuck_swarm_members(
         // earlier candidates were processed is not failed on a stale
         // snapshot, and salvage stays tied to an actually applied one.
         let still_stuck = |member: &SwarmMember| {
-            stuck_member_transition(member, timeout, &owner_pid_alive).is_some()
+            stuck_member_transition(member, timeout, owner_pid_alive).is_some()
         };
         let applied = update_member_status_if(
             &session_id,
