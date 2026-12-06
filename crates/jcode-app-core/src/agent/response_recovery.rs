@@ -886,7 +886,7 @@ mod malformed_tool_call_recovery_tests {
                     .messages
                     .iter()
                     .filter(|m| m.role == Role::Assistant)
-                    .last()
+                    .next_back()
                     .unwrap();
                 assert!(assistant.content.iter().any(
                     |b| matches!(b, ContentBlock::Text { text: stored, .. } if stored == text)

@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 #[global_allocator]
