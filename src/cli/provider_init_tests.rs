@@ -1267,11 +1267,17 @@ async fn serverless_run_and_serve_honor_requested_exact_model_routes() {
         crate::serverless_client::SERVERLESS_URL_ENV,
         "http://127.0.0.1:1",
     );
-    for model in [
-        "openai:gpt-future",
-        "openai-oauth@work:gpt-future",
-        "claude-opus-future",
+    for (model, expected_label, expected_method) in [
+        ("openai:gpt-future", None, None),
+        (
+            "openai-oauth@work:gpt-future",
+            Some("work"),
+            Some("openai-oauth@work"),
+        ),
+        ("claude-opus-future", None, None),
     ] {
+        let expected_label = expected_label.map(str::to_string);
+        let expected_method = expected_method.map(str::to_string);
         let run = init_provider_for_run(&ProviderChoice::Auto, Some(model), false)
             .await
             .expect("exact model route must initialize the serverless provider");
@@ -1284,6 +1290,16 @@ async fn serverless_run_and_serve_honor_requested_exact_model_routes() {
                 provider.model(),
                 model.rsplit(':').next().unwrap(),
                 "the requested exact model route must be preserved"
+            );
+            assert_eq!(
+                provider.oauth_account_label(),
+                expected_label,
+                "the requested account must be preserved"
+            );
+            assert_eq!(
+                provider.active_route_api_method(),
+                expected_method,
+                "the requested api method must be preserved"
             );
         }
     }
