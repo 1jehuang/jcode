@@ -314,7 +314,10 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_claude_code_session_id("claude-session-123")
+            crate::import::imported_claude_code_session_id("claude-session-123"),
+            // The pinned test home runs outside the serverless runtime, so
+            // spawned windows pin the parent's runtime explicitly.
+            "--no-serverless".to_string(),
         ]
     );
     assert!(title.contains("Claude Code"));
@@ -341,7 +344,10 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_codex_session_id("codex-session-123")
+            crate::import::imported_codex_session_id("codex-session-123"),
+            // The pinned test home runs outside the serverless runtime, so
+            // spawned windows pin the parent's runtime explicitly.
+            "--no-serverless".to_string(),
         ]
     );
     assert!(title.contains("Codex"));
