@@ -201,8 +201,8 @@ impl MultiProvider {
         // This avoids spawning the heavy `agent acp` subprocess at startup
         // for users who never use Cursor ACP.
         let cursor_acp_is_preferred = initial_provider.is_none()
-            && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-            && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+            && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
             && provider_state.default_provider_key().is_some_and(|pref| {
                 pref.trim()
                     .eq_ignore_ascii_case(external::CURSOR_ACP_RUNTIME)
@@ -239,7 +239,7 @@ impl MultiProvider {
                     cfg.providers.get(profile_name).map(|profile| {
                         external::OpenRouterRuntimeSpec::NamedProfile {
                             name: profile_name.to_string(),
-                            config: profile.clone(),
+                            config: Box::new(profile.clone()),
                         }
                     })
                 })
