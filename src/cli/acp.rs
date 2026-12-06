@@ -109,6 +109,7 @@ struct ClientCapabilities {
     notices: bool,
     subagents: bool,
     compaction: bool,
+    plan: bool,
 }
 
 impl ClientCapabilities {
@@ -124,6 +125,9 @@ impl ClientCapabilities {
                 .is_some_and(|value| value.is_object()),
             subagents: caps
                 .and_then(|caps| caps.get("subagents"))
+                .is_some_and(|value| value.is_object()),
+            plan: caps
+                .and_then(|caps| caps.get("plan"))
                 .is_some_and(|value| value.is_object()),
         }
     }
@@ -279,6 +283,9 @@ struct AcpRuntime {
     /// Whether the client advertised `clientCapabilities.session.compaction`,
     /// gating `compaction_update` / `compaction_summary_chunk` output.
     compaction_supported: Arc<AtomicBool>,
+    /// Whether the client advertised the unstable `clientCapabilities.plan`
+    /// capability, switching todo snapshots to `plan_update` output.
+    plan_supported: Arc<AtomicBool>,
     /// Whether a valid `initialize` request has been processed. The spec
     /// requires rejecting every other request before initialization with
     /// JSON-RPC invalid request (-32600).
@@ -304,6 +311,7 @@ impl AcpRuntime {
             subagents_supported: Arc::new(AtomicBool::new(false)),
             notices_enabled: Arc::new(AtomicBool::new(false)),
             compaction_supported: Arc::new(AtomicBool::new(false)),
+            plan_supported: Arc::new(AtomicBool::new(false)),
             initialized: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -316,6 +324,11 @@ impl AcpRuntime {
     /// Whether the client advertised the ACP `session.compaction` capability.
     fn compaction_supported(&self) -> bool {
         self.compaction_supported.load(Ordering::SeqCst)
+    }
+
+    /// Whether the client advertised the unstable ACP `plan` capability.
+    fn plan_supported(&self) -> bool {
+        self.plan_supported.load(Ordering::SeqCst)
     }
 
     async fn run(self) -> Result<()> {
@@ -382,6 +395,8 @@ impl AcpRuntime {
                     .store(capabilities.compaction, Ordering::SeqCst);
                 self.notices_enabled
                     .store(capabilities.notices, Ordering::Relaxed);
+                self.plan_supported
+                    .store(capabilities.plan, Ordering::SeqCst);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -459,7 +474,7 @@ impl AcpRuntime {
         let Some(id) = message.id else {
             return Ok(());
         };
-        let cwd = match cwd_from_params(&message.params) {
+        let cwd = match required_cwd_from_params(&message.params) {
             Ok(cwd) => cwd,
             Err(err) => {
                 self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
@@ -472,9 +487,26 @@ impl AcpRuntime {
                 .await?;
             return Ok(());
         }
+        let mcp_servers = match stdio_mcp_servers_from_params(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
 
         match self.create_new_session(cwd).await {
             Ok(session) => {
+                let session = match connect_session_mcp_servers(&mcp_servers).await {
+                    Ok(pool) if !mcp_servers.is_empty() => session.with_mcp_pool(pool).await,
+                    Ok(_) => session,
+                    Err(err) => {
+                        self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
+                            .await?;
+                        return Ok(());
+                    }
+                };
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
@@ -528,7 +560,7 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        let cwd = match cwd_from_params(&message.params) {
+        let cwd = match required_cwd_from_params(&message.params) {
             Ok(cwd) => cwd,
             Err(err) => {
                 self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
@@ -541,12 +573,38 @@ impl AcpRuntime {
                 .await?;
             return Ok(());
         }
+        let mcp_servers = match stdio_mcp_servers_from_params(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
+        // The daemon's target-aware subscribe silently starts a fresh session
+        // for an unknown id, which the ACP spec forbids: report the unknown
+        // session instead of attaching a different conversation.
+        let known_here_or_on_disk = self.sessions.lock().await.contains_key(&session_id)
+            || crate::session::session_exists(&session_id);
+        if !known_here_or_on_disk {
+            self.write_unknown_session_error(id, &session_id).await?;
+            return Ok(());
+        }
 
         match self
             .attach_existing_session(session_id.clone(), cwd, replay_history)
             .await
         {
             Ok(session) => {
+                let session = match connect_session_mcp_servers(&mcp_servers).await {
+                    Ok(pool) if !mcp_servers.is_empty() => session.with_mcp_pool(pool).await,
+                    Ok(_) => session,
+                    Err(err) => {
+                        self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
+                            .await?;
+                        return Ok(());
+                    }
+                };
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
                     .lock()
@@ -860,6 +918,44 @@ impl AcpRuntime {
             return Ok(());
         }
 
+        // Select options are the values this agent advertised for the option;
+        // anything else is an invalid parameter, not a daemon failure. Some
+        // providers would otherwise accept arbitrary model ids and report a
+        // bogus currentValue for a value the client never saw as valid.
+        {
+            let state = session.ui_state.lock().await;
+            let options = session_config_options(&state);
+            let Some(option) = options.iter().find(|option| {
+                option.get("id").and_then(Value::as_str) == Some(config_id.as_str())
+            }) else {
+                self.write_error_value(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    format!("Unknown config option id: {config_id}"),
+                )
+                .await?;
+                return Ok(());
+            };
+            let supported = option
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.get("value").and_then(Value::as_str) == Some(value.as_str())
+                    })
+                })
+                .unwrap_or(false);
+            if !supported {
+                self.write_error_value(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    format!("Unsupported value for {config_id}: {value}"),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+
         let request_id = session.next_id();
         let apply_result = match config_id.as_str() {
             CONFIG_ID_MODEL => {
@@ -1067,6 +1163,7 @@ impl AcpRuntime {
                 self.notices_enabled.load(Ordering::Relaxed),
                 self.subagents_supported(),
                 self.compaction_supported(),
+                self.plan_supported(),
             ))
     }
 
@@ -1122,6 +1219,10 @@ impl AcpRuntime {
 
         let mut attached_id = target_session_id;
         let mut ui_state = SessionUiState::default();
+        // Events can arrive before the History event that reveals the real
+        // session id (e.g. the saved todo snapshot). Buffer them so they are
+        // forwarded under the correct id instead of the empty placeholder.
+        let mut pre_history_events: Vec<ServerEvent> = Vec::new();
         loop {
             let event = session.read_event().await?;
             match event {
@@ -1148,12 +1249,32 @@ impl AcpRuntime {
                     if replay_history {
                         self.replay_history(&session_id, messages).await?;
                     }
+                    for buffered in std::mem::take(&mut pre_history_events) {
+                        self.forward_mapped_event(&session, buffered.clone())
+                            .await?;
+                        if self.profile.is_extended() {
+                            self.write_jcode_extension_event(&attached_id, &buffered)
+                                .await?;
+                        }
+                    }
                 }
                 ServerEvent::Done { id } if id == resume_id => break,
                 ServerEvent::Error { id, message, .. } if id == resume_id => {
                     anyhow::bail!(message);
                 }
                 other => {
+                    if session.session_id.is_empty() {
+                        pre_history_events.push(other);
+                        continue;
+                    }
+                    // Replay already covered the conversation; a live message
+                    // or tool update forwarded now would arrive after the load
+                    // response, which the spec forbids. Session-state kinds
+                    // (todos, renames, usage) are not conversation content and
+                    // still forward.
+                    if replay_history && self.updates_carry_history(&session, &other) {
+                        continue;
+                    }
                     // The daemon sends the saved todo snapshot before Done on
                     // resume; dropping it here hides the saved plan until the
                     // next todo change.
@@ -1175,6 +1296,7 @@ impl AcpRuntime {
                 self.notices_enabled.load(Ordering::Relaxed),
                 self.subagents_supported(),
                 self.compaction_supported(),
+                self.plan_supported(),
             ))
     }
 
@@ -1512,6 +1634,30 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// Whether the event maps to conversation-content updates (message
+    /// chunks, tool calls), which `session/load` must never forward live: the
+    /// replayed history already carries them and a late copy after the load
+    /// response violates the spec's replay ordering.
+    fn updates_carry_history(&self, session: &DaemonSession, event: &ServerEvent) -> bool {
+        let updates = session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_event(event.clone());
+        updates.iter().any(|update| {
+            matches!(
+                update.get("sessionUpdate").and_then(Value::as_str),
+                Some(
+                    "user_message_chunk"
+                        | "agent_message_chunk"
+                        | "agent_thought_chunk"
+                        | "tool_call"
+                        | "tool_call_update"
+                )
+            )
+        })
+    }
+
     /// Forward queued daemon events for sessions with no prompt in flight.
     /// Unmappable events are discarded, matching the turn loop.
     async fn drain_idle_sessions(&self) -> Result<()> {
@@ -1789,6 +1935,7 @@ impl AcpRuntime {
 }
 
 mod session_configuration;
+use mcp_servers::*;
 use session_configuration::*;
 
 struct EventMapper {
@@ -1816,6 +1963,10 @@ struct EventMapper {
     /// Whether the ACP client advertised the `subagents` capability, gating
     /// `subagent_update` notifications per the ACP v1 spec.
     subagents_supported: bool,
+    /// Whether the ACP client advertised the unstable `plan` capability,
+    /// switching todo snapshots from the baseline `plan` update to the
+    /// identified `plan_update` form.
+    plan_supported: bool,
     /// Child session IDs already announced with a `subagent_update`, so the
     /// announcement (title/description) is sent once before state patches.
     announced_subagents: HashSet<String>,
@@ -1825,6 +1976,7 @@ struct EventMapper {
 }
 
 mod event_mapper;
+mod mcp_servers;
 mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {

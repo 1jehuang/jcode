@@ -45,6 +45,7 @@ impl EventMapper {
             tool_inputs: HashMap::new(),
             open_tools: Vec::new(),
             subagents_supported,
+            plan_supported: false,
             announced_subagents: HashSet::new(),
             subagent_states: HashMap::new(),
         }
@@ -60,11 +61,13 @@ impl EventMapper {
         notices_enabled: bool,
         subagents_supported: bool,
         compaction_enabled: bool,
+        plan_supported: bool,
     ) {
         self.profile = profile;
         self.notices_enabled = notices_enabled;
         self.subagents_supported = subagents_supported;
         self.compaction_enabled = compaction_enabled;
+        self.plan_supported = plan_supported;
     }
 
     /// Adopt the daemon-assigned session id on a mapper constructed for a
@@ -191,7 +194,7 @@ impl EventMapper {
                 }]
             })],
             ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
-            ServerEvent::Todos { payload, .. } => todos_plan_update(&payload),
+            ServerEvent::Todos { payload, .. } => self.todos_plan_update(&payload),
             ServerEvent::Compaction { trigger, .. } => self.map_compaction(&trigger),
             ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
                 "sessionUpdate": "session_info_update",
@@ -482,6 +485,61 @@ impl EventMapper {
         }
         updates
     }
+
+    /// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
+    /// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
+    /// accept pending/in_progress/completed, so cancelled todos are dropped the
+    /// same way the TUI todo view drops them and any other status is clamped to
+    /// `pending` to stay inside the closed enum.
+    ///
+    /// A client that advertised the unstable `plan` capability must never see
+    /// the baseline `plan` update: its plan surface is the identified
+    /// `plan_update`/`plan_removed` pair, so the same todo list is reported
+    /// as one `items` plan with a stable plan id.
+    fn todos_plan_update(&mut self, payload: &str) -> Vec<Value> {
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            return Vec::new();
+        };
+        let Some(todos) = value.get("todos").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let entries: Vec<Value> = todos
+            .iter()
+            .filter(|todo| {
+                let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+                !crate::todo::todo_status_is_cancelled(status)
+            })
+            .map(|todo| {
+                let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
+                let status = crate::todo::canonical_todo_status(status).unwrap_or("");
+                let status = match status {
+                    "completed" => "completed",
+                    "in_progress" => "in_progress",
+                    _ => "pending",
+                };
+                json!({
+                    "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
+                    "status": status,
+                    "priority": todo.get("priority").and_then(Value::as_str).unwrap_or("medium"),
+                })
+            })
+            .collect();
+        if self.plan_supported {
+            vec![json!({
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "planId": "jcode-todo-plan",
+                    "entries": entries,
+                }
+            })]
+        } else {
+            vec![json!({
+                "sessionUpdate": "plan",
+                "entries": entries,
+            })]
+        }
+    }
 }
 
 /// Map a daemon swarm member lifecycle status onto the ACP subagent state
@@ -536,45 +594,6 @@ fn agent_thought_chunk(text: String) -> Value {
             "text": text,
         }
     })
-}
-
-/// Map a daemon todo snapshot payload to an ACP `plan` update. The payload
-/// carries `todos: [{content, status, priority, ...}]`; ACP plan entries
-/// accept pending/in_progress/completed, so cancelled todos are dropped the
-/// same way the TUI todo view drops them and any other status is clamped to
-/// `pending` to stay inside the closed enum.
-fn todos_plan_update(payload: &str) -> Vec<Value> {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        return Vec::new();
-    };
-    let Some(todos) = value.get("todos").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let entries: Vec<Value> = todos
-        .iter()
-        .filter(|todo| {
-            let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
-            !crate::todo::todo_status_is_cancelled(status)
-        })
-        .map(|todo| {
-            let status = todo.get("status").and_then(Value::as_str).unwrap_or("");
-            let status = crate::todo::canonical_todo_status(status).unwrap_or("");
-            let status = match status {
-                "completed" => "completed",
-                "in_progress" => "in_progress",
-                _ => "pending",
-            };
-            json!({
-                "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
-                "status": status,
-                "priority": todo.get("priority").and_then(Value::as_str).unwrap_or("medium"),
-            })
-        })
-        .collect();
-    vec![json!({
-        "sessionUpdate": "plan",
-        "entries": entries,
-    })]
 }
 
 /// ACP notice descriptions are plain text (session-notices RFD), while daemon
