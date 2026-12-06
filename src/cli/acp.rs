@@ -1599,13 +1599,12 @@ impl AcpRuntime {
                         turn_usage.begin_call();
                     }
                 }
-                ServerEvent::MessageEnd { .. } => {
-                    if outcome.acked {
-                        turn_usage.message_end();
-                    }
-                }
                 event @ ServerEvent::TokenUsage {
-                    effective_budget, ..
+                    input,
+                    output,
+                    cache_read_input,
+                    cache_creation_input,
+                    effective_budget,
                 } => {
                     if !outcome.acked {
                         continue;
@@ -1622,15 +1621,33 @@ impl AcpRuntime {
                             .map_or_else(|| state.context_limit(), |n| n as u64);
                         (used, limit)
                     };
+                    // The per-call token detail rides on the standard
+                    // usage_update's extension channel; `used`/`size` stay the
+                    // only root fields the ACP schema defines.
+                    let mut update = json!({
+                        "sessionUpdate": "usage_update",
+                        "used": used,
+                        "size": context_limit,
+                    });
+                    if let Some(object) = update.as_object_mut() {
+                        object.insert(
+                            "_meta".to_string(),
+                            json!({
+                                "com.jcode/tokenUsage": {
+                                    "input": input,
+                                    "output": output,
+                                    "cache_read_input": cache_read_input,
+                                    "cache_creation_input": cache_creation_input,
+                                    "effective_budget": effective_budget,
+                                }
+                            }),
+                        );
+                    }
                     self.write_notification(
                         "session/update",
                         json!({
                             "sessionId": session.session_id,
-                            "update": {
-                                "sessionUpdate": "usage_update",
-                                "used": used,
-                                "size": context_limit,
-                            }
+                            "update": update,
                         }),
                     )
                     .await?;
