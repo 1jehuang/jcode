@@ -3740,7 +3740,9 @@ dependencies = [
  "jcode-pdf",
  "jcode-plan",
  "jcode-productivity-core",
+ "jcode-provider-anthropic-runtime",
  "jcode-provider-core",
+ "jcode-provider-openai-runtime",
  "jcode-schema-dialect",
  "jcode-selfdev-types",
  "jcode-serverless",
@@ -4621,6 +4623,7 @@ dependencies = [
  "hex",
  "jcode-env",
  "jcode-provider-core",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4925,6 +4928,7 @@ dependencies = [
  "serde_json",
  "syntect",
  "tempfile",
+ "two-face",
  "unicode-width 0.2.0",
  "wait-timeout",
 ]
@@ -9608,6 +9612,17 @@ dependencies = [
  "sha1 0.10.6",
  "thiserror 1.0.69",
  "utf-8",
+]
+
+[[package]]
+name = "two-face"
+version = "0.5.2+bat-0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "915be7adc2ff6f4338acbf71f3eda0a146f46003b992a1669c674308610efdac"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
 ]
 
 [[package]]
