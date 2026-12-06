@@ -91,10 +91,7 @@ impl Drop for Release {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "isolated JCODE_HOME and deliberate busy-agent test"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn offloaded_catalog_releases_agent_and_validates_selection_before_metadata() {
     let _env = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
