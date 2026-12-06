@@ -1,11 +1,12 @@
 {
-  "total": 124,
+  "total": 127,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
     "crates/jcode-app-core/src/server/socket.rs": 2,
     "crates/jcode-app-core/src/server/startup_recovery_tests.rs": 2,
     "crates/jcode-app-core/src/tool/bash.rs": 1,
+    "crates/jcode-app-core/src/tool/bash_destructive_gate.rs": 3,
     "crates/jcode-app-core/src/tool/desktop_selfdev.rs": 1,
     "crates/jcode-base/src/browser.rs": 1,
     "crates/jcode-base/src/import_tests.rs": 3,
