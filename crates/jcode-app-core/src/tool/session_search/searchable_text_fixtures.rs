@@ -12,12 +12,14 @@ pub(super) fn message(blocks: Vec<ContentBlock>) -> StoredMessage {
         token_usage: None,
     }
 }
+#[allow(dead_code)]
 pub(super) fn text(text: &str) -> ContentBlock {
     ContentBlock::Text {
         text: text.into(),
         cache_control: None,
     }
 }
+#[allow(dead_code)]
 pub(super) fn cases() -> Vec<(&'static str, StoredMessage, bool)> {
     let call = |name: &str, input| ContentBlock::ToolUse {
         id: "call".into(),

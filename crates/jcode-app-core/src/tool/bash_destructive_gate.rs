@@ -116,8 +116,8 @@ pub(super) struct RiskGateEnvGuard {
 #[cfg(all(test, not(windows)))]
 impl RiskGateEnvGuard {
     pub(super) fn set(raw: &str) -> Self {
-        let prev = std::env::var("JCODE_RISK_GATE_ENABLED").ok();
-        unsafe { std::env::set_var("JCODE_RISK_GATE_ENABLED", raw) };
+        let prev = jcode_env::var("JCODE_RISK_GATE_ENABLED").ok();
+        jcode_env::set_var("JCODE_RISK_GATE_ENABLED", raw);
         Self { prev }
     }
 }
@@ -126,8 +126,8 @@ impl RiskGateEnvGuard {
 impl Drop for RiskGateEnvGuard {
     fn drop(&mut self) {
         match self.prev.as_deref() {
-            Some(v) => unsafe { std::env::set_var("JCODE_RISK_GATE_ENABLED", v) },
-            None => unsafe { std::env::remove_var("JCODE_RISK_GATE_ENABLED") },
+            Some(v) => jcode_env::set_var("JCODE_RISK_GATE_ENABLED", v),
+            None => jcode_env::remove_var("JCODE_RISK_GATE_ENABLED"),
         }
     }
 }

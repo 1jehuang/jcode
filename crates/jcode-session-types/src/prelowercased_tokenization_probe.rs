@@ -1,12 +1,14 @@
 //! Ignored optimized CPU/allocation probe. Run with:
 //! justrust test -p jcode-session-types --release tokenization_probe -- --ignored --nocapture
-use super::*;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
+#[cfg(target_os = "linux")]
 fn optimized(text: &str) -> Vec<String> {
     tokenize_prelowercased_session_search_text(&text.to_lowercase())
 }

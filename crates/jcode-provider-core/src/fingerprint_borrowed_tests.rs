@@ -9,6 +9,7 @@
 //! destruction. Both paths include all fingerprint buffers and result drops.
 use super::*;
 use serde_json::json;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
 
 #[global_allocator]

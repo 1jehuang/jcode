@@ -185,6 +185,7 @@ fn image_context_frozen_renderer_parity() {
 fn thread_cpu_ns() -> u64 {
     jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
 }
+#[allow(dead_code)]
 fn allocations(f: fn(&Session) -> Output, s: &Session) -> (usize, usize) {
     CALLS.with(|n| n.set(0));
     BYTES.with(|n| n.set(0));
