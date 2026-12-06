@@ -88,7 +88,16 @@ fn models_match(a: &str, b: &str) -> bool {
 }
 
 fn api_methods_match(a: &str, b: &str) -> bool {
-    ModelRouteApiMethod::parse(a) == ModelRouteApiMethod::parse(b)
+    use ModelRouteApiMethod::{AntigravityAcp, AntigravityHttps};
+    let a = ModelRouteApiMethod::parse(a);
+    let b = ModelRouteApiMethod::parse(b);
+    // Legacy HTTPS catalogs and ACP use the same Antigravity login, not
+    // independent credentials that can recover from one another's failure.
+    a == b
+        || matches!(
+            (a, b),
+            (AntigravityHttps, AntigravityAcp) | (AntigravityAcp, AntigravityHttps)
+        )
 }
 
 /// Extra context about the failure that triggered the fallback search.
@@ -303,6 +312,98 @@ mod tests {
     fn returns_none_when_only_current_route_exists() {
         let routes = vec![route("gpt-5", "OpenAI", "openai-oauth", true)];
         assert!(pick_next_fallback_route(&routes, "gpt-5", "OpenAI", "openai-oauth").is_none());
+    }
+
+    #[test]
+    fn antigravity_transports_share_failed_route_identity() {
+        for (active, advertised) in [
+            ("acp", "https"),
+            ("https", "acp"),
+            ("antigravity-acp", "https"),
+            ("https", "antigravity-acp"),
+        ] {
+            let routes = vec![
+                route("gemini-4-neon-low", "Antigravity", advertised, true),
+                route("gpt-5", "OpenAI", "openai-oauth", true),
+            ];
+            assert_eq!(
+                pick_next_fallback_route_with_options(
+                    &routes,
+                    "gemini-4-neon-low",
+                    "Antigravity",
+                    active,
+                    FallbackPickOptions::default(),
+                ),
+                Some(1),
+                "{active} must not retry {advertised} as another credential"
+            );
+            assert_eq!(
+                rank_fallback_routes(
+                    &routes,
+                    "gemini-4-neon-low",
+                    "Antigravity",
+                    active,
+                    FallbackPickOptions::default(),
+                    &["antigravity".into()],
+                ),
+                vec![1],
+                "{active} must exclude the failed {advertised} route"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_credential_failure_excludes_sibling_transports() {
+        for (active, advertised) in [("acp", "https"), ("https", "acp")] {
+            let routes = vec![
+                route("gemini-4-neon-low", "Antigravity", advertised, true),
+                route("gemini-4-neon-high", "Antigravity", advertised, true),
+                route("gpt-5", "OpenAI", "openai-oauth", true),
+            ];
+            let options = FallbackPickOptions {
+                credential_failure: true,
+            };
+            assert_eq!(
+                pick_next_fallback_route_with_options(
+                    &routes,
+                    "gemini-4-neon-low",
+                    "Antigravity",
+                    active,
+                    options,
+                ),
+                Some(2),
+                "{active} and {advertised} share the failed login"
+            );
+            assert_eq!(
+                rank_fallback_routes(
+                    &routes,
+                    "gemini-4-neon-low",
+                    "Antigravity",
+                    active,
+                    options,
+                    &["antigravity".into()],
+                ),
+                vec![2],
+                "a sibling model cannot repair the failed login"
+            );
+
+            // A model-specific error still permits a sibling on the same login.
+            assert_eq!(
+                pick_next_fallback_route(&routes, "gemini-4-neon-low", "Antigravity", active),
+                Some(1)
+            );
+            assert!(
+                rank_fallback_routes(
+                    &routes,
+                    "gemini-4-neon-low",
+                    "Antigravity",
+                    active,
+                    FallbackPickOptions::default(),
+                    &[],
+                )
+                .contains(&1)
+            );
+        }
     }
 
     #[test]

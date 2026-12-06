@@ -595,6 +595,13 @@ impl App {
     /// The api_method string of the route currently in use, used to exclude the
     /// failed route and to recognize same-model/different-method alternatives.
     pub(super) fn current_route_api_method(&self) -> Option<String> {
+        self.current_route_api_method_with_routes(&self.remote_model_options)
+    }
+
+    pub(super) fn current_route_api_method_with_routes(
+        &self,
+        routes: &[crate::provider::ModelRoute],
+    ) -> Option<String> {
         // Session route metadata records a past selection, not necessarily the
         // credential now in use (e.g. after /account or a remote route switch).
         // Prefer the same authoritative credential that drives billing identity
@@ -606,7 +613,7 @@ impl App {
         } else {
             self.provider.active_resolved_credential()
         };
-        use jcode_provider_core::{ActiveProvider, ResolvedCredential};
+        use jcode_provider_core::{ActiveProvider, ModelRouteApiMethod, ResolvedCredential};
         let account_method = |base: &str| {
             if !self.is_remote
                 && let Some(label) = self.provider.oauth_account_label()
@@ -645,7 +652,45 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
-            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
+            (Some(ActiveProvider::Antigravity), _) => {
+                if self.is_remote {
+                    // Older daemons advertise HTTPS. Preserve their wire method
+                    // so the picker can identify the active route exactly.
+                    let is_antigravity = |method: &str| {
+                        matches!(
+                            ModelRouteApiMethod::parse(method),
+                            ModelRouteApiMethod::AntigravityHttps
+                                | ModelRouteApiMethod::AntigravityAcp
+                        )
+                    };
+                    let current_model = self.current_model_for_fallback();
+                    let method = routes
+                        .iter()
+                        .filter(|route| {
+                            route.model == current_model
+                                && jcode_provider_core::model_route_provider_labels_match(
+                                    &route.provider,
+                                    "Antigravity",
+                                )
+                                && is_antigravity(&route.api_method)
+                        })
+                        .min_by_key(|route| {
+                            self.session.route_api_method.as_deref()
+                                != Some(route.api_method.as_str())
+                        })
+                        .map(|route| &route.api_method)
+                        .or_else(|| {
+                            self.session
+                                .route_api_method
+                                .as_ref()
+                                .filter(|method| is_antigravity(method))
+                        });
+                    if let Some(method) = method {
+                        return Some(method.clone());
+                    }
+                }
+                Some("acp".to_string())
+            }
             (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
             (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
             (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
