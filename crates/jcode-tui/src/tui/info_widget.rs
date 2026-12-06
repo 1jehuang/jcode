@@ -1430,12 +1430,27 @@ pub(crate) fn note_widget_pass_skipped() {
 /// assert on placement-dependent behavior (e.g. the swarm strip standing down
 /// while the dock is visible) call this so state from earlier tests in the
 /// same process cannot leak into their frame.
+///
+/// Also clears the settlement tracker and the scroll-churn bookkeeping: a
+/// preceding test that scrolled leaves `last_scroll_change` fresh, so this
+/// test's frames render with `content_churning` true for the next 1.5s of
+/// wall clock. During churn, Phase 2 docks only on rows the (global)
+/// settlement profile considers settled, and entries keyed by transcript
+/// lines were reset by the previous test's different content - so the dock
+/// profile collapses to whatever pocket happens to overlap settled rows.
+/// That starves taller docks (Changes) while short ones (Runtime) still
+/// place, frame content that depends on the wall clock, i.e. exactly the
+/// nondeterminism this helper exists to prevent.
 #[cfg(test)]
 pub(crate) fn clear_widget_placements_for_tests() {
     let mut guard = get_or_init_state();
     if let Some(state) = guard.as_mut() {
         state.placements.clear();
         state.anchors.clear();
+        state.settlement.reset();
+        state.anchors_area_width = 0;
+        state.last_scroll_top = None;
+        state.last_scroll_change = None;
         state.swarm_dock_last_engaged = None;
     }
 }
