@@ -285,7 +285,23 @@ fn notice_plain_description(message: &str, title: &str) -> String {
 }
 
 fn strip_inline_markdown(line: &str) -> String {
-    strip_emphasis(&strip_links(line)).replace('`', "")
+    let mut out = String::new();
+    let mut rest = line;
+    // Inline code is verbatim: emphasis and link markers inside it are text,
+    // and only the backtick delimiters themselves are dropped.
+    while let Some(open) = rest.find('`') {
+        out.push_str(&strip_emphasis(&strip_links(&rest[..open])));
+        let after = &rest[open + 1..];
+        match after.find('`') {
+            Some(close) => {
+                out.push_str(&after[..close]);
+                rest = &after[close + 1..];
+            }
+            None => rest = after,
+        }
+    }
+    out.push_str(&strip_emphasis(&strip_links(rest)));
+    out
 }
 
 fn strip_links(text: &str) -> String {
@@ -316,21 +332,34 @@ fn strip_links(text: &str) -> String {
 fn strip_emphasis(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
+    // Pairing, not literal dropping: `_word_` loses both underscores while
+    // snake_case keeps its inner underscores as plain text.
+    let mut open_underscore = false;
+    let mut prev_alnum = false;
     while let Some(c) = chars.next() {
         match c {
             '*' => {
                 if chars.peek() == Some(&'*') {
                     chars.next();
                 }
+                prev_alnum = false;
             }
             '_' => {
                 if chars.peek() == Some(&'_') {
                     chars.next();
-                } else if out.ends_with(|c: char| c.is_alphanumeric()) {
+                } else if open_underscore {
+                    open_underscore = false;
+                } else if !prev_alnum && chars.peek().is_some_and(|n| !n.is_whitespace()) {
+                    open_underscore = true;
+                } else {
                     out.push(c);
                 }
+                prev_alnum = false;
             }
-            _ => out.push(c),
+            _ => {
+                out.push(c);
+                prev_alnum = c.is_alphanumeric();
+            }
         }
     }
     out
