@@ -866,11 +866,16 @@ fn compatibility_methods_accept_host_field_names_and_aliases() {
 }
 
 #[test]
-fn cwd_must_be_absolute() {
+fn cwd_must_be_absolute_when_required() {
     let params = json!({"cwd": "relative"});
-    assert!(cwd_from_params(&params).is_err());
+    assert!(required_cwd_from_params(&params).is_err());
     let params = json!({"cwd": "/tmp"});
-    assert_eq!(cwd_from_params(&params).unwrap(), Path::new("/tmp"));
+    assert_eq!(
+        required_cwd_from_params(&params).unwrap(),
+        Path::new("/tmp")
+    );
+    let missing = json!({});
+    assert!(required_cwd_from_params(&missing).is_err());
 }
 
 #[test]
@@ -928,7 +933,7 @@ fn config_options_current_model_prepended_when_not_listed() {
 }
 
 #[test]
-fn legacy_models_catalog_is_emitted_alongside_config_options() {
+fn models_catalog_travels_under_model_option_meta() {
     let state = SessionUiState {
         provider_name: Some("deepseek".to_string()),
         model: Some("deepseek-v4-flash".to_string()),
@@ -939,8 +944,20 @@ fn legacy_models_catalog_is_emitted_alongside_config_options() {
     insert_session_configuration(&mut result, &state);
 
     assert!(result["configOptions"].is_array());
-    assert_eq!(result["models"]["currentModelId"], "deepseek-v4-flash");
-    let ids: Vec<&str> = result["models"]["availableModels"]
+    assert!(
+        result.get("models").is_none(),
+        "the spec forbids custom root keys on session/new results"
+    );
+    let model_option = result["configOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["id"] == "model")
+        .cloned()
+        .unwrap();
+    let meta = &model_option["_meta"]["com.jcode/models"];
+    assert_eq!(meta["currentModelId"], "deepseek-v4-flash");
+    let ids: Vec<&str> = meta["availableModels"]
         .as_array()
         .unwrap()
         .iter()
@@ -1100,6 +1117,73 @@ fn event_mapper_maps_todos_to_plan_updates() {
                 {"content": "ship", "status": "pending", "priority": "medium"},
             ]
         })]
+    );
+}
+
+#[test]
+fn event_mapper_todos_use_plan_update_when_plan_advertised() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    mapper.reconfigure(AcpProfile::Standard, false, false, false, true);
+    let payload = json!({
+        "todos": [
+            {"content": "write tests", "status": "completed", "priority": "high"},
+        ]
+    })
+    .to_string();
+    let updates = mapper.map_event(ServerEvent::Todos {
+        session_id: "session1".to_string(),
+        payload,
+        pushes: true,
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "plan_update",
+            "plan": {
+                "type": "items",
+                "planId": "jcode-todo-plan",
+                "entries": [
+                    {"content": "write tests", "status": "completed", "priority": "high"},
+                ]
+            }
+        })]
+    );
+}
+
+#[test]
+fn stdio_mcp_servers_parse_acp_entries() {
+    let params = json!({
+        "mcpServers": [
+            {
+                "name": "acp-tck-stub",
+                "command": "/usr/bin/python3",
+                "args": ["stub.py", "/tmp/marker"],
+                "env": [{"name": "ACP_TCK_CANARY", "value": "yes"}],
+            }
+        ]
+    });
+    let servers = stdio_mcp_servers_from_params(&params).unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].0, "acp-tck-stub");
+    assert_eq!(servers[0].1.command, "/usr/bin/python3");
+    assert_eq!(servers[0].1.args, ["stub.py", "/tmp/marker"]);
+    assert_eq!(
+        servers[0].1.env.get("ACP_TCK_CANARY").map(String::as_str),
+        Some("yes")
+    );
+
+    let http = json!({
+        "mcpServers": [
+            {"name": "remote", "type": "http", "url": "https://example.invalid"}
+        ]
+    });
+    assert!(stdio_mcp_servers_from_params(&http).is_err());
+    let missing_name = json!({"mcpServers": [{"command": "x"}]});
+    assert!(stdio_mcp_servers_from_params(&missing_name).is_err());
+    assert!(
+        stdio_mcp_servers_from_params(&json!({}))
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -2156,20 +2240,20 @@ fn compaction_update_requires_client_capability() {
         active_messages: None,
     };
     let mut mapper = EventMapper::new("session1".into(), AcpProfile::Standard, false, false);
-    mapper.reconfigure(AcpProfile::Standard, false, false, false);
+    mapper.reconfigure(AcpProfile::Standard, false, false, false, false);
     assert!(
         mapper.map_event(event.clone()).is_empty(),
         "without the capability and the extended profile, compaction stays silent"
     );
 
     let mut mapper = EventMapper::new("session1".into(), AcpProfile::Full, false, false);
-    mapper.reconfigure(AcpProfile::Full, false, false, false);
+    mapper.reconfigure(AcpProfile::Full, false, false, false, false);
     let fallback = mapper.map_event(event.clone());
     assert_eq!(fallback.len(), 1);
     assert_eq!(fallback[0]["sessionUpdate"], "agent_message_chunk");
 
     let mut mapper = EventMapper::new("session1".into(), AcpProfile::Standard, false, false);
-    mapper.reconfigure(AcpProfile::Standard, false, false, true);
+    mapper.reconfigure(AcpProfile::Standard, false, false, true, false);
     let updates = mapper.map_event(event);
     assert_eq!(updates.len(), 2);
     assert_eq!(updates[0]["sessionUpdate"], "compaction_update");
