@@ -1126,6 +1126,25 @@ fn handle_server_event_inner(
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
+            // Snapshot the failed turn's payload before the cleanup below (and
+            // the retry-budget bookkeeping) clears it, so a fallback offer
+            // armed at a terminal no-retry point can resend it after the user
+            // accepts a switch to a working route. The snapshot must also run
+            // before the auto-retry-disabled drop: that drop clears the pending
+            // message and restores the raw input to the box, so a snapshot
+            // taken after it would arm the fallback offer with an empty
+            // payload (images lost, text never resent).
+            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
+                app_mod::FallbackResendPayload {
+                    content: pending.content.clone(),
+                    images: pending.images.clone(),
+                    is_system: pending.is_system,
+                    auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
+                    system_reminder: pending.system_reminder.clone(),
+                    raw_input: app.last_submitted_input.clone(),
+                }
+            });
             // Auto-retry disabled: do not arm a timed hold the client would
             // only cancel when the deadline expires. Skip straight to the
             // terminal error path so the failed prompt returns immediately.
@@ -1175,21 +1194,8 @@ fn handle_server_event_inner(
             app.remote_resume_activity = None;
             app.batch_progress = None;
             app.streaming_tool_calls.clear();
-            // Snapshot the failed turn's payload before the cleanup below (and
-            // the retry-budget bookkeeping) clears it, so a fallback offer
-            // armed at a terminal no-retry point can resend it after the user
-            // accepts a switch to a working route.
-            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
-                app_mod::FallbackResendPayload {
-                    content: pending.content.clone(),
-                    images: pending.images.clone(),
-                    is_system: pending.is_system,
-                    auto_retry: pending.auto_retry,
-                    retry_attempts: pending.retry_attempts,
-                    system_reminder: pending.system_reminder.clone(),
-                    raw_input: app.last_submitted_input.clone(),
-                }
-            });
+            // Snapshot moved above: see the failed_fallback_payload capture
+            // before the auto-retry-disabled drop.
             if !is_failover_prompt {
                 app.push_turn_notice(
                     DisplayMessage::error(
