@@ -262,31 +262,12 @@ pub(super) fn inventory_lines(
             .or_else(|| host.strip_prefix("http://"))
             .unwrap_or(&host)
             .to_string();
-        let stored = jcode_env::var(crate::serverless_client::SERVERLESS_STORED_PROVIDERS_ENV)
-            .unwrap_or_else(|error| {
-                if matches!(error, std::env::VarError::NotUnicode(_)) {
-                    crate::logging::debug("Stored serverless provider list is not Unicode");
-                }
-                String::new()
-            });
-        let vault_text = if stored.trim().is_empty() {
-            "none".to_string()
-        } else {
-            stored.replace(',', ", ")
-        };
         lines.insert(
             0,
-            Line::from(vec![
-                Span::styled("● ", Style::default().fg(rgb(100, 200, 100))),
-                Span::styled(
-                    format!("serverless {host}"),
-                    Style::default().fg(rgb(186, 139, 255)),
-                ),
-                Span::styled(
-                    format!(" · vault: {vault_text} · ⇅ synced ⌂ local only ☁ serverless only"),
-                    Style::default().fg(dim_color()),
-                ),
-            ]),
+            Line::from(Span::styled(
+                format!("serverless {host}"),
+                Style::default().fg(dim_color()),
+            )),
         );
     }
     lines
