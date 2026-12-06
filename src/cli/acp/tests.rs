@@ -407,12 +407,14 @@ fn prompt_response_reports_usage_accumulated_across_the_turn() {
         prompt_response("end_turn", &usage),
         json!({
             "stopReason": "end_turn",
-            "usage": {
-                "totalTokens": 57,
-                "inputTokens": 30,
-                "outputTokens": 5,
-                "cachedReadTokens": 10,
-                "cachedWriteTokens": 12,
+            "_meta": {
+                "com.jcode/usage": {
+                    "totalTokens": 57,
+                    "inputTokens": 30,
+                    "outputTokens": 5,
+                    "cachedReadTokens": 10,
+                    "cachedWriteTokens": 12,
+                }
             }
         })
     );
@@ -431,10 +433,12 @@ fn prompt_response_omits_unreported_usage_and_cache_fields() {
         prompt_response("cancelled", &usage),
         json!({
             "stopReason": "cancelled",
-            "usage": {
-                "totalTokens": 12,
-                "inputTokens": 10,
-                "outputTokens": 2,
+            "_meta": {
+                "com.jcode/usage": {
+                    "totalTokens": 12,
+                    "inputTokens": 10,
+                    "outputTokens": 2,
+                }
             }
         })
     );
@@ -452,8 +456,8 @@ fn initialize_standard_omits_jcode_meta() {
 fn initialize_advertises_session_fork() {
     let result = initialize_result(&json!({"protocolVersion": 1}), AcpProfile::Standard);
     assert!(
-        result["agentCapabilities"]["sessionCapabilities"]["fork"].is_object(),
-        "ACP clients fork a chat only when the capability is advertised"
+        result["agentCapabilities"]["sessionCapabilities"]["_meta"]["com.jcode/fork"].is_object(),
+        "session/fork is a jcode extension advertised under the _meta capability key"
     );
 }
 
@@ -461,21 +465,31 @@ fn initialize_advertises_session_fork() {
 fn subagents_capability_requires_an_object_shape() {
     // Per the ACP v1 schema, clientCapabilities.subagents is an object
     // capability (`{}`); scalars and null are not advertisements.
-    assert!(client_advertises_subagents(&json!({
-        "clientCapabilities": {"subagents": {}}
-    })));
-    assert!(!client_advertises_subagents(&json!({
-        "clientCapabilities": {"subagents": true}
-    })));
-    assert!(!client_advertises_subagents(&json!({
-        "clientCapabilities": {"subagents": false}
-    })));
-    assert!(!client_advertises_subagents(&json!({
-        "clientCapabilities": {"subagents": null}
-    })));
-    assert!(!client_advertises_subagents(
-        &json!({"clientCapabilities": {}})
-    ));
+    assert!(
+        ClientCapabilities::from_params(&json!({
+            "clientCapabilities": {"subagents": {}}
+        }))
+        .subagents
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!({
+            "clientCapabilities": {"subagents": true}
+        }))
+        .subagents
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!({
+            "clientCapabilities": {"subagents": false}
+        }))
+        .subagents
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!({
+            "clientCapabilities": {"subagents": null}
+        }))
+        .subagents
+    );
+    assert!(!ClientCapabilities::from_params(&json!({"clientCapabilities": {}})).subagents);
 }
 
 #[test]
@@ -1602,20 +1616,32 @@ fn memory_activity_fallback_only_for_long_running_states() {
 }
 
 #[test]
-fn client_supports_notices_parsing() {
-    assert!(client_supports_notices(
-        json!({"clientCapabilities": {"session": {"notices": {}}}}).as_object(),
-    ));
-    assert!(!client_supports_notices(
-        json!({"clientCapabilities": {"session": {"notices": null}}}).as_object(),
-    ));
-    assert!(!client_supports_notices(
-        json!({"clientCapabilities": {"session": {"notices": true}}}).as_object(),
-    ));
-    assert!(!client_supports_notices(
-        json!({"clientCapabilities": {"session": {}}}).as_object(),
-    ));
-    assert!(!client_supports_notices(None));
+fn client_capabilities_notices_parsing() {
+    assert!(
+        ClientCapabilities::from_params(&json!(
+            {"clientCapabilities": {"session": {"notices": {}}}}
+        ))
+        .notices
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!(
+            {"clientCapabilities": {"session": {"notices": null}}}
+        ))
+        .notices
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!(
+            {"clientCapabilities": {"session": {"notices": true}}}
+        ))
+        .notices
+    );
+    assert!(
+        !ClientCapabilities::from_params(&json!(
+            {"clientCapabilities": {"session": {}}}
+        ))
+        .notices
+    );
+    assert!(!ClientCapabilities::from_params(&json!({})).notices);
 }
 
 fn turn_envelope(event: ServerEvent) -> ServerEvent {
@@ -2100,4 +2126,106 @@ fn session_list_empty_store_returns_empty_array() {
         result["sessions"].as_array().is_some_and(Vec::is_empty),
         "empty store must return an empty sessions array"
     );
+}
+
+#[test]
+fn initialize_advertises_compaction_and_notices_capabilities_parsed_together() {
+    let capabilities = ClientCapabilities::from_params(&json!({
+        "clientCapabilities": {
+            "session": {"compaction": {}, "notices": {}},
+            "subagents": {},
+        }
+    }));
+    assert!(capabilities.compaction);
+    assert!(capabilities.notices);
+    assert!(capabilities.subagents);
+    assert!(!ClientCapabilities::from_params(&json!({})).compaction);
+}
+
+#[test]
+fn compaction_update_requires_client_capability() {
+    let event = ServerEvent::Compaction {
+        trigger: "background".into(),
+        pre_tokens: None,
+        post_tokens: None,
+        tokens_saved: None,
+        duration_ms: None,
+        messages_dropped: None,
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+    };
+    let mut mapper = EventMapper::new("session1".into(), AcpProfile::Standard, false, false);
+    mapper.reconfigure(AcpProfile::Standard, false, false, false);
+    assert!(
+        mapper.map_event(event.clone()).is_empty(),
+        "without the capability and the extended profile, compaction stays silent"
+    );
+
+    let mut mapper = EventMapper::new("session1".into(), AcpProfile::Full, false, false);
+    mapper.reconfigure(AcpProfile::Full, false, false, false);
+    let fallback = mapper.map_event(event.clone());
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0]["sessionUpdate"], "agent_message_chunk");
+
+    let mut mapper = EventMapper::new("session1".into(), AcpProfile::Standard, false, false);
+    mapper.reconfigure(AcpProfile::Standard, false, false, true);
+    let updates = mapper.map_event(event);
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["sessionUpdate"], "compaction_update");
+    assert_eq!(updates[0]["status"], "in_progress");
+    assert_eq!(updates[1]["status"], "completed");
+    let id = updates[0]["compactionId"].as_str().unwrap();
+    assert_eq!(updates[1]["compactionId"].as_str().unwrap(), id);
+    assert!(
+        id.contains("session1"),
+        "compaction ids stay opaque but unique"
+    );
+}
+
+#[tokio::test]
+async fn replay_history_includes_message_ids_and_tool_calls() {
+    let message = crate::protocol::HistoryMessage {
+        response_stats: None,
+        role: "assistant".into(),
+        content: "ran a tool".into(),
+        tool_calls: Some(vec!["bash".into(), "read".into()]),
+        tool_data: None,
+    };
+    let (buffer_tx, mut buffer_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let captured = tokio::io::BufWriter::new(CaptureWriter { tx: buffer_tx });
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(captured) as _));
+
+    runtime
+        .replay_history("existing", vec![message])
+        .await
+        .expect("replay completes");
+
+    let mut output = String::new();
+    while let Ok(chunk) = buffer_rx.try_recv() {
+        output.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let updates: Vec<Value> = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value: &Value| value["method"] == "session/update")
+        .map(|value: Value| value["params"]["update"].clone())
+        .collect();
+    assert_eq!(
+        updates[0]["sessionUpdate"], "agent_message_chunk",
+        "the text record replays first"
+    );
+    assert_eq!(updates[0]["messageId"], "jcode-history-0");
+    assert_eq!(
+        updates[1]["sessionUpdate"], "tool_call",
+        "persisted tool calls replay as tool_call updates"
+    );
+    assert_eq!(
+        updates[1]["toolCallId"], "jcode-history-0:0:bash",
+        "replayed tool call ids embed message id, index, and name"
+    );
+    assert_eq!(updates[1]["status"], "completed");
+    assert_eq!(updates[2]["toolCallId"], "jcode-history-0:1:read");
+    assert_eq!(updates.len(), 3);
 }

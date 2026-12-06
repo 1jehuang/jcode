@@ -20,6 +20,8 @@ const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 const JSONRPC_SERVER_ERROR: i64 = -32000;
+const JSONRPC_REQUEST_CANCELLED: i64 = -32800;
+const JSONRPC_RESOURCE_NOT_FOUND: i64 = -32002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpProfile {
@@ -97,6 +99,33 @@ impl DaemonSession {
     fn skills(&self) -> crate::skill::SkillRegistry {
         crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
             .unwrap_or_default()
+    }
+}
+
+/// Client capabilities from `initialize`, captured once and shared with every
+/// session mapper.
+#[derive(Clone, Debug, Default)]
+struct ClientCapabilities {
+    notices: bool,
+    subagents: bool,
+    compaction: bool,
+}
+
+impl ClientCapabilities {
+    fn from_params(params: &Value) -> Self {
+        let caps = params.get("clientCapabilities");
+        let session = caps.and_then(|caps| caps.get("session"));
+        Self {
+            notices: session
+                .and_then(|session| session.get("notices"))
+                .is_some_and(|value| value.is_object()),
+            compaction: session
+                .and_then(|session| session.get("compaction"))
+                .is_some_and(|value| value.is_object()),
+            subagents: caps
+                .and_then(|caps| caps.get("subagents"))
+                .is_some_and(|value| value.is_object()),
+        }
     }
 }
 
@@ -278,11 +307,12 @@ fn is_refusal_stop_reason(reason: &str) -> bool {
 
 fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
     let mut response = json!({ "stopReason": stop_reason });
-    if let Some(usage) = usage.to_acp() {
-        response
-            .as_object_mut()
-            .expect("prompt response is an object")
-            .insert("usage".to_string(), usage);
+    if let Some(usage) = usage.to_acp()
+        && let Some(object) = response.as_object_mut()
+    {
+        // The response root is reserved for future ACP versions, so the usage
+        // breakdown travels under the extension _meta key instead.
+        object.insert("_meta".to_string(), json!({ "com.jcode/usage": usage }));
     }
     response
 }
@@ -329,6 +359,13 @@ struct AcpRuntime {
     /// Whether the client's `initialize` advertised
     /// `clientCapabilities.session.notices`, gating notice forwarding.
     notices_enabled: Arc<AtomicBool>,
+    /// Whether the client advertised `clientCapabilities.session.compaction`,
+    /// gating `compaction_update` / `compaction_summary_chunk` output.
+    compaction_supported: Arc<AtomicBool>,
+    /// Whether a valid `initialize` request has been processed. The spec
+    /// requires rejecting every other request before initialization with
+    /// JSON-RPC invalid request (-32600).
+    initialized: Arc<AtomicBool>,
 }
 
 impl AcpRuntime {
@@ -349,12 +386,19 @@ impl AcpRuntime {
             provider_profile,
             subagents_supported: Arc::new(AtomicBool::new(false)),
             notices_enabled: Arc::new(AtomicBool::new(false)),
+            compaction_supported: Arc::new(AtomicBool::new(false)),
+            initialized: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Whether the client advertised the ACP `subagents` capability.
     fn subagents_supported(&self) -> bool {
         self.subagents_supported.load(Ordering::SeqCst)
+    }
+
+    /// Whether the client advertised the ACP `session.compaction` capability.
+    fn compaction_supported(&self) -> bool {
+        self.compaction_supported.load(Ordering::SeqCst)
     }
 
     async fn run(self) -> Result<()> {
@@ -414,16 +458,32 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
-                self.subagents_supported.store(
-                    client_advertises_subagents(&message.params),
-                    Ordering::SeqCst,
-                );
-                let notices_enabled = client_supports_notices(message.params.as_object());
+                let capabilities = ClientCapabilities::from_params(&message.params);
+                self.subagents_supported
+                    .store(capabilities.subagents, Ordering::SeqCst);
+                self.compaction_supported
+                    .store(capabilities.compaction, Ordering::SeqCst);
                 self.notices_enabled
-                    .store(notices_enabled, Ordering::Relaxed);
+                    .store(capabilities.notices, Ordering::Relaxed);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
+                    self.initialized.store(true, Ordering::SeqCst);
+                }
+            }
+            "$/cancel_request" => {
+                self.handle_cancel_request(message).await?;
+            }
+            _ if !self.initialized.load(Ordering::SeqCst) => {
+                // Every request before a successful initialize is invalid per
+                // the ACP spec, regardless of the method.
+                if let Some(id) = message.id {
+                    self.write_error_value(
+                        id,
+                        JSONRPC_INVALID_REQUEST,
+                        "Agent is not initialized; send initialize first".to_string(),
+                    )
+                    .await?;
                 }
             }
             "session/new" => self.handle_session_new(message).await?,
@@ -592,6 +652,37 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// `$/cancel_request`: optional JSON-RPC cancellation. jcode has no
+    /// mid-flight method worth aborting (prompts are cancelled via
+    /// `session/cancel`), so respond with the reserved Request cancelled
+    /// error, which the spec allows when the receiver does not abort.
+    async fn handle_cancel_request(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        self.write_error_value(
+            id,
+            JSONRPC_REQUEST_CANCELLED,
+            "Request cancelled".to_string(),
+        )
+        .await
+    }
+
+    /// -32002 error with `data.sessionId`, the spec shape for a referenced
+    /// session that does not exist.
+    async fn write_unknown_session_error(&self, id: Value, session_id: &str) -> Result<()> {
+        self.write_value(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": JSONRPC_RESOURCE_NOT_FOUND,
+                "message": format!("Session not found: {session_id}"),
+                "data": { "sessionId": session_id },
+            }
+        }))
+        .await
+    }
+
     async fn handle_session_prompt(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(id) = message.id else {
             return Ok(());
@@ -618,12 +709,7 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         let Some(session) = session else {
-            self.write_error_value(
-                id,
-                JSONRPC_INVALID_PARAMS,
-                format!("Unknown ACP session id: {session_id}"),
-            )
-            .await?;
+            self.write_unknown_session_error(id, &session_id).await?;
             return Ok(());
         };
 
@@ -844,12 +930,7 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         let Some(session) = session else {
-            self.write_error_value(
-                id,
-                JSONRPC_INVALID_PARAMS,
-                format!("Unknown ACP session id: {session_id}"),
-            )
-            .await?;
+            self.write_unknown_session_error(id, &session_id).await?;
             return Ok(());
         };
         if session.prompt_running.load(Ordering::SeqCst) {
@@ -883,7 +964,7 @@ impl AcpRuntime {
                     .await?;
                 wait_for_effort_changed(&session, request_id).await
             }
-            other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
+            other => Err(anyhow::anyhow!("__unknown__{other}")),
         };
 
         match apply_result {
@@ -905,12 +986,25 @@ impl AcpRuntime {
                 .await?;
             }
             Err(err) => {
-                self.write_error_value(
-                    id,
-                    JSONRPC_SERVER_ERROR,
-                    format!("Failed to set {config_id}: {err:#}"),
-                )
-                .await?;
+                // Unknown config ids and unsupported values are client errors
+                // (-32602); everything else stays a server error.
+                let message = format!("Failed to set {config_id}: {err:#}");
+                if let Some(inner) = err.chain().find_map(|cause| {
+                    cause
+                        .to_string()
+                        .strip_prefix("__unknown__")
+                        .map(str::to_string)
+                }) {
+                    self.write_error_value(
+                        id,
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Unknown config option id: {inner}"),
+                    )
+                    .await?;
+                } else {
+                    self.write_error_value(id, JSONRPC_SERVER_ERROR, message)
+                        .await?;
+                }
             }
         }
         Ok(())
@@ -1055,6 +1149,7 @@ impl AcpRuntime {
                 self.profile,
                 self.notices_enabled.load(Ordering::Relaxed),
                 self.subagents_supported(),
+                self.compaction_supported(),
             ))
     }
 
@@ -1162,6 +1257,7 @@ impl AcpRuntime {
                 self.profile,
                 self.notices_enabled.load(Ordering::Relaxed),
                 self.subagents_supported(),
+                self.compaction_supported(),
             ))
     }
 
@@ -1170,18 +1266,24 @@ impl AcpRuntime {
         session_id: &str,
         messages: Vec<crate::protocol::HistoryMessage>,
     ) -> Result<()> {
-        for message in messages {
+        // The full conversation replays before the response: text per record
+        // under a unique messageId, plus every persisted tool call so clients
+        // reconstruct the transcript, not just the prose. The saved todo plan
+        // is replayed separately by the forwarded Todos event on attach.
+        for (record, message) in messages.iter().enumerate() {
             let update_name = match message.role.as_str() {
                 "user" => "user_message_chunk",
                 "assistant" => "agent_message_chunk",
                 _ => "agent_message_chunk",
             };
+            let message_id = format!("jcode-history-{record}");
             self.write_notification(
                 "session/update",
                 json!({
                     "sessionId": session_id,
                     "update": {
                         "sessionUpdate": update_name,
+                        "messageId": message_id,
                         "content": {
                             "type": "text",
                             "text": message.content,
@@ -1190,6 +1292,28 @@ impl AcpRuntime {
                 }),
             )
             .await?;
+            for (index, call) in message
+                .tool_calls
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                self.write_notification(
+                    "session/update",
+                    json!({
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": format!("{message_id}:{index}:{call}"),
+                            "title": tool_title(call),
+                            "kind": tool_kind(call),
+                            "status": "completed",
+                        }
+                    }),
+                )
+                .await?;
+            }
         }
         Ok(())
     }
@@ -1750,6 +1874,12 @@ struct EventMapper {
     _session_id: String,
     profile: AcpProfile,
     notices_enabled: bool,
+    /// Whether the client advertised `session.compaction`, gating the
+    /// `compaction_update` / `compaction_summary_chunk` variants.
+    compaction_enabled: bool,
+    /// Daemon compaction sequence -> opaque ACP compactionId, so a
+    /// compaction's in-progress and terminal updates share one stable id.
+    compaction_ids: HashMap<u64, String>,
     last_memory_state: Option<&'static str>,
     /// Last consecutive notification identity (sender, type tag, message), so
     /// identical repeats (progress spam) are dropped instead of
@@ -1808,25 +1938,6 @@ fn compatibility_option_value(
         })
 }
 
-/// Whether the client's `initialize` request advertises the
-/// `clientCapabilities.session.notices` capability.
-fn client_supports_notices(params: Option<&serde_json::Map<String, Value>>) -> bool {
-    params
-        .and_then(|params| params.get("clientCapabilities"))
-        .and_then(|caps| caps.get("session"))
-        .and_then(|session| session.get("notices"))
-        .is_some_and(|notices| notices.is_object())
-}
-
-/// Whether the client's `initialize` request advertises the ACP
-/// `subagents` capability. Omitted and `null` both mean unsupported.
-fn client_advertises_subagents(params: &Value) -> bool {
-    params
-        .get("clientCapabilities")
-        .and_then(|caps| caps.get("subagents"))
-        .is_some_and(|value| value.is_object())
-}
-
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
     // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
     // version regardless of the `protocolVersion` the client requested.
@@ -1845,9 +1956,12 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         },
         "sessionCapabilities": {
             "close": {},
-            "fork": {},
             "list": {},
             "resume": {},
+            // session/fork is a jcode extension, not stable v1; the root
+            // capability namespace is reserved, so it is advertised under the
+            // _meta extension key for jcode-aware hosts.
+            "_meta": { "com.jcode/fork": {} },
         }
     });
 
