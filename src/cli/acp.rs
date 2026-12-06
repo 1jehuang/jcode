@@ -1623,7 +1623,11 @@ impl AcpRuntime {
                 mapper.map_event(event.clone())
             };
             for update in updates {
-                self.write_notification("session/update", update).await?;
+                self.write_notification(
+                    "session/update",
+                    json!({"sessionId": session.session_id, "update": update}),
+                )
+                .await?;
             }
         }
         Ok(event)
