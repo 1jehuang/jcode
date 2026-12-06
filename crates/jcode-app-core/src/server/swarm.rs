@@ -1028,6 +1028,25 @@ pub(super) async fn broadcast_swarm_status(
     });
 }
 
+/// Publish a swarm status snapshot right away, bypassing the debounce path.
+/// Terminal transitions need this: callers such as `handle_comm_stop` remove
+/// the member as soon as `update_member_status` returns, so the snapshot must
+/// already be queued or the removal swallows the member's final status.
+async fn broadcast_swarm_status_immediate(
+    swarm_id: &str,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+) {
+    let session_ids: Vec<String> = {
+        let swarms = swarms_by_id.read().await;
+        swarms
+            .get(swarm_id)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default()
+    };
+    broadcast_swarm_status_now(session_ids, swarm_members).await;
+}
+
 /// Broadcast the authoritative swarm plan snapshot.
 ///
 /// Plan snapshots are sent to explicit plan participants. If a plan has no
@@ -1862,7 +1881,11 @@ pub(super) async fn update_member_status_with_report_tldr(
             .await;
         }
 
-        broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
+        if member_status_is_terminal(status) {
+            broadcast_swarm_status_immediate(id, swarm_members, swarms_by_id).await;
+        } else {
+            broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
+        }
 
         let should_notify_coordinator = status_changed
             && ((status == "completed")

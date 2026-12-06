@@ -777,9 +777,10 @@ async fn stopped_member_broadcasts_terminal_status_before_removal() {
     )])));
     let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
 
-    // The stop path in `handle_comm_stop` runs this exact sequence: mark
-    // stopped, broadcast, then remove. Clients must observe the terminal
-    // status, not a silent vanish from a running snapshot.
+    // `handle_comm_stop` removes the member as soon as `update_member_status`
+    // returns, without waiting for any debounced broadcast. Two members cross
+    // the debounce threshold, so the stopped snapshot must be published on the
+    // immediate terminal path or the removal swallows the final status.
     update_member_status(
         "worker",
         "running",
@@ -802,10 +803,22 @@ async fn stopped_member_broadcasts_terminal_status_before_removal() {
         None,
     )
     .await;
+    {
+        let mut members = swarm_members.write().await;
+        members.remove("worker");
+    }
+    remove_session_from_swarm(
+        "worker",
+        "swarm-1",
+        &swarm_members,
+        &swarms_by_id,
+        &swarm_coordinators,
+        &swarm_plans,
+    )
+    .await;
+    assert!(swarm_members.read().await.get("worker").is_none());
 
     let mut saw_stopped = false;
-    // Two members cross the broadcast debounce threshold, so the stopped
-    // snapshot arrives through the 75ms debounced path.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !saw_stopped && tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(200), worker_rx.recv()).await {
@@ -822,21 +835,6 @@ async fn stopped_member_broadcasts_terminal_status_before_removal() {
         "worker broadcast a stopped status before removal"
     );
 
-    // Removal after the broadcast leaves no member behind.
-    {
-        let mut members = swarm_members.write().await;
-        members.remove("worker");
-    }
-    remove_session_from_swarm(
-        "worker",
-        "swarm-1",
-        &swarm_members,
-        &swarms_by_id,
-        &swarm_coordinators,
-        &swarm_plans,
-    )
-    .await;
-    assert!(swarm_members.read().await.get("worker").is_none());
     drop(parent_rx);
 }
 
