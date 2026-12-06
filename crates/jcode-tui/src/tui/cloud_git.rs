@@ -231,7 +231,7 @@ pub(crate) async fn bounded_output_for(
                 command.as_std_mut().pre_exec(move || {
                     jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
                     if jcode_sys::getppid() as u32 != parent {
-                        let _ = jcode_sys::raise(libc::SIGKILL);
+                        jcode_sys::raise(libc::SIGKILL);
                     }
                     Ok(())
                 });
