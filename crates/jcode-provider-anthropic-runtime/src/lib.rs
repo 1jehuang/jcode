@@ -92,13 +92,13 @@ fn configured_direct_headers() -> Result<HeaderMap> {
     let config_fallback = || -> HeaderMap {
         let mut result = HeaderMap::new();
         let config = jcode_base::config::config();
-        if let Some(user_agent) = config.provider.user_agent.as_deref() {
-            if let (Ok(name), Ok(value)) = (
+        if let Some(user_agent) = config.provider.user_agent.as_deref()
+            && let (Ok(name), Ok(value)) = (
                 HeaderName::from_bytes(b"User-Agent"),
                 HeaderValue::from_str(user_agent),
-            ) {
-                result.insert(name, value);
-            }
+            )
+        {
+            result.insert(name, value);
         }
         for (name, value) in &config.provider.headers {
             let (Ok(name), Ok(value)) = (

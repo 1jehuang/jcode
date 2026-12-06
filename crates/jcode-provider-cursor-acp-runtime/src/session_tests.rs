@@ -522,18 +522,14 @@ async fn permission_resolver_is_live_and_explicit_environment_override_wins() {
     struct RestoreEnv(Option<std::ffi::OsString>);
     impl Drop for RestoreEnv {
         fn drop(&mut self) {
-            unsafe {
-                match &self.0 {
-                    Some(value) => std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", value),
-                    None => std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION"),
-                }
+            match &self.0 {
+                Some(value) => jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", value),
+                None => jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION"),
             }
         }
     }
-    let _restore = RestoreEnv(std::env::var_os("JCODE_CURSOR_ACP_PERMISSION"));
-    unsafe {
-        std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
-    }
+    let _restore = RestoreEnv(jcode_env::var_os("JCODE_CURSOR_ACP_PERMISSION"));
+    jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
     let mut fake = FakeAgent::new();
     std::fs::write(fake.root.path().join("permission"), "").unwrap();
     let mode = Arc::new(RwLock::new("yolo".to_string()));
@@ -548,14 +544,10 @@ async fn permission_resolver_is_live_and_explicit_environment_override_wins() {
     history.push(Message::user("safe-after-reload"));
     prompt(&fake.provider, &history, "").await.unwrap();
     assert_eq!(fake.pid().await, pid);
-    unsafe {
-        std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo");
-    }
+    jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo");
     history.push(Message::user("explicit-override"));
     prompt(&fake.provider, &history, "").await.unwrap();
-    unsafe {
-        std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
-    }
+    jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
     prompt(
         fake.provider.fork().as_ref(),
         &[Message::user("fork-safe")],
@@ -604,23 +596,17 @@ async fn endpoint_identity_is_captured_and_isolates_fresh_shared_catalogs() {
     struct RestoreEndpoint(Option<std::ffi::OsString>);
     impl Drop for RestoreEndpoint {
         fn drop(&mut self) {
-            unsafe {
-                match &self.0 {
-                    Some(value) => std::env::set_var("CURSOR_API_ENDPOINT", value),
-                    None => std::env::remove_var("CURSOR_API_ENDPOINT"),
-                }
+            match &self.0 {
+                Some(value) => jcode_env::set_var("CURSOR_API_ENDPOINT", value),
+                None => jcode_env::remove_var("CURSOR_API_ENDPOINT"),
             }
         }
     }
-    let _restore = RestoreEndpoint(std::env::var_os("CURSOR_API_ENDPOINT"));
-    unsafe {
-        std::env::set_var("CURSOR_API_ENDPOINT", "endpoint-a");
-    }
+    let _restore = RestoreEndpoint(jcode_env::var_os("CURSOR_API_ENDPOINT"));
+    jcode_env::set_var("CURSOR_API_ENDPOINT", "endpoint-a");
     let fake = FakeAgent::new();
     fake.provider.prefetch_models().await.unwrap();
-    unsafe {
-        std::env::set_var("CURSOR_API_ENDPOINT", "endpoint-b");
-    }
+    jcode_env::set_var("CURSOR_API_ENDPOINT", "endpoint-b");
     let other = CursorAcpProvider::with_command(fake.provider.command.clone());
     assert!(other.available_models_display().is_empty());
     fake.write(

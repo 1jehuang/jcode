@@ -2218,7 +2218,7 @@ mod additional_test_provider_for_model_claude;
 fn anthropic_compatible_named_profile_resolves_display_name_to_raw_id() {
     with_clean_provider_test_env(|| {
         let temp = tempfile::TempDir::new().expect("tempdir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::config::Config::invalidate_cache();
 
