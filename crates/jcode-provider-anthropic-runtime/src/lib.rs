@@ -2213,6 +2213,8 @@ async fn stream_response(
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!("Anthropic API error ({}): {}", status, error_text),
             retry_after,

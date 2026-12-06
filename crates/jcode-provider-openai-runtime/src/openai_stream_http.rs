@@ -174,6 +174,8 @@ pub(crate) async fn stream_response_explicit(
         else {
             return Ok(());
         };
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&body));
         log_openai_stream_lifecycle(
             jcode_base::logging::LogLevel::Warn,
             "https_http_error",
@@ -186,7 +188,14 @@ pub(crate) async fn stream_response_explicit(
                         .map(|hint| hint.remaining().as_secs().to_string())
                         .unwrap_or_else(|| "none".to_string()),
                 ),
-                ("body", body.clone()),
+                (
+                    "body",
+                    if tenant {
+                        "<tenant upstream error body omitted>".to_owned()
+                    } else {
+                        body.clone()
+                    },
+                ),
                 (
                     "elapsed_ms",
                     stream_started_at.elapsed().as_millis().to_string(),
