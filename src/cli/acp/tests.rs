@@ -929,6 +929,29 @@ fn notification_notice_strips_links_and_single_asterisk_emphasis() {
 }
 
 #[test]
+fn notification_notice_strips_paired_underscores_fully() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "_temporarily_ rerouted",
+    ));
+    assert_eq!(updates[0]["description"], "temporarily rerouted");
+}
+
+#[test]
+fn notification_notice_keeps_inline_code_content_verbatim() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let updates = mapper.map_event(notification_event(
+        Some("background_task"),
+        "cleaned logs: `rm *.log` in _tmp_",
+    ));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert_eq!(description, "cleaned logs: rm *.log in tmp");
+    assert!(!description.contains('`'));
+    assert!(!description.contains('_'));
+}
+
+#[test]
 fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
     let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
     assert_eq!(
