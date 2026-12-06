@@ -66,9 +66,9 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
                 centered_mode: centered,
                 chat_native_scrollbar: scrollbar,
                 info_widget_data: info_widget::InfoWidgetData {
-                    model: Some("gpt-5.6-sol".into()),
-                    // Use a detail fact: session identity is not a widget row.
-                    upstream_provider: Some(WIDGET.into()),
+                    // Sentinel rides the model fact: the Overview's Models section
+                    // paints it; the upstream row is excluded from the Overview.
+                    model: Some(WIDGET.into()),
                     reasoning_effort: Some("high".into()),
                     context_limit: Some(256_000),
                     observed_context_tokens: Some(1_000),
