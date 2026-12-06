@@ -1,566 +1,540 @@
 #[test]
-fn test_handle_server_event_available_models_updated_replaces_remote_model_catalog() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.remote_available_entries = vec!["old-model".to_string()];
-    app.remote_model_options = vec![crate::provider::ModelRoute {
-        model: "old-model".to_string(),
-        provider: "OldProvider".to_string(),
-        api_method: "old-api".to_string(),
-        available: false,
-        detail: "old".to_string(),
-        usage: None,
-        cheapness: None,
-    }];
-
-    let needs_redraw = app.handle_server_event(
-        crate::protocol::ServerEvent::AvailableModelsUpdated {
-            provider_name: Some("OpenAI".to_string()),
-            provider_model: Some("new-model".to_string()),
-            available_models: vec!["new-model".to_string(), "second-model".to_string()],
-            available_model_routes: vec![crate::provider::ModelRoute {
-                model: "new-model".to_string(),
-                provider: "OpenAI".to_string(),
-                api_method: "openai-oauth".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-            }],
-        },
-        &mut remote,
-    );
-
-    assert!(needs_redraw, "catalog replacement must redraw immediately");
-    assert_eq!(
-        app.remote_available_entries,
-        vec!["new-model".to_string(), "second-model".to_string()]
-    );
-    assert_eq!(app.remote_model_options.len(), 1);
-    assert_eq!(app.remote_model_options[0].model, "new-model");
-    assert_eq!(app.remote_model_options[0].provider, "OpenAI");
-    assert!(app.remote_model_options[0].available);
-    assert_eq!(app.remote_provider_name.as_deref(), Some("OpenAI"));
-    assert_eq!(app.remote_provider_model.as_deref(), Some("new-model"));
-}
-
-#[test]
-fn test_refresh_model_list_command_shows_summary_and_status_notice() {
-    let mut app = create_refresh_summary_test_app(crate::provider::ModelCatalogRefreshSummary {
-        model_count_before: 12,
-        model_count_after: 15,
-        models_added: 3,
-        models_removed: 0,
-        models_added_names: vec![
-            "cerebras-fast".to_string(),
-            "cerebras-large".to_string(),
-            "cerebras-reasoning".to_string(),
-        ],
-        models_removed_names: Vec::new(),
-        route_count_before: 20,
-        route_count_after: 29,
-        routes_added: 9,
-        routes_removed: 0,
-        routes_changed: 2,
-    });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut bus_rx = crate::bus::Bus::global().subscribe();
-    while bus_rx.try_recv().is_ok() {}
-
-    assert!(super::model_context::handle_model_command(
-        &mut app,
-        "/refresh-model-list"
-    ));
-
-    rt.block_on(async {
-        loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(2), bus_rx.recv())
-                .await
-                .expect("timed out waiting for model refresh bus event")
-                .expect("bus should stay open");
-            let saw_completion = matches!(event, crate::bus::BusEvent::ModelRefreshCompleted(_));
-            super::local::handle_bus_event(&mut app, Ok(event));
-            if saw_completion {
-                break;
-            }
-        }
-    });
-
-    assert_eq!(
-        app.status_notice(),
-        Some("Model list refreshed: +3 models, +9 routes, ~2 changed".to_string())
-    );
-
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("Model List Refresh Complete"));
-    assert!(last.content.contains("Models: 12 → 15  (+3 / -0)"));
-    assert!(last.content.contains("Routes: 20 → 29  (+9 / -0 / ~2)"));
-    assert!(last.content.contains("Added models:"));
-    assert!(last.content.contains("cerebras-fast"));
-    assert!(last.content.contains("cerebras-large"));
-    assert!(last.content.contains("cerebras-reasoning"));
-    assert!(
-        !app.display_messages
-            .iter()
-            .any(|message| message.role == "background_task")
-    );
-    assert!(app.background_task_rows_ref().iter().any(|row| {
-        row.task_id == "refresh-model-list"
-            && row.status == crate::tui::BackgroundTaskRowStatus::Completed
-    }));
-}
-
-#[test]
-fn test_remote_available_models_updated_after_refresh_shows_summary_and_updates_catalog() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.pending_remote_model_refresh_snapshot = Some((
-        vec!["old-model".to_string()],
-        vec![crate::provider::ModelRoute {
-            model: "old-model".to_string(),
-            provider: "OpenAI".to_string(),
-            api_method: "responses".to_string(),
-            available: true,
-            detail: "old detail".to_string(),
-            usage: None,
-            cheapness: None,
-        }],
-    ));
-
-    let needs_redraw = app.handle_server_event(
-        crate::protocol::ServerEvent::AvailableModelsUpdated {
-            provider_name: None,
-            provider_model: None,
-            available_models: vec!["old-model".to_string(), "new-model".to_string()],
-            available_model_routes: vec![
-                crate::provider::ModelRoute {
-                    model: "old-model".to_string(),
-                    provider: "OpenAI".to_string(),
-                    api_method: "responses".to_string(),
-                    available: true,
-                    detail: "new detail".to_string(),
-                    usage: None,
-                    cheapness: None,
-                },
-                crate::provider::ModelRoute {
-                    model: "new-model".to_string(),
-                    provider: "OpenRouter".to_string(),
-                    api_method: "chat".to_string(),
-                    available: true,
-                    detail: String::new(),
-                    usage: None,
-                    cheapness: None,
-                },
-            ],
-        },
-        &mut remote,
-    );
-
-    assert!(
-        needs_redraw,
-        "model refresh completion must redraw immediately"
-    );
-    assert_eq!(
-        app.status_notice(),
-        Some("Model list refreshed: +1 models, +1 routes, ~1 changed".to_string())
-    );
-    assert_eq!(
-        app.remote_available_entries,
-        vec!["old-model".to_string(), "new-model".to_string()]
-    );
-    assert_eq!(app.remote_model_options.len(), 2);
-    assert!(app.pending_remote_model_refresh_snapshot.is_none());
-
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("Model List Refresh Complete"));
-    assert!(last.content.contains("Models: 1 → 2  (+1 / -0)"));
-    assert!(last.content.contains("Routes: 1 → 2  (+1 / -0 / ~1)"));
-    assert!(last.content.contains("Added models: new-model"));
-}
-
-#[test]
-fn test_remote_runtime_activity_notification_renders_as_system_message() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::Notification {
-            from_session: "jcode".to_string(),
-            from_name: Some("Jcode".to_string()),
-            notification_type: crate::protocol::NotificationType::Message {
-                scope: Some("auth_activity".to_string()),
-                channel: None,
-                tldr: None,
-            },
-            message: "**Auth Change Received**\n\nThe server is refreshing provider credentials."
-                .to_string(),
-        },
-        &mut remote,
-    );
-
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("Auth Change Received"));
-    assert_eq!(
-        app.status_notice(),
-        Some("Auth Change Received".to_string())
-    );
-}
-
-#[test]
-fn test_remote_auth_activity_notification_is_status_only_during_onboarding() {
-    let mut app = create_test_app();
-    let mut flow = crate::tui::app::onboarding_flow::OnboardingFlow::begin();
-    flow.phase = crate::tui::app::onboarding_flow::OnboardingPhase::Login { import: None };
-    app.onboarding_flow = Some(flow);
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::Notification {
-            from_session: "jcode".to_string(),
-            from_name: Some("Jcode".to_string()),
-            notification_type: crate::protocol::NotificationType::Message {
-                scope: Some("auth_activity".to_string()),
-                channel: None,
-                tldr: None,
-            },
-            message: "**Auth Change Received**\n\nThe server is refreshing provider credentials."
-                .to_string(),
-        },
-        &mut remote,
-    );
-
-    assert!(
-        app.display_messages.is_empty(),
-        "onboarding should keep auth runtime activity out of chat"
-    );
-    assert_eq!(
-        app.status_notice(),
-        Some("Auth Change Received".to_string())
-    );
-}
-
-#[test]
-fn test_remote_final_catalog_activity_is_two_lines_and_completes_model_setup() {
-    let mut app = create_test_app();
-    app.auth_catalog_refresh_pending = true;
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    let message = "**Model ready:** `gpt-5.6-sol`\nOpenAI catalog changed: models +14/-10, routes +24/-19/~3. Use `/model`.";
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::Notification {
-            from_session: "jcode".to_string(),
-            from_name: Some("Jcode".to_string()),
-            notification_type: crate::protocol::NotificationType::Message {
-                scope: Some("catalog_activity".to_string()),
-                channel: None,
-                tldr: None,
-            },
-            message: message.to_string(),
-        },
-        &mut remote,
-    );
-
-    assert!(!app.auth_catalog_refresh_pending);
-    let last = app
-        .display_messages
-        .last()
-        .expect("compact catalog message");
-    assert_eq!(last.role, "system");
-    assert_eq!(last.content.lines().count(), 2);
-    assert_eq!(last.content, message);
-}
-
-#[test]
-fn test_remote_auth_model_change_does_not_add_a_third_visible_line() {
-    let mut app = create_test_app();
-    app.auth_catalog_refresh_pending = true;
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::ModelChanged {
-            context_window: None,
-            id: 91,
-            model: "gpt-5.6-sol".to_string(),
-            provider_name: Some("OpenAI".to_string()),
-            error: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            resolved_credential: None,
-            reasoning_effort: None,
-        },
-        &mut remote,
-    );
-
-    assert_eq!(app.remote_provider_model.as_deref(), Some("gpt-5.6-sol"));
-    assert!(app.display_messages.is_empty());
-}
-
-#[test]
-fn test_remote_onboarding_catalog_activity_completes_model_setup_without_chat_noise() {
-    let mut app = create_test_app();
-    let mut flow = crate::tui::app::onboarding_flow::OnboardingFlow::begin();
-    flow.phase = crate::tui::app::onboarding_flow::OnboardingPhase::Login { import: None };
-    app.onboarding_flow = Some(flow);
-    app.auth_catalog_refresh_pending = true;
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::Notification {
-            from_session: "jcode".to_string(),
-            from_name: Some("Jcode".to_string()),
-            notification_type: crate::protocol::NotificationType::Message {
-                scope: Some("catalog_activity".to_string()),
-                channel: None,
-                tldr: None,
-            },
-            message: "**Model ready:** `gpt-5.6-sol`\nOpenAI catalog changed: models +14/-10, routes +24/-19/~3. Use `/model`.".to_string(),
-        },
-        &mut remote,
-    );
-
-    assert!(!app.auth_catalog_refresh_pending);
-    assert!(app.display_messages.is_empty());
-}
-
-#[test]
-fn test_remote_catalog_activity_notification_upserts_compact_row() {
-    let mut app = create_test_app();
-    app.auth_catalog_refresh_pending = true;
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    for message in [
-        crate::message::format_model_refresh_progress_markdown(
-            "Starting provider model catalog refresh",
-            Some(5),
-        ),
-        crate::message::format_model_refresh_progress_markdown(
-            "Waiting on provider APIs (2s elapsed)",
-            Some(20),
-        ),
-    ] {
-        app.handle_server_event(
-            crate::protocol::ServerEvent::Notification {
-                from_session: "jcode".to_string(),
-                from_name: Some("Jcode".to_string()),
-                notification_type: crate::protocol::NotificationType::Message {
-                    scope: Some("catalog_activity".to_string()),
-                    channel: None,
-                    tldr: None,
-                },
-                message,
-            },
-            &mut remote,
-        );
-    }
-
-    assert!(app.display_messages.is_empty());
-    assert_eq!(app.background_task_rows_ref().len(), 1);
-    assert!(app.auth_catalog_refresh_pending);
-    assert_eq!(
-        app.background_task_rows_ref()[0],
-        crate::tui::BackgroundTaskRow {
-            task_id: "refresh-model-list".to_string(),
-            label: "Model list refresh".to_string(),
-            percent: Some(20.0),
-            status: crate::tui::BackgroundTaskRowStatus::Running,
-            completed_at: None,
-        }
-    );
-    let status = app.status_notice().expect("status notice");
-    assert!(
-        status.contains("Waiting on provider APIs (2s elapsed)"),
-        "status should summarize latest catalog progress, got: {status}"
-    );
-}
-
-#[test]
-fn test_model_picker_copilot_models_have_copilot_route() {
-    // Temp home: route building consults configured OpenAI-compatible
-    // profiles (key env vars and env files under the shared test home), so
-    // without isolation the firmware static model list can claim
-    // grok-code-fast-1 and the copilot route disappears. Scrubbing the
-    // named-profile runtime vars keeps a leaked `--provider-profile`
-    // session env from making every built-in profile look configured. App
-    // construction can re-apply the config's default provider profile, so
-    // scrub again right before opening the picker. Clearing the envs
-    // outside the env lock races concurrent guard drops, and the mutex is
-    // not reentrant, so both scrubs live inside `with_temp_jcode_home`.
+fn test_agents_review_picker_saves_session_override_without_global_write() {
     with_temp_jcode_home(|| {
-        let _construction_scrub = NamedProfileEnvGuard::new();
         let mut app = create_test_app();
-        let _inner_scrub = NamedProfileEnvGuard::new();
-        configure_test_remote_models_with_copilot(&mut app);
+        configure_test_remote_models(&mut app);
+        let config_path = crate::storage::jcode_dir().unwrap().join("config.toml");
+        let config_before = std::fs::read(&config_path).ok();
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
+        app.is_remote = false;
 
-        app.open_model_picker();
-
-        let picker = app
+        let selected = app
             .inline_interactive_state
             .as_ref()
-            .expect("model picker should be open");
+            .and_then(|picker| {
+                picker.filtered.iter().position(|&idx| {
+                    matches!(
+                        picker.entries[idx].action,
+                        crate::tui::PickerAction::AgentModelChoice {
+                            target: crate::tui::AgentModelTarget::Review,
+                            clear_override: false,
+                        }
+                    ) && picker.entries[idx].name != "inherit coordinator"
+                })
+            })
+            .expect("review picker should include at least one model option");
+        app.inline_interactive_state.as_mut().unwrap().selected = selected;
+        let selected_model_idx = app.inline_interactive_state.as_ref().unwrap().filtered[selected];
+        app.inline_interactive_state.as_mut().unwrap().entries[selected_model_idx].options[0]
+            .available = true;
 
-        // grok-code-fast-1 is NOT in ALL_CLAUDE_MODELS or ALL_OPENAI_MODELS,
-        // so it should get a copilot route
-        let grok_entry = picker
-            .entries
-            .iter()
-            .find(|m| m.name == "grok-code-fast-1")
-            .expect("grok-code-fast-1 should be in picker");
+        let expected = {
+            let picker = app.inline_interactive_state.as_ref().unwrap();
+            let entry = &picker.entries[picker.filtered[selected]];
+            let base = if entry.effort.is_some() {
+                entry
+                    .name
+                    .rsplit_once(" (")
+                    .map(|(base, _)| base.to_string())
+                    .unwrap_or_else(|| entry.name.clone())
+            } else {
+                entry.name.clone()
+            };
+            let route = &entry.options[entry.selected_option];
+            if route.api_method == "copilot" {
+                format!("copilot:{}", base)
+            } else if route.api_method == "cursor" {
+                format!("cursor:{}", base)
+            } else if route.api_method == "openai-oauth" {
+                format!("openai-oauth:{}", base)
+            } else if route.api_method == "openai-api" {
+                format!("openai-api:{}", base)
+            } else if route.api_method == "claude-oauth" {
+                format!("claude-oauth:{}", base)
+            } else if route.api_method == "claude-api" && route.provider == "Anthropic" {
+                format!("claude-api:{}", base)
+            } else if route.api_method == "bedrock" {
+                format!("bedrock:{}", base)
+            } else if route.api_method == "openrouter" && route.provider != "auto" {
+                let catalog_model = crate::provider::openrouter_catalog_model_id(&base)
+                    .unwrap_or_else(|| base.clone());
+                format!("{}@{}", catalog_model, route.provider)
+            } else {
+                base
+            }
+        };
 
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .expect("save agent model override");
+
+        let cfg = crate::config::Config::load();
+        assert_eq!(cfg.autoreview.model, None);
+        assert_eq!(
+            app.session
+                .agent_model_overrides
+                .get("review")
+                .map(String::as_str),
+            Some(expected.as_str())
+        );
+        assert_eq!(std::fs::read(config_path).ok(), config_before);
+        assert!(app.inline_interactive_state.is_none());
+    });
+}
+
+/// Ctrl+G in an `/agents` view switches scope in place, and Enter then
+/// writes only that scope: global changes config, session changes the
+/// session override.
+#[test]
+fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models(&mut app);
+        app.input = "/agents review".into();
+        app.submit_input();
+        assert!(!app.agent_models_global_scope);
+
+        // Toggle to the global default and pick "inherit coordinator". The
+        // reopen reads the remote catalog configured above.
+        app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(app.agent_models_global_scope);
+        app.is_remote = false;
+        let picker = app.inline_interactive_state.as_mut().expect("still open");
         assert!(
-            grok_entry.options.iter().any(|r| r.api_method == "copilot"),
-            "grok-code-fast-1 should have a copilot route, got: {:?}",
-            grok_entry.options
+            picker.entries.iter().any(|entry| entry
+                .options
+                .iter()
+                .any(|option| option.detail.starts_with("[global]"))),
+            "reopened in global scope"
+        );
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|idx| picker.entries[*idx].name == "inherit coordinator")
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            crate::config::Config::load().autoreview.model.as_deref(),
+            Some("inherit")
+        );
+        assert!(app.session.agent_model_overrides.is_empty());
+
+        // The role list toggles too, and the next save stays in session scope.
+        app.input = "/agents default".into();
+        app.submit_input();
+        assert!(app.agent_models_global_scope);
+        app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(!app.agent_models_global_scope);
+        let roles = app.inline_interactive_state.as_ref().expect("role list");
+        assert!(roles.is_agent_target_picker());
+        assert!(
+            roles
+                .entries
+                .iter()
+                .all(|entry| entry.name.ends_with("[session]"))
+        );
+        configure_test_remote_models(&mut app);
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
+        app.is_remote = false;
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|idx| picker.entries[*idx].name == "inherit coordinator")
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            app.session
+                .agent_model_overrides
+                .get("review")
+                .map(String::as_str),
+            Some("inherit")
         );
     });
 }
 
 #[test]
-fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
-    let _lock = crate::storage::lock_test_env();
-    let _provider_env = ProviderEnvGuard::clear();
-    let _restore = EnvRestoreGuard::capture([
-        "COMTEGRA_API_KEY",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_PROVIDER_PROFILE_NAME",
-    ]);
-    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
-    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
-    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
- (fix: isolate master test environment)
-    crate::env::set_var("COMTEGRA_API_KEY", "test-key");
-
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_available_entries = vec!["glm-51-nvfp4".to_string()];
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let glm_entry = picker
-        .entries
-        .iter()
-        .find(|m| m.name == "glm-51-nvfp4")
-        .expect("glm-51-nvfp4 should be in picker");
-
-    assert!(
-        glm_entry.options.iter().any(|r| {
-            r.provider == "Comtegra GPU Cloud"
-                && r.api_method == "openai-compatible:comtegra"
-                && r.available
-        }),
-        "glm route should be Comtegra/api key, got: {:?}",
-        glm_entry.options
-    );
-    assert!(
-        !glm_entry.options.iter().any(|r| r.api_method == "copilot"),
-        "glm route should not fall back to Copilot, got: {:?}",
-        glm_entry.options
-    );
-}
-
-#[test]
-fn test_model_picker_remote_bedrock_model_has_bedrock_route_when_configured() {
-    let _guard = crate::storage::lock_test_env();
-    let prev_home = jcode_env::var("JCODE_HOME").ok();
-    let prev_key = jcode_env::var(crate::provider::bedrock::API_KEY_ENV).ok();
-    let prev_region = jcode_env::var(crate::provider::bedrock::REGION_ENV).ok();
-    let temp = tempfile::tempdir().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", temp.path().display().to_string());
-    crate::env::set_var(crate::provider::bedrock::API_KEY_ENV, "test-bedrock-key");
-    crate::env::set_var(crate::provider::bedrock::REGION_ENV, "us-east-2");
-    crate::auth::AuthStatus::invalidate_cache();
-
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_available_entries = vec!["us.amazon.nova-micro-v1:0".to_string()];
-
-    app.open_model_picker();
-
-    match prev_home {
-        Some(value) => crate::env::set_var("JCODE_HOME", value),
-        None => crate::env::remove_var("JCODE_HOME"),
-    }
-    match prev_key {
-        Some(value) => crate::env::set_var(crate::provider::bedrock::API_KEY_ENV, value),
-        None => crate::env::remove_var(crate::provider::bedrock::API_KEY_ENV),
-    }
-    match prev_region {
-        Some(value) => crate::env::set_var(crate::provider::bedrock::REGION_ENV, value),
-        None => crate::env::remove_var(crate::provider::bedrock::REGION_ENV),
-    }
-    crate::auth::AuthStatus::invalidate_cache();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let nova_entry = picker
-        .entries
-        .iter()
-        .find(|m| m.name == "us.amazon.nova-micro-v1:0")
-        .expect("Bedrock Nova model should be in picker");
-
-    assert!(
-        nova_entry
-            .options
+fn test_agents_global_scope_and_distinct_session_clear_and_inherit() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        configure_test_remote_models(&mut app);
+        // Remote global changes belong to the server: this client must not
+        // write its own config (the server write is sent by key handling).
+        app.input = "/agents default review".into();
+        app.submit_input();
+        assert!(app.agent_models_global_scope);
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = picker
+            .filtered
             .iter()
-            .any(|r| { r.provider == "AWS Bedrock" && r.api_method == "bedrock" && r.available }),
-        "Bedrock route should be available with credentials, got: {:?}",
-        nova_entry.options
+            .position(|idx| picker.entries[*idx].name == "inherit coordinator")
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(crate::config::Config::load().autoreview.model, None);
+        assert!(app.session.agent_model_overrides.is_empty());
+
+        // Locally, the global scope still saves this machine's config.
+        app.input = "/agents default review".into();
+        app.submit_input();
+        app.is_remote = false;
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|idx| picker.entries[*idx].name == "inherit coordinator")
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            crate::config::Config::load().autoreview.model.as_deref(),
+            Some("inherit")
+        );
+        assert!(app.session.agent_model_overrides.is_empty());
+        configure_test_remote_models(&mut app);
+
+        app.input = "/agents review".into();
+        app.submit_input();
+        assert!(!app.agent_models_global_scope);
+        app.is_remote = false;
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|idx| picker.entries[*idx].name == "inherit coordinator")
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            app.session
+                .agent_model_overrides
+                .get("review")
+                .map(String::as_str),
+            Some("inherit")
+        );
+        configure_test_remote_models(&mut app);
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
+        app.is_remote = false;
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|idx| {
+                matches!(
+                    picker.entries[*idx].action,
+                    crate::tui::PickerAction::AgentModelChoice {
+                        clear_override: true,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(app.session.agent_model_overrides.is_empty());
+        assert_eq!(
+            crate::config::Config::load().autoreview.model.as_deref(),
+            Some("inherit")
+        );
+    });
+}
+
+#[test]
+fn test_agents_remote_feedback_honors_session_global_and_inherit() {
+    with_temp_jcode_home(|| {
+        let auth_path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("openai-auth.json");
+        std::fs::write(
+            auth_path,
+            serde_json::json!({
+                "openai_accounts": [{
+                    "label": "review-test", "access_token": "at_test",
+                    "refresh_token": "rt_test", "account_id": "acct_test"
+                }],
+                "active_openai_account": "review-test"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(super::commands::preferred_one_shot_review_override().is_some());
+        let mut config = crate::config::Config::load();
+        config.autoreview.model = Some("claude-api:global-review".into());
+        config.autojudge.model = Some("claude-api:global-judge".into());
+        config.save().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        for (command, role, global) in [
+            ("/review", "review", "claude-api:global-review"),
+            ("/judge", "judge", "claude-api:global-judge"),
+            ("/autoreview now", "review", "claude-api:global-review"),
+            ("/autojudge now", "judge", "claude-api:global-judge"),
+        ] {
+            for (override_model, expected) in [
+                (
+                    Some("openai-api:session-worker"),
+                    Some("openai-api:session-worker"),
+                ),
+                (Some("inherit"), None),
+                (None, Some(global)),
+            ] {
+                let mut app = create_test_app();
+                app.session
+                    .set_agent_model_override(role, override_model.map(str::to_string))
+                    .unwrap();
+                app.is_remote = true;
+                app.is_processing = true;
+                app.input = command.to_string();
+                app.cursor_pos = app.input.len();
+                let mut remote = crate::tui::backend::RemoteConnection::dummy();
+                rt.block_on(app.handle_remote_key(
+                    KeyCode::Enter,
+                    KeyModifiers::empty(),
+                    &mut remote,
+                ))
+                .unwrap();
+                assert_eq!(
+                    app.pending_split_model_override.as_deref(),
+                    expected,
+                    "{command} with {override_model:?}"
+                );
+                assert!(
+                    app.pending_split_provider_key_override.is_none(),
+                    "configured routing must not acquire the legacy preferred reviewer pin"
+                );
+            }
+        }
+        config.autoreview.model = Some("inherit".into());
+        config.autojudge.model = Some("inherit".into());
+        config.save().unwrap();
+        for (command, role) in [("/review", "review"), ("/judge", "judge")] {
+            let mut app = create_test_app();
+            app.session.set_agent_model_override(role, None).unwrap();
+            app.is_remote = true;
+            app.is_processing = true;
+            app.input = command.to_string();
+            app.cursor_pos = app.input.len();
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote))
+                .unwrap();
+            assert!(
+                app.pending_split_model_override.is_none(),
+                "{command} must honor global inherit"
+            );
+            assert!(app.pending_split_provider_key_override.is_none());
+        }
+    });
+}
+
+#[test]
+fn test_model_command_suggestions_include_matching_models() {
+    let mut app = create_test_app();
+    configure_test_remote_models(&mut app);
+
+    let suggestions = app.get_suggestions_for("/model g52c");
+    assert_eq!(
+        suggestions.first().map(|(cmd, _)| cmd.as_str()),
+        Some("/model gpt-5.2-codex")
     );
 }
 
 #[test]
-fn test_model_picker_preserves_recommendation_priority_order() {
-    let _env_guard = crate::storage::lock_test_env();
-    let _restore = EnvRestoreGuard::capture(["JCODE_HOME"]);
-    let home = tempfile::tempdir().unwrap();
-    crate::env::set_var("JCODE_HOME", home.path());
+fn test_model_command_trailing_space_shows_model_suggestions() {
     let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
+    configure_test_remote_models(&mut app);
 
-    app.open_model_picker();
+    let suggestions = app.get_suggestions_for("/model ");
+    assert!(
+        suggestions
+            .iter()
+            .any(|(cmd, _)| cmd == "/model gpt-5.3-codex")
+    );
+}
+
+#[test]
+fn test_model_command_provider_suggestions_include_openrouter_routes() {
+    let mut app = create_test_app();
+    configure_test_remote_openrouter_provider_routes(&mut app);
+
+    let suggestions = app.get_suggestions_for("/model anthropic/claude-sonnet-4@");
+    let commands: Vec<&str> = suggestions.iter().map(|(cmd, _)| cmd.as_str()).collect();
+
+    assert!(commands.contains(&"/model anthropic/claude-sonnet-4@auto"));
+    assert!(commands.contains(&"/model anthropic/claude-sonnet-4@Fireworks"));
+    assert!(commands.contains(&"/model anthropic/claude-sonnet-4@OpenAI"));
+}
+
+#[test]
+fn test_model_command_provider_suggestions_rank_matching_provider_prefix() {
+    let mut app = create_test_app();
+    configure_test_remote_openrouter_provider_routes(&mut app);
+
+    let suggestions = app.get_suggestions_for("/model anthropic/claude-sonnet-4@fi");
+    assert_eq!(
+        suggestions.first().map(|(cmd, _)| cmd.as_str()),
+        Some("/model anthropic/claude-sonnet-4@Fireworks")
+    );
+}
+
+#[test]
+fn test_model_command_provider_suggestions_normalize_bare_openai_model_to_openrouter_catalog_id() {
+    // Route catalog reads the ambient named-profile env like the picker
+    // does; keep the window free of it.
+    with_temp_jcode_home(|| {
+        let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+
+        let suggestions = app.get_suggestions_for("/model gpt-5.4@op");
+        assert_eq!(
+            suggestions.first().map(|(cmd, _)| cmd.as_str()),
+            Some("/model openai/gpt-5.4@OpenAI")
+        );
+    });
+}
+
+#[test]
+fn test_model_command_provider_suggestions_include_auto_for_normalized_bare_openai_model() {
+    // Same ambient-profile hazard as the normalize test above.
+    with_temp_jcode_home(|| {
+        let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+
+        let suggestions = app.get_suggestions_for("/model gpt-5.4@");
+        let commands: Vec<&str> = suggestions.iter().map(|(cmd, _)| cmd.as_str()).collect();
+
+        assert!(commands.contains(&"/model openai/gpt-5.4@auto"));
+        assert!(commands.contains(&"/model openai/gpt-5.4@OpenAI"));
+    });
+}
+
+#[test]
+fn test_remote_fallback_provider_suggestions_normalize_bare_openai_openrouter_routes() {
+    with_temp_jcode_home(|| {
+        // The suggestion pipeline distinguishes "genuine openrouter" (provider
+        // routes like @OpenAI/@auto) from "openai-compatible gateway" (local
+        // @direct routes) by these runtime env vars. A developer shell running
+        // jcode with a named provider profile exports them, and inheriting that
+        // profile turns the expected openrouter suggestions into gateway
+        // routes, failing this test only for profile users. Clear them for the
+        // duration of the test and restore them afterwards.
+        let _profile_env = {
+            let guard = EnvRestoreGuard::capture([
+                "JCODE_OPENROUTER_API_BASE",
+                "JCODE_OPENROUTER_PROVIDER_FEATURES",
+            ]);
+            crate::env::remove_var("JCODE_OPENROUTER_API_BASE");
+            crate::env::remove_var("JCODE_OPENROUTER_PROVIDER_FEATURES");
+            crate::auth::AuthStatus::invalidate_cache();
+            guard
+        };
+        let prev_api_key = jcode_env::var_os("OPENROUTER_API_KEY");
+
+        crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
+        crate::auth::AuthStatus::invalidate_cache();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_model = Some("gpt-5.4".to_string());
+        app.remote_available_entries = vec!["gpt-5.4".to_string()];
+        app.remote_model_options.clear();
+
+        let suggestions = app.get_suggestions_for("/model gpt-5.4@");
+        let commands: Vec<&str> = suggestions.iter().map(|(cmd, _)| cmd.as_str()).collect();
+
+        assert!(commands.contains(&"/model openai/gpt-5.4@auto"));
+        assert!(commands.contains(&"/model openai/gpt-5.4@OpenAI"));
+
+        drop(_profile_env);
+        crate::auth::AuthStatus::invalidate_cache();
+        if let Some(prev_api_key) = prev_api_key {
+            crate::env::set_var("OPENROUTER_API_KEY", prev_api_key);
+        } else {
+            crate::env::remove_var("OPENROUTER_API_KEY");
+        }
+        crate::auth::AuthStatus::invalidate_cache();
+    });
+}
+
+#[test]
+fn test_login_command_suggestions_follow_provider_catalog() {
+    let app = create_test_app();
+    let suggestions = app.get_suggestions_for("/login ");
+
+    for provider in crate::provider_catalog::tui_login_providers() {
+        assert!(
+            suggestions
+                .iter()
+                .any(|(cmd, detail)| cmd == &format!("/login {}", provider.id)
+                    && detail == &provider.menu_detail),
+            "missing /login suggestion for provider {}",
+            provider.id
+        );
+    }
+}
+
+#[test]
+fn test_model_autocomplete_completes_unique_match() {
+    let mut app = create_test_app();
+    configure_test_remote_models(&mut app);
+    app.input = "/model g52c".to_string();
+    app.cursor_pos = app.input.len();
+
+    assert!(app.autocomplete());
+    assert_eq!(app.input(), "/model gpt-5.2-codex");
+}
+
+#[test]
+fn test_model_autocomplete_completes_unique_provider_match() {
+    let mut app = create_test_app();
+    configure_test_remote_openrouter_provider_routes(&mut app);
+
+    app.input = "/model anthropic/claude-sonnet-4@fi".to_string();
+    app.cursor_pos = app.input.len();
+
+    assert!(app.autocomplete());
+    assert_eq!(app.input(), "/model anthropic/claude-sonnet-4@Fireworks");
+}
+
+#[test]
+fn test_model_picker_preview_stays_open_and_updates_filter() {
+    let mut app = create_test_app();
+    configure_test_remote_models(&mut app);
+
+    for c in "/model g52c".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+            .unwrap();
+    }
 
     let picker = app
         .inline_interactive_state
         .as_ref()
-        .expect("model picker should be open");
-
-    let model_names: Vec<&str> = picker.entries.iter().map(|m| m.name.as_str()).collect();
-    let openai_default = jcode_provider_core::DEFAULT_OPENAI_MODEL;
-    let claude_default = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
-    let position = |prefix: &str, api_method: Option<&str>| {
+        .expect("model picker preview should be open");
+    assert!(picker.preview);
+    assert_eq!(picker.filter, "g52c");
+    assert!(
         picker
-            .entries
+            .filtered
             .iter()
-            .position(|model| {
-                (model.name == prefix || model.name.starts_with(&format!("{prefix} (")))
-      
+            .any(|&i| picker.entries[i].name.starts_with("gpt-5.2-codex ("))
+    );
+    assert_eq!(app.input(), "/model g52c");
+}
+
+#[test]
+fn test_model_picker_preview_enter_selects_model() {
+    let mut app = create_test_app();
+    configure_test_remote_models(&mut app);
+
+    for c in "/model g52c".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+            .unwrap();
+    }
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+
+    // Enter from preview mode selects the model and closes the picker
+    assert!(app.inline_interactive_state.is_none());
+    assert!(app.input().is_empty());
+    assert_eq!(app.cursor_pos(), 0);
+}

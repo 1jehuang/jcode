@@ -379,10 +379,10 @@ fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
                 "private state lock timed out"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
-        }; (fix: isolate master test environment)
+        };
         ensure!(file.metadata()?.is_file(), "invalid private lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) { (fix: isolate master test environment)
+        while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             ensure!(
                 matches!(
                     error.kind(),
