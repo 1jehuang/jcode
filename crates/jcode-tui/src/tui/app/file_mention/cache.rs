@@ -88,7 +88,7 @@ impl FileMentionCache {
     /// chips; `~` is expanded later, at prompt-build time.
     pub(super) fn filesystem_candidates(query: &str, limits: &SearchLimits) -> Vec<FileMatch> {
         let (prefix, base_dir, rest) = if let Some(rest) = query.strip_prefix('~') {
-            let Some(home) = std::env::var_os("HOME") else {
+            let Some(home) = jcode_env::var_os("HOME") else {
                 return Vec::new();
             };
             (

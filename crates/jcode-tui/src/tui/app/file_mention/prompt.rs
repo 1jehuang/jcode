@@ -86,12 +86,12 @@ pub(super) fn expand_tilde(path: &Path) -> PathBuf {
         return path.to_path_buf();
     };
     if s == "~" {
-        return std::env::var_os("HOME")
+        return jcode_env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| path.to_path_buf());
     }
     if let Some(rest) = s.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = jcode_env::var_os("HOME")
     {
         return PathBuf::from(home).join(rest);
     }

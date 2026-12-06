@@ -7,14 +7,14 @@ pub use jcode_config_types::{
     AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
     CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
     DEFAULT_FILE_MENTION_MAX_FILES, DEFAULT_FILE_MENTION_MAX_RESULTS,
-    DEFAULT_FILE_MENTION_REFRESH_TTL_SECS, DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode,
-    DisplayConfig, FeatureConfig, FileMentionConfig, GatewayConfig, HookCommands, HooksConfig,
-    KeybindingsConfig, LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig,
+    DEFAULT_FILE_MENTION_REFRESH_TTL_SECS, DiagramDisplayMode, DiagramPanePosition,
+    DiffDisplayMode, DisplayConfig, FeatureConfig, FileMentionConfig, GatewayConfig, HookCommands,
+    HooksConfig, KeybindingsConfig, LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig,
     MarkdownSpacingMode, MenubarConfig, NamedProviderAuth, NamedProviderConfig,
     NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
-    PowerConfig, ProviderCompactionConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere,
-    ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction, SponsorsConfig,
-    SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig, WebSearchEngine,    WebSearchEngine,
+    PowerConfig, ProviderCompactionConfig, ProviderConfig, ReasoningDisplayMode,
+    ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction,
+    SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig, WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
