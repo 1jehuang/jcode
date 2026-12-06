@@ -225,7 +225,7 @@ pub(super) async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
-#[expect(dead_code)]
+#[cfg_attr(not(all(unix, test)), expect(dead_code))]
 pub(super) async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
