@@ -403,7 +403,7 @@ mod tests {
             "JCODE_SSH_SERVER_SOCKET",
             super::super::selfdev::CLIENT_SELFDEV_ENV,
         ];
-        let previous: Vec<_> = names.iter().map(std::env::var_os).collect();
+        let previous: Vec<_> = names.iter().map(jcode_env::var_os).collect();
         for name in names {
             crate::env::remove_var(name);
         }

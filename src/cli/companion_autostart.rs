@@ -52,7 +52,7 @@ pub fn spawn_if_needed(native_ssh: bool) {
 }
 
 fn spawn_detached() -> anyhow::Result<()> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let exe = std::env::current_exe()?;
     let mut command = jcode_env::command(exe);
     command
