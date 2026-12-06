@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 #[path = "serverless_runtime/conversation.rs"]
 mod conversation;
+#[path = "serverless_runtime/exact_route.rs"]
+mod exact_route;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
 
@@ -104,6 +106,7 @@ struct ByokTenantProvider {
     client: reqwest::Client,
     anthropic_url: String,
     routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
+    exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
 }
 
 /// Only account-specific quota/auth failures can benefit from rotating the
@@ -219,6 +222,41 @@ impl Provider for ByokTenantProvider {
         let manifest = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.routing.as_ref());
+        let exact = self
+            .exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(exact) = exact {
+            if self.provider_name == "openai" && exact.oauth == Some(true) {
+                anyhow::bail!(
+                    "serverless OpenAI OAuth transport is unavailable, exact route cannot use the API-key transport"
+                );
+            }
+            let manifest = manifest.ok_or_else(|| {
+                anyhow::anyhow!("exact routes require a fresh vault routing manifest")
+            })?;
+            let route = exact.account(&self.provider_name, manifest)?;
+            anyhow::ensure!(
+                self.provider_name != "openai" || route.account_key == "openai-api",
+                "serverless OpenAI OAuth transport is unavailable, exact route cannot use the API-key transport"
+            );
+            let secret = self.fetch_secret_slot(&route.slot, revision).await?;
+            if let Some(oauth) = exact.oauth {
+                let actual_oauth = if self.provider_name == "anthropic" {
+                    secret.starts_with("sk-ant-oat")
+                } else {
+                    !matches!(route.account_key.as_str(), "openai-api" | "anthropic-api")
+                };
+                anyhow::ensure!(
+                    oauth == actual_oauth,
+                    "exact route authentication type unavailable in selected account"
+                );
+            }
+            return self
+                .complete_with_secret(&secret, messages, tools, system)
+                .await;
+        }
         let candidates = manifest.and_then(|manifest| {
             self.routing_state
                 .lock()
@@ -303,7 +341,47 @@ impl Provider for ByokTenantProvider {
     }
 
     fn name(&self) -> &str {
-        "serverless-byok"
+        &self.provider_name
+    }
+
+    fn model(&self) -> String {
+        self.exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| {
+                let (key, fallback) = if self.provider_name == "openai" {
+                    ("JCODE_SERVERLESS_OPENAI_MODEL", "gpt-4o-mini")
+                } else {
+                    ("JCODE_SERVERLESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
+                };
+                jcode_env::var(key).unwrap_or_else(|_| fallback.to_string())
+            })
+    }
+
+    fn set_model(&self, model: &str) -> Result<()> {
+        let route = exact_route::ExactRoute::parse(&self.provider_name, model, None)?;
+        *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
+        Ok(())
+    }
+
+    fn set_route_selection(&self, selection: &jcode_provider_core::RouteSelection) -> Result<()> {
+        let route = exact_route::ExactRoute::parse(
+            &self.provider_name,
+            &selection.model,
+            Some(&selection.api_method),
+        )?;
+        *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
+        Ok(())
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|route| route.label.clone())
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -314,6 +392,12 @@ impl Provider for ByokTenantProvider {
             client: self.client.clone(),
             anthropic_url: self.anthropic_url.clone(),
             routing_state: Arc::clone(&self.routing_state),
+            exact_route: std::sync::Mutex::new(
+                self.exact_route
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
         })
     }
 }
@@ -352,7 +436,7 @@ impl ByokTenantProvider {
                 }
             }
             let body = serde_json::json!({
-                "model": jcode_env::var("JCODE_SERVERLESS_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string()),
+                "model": self.model(),
                 "messages": api_msgs,
             });
             let resp = self
@@ -461,8 +545,7 @@ impl ByokTenantProvider {
             })
             .collect();
 
-        let model = jcode_env::var("JCODE_SERVERLESS_ANTHROPIC_MODEL")
-            .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
+        let model = self.model();
         let mut payload = serde_json::json!({
             "model": model,
             "max_tokens": 4096,
@@ -568,6 +651,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             client: client.clone(),
             anthropic_url: "https://api.anthropic.com/v1/messages".to_string(),
             routing_state,
+            exact_route: std::sync::Mutex::new(None),
         }))
     })
 }
@@ -602,10 +686,60 @@ pub async fn start_agent_gateway(
         Box::pin(async move {
             let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
             let provider = provider_factory(&ctx, &req.provider)?;
+            if let Some(route) = req
+                .context
+                .as_ref()
+                .and_then(|context| context.route.as_ref())
+            {
+                let selection = jcode_provider_core::RouteSelection::from_model_route(
+                    &jcode_provider_core::ModelRoute {
+                        model: route.model.clone(),
+                        provider: req.provider.clone(),
+                        api_method: route
+                            .api_method
+                            .clone()
+                            .unwrap_or_else(|| "current".to_string()),
+                        available: true,
+                        detail: String::new(),
+                        cheapness: None,
+                        usage: None,
+                    },
+                );
+                if route.api_method.is_some() {
+                    provider.set_route_selection(&selection)?;
+                } else {
+                    provider.set_model(&route.model)?;
+                }
+            }
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
             session.id = scoped;
             conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            session.model = Some(provider.model());
+            session.provider_key = Some(
+                req.context
+                    .as_ref()
+                    .and_then(|context| context.route.as_ref())
+                    .and_then(|route| route.api_method.clone())
+                    .unwrap_or_else(|| req.provider.clone()),
+            );
+            session.route_api_method = req
+                .context
+                .as_ref()
+                .and_then(|context| context.route.as_ref())
+                .and_then(|route| route.api_method.clone())
+                .or_else(|| {
+                    provider.oauth_account_label().map(|label| {
+                        format!(
+                            "{}-oauth@{label}",
+                            if req.provider == "anthropic" {
+                                "claude"
+                            } else {
+                                "openai"
+                            }
+                        )
+                    })
+                });
             let mut agent = Agent::new_with_session(provider, registry, session, None);
             let result: TurnResult = conversation::execute(&mut agent).await?;
             Ok(result)
@@ -703,6 +837,9 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             for (expected, status, body) in steps {
+                let (expected, expected_model) = expected
+                    .split_once("|model|")
+                    .map_or((expected, None), |(header, model)| (header, Some(model)));
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 loop {
@@ -724,6 +861,12 @@ mod tests {
                                 headers.contains(expected),
                                 "unexpected request route or credential"
                             );
+                            if let Some(expected_model) = expected_model {
+                                let body: serde_json::Value =
+                                    serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                        .unwrap();
+                                assert_eq!(body["model"].as_str(), Some(expected_model));
+                            }
                             if headers.starts_with("get ") {
                                 assert!(headers.contains(TEST_GRANT));
                             } else {
@@ -751,6 +894,7 @@ mod tests {
                     .unwrap(),
                 anthropic_url: format!("{endpoint}/v1/messages"),
                 routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
+                exact_route: std::sync::Mutex::new(None),
             },
             task,
         )
@@ -794,6 +938,61 @@ mod tests {
                 ]
             }
         }).to_string()
+    }
+
+    #[tokio::test]
+    async fn byok_exact_route_resolves_fresh_manual_slot_without_failover() {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+        snapshot["routing"]["failover_enabled"] = false.into();
+        snapshot["routing"]["routes"][1]["auto_switch"] = false.into();
+        snapshot["routing"]["routes"][1]["slot"] = "anthropic#7".into();
+        let secret = "sk-ant-oat-exact-account";
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            ("x-jcode-provider: anthropic#7\r\n", 200, credential(secret)),
+            (
+                "sk-ant-oat-exact-account|model|claude-future-exact-2077",
+                429,
+                "rate limited".into(),
+            ),
+        ])
+        .await;
+        provider
+            .set_model("claude-oauth@b:claude-future-exact-2077")
+            .unwrap();
+        assert_eq!(provider.model(), "claude-future-exact-2077");
+        assert_eq!(provider.oauth_account_label().as_deref(), Some("b"));
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert!(error.to_string().contains("429"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_exact_route_missing_account_and_legacy_proxy_never_fetch_primary() {
+        for (status, snapshot) in [(200, routing_response()), (404, "{}".into())] {
+            let (provider, server) =
+                byok_mock(vec![("get /v1/vault/routing ", status, snapshot)]).await;
+            provider
+                .set_model("claude-oauth@missing:claude-future-2077")
+                .unwrap();
+            assert!(provider.complete(&[], &[], "", None).await.is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn byok_exact_route_forks_own_model_and_account_state() {
+        let (provider, server) = byok_mock(vec![]).await;
+        provider
+            .set_model("claude-oauth@a:claude-original-2077")
+            .unwrap();
+        let fork = provider.fork();
+        fork.set_model("claude-oauth@b:claude-fork-2077").unwrap();
+        assert_eq!(provider.model(), "claude-original-2077");
+        assert_eq!(provider.oauth_account_label().as_deref(), Some("a"));
+        assert_eq!(fork.model(), "claude-fork-2077");
+        assert_eq!(fork.oauth_account_label().as_deref(), Some("b"));
+        server.await.unwrap();
     }
 
     #[tokio::test]
