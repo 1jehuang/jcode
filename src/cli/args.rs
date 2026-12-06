@@ -702,6 +702,11 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
+
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
+        #[arg(long)]
+        require_serverless_context: bool,
     },
 }
 

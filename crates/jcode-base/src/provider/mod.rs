@@ -229,8 +229,8 @@ pub use self::models::{
     fetch_openai_context_limits, fetch_openai_model_catalog,
     finish_anthropic_model_catalog_refresh_for_scope, finish_openai_model_catalog_refresh,
     format_account_model_availability_detail, get_best_available_openai_model,
-    is_model_available_for_account, known_anthropic_model_ids, known_anthropic_model_ids_for_scope,
-    known_openai_model_ids, model_availability_for_account,
+    is_model_available_for_account, is_transient_model_access_message, known_anthropic_model_ids,
+    known_anthropic_model_ids_for_scope, known_openai_model_ids, model_availability_for_account,
     model_unavailability_detail_for_account, note_openai_model_catalog_refresh_attempt,
     openai_platform_api_key_configured, persist_anthropic_model_catalog,
     persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
@@ -822,7 +822,7 @@ impl MultiProvider {
                     .active_openrouter_execution_provider()
                     .map(|execution| execution.runtime_display_name())
                     .unwrap_or_else(|| "OpenRouter".to_string());
-                let runtime = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+                let runtime = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
                 crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref())
             }
             other => Self::provider_key(other).to_string(),
@@ -1055,7 +1055,7 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                     .ok()
                     .and_then(|name| crate::config::config().providers.get(&name))
                     .is_some_and(|profile| {
@@ -3069,7 +3069,7 @@ mod bedrock_placeholder_default_tests {
             "AWS_REGION",
             "AWS_DEFAULT_REGION",
         ];
-        let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        let saved: Vec<_> = keys.iter().map(|k| (*k, jcode_env::var_os(k))).collect();
         for key in &keys[1..] {
             crate::env::remove_var(key);
         }

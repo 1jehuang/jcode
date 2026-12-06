@@ -1,6 +1,6 @@
 {
   "version": "1.4.1",
-  "date": "2026-12-03",
+  "date": "2026-12-04",
   "title": "Windows mouse fix and steadier Anthropic connections",
   "highlights": [
     "Mouse movement on some Windows terminals no longer floods the prompt with raw escape text"
@@ -13,6 +13,8 @@
     "Anthropic HTTP/1 fallback retries are compressed when eligible in auto mode"
   ],
   "fixes": [
+    "A transient \"unable to verify model access\" error no longer switches your selected model to a fallback",
+    "The macOS menu bar helper now starts from the daemon, so Desktop-only users see their session count",
     "Anthropic requests retry over HTTP/1.1 after pre-header HTTP/2 keepalive failures",
     "Buffered request bodies are no longer mistaken for a fast uplink",
     "Resume picker search results stay visible while the session list refreshes"

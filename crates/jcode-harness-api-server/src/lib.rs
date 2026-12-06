@@ -218,8 +218,6 @@ impl Drop for InstanceLock {
 /// dies, so a crashed bridge never wedges the next one out.
 #[cfg(unix)]
 pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Option<InstanceLock>> {
-    use std::os::fd::AsRawFd;
-
     let path = api_socket.with_extension("lock");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -231,7 +229,7 @@ pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Optio
         .truncate(false)
         .open(&path)
         .with_context(|| format!("open bridge lock {}", path.display()))?;
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    let taken = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok();
     Ok(taken.then_some(InstanceLock { _file: file, path }))
 }
 
@@ -737,8 +735,8 @@ mod public_acceptance_tests {
     impl Drop for JcodeHomeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-                None => unsafe { std::env::remove_var("JCODE_HOME") },
+                Some(value) => jcode_env::set_var("JCODE_HOME", value),
+                None => jcode_env::remove_var("JCODE_HOME"),
             }
         }
     }
@@ -755,8 +753,8 @@ mod public_acceptance_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        unsafe { std::env::set_var("JCODE_HOME", &root) };
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        jcode_env::set_var("JCODE_HOME", &root);
         let _home_guard = JcodeHomeGuard(previous_home);
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();

@@ -47,7 +47,7 @@ fn resolve_or_clone_repo_dir() -> Result<PathBuf> {
         repo_dir.display()
     ));
 
-    let status = Command::new("git")
+    let status = jcode_env::command("git")
         .arg("clone")
         .arg(JCODE_REPO_URL)
         .arg(&repo_dir)
@@ -169,7 +169,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
     }
 
     let mut server_running = super::dispatch::server_is_running().await;
-    if !server_running && std::env::var("JCODE_RESUMING").is_ok() {
+    if !server_running && jcode_env::var("JCODE_RESUMING").is_ok() {
         if let Some(state) = crate::server::recent_reload_state(std::time::Duration::from_secs(30))
         {
             match state.phase {
@@ -224,7 +224,7 @@ pub async fn run_self_dev(should_build: bool, resume_session: Option<String>) ->
         super::dispatch::spawn_server(&ProviderChoice::Auto, None, None).await?;
     }
 
-    if std::env::var("JCODE_RESUMING").is_err() && server_running {
+    if jcode_env::var("JCODE_RESUMING").is_err() && server_running {
         output::stderr_info("Connecting to shared server...");
     }
 

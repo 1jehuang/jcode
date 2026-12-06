@@ -113,7 +113,13 @@ fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
     let session_id = active_clipboard_session_id(app);
     let task_kind = kind.clone();
     spawn_blocking_or_thread(move || {
+        let started = std::time::Instant::now();
         let content = read_clipboard_for_paste(&task_kind);
+        crate::logging::info(&format!(
+            "clipboard_paste: read {:?} in {}ms",
+            std::mem::discriminant(&content),
+            started.elapsed().as_millis()
+        ));
         publish_clipboard_result(session_id, task_kind, content);
     });
 }
@@ -130,10 +136,16 @@ where
 }
 
 fn read_clipboard_text() -> Option<String> {
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Some(text) = read_wayland_clipboard_text()
-    {
-        return Some(text);
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok() {
+        match read_wayland_clipboard_text() {
+            WaylandText::Text(text) => return Some(text),
+            // wl-paste answered authoritatively: there is no text (e.g. an
+            // image-only clipboard). Falling through to arboard here goes via
+            // XWayland and can block for seconds waiting on a selection
+            // conversion that never arrives, which made image paste slow.
+            WaylandText::NoText => return None,
+            WaylandText::Unavailable => {}
+        }
     }
 
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
@@ -142,26 +154,38 @@ fn read_clipboard_text() -> Option<String> {
     clipboard.get_text().ok()
 }
 
-fn read_wayland_clipboard_text() -> Option<String> {
-    let types_output = std::process::Command::new("wl-paste")
-        .arg("--list-types")
-        .output()
-        .ok()?;
+enum WaylandText {
+    Text(String),
+    NoText,
+    Unavailable,
+}
+
+fn read_wayland_clipboard_text() -> WaylandText {
+    let Ok(types_output) = jcode_env::command("wl-paste").arg("--list-types").output() else {
+        return WaylandText::Unavailable;
+    };
     if !types_output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
     let types = String::from_utf8_lossy(&types_output.stdout);
-    let wl_type = preferred_wayland_text_type(&types)?;
-    let output = std::process::Command::new("wl-paste")
+    let Some(wl_type) = preferred_wayland_text_type(&types) else {
+        return WaylandText::NoText;
+    };
+    let Ok(output) = jcode_env::command("wl-paste")
         .args(["--type", wl_type, "--no-newline"])
         .output()
-        .ok()?;
+    else {
+        return WaylandText::Unavailable;
+    };
     if !output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
-    String::from_utf8(output.stdout).ok()
+    match String::from_utf8(output.stdout) {
+        Ok(text) => WaylandText::Text(text),
+        Err(_) => WaylandText::NoText,
+    }
 }
 
 fn preferred_wayland_text_type(types: &str) -> Option<&'static str> {
@@ -3906,6 +3930,7 @@ impl App {
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
         self.last_submitted_input = Some(raw_input.clone());
+        self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
 

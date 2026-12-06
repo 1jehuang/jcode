@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 //! Gemini provider runtime (Google Code Assist OAuth + official Developer API
 //! key), moved out of `jcode-base` so provider edits compile only this crate
 //! plus a binary relink instead of rebuilding the base -> app-core -> tui
@@ -81,7 +82,7 @@ struct CachedGeminiState {
 
 impl GeminiProvider {
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_GEMINI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+        let model = jcode_env::var("JCODE_GEMINI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
         let provider = Self {
             client: gemini_http_client(),
             model: Arc::new(RwLock::new(model)),
@@ -93,19 +94,19 @@ impl GeminiProvider {
     }
 
     fn base_url() -> String {
-        let endpoint = std::env::var("CODE_ASSIST_ENDPOINT")
+        let endpoint = jcode_env::var("CODE_ASSIST_ENDPOINT")
             .unwrap_or_else(|_| CODE_ASSIST_ENDPOINT.to_string());
-        let version = std::env::var("CODE_ASSIST_API_VERSION")
+        let version = jcode_env::var("CODE_ASSIST_API_VERSION")
             .unwrap_or_else(|_| CODE_ASSIST_API_VERSION.to_string());
         format!("{endpoint}/{version}")
     }
 
     /// Base URL for the official Gemini Developer API (Google AI Studio).
     fn developer_api_base_url() -> String {
-        let endpoint = std::env::var("GEMINI_API_ENDPOINT")
+        let endpoint = jcode_env::var("GEMINI_API_ENDPOINT")
             .unwrap_or_else(|_| GEMINI_API_ENDPOINT.to_string());
         let version =
-            std::env::var("GEMINI_API_VERSION").unwrap_or_else(|_| GEMINI_API_VERSION.to_string());
+            jcode_env::var("GEMINI_API_VERSION").unwrap_or_else(|_| GEMINI_API_VERSION.to_string());
         format!(
             "{}/{}",
             endpoint.trim_end_matches('/'),
@@ -1037,7 +1038,7 @@ fn gemini_http_client() -> reqwest::Client {
 /// User-Agent matching the official Gemini CLI. Override with
 /// `JCODE_GEMINI_USER_AGENT` if Google changes the accepted format.
 fn gemini_user_agent() -> String {
-    if let Ok(ua) = std::env::var("JCODE_GEMINI_USER_AGENT")
+    if let Ok(ua) = jcode_env::var("JCODE_GEMINI_USER_AGENT")
         && !ua.trim().is_empty()
     {
         return ua;

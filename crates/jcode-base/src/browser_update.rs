@@ -93,7 +93,7 @@ fn last_check_time() -> Option<std::time::SystemTime> {
 
 fn auto_update_disabled() -> bool {
     matches!(
-        std::env::var("JCODE_BROWSER_AUTO_UPDATE").as_deref(),
+        jcode_env::var("JCODE_BROWSER_AUTO_UPDATE").as_deref(),
         Ok("0") | Ok("false") | Ok("off") | Ok("no")
     )
 }
@@ -225,13 +225,13 @@ pub(super) fn stop_hosts_running(host: &std::path::Path) {
             };
             if std::path::Path::new(old) == host {
                 // SAFETY: plain signal to a process we matched by executable.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
+                let _ = jcode_sys::kill(pid, libc::SIGTERM);
             }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("pkill")
+        let status = jcode_env::command("pkill")
             .arg("-f")
             .arg(host)
             .stdin(std::process::Stdio::null())

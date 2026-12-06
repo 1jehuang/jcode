@@ -51,7 +51,7 @@ impl RecorderCommand {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = jcode_env::command(&self.program);
         command
             .args(&self.args)
             .stdin(Stdio::null())
@@ -170,7 +170,7 @@ fn known_recorders() -> Vec<RecorderCommand> {
 }
 
 fn on_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = jcode_env::var_os("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| {
@@ -216,12 +216,9 @@ fn terminate(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
+    // Signal our own child's process group.
     #[cfg(unix)]
-    // SAFETY: signalling our own child's process group. No memory is shared.
-    unsafe {
-        let pgid = child.id() as libc::pid_t;
-        libc::kill(-pgid, libc::SIGTERM);
-    }
+    let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGTERM);
     let deadline = Instant::now() + Duration::from_millis(300);
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -230,10 +227,7 @@ fn terminate(child: &mut Child) {
         thread::sleep(Duration::from_millis(10));
     }
     #[cfg(unix)]
-    // SAFETY: as above.
-    unsafe {
-        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-    }
+    let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL);
     if let Err(error) = child.kill()
         && error.kind() != std::io::ErrorKind::InvalidInput
     {

@@ -227,7 +227,7 @@ impl SshOptions {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new("ssh");
+        let mut command = jcode_env::tokio_command("ssh");
         let mut managed_config = false;
         if let Some(id) = super::cloud_ephemeral::host_id(&self.host) {
             // The caller validates/prepares this private config before connecting.
@@ -309,9 +309,7 @@ impl OwnedChild {
     fn kill(&mut self) {
         if let Some(pid) = self.0.id() {
             // Only the dedicated group we created, including ProxyCommand helpers.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
             let _ = self.0.start_kill();
         }
     }
@@ -370,13 +368,12 @@ impl SshConnection {
         {
             let parent_pid = std::process::id();
             // SIGKILL/process::exit skip guards, so bind SSH lifetime to this UI.
+            // SAFETY: the hook only calls async-signal-safe jcode_sys wrappers.
             unsafe {
                 command.as_std_mut().pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() as u32 != parent_pid {
-                        libc::raise(libc::SIGKILL);
+                    jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
+                    if jcode_sys::getppid() as u32 != parent_pid {
+                        jcode_sys::raise(libc::SIGKILL);
                     }
                     Ok(())
                 });
@@ -681,7 +678,7 @@ mod tests {
     #[test]
     fn managed_mux_only_borrows_existing_master_and_enables_compression() {
         for managed in [false, true] {
-            let mut command = Command::new("ssh");
+            let mut command = jcode_env::tokio_command("ssh");
             configure_transport(&mut command, managed);
             let args: Vec<_> = command
                 .as_std()
@@ -740,7 +737,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+        assert!(jcode_sys::kill(pid as i32, 0).is_err());
     }
 
     #[tokio::test]
@@ -767,7 +764,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+        assert!(jcode_sys::kill(pid as i32, 0).is_err());
     }
 
     #[test]
@@ -812,7 +809,7 @@ mod tests {
     }
 
     fn shell(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::tokio_command("/bin/sh");
         command.arg("-c").arg(script);
         command
     }
@@ -927,7 +924,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "child must be reaped");
+        assert!(jcode_sys::kill(pid, 0).is_err(), "child must be reaped");
     }
 
     #[tokio::test]
@@ -939,7 +936,7 @@ mod tests {
         let pid = connection.child.0.id().unwrap() as i32;
         assert_eq!(connection.handshake.protocol, PROTOCOL);
         connection.shutdown().await;
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
     }
 
     #[tokio::test]
@@ -955,7 +952,7 @@ mod tests {
             .is_err()
         );
         connection.shutdown().await;
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
     }
 
     #[tokio::test]
@@ -1015,7 +1012,7 @@ mod tests {
         };
         guard.close().await.unwrap();
         assert!(!socket.exists());
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert!(jcode_sys::kill(pid, 0).is_err());
         guard.close().await.unwrap();
     }
 

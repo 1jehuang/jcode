@@ -96,7 +96,7 @@ impl RepairAgent {
 fn external_home_path(rel: &str) -> PathBuf {
     crate::storage::user_home_path(rel)
         .ok()
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rel)))
+        .or_else(|| jcode_env::var_os("HOME").map(|h| PathBuf::from(h).join(rel)))
         .unwrap_or_else(|| PathBuf::from(rel))
 }
 

@@ -30,16 +30,7 @@ fn diagnostic_event_byte_count_matches_debug_bytes() {
 fn diagnostic_event_byte_count_thread_cpu() {
     use std::hint::black_box;
     fn cpu_ns() -> i128 {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: ts is writable for one timespec.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
-            0
-        );
-        i128::from(ts.tv_sec) * 1_000_000_000 + i128::from(ts.tv_nsec)
+        jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as i128
     }
     let old = |e: &SwarmEvent| format!("{e:?}").len();
     for (name, text, n, iters) in [
@@ -84,8 +75,8 @@ struct PrivateHome {
 impl PrivateHome {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("JCODE_HOME");
-        let test_session = std::env::var_os("JCODE_TEST_SESSION");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let test_session = jcode_env::var_os("JCODE_TEST_SESSION");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::env::set_var("JCODE_TEST_SESSION", "1");
         Self {

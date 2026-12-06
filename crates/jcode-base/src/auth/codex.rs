@@ -129,7 +129,7 @@ pub fn trust_legacy_auth_for_future_use() -> Result<()> {
 }
 
 pub fn legacy_auth_allowed() -> bool {
-    std::env::var(ALLOW_LEGACY_AUTH_ENV)
+    jcode_env::var(ALLOW_LEGACY_AUTH_ENV)
         .ok()
         .map(|value| {
             matches!(
@@ -583,7 +583,7 @@ fn account_from_credentials(
 }
 
 fn load_env_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY")
+    jcode_env::var("OPENAI_API_KEY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -620,7 +620,7 @@ pub fn extract_subscription_type(token: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn decode_jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
     let payload_b64 = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()).ok()?;
     serde_json::from_slice::<Value>(&decoded).ok()

@@ -17,44 +17,11 @@ mod fixtures;
 mod oracle;
 #[path = "../src/tool/session_search/searchable_text.rs"]
 mod projection;
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-struct Counting;
-static ENABLE: AtomicBool = AtomicBool::new(false);
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ENABLE.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(layout.size(), Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if ENABLE.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(size, Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 fn cpu_ns() -> u128 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-        0
-    );
-    time.tv_sec as u128 * 1_000_000_000 + time.tv_nsec as u128
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos()
 }
 fn execute(msg: &StoredMessage, tools: bool, new: bool) {
     if new {
@@ -71,12 +38,10 @@ fn main() {
         );
         let mut allocations = vec![];
         for new in [false, true] {
-            CALLS.store(0, Relaxed);
-            BYTES.store(0, Relaxed);
-            ENABLE.store(true, Relaxed);
+            jcode_alloc_counter::start_global();
             execute(&msg, tools, new);
-            ENABLE.store(false, Relaxed);
-            allocations.push((CALLS.load(Relaxed), BYTES.load(Relaxed)));
+            let c = jcode_alloc_counter::stop_global();
+            allocations.push((c.calls as usize, c.bytes as usize));
         }
         let bytes = msg
             .content

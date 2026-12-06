@@ -17,21 +17,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+mod cancellation;
 mod metrics;
 mod turns;
+mod usage;
 pub use metrics::{
     ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, ReloadHandler,
     ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary, WorkerSnapshot,
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
+pub use usage::set_verified_allowance;
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
 /// Name of the execution environment a worker provides (e.g. laptop hostname).
 pub const ENV_NAME_HEADER: &str = "x-jcode-env";
 pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+// A tool image can be 20 MiB before base64 encoding. Allow that image plus
+// structured conversation history, while keeping every request strictly bounded.
+pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
@@ -47,8 +52,15 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
+/// Exact model and saved-account pins are honored rather than silently dropped.
+pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
+pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
+pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
+pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
@@ -56,6 +68,11 @@ pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
+    CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1,
+    CAP_ACCOUNT_ROUTING_V1,
+    CAP_EXACT_ROUTE_V1,
+    CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
     CAP_OUTPUT_CHUNK_V1,
     CAP_PROBE_ENV_V1,
@@ -89,9 +106,41 @@ pub fn check_capabilities(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct TurnRoute {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_method: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct TurnContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<TurnRoute>,
+    /// A default source account may use its existing consented same-provider
+    /// pool. Explicit/manual routes and old clients remain exact by default.
+    #[serde(default)]
+    pub allow_account_failover: bool,
+    /// Per-session requested effort, applied by the native tenant provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Native application Message values. An explicit empty list starts fresh.
+    #[serde(default)]
+    pub history: Vec<serde_json::Value>,
+    /// A per-conversation override, never a process-global environment change.
+    #[serde(default)]
+    pub system: Option<String>,
+    /// Native current Message, including images and provider/tool content.
+    /// Kept separate from history so the current turn is appended exactly once.
+    #[serde(default)]
+    pub current_message: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnRequest {
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TurnContext>,
     #[serde(default = "default_provider")]
     pub provider: String,
 }
@@ -99,6 +148,9 @@ pub struct TurnRequest {
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnResult {
     pub response: String,
+    /// Complete post-turn native history, committed with the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TurnContext>,
 }
 
 pub type TurnExecutor = Arc<
@@ -135,6 +187,35 @@ pub struct AuthExchangeRequest {
     /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
     #[serde(default)]
     pub credentials: HashMap<String, String>,
+    /// Exact-slot OAuth refresh metadata, forwarded only to the isolated proxy.
+    /// Never persisted in the gateway or included in client-facing diagnostics.
+    #[serde(default)]
+    pub oauth_credentials: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
+    /// Account email, used to label this tenant in the operator dashboard.
+    /// Never used for auth; purely cosmetic metadata stored in account.json.
+    #[serde(default)]
+    pub account_email: Option<String>,
+}
+
+impl AuthExchangeRequest {
+    fn vault_import_payload(&self) -> Result<String> {
+        match &self.routing {
+            Some(routing) => Ok(serde_json::to_string(&serde_json::json!({
+                "credentials": self.credentials,
+                "routing": routing,
+                "oauth_credentials": self.oauth_credentials,
+            }))?),
+            None => {
+                anyhow::ensure!(
+                    self.oauth_credentials.is_empty(),
+                    "OAuth metadata requires exact account routing"
+                );
+                Ok(serde_json::to_string(&self.credentials)?)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -180,6 +261,25 @@ pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnChec
     found
 }
 
+fn recovery_enabled(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
+}
+
+#[test]
+fn rolling_recovery_requires_explicit_operator_opt_out() {
+    for value in [None, Some(""), Some("1"), Some("true"), Some("typo")] {
+        assert!(recovery_enabled(value));
+    }
+    for value in [Some("0"), Some("false"), Some(" off "), Some("FALSE")] {
+        assert!(!recovery_enabled(value));
+    }
+}
+
 pub struct ServerlessGateway {
     addr: SocketAddr,
     task: tokio::task::JoinHandle<()>,
@@ -211,7 +311,16 @@ impl ServerlessGateway {
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
-        let recovered = scan_inflight_checkpoints(&storage_root);
+        // A rolling replacement can share tenant storage while the previous
+        // generation still owns live turns. Recovery must then be explicitly
+        // disabled to avoid replaying those turns and their tool side effects.
+        // Only the operator's process environment controls this startup policy.
+        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
+        let recovered = if recovery_enabled(recover.as_deref()) {
+            scan_inflight_checkpoints(&storage_root)
+        } else {
+            Vec::new()
+        };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
@@ -341,6 +450,7 @@ async fn handle_request(
     let mut workdir_header: Option<String> = None;
     let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
+    let mut turn_id_header: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -386,6 +496,8 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 capabilities_header = Some(val.to_string());
+            } else if key == TURN_ID_HEADER {
+                turn_id_header = Some(val.to_string());
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -397,7 +509,7 @@ async fn handle_request(
             &mut stream,
             "413 Payload Too Large",
             "text/plain",
-            b"payload exceeds 1 MiB limit",
+            b"payload exceeds 32 MiB limit",
         )
         .await;
     }
@@ -474,9 +586,22 @@ async fn handle_request(
                     && raw.starts_with("HTTP/1.1 200")
                     && let Some((_, body_str)) = raw.split_once("\r\n\r\n")
                     && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
-                    && let Ok(tenants) =
+                    && let Ok(mut tenants) =
                         serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
                 {
+                    // Enrich each tenant entry with their account email from disk.
+                    for entry in &mut tenants {
+                        let meta_path = storage_root
+                            .join("tenants")
+                            .join(&entry.tenant_id)
+                            .join("account.json");
+                        if let Ok(raw) = std::fs::read_to_string(&meta_path)
+                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+                            && let Some(email) = v["email"].as_str()
+                        {
+                            entry.email = Some(email.to_string());
+                        }
+                    }
                     snap.vault = tenants;
                 }
             }
@@ -578,7 +703,7 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id) = verifier(req.account_token).await else {
+        let Ok(tenant_id) = verifier(req.account_token.clone()).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -598,7 +723,16 @@ async fn handle_request(
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if !req.credentials.is_empty() {
+        if !req.oauth_credentials.is_empty() && req.routing.is_none() {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"OAuth metadata requires exact account routing",
+            )
+            .await;
+        }
+        if !req.credentials.is_empty() || req.routing.is_some() {
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
                 return respond(
                     &mut stream,
@@ -608,7 +742,7 @@ async fn handle_request(
                 )
                 .await;
             };
-            let cred_json = serde_json::to_string(&req.credentials)?;
+            let cred_json = req.vault_import_payload()?;
             let http_req = format!(
                 "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 GRANT_HEADER,
@@ -667,6 +801,18 @@ async fn handle_request(
             .unwrap_or_else(|e| e.into_inner())
             .tenants_seen
             .insert(tenant_id.as_key().to_string());
+        // Persist cosmetic account metadata (email) so the operator dashboard can
+        // display it instead of the opaque tenant ID key.
+        if let Some(ref email) = req.account_email {
+            if let TenantId::Remote(ref id) = tenant_id {
+                let meta_path = storage_root.join("tenants").join(id).join("account.json");
+                if let Some(parent) = meta_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let meta = serde_json::json!({ "email": email });
+                let _ = std::fs::write(&meta_path, meta.to_string());
+            }
+        }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,
@@ -735,6 +881,19 @@ async fn handle_request(
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session_id, tail)) = rest.split_once("/turns/")
+            && let Some(turn_id) = tail.strip_suffix("/cancel")
+        {
+            return cancellation::handle_cancel(
+                &mut stream,
+                &ctx,
+                method,
+                session_id,
+                turn_id,
+                &metrics,
+            )
+            .await;
+        }
         if let Some(session_id) = rest.strip_suffix("/worker") {
             if method != "POST" {
                 return respond(
@@ -874,6 +1033,7 @@ async fn handle_request(
                 &ctx,
                 session_id,
                 &body,
+                turn_id_header.as_deref(),
                 handlers.turn_executor,
                 metrics,
             )

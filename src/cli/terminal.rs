@@ -197,7 +197,7 @@ pub fn install_panic_hook() {
                 telemetry::record_crash(&provider, &model, telemetry::SessionEndReason::Panic);
             }
 
-            if std::env::var_os("JCODE_SSH_REMOTE").is_none()
+            if jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
                 && let Ok(mut session) = session::Session::load(&session_id)
                 && should_record_panic_as_crash(&session.status)
             {
@@ -209,7 +209,7 @@ pub fn install_panic_hook() {
 }
 
 pub fn mark_current_session_crashed(message: String) {
-    if std::env::var_os("JCODE_SSH_REMOTE").is_some() {
+    if jcode_env::var_os("JCODE_SSH_REMOTE").is_some() {
         return;
     }
     if let Some(session_id) = get_current_session() {
@@ -360,9 +360,9 @@ fn init_tui_terminal(inherited_terminal: bool) -> Result<ratatui::DefaultTermina
 }
 
 pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)> {
-    let is_resuming = std::env::var_os("JCODE_RESUMING").is_some();
-    let inherited_theme = std::env::var(INHERITED_THEME_ENV).ok();
-    let inherited_modes_raw = std::env::var(INHERITED_MODES_ENV).ok();
+    let is_resuming = jcode_env::var_os("JCODE_RESUMING").is_some();
+    let inherited_theme = jcode_env::var(INHERITED_THEME_ENV).ok();
+    let inherited_modes_raw = jcode_env::var(INHERITED_MODES_ENV).ok();
     let inherited_modes = inherited_modes_raw
         .as_deref()
         .and_then(InheritedTerminalModes::decode);

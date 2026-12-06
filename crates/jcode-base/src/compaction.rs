@@ -178,6 +178,13 @@ pub struct CompactionManager {
     /// Used to trigger compaction with real token counts instead of only heuristics.
     observed_input_tokens: Option<u64>,
 
+    /// Learned `observed / char-estimate` ratio (f32 bits, 0 = unset).
+    /// The chars/4 heuristic undercounts code, JSON and tool schemas, which made
+    /// post-compaction reports claim ~69K while the next request was ~198K.
+    /// Kept across compactions (observed tokens are reset there) so estimates
+    /// stay honest until the provider reports again.
+    estimate_calibration: std::sync::atomic::AtomicU32,
+
     /// Last compaction event (if any)
     last_compaction: Option<CompactionEvent>,
 
@@ -232,6 +239,7 @@ impl CompactionManager {
             model_token_budget: DEFAULT_TOKEN_BUDGET,
             context_cap_override: None,
             observed_input_tokens: None,
+            estimate_calibration: std::sync::atomic::AtomicU32::new(0),
             last_compaction: None,
             mode,
             compaction_config: cfg,
@@ -907,11 +915,34 @@ impl CompactionManager {
 
     /// Get current token estimate using the caller's message list
     pub fn token_estimate_with(&self, all_messages: &[Message]) -> usize {
+        let raw = self.raw_token_estimate_with(all_messages);
+        (raw as f64 * self.estimate_calibration() as f64) as usize
+    }
+
+    fn raw_token_estimate_with(&self, all_messages: &[Message]) -> usize {
         estimate_compaction_tokens(
             self.active_summary.as_ref(),
             self.active_message_chars_with(all_messages),
             self.token_budget,
         )
+    }
+
+    /// Multiplier applied to the char heuristic, learned from provider usage.
+    pub fn estimate_calibration(&self) -> f32 {
+        let bits = self
+            .estimate_calibration
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if bits == 0 { 1.0 } else { f32::from_bits(bits) }
+    }
+
+    fn learn_estimate_calibration(&self, raw_estimate: usize, observed: usize) {
+        // Ignore tiny samples where fixed overhead dominates the ratio.
+        if raw_estimate < 2_000 || observed == 0 {
+            return;
+        }
+        let ratio = (observed as f32 / raw_estimate as f32).clamp(1.0, 3.0);
+        self.estimate_calibration
+            .store(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Get current token estimate (backward compat — uses 0 messages, only summary + observed)
@@ -926,12 +957,16 @@ impl CompactionManager {
 
     /// Best-effort current token count using the caller's messages.
     pub fn effective_token_count_with(&self, all_messages: &[Message]) -> usize {
-        let estimate = self.token_estimate_with(all_messages);
         let observed = self
             .observed_input_tokens
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0);
-        estimate.max(observed)
+        if observed > 0 {
+            let raw = self.raw_token_estimate_with(all_messages);
+            self.learn_estimate_calibration(raw, observed);
+            return raw.max(observed);
+        }
+        self.token_estimate_with(all_messages)
     }
 
     /// Best-effort token count without message data (uses only observed tokens)
@@ -947,6 +982,13 @@ impl CompactionManager {
     /// Get current context usage as percentage (using caller's messages)
     pub fn context_usage_with(&self, all_messages: &[Message]) -> f32 {
         self.effective_token_count_with(all_messages) as f32 / self.token_budget as f32
+    }
+
+    /// Usage against the model's real window, ignoring the operator cap.
+    /// Drives synchronous (emergency) compaction only.
+    pub fn hard_context_usage_with(&self, all_messages: &[Message]) -> f32 {
+        let hard = self.model_token_budget.max(self.token_budget).max(1);
+        self.effective_token_count_with(all_messages) as f32 / hard as f32
     }
 
     /// Get current context usage (without messages, uses observed tokens only)
@@ -1067,7 +1109,11 @@ impl CompactionManager {
         // would only get aborted by the hard compact (its summary is computed
         // against the pre-hard-compact offsets), so skip the wasted work and the
         // risk of a stale `pending_cutoff` being applied later.
-        let usage = self.context_usage_with(all_messages);
+        // The operator cap (`max_context_tokens`) is a soft target: crossing it
+        // starts background compaction below. Synchronous hard compaction only
+        // fires near the model's real window, so a 200K cap on a 1M model never
+        // drops history while the async summary is still being produced.
+        let usage = self.hard_context_usage_with(all_messages);
         if usage >= CRITICAL_THRESHOLD {
             if self.pending_task.is_some() {
                 crate::logging::warn(&format!(
@@ -1076,7 +1122,7 @@ impl CompactionManager {
                     HARD_THRESHOLD_PENDING_WAIT_MS,
                 ));
                 let waited = self.wait_for_pending_compaction_at_hard_threshold(all_messages);
-                let post_wait_usage = self.context_usage_with(all_messages);
+                let post_wait_usage = self.hard_context_usage_with(all_messages);
                 crate::logging::info(&format!(
                     "[compaction] Hard-threshold wait complete: waited_ms={}, applied={}, timed_out={}, usage_now={:.1}%",
                     waited.waited_ms,

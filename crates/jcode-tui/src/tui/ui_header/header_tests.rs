@@ -102,7 +102,7 @@ impl Provider for MockProvider {
 fn ensure_test_jcode_home_if_unset() {
     static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 
@@ -484,7 +484,7 @@ fn configured_auth_count_includes_non_model_auth_surfaces() {
 #[test]
 fn header_provider_auth_tag_reports_active_credential_for_openai() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
     let auth = AuthStatus {
         openai: AuthState::Available,
@@ -507,7 +507,7 @@ fn header_provider_auth_tag_reports_active_credential_for_openai() {
 #[test]
 fn header_provider_auth_tag_prefers_app_resolved_credential_over_env() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
     // The TUI client usually does not inherit JCODE_RUNTIME_PROVIDER, so the
     // env heuristic would answer "oauth" here; the app's resolution must win.
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
@@ -539,7 +539,7 @@ fn header_provider_auth_tag_prefers_app_resolved_credential_over_env() {
 #[test]
 fn header_provider_auth_tag_honors_runtime_selection_and_oauth_first() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
 
     let both = AuthStatus {
         anthropic: ProviderAuth {
@@ -607,8 +607,8 @@ fn header_provider_auth_tag_honors_runtime_selection_and_oauth_first() {
 #[test]
 fn build_persistent_header_prefers_configured_model_during_remote_connect() {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "gpt-5.4");
     crate::env::set_var("JCODE_PROVIDER", "openai");
 
@@ -645,8 +645,8 @@ fn build_header_lines_omits_placeholder_provider_label_when_unknown() {
     // ("unknown" also suppresses the shared test home's config
     // default_model fallback, which another test may have persisted).
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "unknown");
     crate::env::remove_var("JCODE_PROVIDER");
 

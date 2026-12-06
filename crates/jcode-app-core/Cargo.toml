@@ -15,6 +15,8 @@ name = "jcode_app_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 # NOTE: the jemalloc allocator stats live in `jcode-base` (process_memory) and
 # local embeddings live in `jcode-base` (embedding); this crate forwards those
 # features to jcode-base rather than depending on the backing crates directly.
@@ -128,6 +130,9 @@ pdf = ["dep:jcode-pdf"]
 test-support = ["jcode-base/test-support"]
 
 [dev-dependencies]
+jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime" }
+jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its
 # own documentation tests need to embed the real corpus directly.
 jcode-docs-data = { path = "../jcode-docs-data" }
@@ -151,3 +156,6 @@ global-hotkey = "0.7"
 # events, cursor positioning, display bounds). `highsierra` enables the
 # CGEventCreateScrollWheelEvent2 binding used for scroll.
 core-graphics = { version = "0.23", features = ["highsierra"] }
+
+[lints]
+workspace = true

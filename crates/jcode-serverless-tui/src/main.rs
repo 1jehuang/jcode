@@ -2,6 +2,7 @@
 //!
 //! Mirrors `jr-ops-tui` and `jcode-telemetry-dashboard` in layout, keybindings,
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
+#![deny(unsafe_code)]
 
 mod runtime;
 mod widgets;
@@ -123,7 +124,7 @@ pub struct AwsHostStatus {
 }
 
 pub fn fetch_aws_host() -> AwsHostStatus {
-    let configured_region = std::process::Command::new("aws")
+    let configured_region = jcode_env::command("aws")
         .args(["configure", "get", "region"])
         .output();
     let region = match configured_region {
@@ -148,7 +149,7 @@ pub fn fetch_aws_host() -> AwsHostStatus {
         }
     };
 
-    let out = match std::process::Command::new("aws")
+    let out = match jcode_env::command("aws")
         .args(["ec2", "describe-instances", "--output", "json"])
         .output()
     {
@@ -357,17 +358,18 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         vault: vec![VaultTenantSummary {
             tenant_id: "jeremy".to_string(),
             providers: vec!["anthropic".to_string(), "openai".to_string()],
+            email: Some("jeremy@example.com".to_string()),
         }],
     }
 }
 
 pub fn load_admin_token() -> Result<Option<String>> {
-    match std::env::var("JCODE_ADMIN_TOKEN") {
+    match jcode_env::var("JCODE_ADMIN_TOKEN") {
         Ok(tok) if !tok.trim().is_empty() => return Ok(Some(tok.trim().to_string())),
         Ok(_) | Err(std::env::VarError::NotPresent) => {}
         Err(error) => return Err(error).context("read JCODE_ADMIN_TOKEN"),
     }
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = jcode_env::var_os("HOME") else {
         return Ok(None);
     };
     let env_path = std::path::PathBuf::from(home).join(".config/jcode/serverless-admin.env");
@@ -390,7 +392,7 @@ pub fn load_admin_token() -> Result<Option<String>> {
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
     if gateway_url.starts_with("https://") {
         let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
-        let mut cmd = std::process::Command::new("curl");
+        let mut cmd = jcode_env::command("curl");
         cmd.args(["-skfS", "--max-time", "2"]);
         if let Some(tok) = admin_token {
             cmd.args([
@@ -565,7 +567,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     if tab == 0 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  KIND         TENANT       SESSION          TARGET",
+                "STATUS  KIND         TENANT EMAIL             SESSION          TARGET",
                 HEADER,
             )],
             w,
@@ -577,11 +579,12 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             for (idx, client) in snap.connected_clients.iter().enumerate() {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
+                let tenant_label = tenant_email(snap, &client.tenant_id);
                 row.push(s(
                     format!(
-                        " {:<12} {:<12} {:<16} ",
+                        " {:<12} {:<24} {:<16} ",
                         clip_str(&client.kind, 12),
-                        clip_str(&client.tenant_id, 12),
+                        clip_str(tenant_label, 24),
                         clip_str(&client.session_id, 16)
                     ),
                     INK,
@@ -597,7 +600,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     } else if tab == 1 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  TENANT       SESSION          WORKDIR",
+                "STATUS  TENANT EMAIL             SESSION          WORKDIR",
                 HEADER,
             )],
             w,
@@ -612,10 +615,11 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             for (idx, worker) in snap.active_workers.iter().enumerate() {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
+                let tenant_label = tenant_email(snap, &worker.tenant_id);
                 row.push(s(
                     format!(
-                        " {:<12} {:<16} ",
-                        clip_str(&worker.tenant_id, 12),
+                        " {:<24} {:<16} ",
+                        clip_str(tenant_label, 24),
                         clip_str(&worker.session_id, 16)
                     ),
                     INK,
@@ -679,7 +683,7 @@ fn render_turns(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSta
     if tab == 0 {
         lines.push(fit_line(
             vec![bold(
-                "STATE   TENANT       SESSION          PROVIDER    LATENCY",
+                "STATE   TENANT EMAIL             SESSION          PROVIDER    LATENCY",
                 HEADER,
             )],
             w,
@@ -695,10 +699,11 @@ fn render_turns(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSta
                     if t.ok { "ok   " } else { "err  " },
                     if t.ok { Tone::Ok } else { Tone::Bad },
                 ));
+                let tenant_label = tenant_email(snap, &t.tenant_id);
                 row.push(s(
                     format!(
-                        " {:<12} {:<16} {:<11} {}ms",
-                        clip_str(&t.tenant_id, 12),
+                        " {:<24} {:<16} {:<11} {}ms",
+                        clip_str(tenant_label, 24),
                         clip_str(&t.session_id, 16),
                         clip_str(&t.provider, 11),
                         t.latency_ms
@@ -900,15 +905,16 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             } else {
                 lines.push(fit_line(
                     vec![bold(
-                        "TENANT                               STORED PROVIDERS",
+                        "TENANT EMAIL                         STORED PROVIDERS",
                         HEADER,
                     )],
                     w,
                 ));
                 for entry in snap.vault.iter().take(8) {
+                    let label = tenant_email(snap, &entry.tenant_id);
                     lines.push(fit_line(
                         vec![
-                            s(format!("{:<36} ", clip_str(&entry.tenant_id, 36)), INK),
+                            s(format!("{:<36} ", clip_str(label, 36)), INK),
                             bold(entry.providers.join(", "), ACCENT),
                         ],
                         w,
@@ -997,6 +1003,17 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a str {
+    snapshot
+        .vault
+        .iter()
+        .find(|entry| entry.tenant_id == tenant_id)
+        .and_then(|entry| entry.email.as_deref())
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .unwrap_or("Email unavailable")
+}
+
 pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
     let root = Layout::vertical([
         Constraint::Length(4),
@@ -1050,6 +1067,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tenant_labels_use_email_and_never_fall_back_to_ids() {
+        let mut snapshot = demo_snapshot();
+        assert_eq!(tenant_email(&snapshot, "jeremy"), "jeremy@example.com");
+        assert_eq!(
+            tenant_email(&snapshot, "opaque-tenant-id"),
+            "Email unavailable"
+        );
+        snapshot.vault[0].email = Some("  ".into());
+        assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
+    }
+
+    #[test]
+    fn all_tenant_tables_render_email_instead_of_opaque_ids() {
+        let mut snapshot = demo_snapshot();
+        for client in &mut snapshot.connected_clients {
+            client.tenant_id = "opaque-private-id".into();
+        }
+        for worker in &mut snapshot.active_workers {
+            worker.tenant_id = "opaque-private-id".into();
+        }
+        for turn in &mut snapshot.recent_turns {
+            turn.tenant_id = "opaque-private-id".into();
+        }
+        snapshot.vault = vec![VaultTenantSummary {
+            tenant_id: "opaque-private-id".into(),
+            email: Some("operator@example.com".into()),
+            providers: vec!["anthropic".into()],
+        }];
+        let mut state = DashboardState {
+            snapshot: Some(snapshot),
+            gateway_url: "demo".into(),
+            demo: true,
+            aws_host: None,
+            last_error: None,
+            last_fetch_unix_s: 0,
+            poll_count: 1,
+        };
+        for (panel, tab) in [
+            (Panel::Workers, 0),
+            (Panel::Workers, 1),
+            (Panel::Turns, 0),
+            (Panel::Runtime, 1),
+        ] {
+            let mut view = View {
+                focus: panel,
+                zoom: true,
+                ..View::default()
+            };
+            view.tabs[panel as usize] = tab;
+            let output = dump(&view, &state, 120, 34).unwrap();
+            assert!(output.contains("operator@example.com"), "{output}");
+            assert!(!output.contains("opaque-private-id"));
+        }
+        state.snapshot.as_mut().unwrap().vault[0].email = None;
+        let output = dump(&View::default(), &state, 120, 34).unwrap();
+        assert!(output.contains("Email unavailable"));
+        assert!(!output.contains("opaque-private-id"));
+    }
+
+    #[test]
     fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         let state = DashboardState {
             gateway_url: "http://ec2-serverless.internal:8788".to_string(),
@@ -1076,7 +1153,7 @@ mod tests {
         assert!(wide.contains("Workers"));
         assert!(wide.contains("Turns"));
         assert!(wide.contains("AWS Host"));
-        assert!(wide.contains("sess_jcode_main"));
+        assert!(wide.contains("jeremy@example.com"));
         assert_eq!(wide.lines().count(), 34);
 
         // Narrow terminal: must still render exact line count with zero wrapping panics.

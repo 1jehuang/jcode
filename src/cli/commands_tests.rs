@@ -114,7 +114,7 @@ fn configured_auth_test_targets_only_include_configured_supported_providers() {
     // from `OPENROUTER_API_KEY` (or `openrouter.env`). Setting it here is what
     // makes the expectation below independent of whoever runs the test having
     // a key exported.
-    let saved_openrouter_key = std::env::var("OPENROUTER_API_KEY").ok();
+    let saved_openrouter_key = jcode_env::var("OPENROUTER_API_KEY").ok();
     crate::env::set_var("OPENROUTER_API_KEY", "test-key");
 
     let status = AuthStatus {
@@ -825,7 +825,7 @@ fn run_auto_poke_prefers_incomplete_todos_over_the_gate_digest() {
 #[test]
 fn open_todos_do_not_consume_the_pending_gate_digest() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest-open-todos";
@@ -900,7 +900,7 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
 #[test]
 fn take_run_gate_digest_consumes_the_log_and_respects_delivery() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest";
@@ -1635,7 +1635,7 @@ impl SavedEnv {
         Self {
             vars: keys
                 .iter()
-                .map(|key| (key.to_string(), std::env::var(key).ok()))
+                .map(|key| (key.to_string(), jcode_env::var(key).ok()))
                 .collect(),
         }
     }

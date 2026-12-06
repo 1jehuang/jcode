@@ -416,14 +416,14 @@ fn select_instance(name: Option<&str>) -> Result<Option<PathBuf>> {
             None => bail!("instance must be one of: {}", INSTANCES.join(", ")),
         },
     };
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let runtime = jcode_env::var_os("XDG_RUNTIME_DIR");
     let mut paths = Vec::new();
     for name in names {
         let filename = instance_socket_name(name);
         let path = if let Some(runtime) = &runtime {
             PathBuf::from(runtime).join(filename)
         } else {
-            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+            let user = jcode_env::var("USER").unwrap_or_else(|_| "user".into());
             if user.is_empty() || user.contains('/') || user.contains('\\') {
                 bail!("Unsafe USER value for Desktop instance discovery");
             }
@@ -470,7 +470,7 @@ async fn connect_host(root: &Path, path: &Path) -> Result<Host> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     reject_symlink_components(path)?;
     let meta = std::fs::symlink_metadata(path)?;
-    let uid = unsafe { libc::geteuid() };
+    let uid = jcode_sys::geteuid();
     if !meta.file_type().is_socket() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
         bail!(
             "Refusing unsafe Desktop instance socket: {}",
@@ -517,35 +517,12 @@ fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStringExt;
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut len,
-        )
-    };
-    if result != 0 || pid <= 0 {
-        bail!(
-            "Cannot authenticate Desktop peer PID: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let size = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if size <= 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    buffer.truncate(buffer.iter().position(|b| *b == 0).unwrap_or(size as usize));
-    Ok((
-        pid as u32,
-        PathBuf::from(std::ffi::OsString::from_vec(buffer)),
-    ))
+    let pid = jcode_sys::peer_pid(stream)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .context("Cannot authenticate Desktop peer PID")?;
+    let path = jcode_sys::proc_pidpath(pid)?;
+    Ok((pid as u32, path))
 }
 
 fn host_profile(root: &Path, exe: &Path) -> Result<String> {
@@ -664,9 +641,7 @@ struct ProcessGroup(u32);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.0 as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL);
     }
 }
 
@@ -681,7 +656,7 @@ async fn run_command_status(
     spec: CommandSpec,
     timeout: u64,
 ) -> Result<(bool, String)> {
-    let mut command = tokio::process::Command::new(&spec.program);
+    let mut command = jcode_env::tokio_command(&spec.program);
     command
         .args(&spec.args)
         // The Desktop checkout's .cargo/config.toml supplies its own

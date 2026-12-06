@@ -28,7 +28,7 @@ const KEEPALIVE: [&str; 4] = [
 ];
 
 fn base(config: &[String]) -> Command {
-    let mut command = Command::new("ssh");
+    let mut command = jcode_env::command("ssh");
     command
         .args(config)
         .args(["-o", "BatchMode=yes"])
@@ -135,9 +135,7 @@ fn spawn_master(config: &[String], dir: &std::path::Path, deadline: Duration) ->
         }
         if Instant::now() >= until {
             // SAFETY: signals only the process group created above.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill(-(child.id() as i32), libc::SIGKILL);
             if let Err(error) = child.wait() {
                 crate::logging::warn(&format!("Cannot reap timed-out cloud SSH master: {error}"));
             }

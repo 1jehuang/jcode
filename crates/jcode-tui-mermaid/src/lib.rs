@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Mermaid diagram rendering for terminal display
 //!
 //! Renders mermaid diagrams to PNG images, then displays them using

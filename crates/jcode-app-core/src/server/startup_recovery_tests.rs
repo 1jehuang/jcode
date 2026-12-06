@@ -372,6 +372,7 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
     let server = Server::new(provider);
 
     let mut ready_fds = [0; 2];
+    // SAFETY: `ready_fds` is a live `[c_int; 2]`, which is exactly what pipe(2) writes.
     let pipe_rc = unsafe { libc::pipe(ready_fds.as_mut_ptr()) };
     assert_eq!(pipe_rc, 0, "pipe() should succeed");
     let read_fd = ready_fds[0];
@@ -387,6 +388,8 @@ async fn startup_ready_signal_is_not_blocked_by_headless_recovery_delay() -> Res
             .await
     });
 
+    // SAFETY: `read_fd` is the read end freshly created by pipe() above and nothing
+    // else owns or closes it, so the File becomes its sole owner.
     let read_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
     let mut async_read = tokio::fs::File::from_std(read_file);
     let mut ready = [0u8; 1];

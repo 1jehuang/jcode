@@ -1042,7 +1042,7 @@ fn test_account_command_uses_fast_auth_snapshot_without_running_cursor_status() 
     use std::os::unix::fs::PermissionsExt;
 
     with_temp_jcode_home(|| {
-        let prev_cursor_cli_path = std::env::var_os("JCODE_CURSOR_CLI_PATH");
+        let prev_cursor_cli_path = jcode_env::var_os("JCODE_CURSOR_CLI_PATH");
         let temp = tempfile::TempDir::new().expect("create temp dir");
         let marker = temp.path().join("cursor-status-ran");
         let script = temp.path().join("cursor-agent-mock");

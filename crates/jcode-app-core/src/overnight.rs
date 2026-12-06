@@ -650,12 +650,7 @@ fn disk_available_gb(path: &Path) -> Option<f64> {
     {
         use std::os::unix::ffi::OsStrExt;
         let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
-        if rc != 0 {
-            return None;
-        }
-        let bytes = stat.f_bavail as f64 * stat.f_frsize as f64;
+        let bytes = jcode_sys::statvfs_available_bytes(&c_path).ok()? as f64;
         Some(bytes / 1024.0 / 1024.0 / 1024.0)
     }
     #[cfg(not(unix))]
@@ -703,7 +698,7 @@ pub fn gather_git_snapshot(working_dir: Option<&Path>) -> GitSnapshot {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = jcode_env::command("git")
         .args(args)
         .current_dir(dir)
         .output()

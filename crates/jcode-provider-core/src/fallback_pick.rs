@@ -129,6 +129,9 @@ pub fn error_looks_like_credential_failure(error: &str) -> bool {
         "credentials have been revoked",
         "please log in again",
         "run /login",
+        "run `/login",
+        "api key not found",
+        "login expired",
     ];
     markers.iter().any(|marker| lower.contains(marker))
 }
@@ -776,5 +779,20 @@ mod unified_rank_account_tests {
             &["antigravity".into(), "claude:claude-otter".into()],
         );
         assert_eq!(ranked_from_openai, vec![0, 1]);
+    }
+}
+
+#[cfg(test)]
+mod missing_credential_tests {
+    use super::error_looks_like_credential_failure;
+
+    #[test]
+    fn missing_cursor_credentials_count_as_credential_failure() {
+        assert!(error_looks_like_credential_failure(
+            "Cursor API key not found. Set CURSOR_API_KEY env var, or run `/login cursor` to configure."
+        ));
+        assert!(error_looks_like_credential_failure(
+            "Cursor login expired (refresh failed). Run `cursor-agent login` or `/login cursor`."
+        ));
     }
 }

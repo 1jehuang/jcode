@@ -20,10 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -101,49 +98,12 @@ impl FnHold {
 /// How long a freshly spawned window waits to adopt the hold that opened it.
 const ADOPT_WINDOW: Duration = Duration::from_secs(10);
 
-// Linux input_event, including the native ABI's actual timeval layout.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct InputEvent {
-    time: libc::timeval,
-    kind: u16,
-    code: u16,
-    value: i32,
-}
-#[repr(C)]
-struct InputMask {
-    kind: u32,
-    size: u32,
-    pointer: u64,
-}
-fn request(write: bool, nr: u8, size: usize) -> libc::c_ulong {
-    (((if write { 1u32 } else { 2 }) << 30)
-        | ((size as u32) << 16)
-        | (u32::from(b'E') << 8)
-        | u32::from(nr)) as libc::c_ulong
-}
-fn ioctl<T>(fd: &File, req: libc::c_ulong, value: &mut T) -> io::Result<()> {
-    // SAFETY: each caller supplies the exact UAPI layout and request size.
-    if unsafe { libc::syscall(libc::SYS_ioctl, fd.as_raw_fd(), req, value as *mut T) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
+use jcode_sys::evdev::Event as InputEvent;
 fn bit(bits: &[u8], key: usize) -> bool {
     bits[key / 8] & (1 << (key % 8)) != 0
 }
 fn mask(file: &File, kind: u32, bits: &[u8]) -> io::Result<()> {
-    let mut value = InputMask {
-        kind,
-        size: bits.len() as u32,
-        pointer: bits.as_ptr() as u64,
-    };
-    ioctl(
-        file,
-        request(true, 0x93, size_of::<InputMask>()),
-        &mut value,
-    )
+    jcode_sys::evdev::set_mask(file, kind, bits)
 }
 /// Shared `CLOCK_BOOTTIME` timestamp in nanoseconds used by the global voice
 /// routing registry.
@@ -152,15 +112,9 @@ pub fn monotonic_boottime_ns() -> io::Result<u64> {
 }
 
 fn now() -> io::Result<u64> {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: valid writable timespec, BOOTTIME is shared across processes.
-    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
+    // BOOTTIME is shared across processes.
+    let t = jcode_sys::boottime_clock()?;
+    Ok(t.as_nanos().min(u64::MAX as u128) as u64)
 }
 fn private_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -176,19 +130,15 @@ struct Lock(File);
 impl Lock {
     fn take(path: &Path) -> io::Result<Self> {
         let f = private_file(path)?;
-        // SAFETY: valid fd. Never block the UI thread.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // Never block the UI thread.
+        jcode_sys::flock(&f, libc::LOCK_EX | libc::LOCK_NB)?;
         Ok(Self(f))
     }
 }
 impl Drop for Lock {
     fn drop(&mut self) {
-        // SAFETY: owned valid fd. The persistent lock inode must never be unlinked.
-        unsafe {
-            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
-        }
+        // The persistent lock inode must never be unlinked.
+        let _ = jcode_sys::flock(&self.0, libc::LOCK_UN);
     }
 }
 
@@ -209,10 +159,7 @@ impl Registration {
         }
         let meta = fs::symlink_metadata(&dir)?;
         // SAFETY: geteuid has no preconditions.
-        if !meta.is_dir()
-            || meta.uid() != unsafe { libc::geteuid() }
-            || meta.mode() & 0o777 != 0o700
-        {
+        if !meta.is_dir() || meta.uid() != jcode_sys::geteuid() || meta.mode() & 0o777 != 0o700 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe voice runtime directory",
@@ -511,7 +458,7 @@ impl Device {
             ));
         }
         let mut keys = [0u8; KEY_BYTES];
-        ioctl(&file, request(false, 0x21, KEY_BYTES), &mut keys)?; // EVIOCGBIT(EV_KEY)
+        jcode_sys::evdev::get_bits(&file, 1, &mut keys)?; // EVIOCGBIT(EV_KEY)
         if !bit(&keys, F23)
             && !bit(&keys, ASSISTANT)
             && !fn_trigger.is_some_and(|key| bit(&keys, key))
@@ -536,20 +483,10 @@ impl Device {
         mask(&file, 0, &[0b10, 0, 0, 0, 0, 0, 0, 0])?;
         // evdev starts on REALTIME. Changing clocks discards any events queued
         // between open and mask installation, before our first read.
-        let mut clock: libc::c_int = libc::CLOCK_REALTIME;
-        ioctl(
-            &file,
-            request(true, 0xa0, size_of::<libc::c_int>()),
-            &mut clock,
-        )?;
-        clock = libc::CLOCK_MONOTONIC;
-        ioctl(
-            &file,
-            request(true, 0xa0, size_of::<libc::c_int>()),
-            &mut clock,
-        )?;
+        jcode_sys::evdev::set_clock(&file, libc::CLOCK_REALTIME)?;
+        jcode_sys::evdev::set_clock(&file, libc::CLOCK_MONOTONIC)?;
         let mut held = [0u8; KEY_BYTES];
-        ioctl(&file, request(false, 0x18, KEY_BYTES), &mut held)?;
+        jcode_sys::evdev::get_key_state(&file, &mut held)?;
         Ok(Some(Self {
             file,
             decoder: Decoder::snapshot(&held),
@@ -564,45 +501,20 @@ impl Device {
             }
         }
         let mut held = [0u8; KEY_BYTES];
-        ioctl(&self.file, request(false, 0x18, KEY_BYTES), &mut held)?;
+        jcode_sys::evdev::get_key_state(&self.file, &mut held)?;
         Ok((self.decoder.resync(&held), bit(&held, fn_key)))
     }
     fn read(&mut self) -> io::Result<Option<InputEvent>> {
         self.read_raw()
     }
     fn read_raw(&mut self) -> io::Result<Option<InputEvent>> {
-        let mut event = InputEvent {
-            time: libc::timeval {
-                tv_sec: 0,
-                tv_usec: 0,
-            },
-            kind: 0,
-            code: 0,
-            value: 0,
-        };
-        // SAFETY: writable, aligned input_event with precisely the native size.
-        let n = unsafe {
-            libc::read(
-                self.file.as_raw_fd(),
-                (&mut event as *mut InputEvent).cast(),
-                size_of::<InputEvent>(),
-            )
-        };
-        if n == size_of::<InputEvent>() as isize {
-            Ok(Some(event))
-        } else if n < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::WouldBlock {
-                Ok(None)
+        jcode_sys::evdev::read_event(&self.file).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "input disconnected")
             } else {
-                Err(e)
+                error
             }
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "input disconnected",
-            ))
-        }
+        })
     }
 }
 
@@ -661,7 +573,7 @@ impl Listener {
                 ));
             }
         }
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        let runtime = jcode_env::var_os("XDG_RUNTIME_DIR")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR missing"))?;
         let runtime = PathBuf::from(runtime);
         if !runtime.is_absolute() {
@@ -672,10 +584,7 @@ impl Listener {
         }
         let meta = fs::symlink_metadata(&runtime)?;
         // SAFETY: geteuid has no preconditions.
-        if !meta.is_dir()
-            || meta.uid() != unsafe { libc::geteuid() }
-            || meta.mode() & 0o777 != 0o700
-        {
+        if !meta.is_dir() || meta.uid() != jcode_sys::geteuid() || meta.mode() & 0o777 != 0o700 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "unsafe XDG_RUNTIME_DIR",
@@ -1085,10 +994,10 @@ impl Listener {
                     Some(edge @ (Edge::Press | Edge::Spawn))
                         if self.capture.is_none() && self.ready() =>
                     {
-                        match self.registration.capture(
-                            event.time.tv_sec as u64 * 1_000_000_000
-                                + event.time.tv_usec as u64 * 1_000,
-                        ) {
+                        match self
+                            .registration
+                            .capture(event.sec as u64 * 1_000_000_000 + event.usec as u64 * 1_000)
+                        {
                             Ok(Some(lock)) => {
                                 self.capture = Some((path.clone(), Instant::now(), Some(lock)));
                                 edges.push(edge);
@@ -1097,8 +1006,7 @@ impl Listener {
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                                 self.pending = Some((
                                     path.clone(),
-                                    event.time.tv_sec as u64 * 1_000_000_000
-                                        + event.time.tv_usec as u64 * 1_000,
+                                    event.sec as u64 * 1_000_000_000 + event.usec as u64 * 1_000,
                                     edge,
                                 ));
                             }

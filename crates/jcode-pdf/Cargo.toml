@@ -10,3 +10,6 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 pdf-extract = "0.12"
+
+[lints]
+workspace = true

@@ -518,7 +518,7 @@ fn apply_or_defer_subscribe_working_dir(
     working_dir: &str,
     session_id: &str,
 ) {
-    let home = dirs::home_dir();
+    let home = jcode_env::home_dir();
     if let Ok(mut agent_guard) = agent.try_lock() {
         match subscribe_working_dir_replacement(
             agent_guard.working_dir(),
@@ -678,7 +678,11 @@ pub(super) async fn handle_subscribe(
                 .try_lock()
                 .ok()
                 .and_then(|guard| guard.working_dir().map(str::to_string));
-            effective_subscribe_working_dir(current.as_deref(), dir, dirs::home_dir().as_deref())
+            effective_subscribe_working_dir(
+                current.as_deref(),
+                dir,
+                jcode_env::home_dir().as_deref(),
+            )
         };
         let new_path = PathBuf::from(&bound_dir);
         let mut old_swarm_id: Option<String> = None;
@@ -864,7 +868,7 @@ pub(super) async fn handle_subscribe(
                 Some(PathBuf::from(effective_subscribe_working_dir(
                     current.as_deref(),
                     dir,
-                    dirs::home_dir().as_deref(),
+                    jcode_env::home_dir().as_deref(),
                 )))
             }
             None => agent

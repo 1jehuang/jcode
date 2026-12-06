@@ -54,6 +54,8 @@ pub struct ConnectedClientSnapshot {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<super::TurnContext>,
     pub tenant_id: String,
     pub session_id: String,
     pub prompt: String,
@@ -78,6 +80,9 @@ pub type ReloadHandler = Arc<
 pub struct VaultTenantSummary {
     pub tenant_id: String,
     pub providers: Vec<String>,
+    /// Account email associated with this tenant, loaded from account.json if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -110,7 +115,7 @@ pub struct GatewayStatusSnapshot {
 
 fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
     let mut out = Vec::new();
-    let Ok(output) = std::process::Command::new("ss").args(["-xp"]).output() else {
+    let Ok(output) = jcode_env::command("ss").args(["-xp"]).output() else {
         return out;
     };
     if !output.status.success() {
@@ -165,7 +170,7 @@ fn read_cpu_times_result() -> Result<(u64, u64)> {
 fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> MemoryProfile {
     let mut prof = MemoryProfile::default();
 
-    if let Ok(out) = std::process::Command::new("ps")
+    if let Ok(out) = jcode_env::command("ps")
         .args(["-eo", "comm=,rss="])
         .output()
         && out.status.success()
@@ -250,7 +255,7 @@ fn sample_host_resources(
         res.mem_used_mb = total_kb.saturating_sub(avail_kb) / 1024;
     }
 
-    if let Ok(out) = std::process::Command::new("df").args(["-k", "/"]).output()
+    if let Ok(out) = jcode_env::command("df").args(["-k", "/"]).output()
         && out.status.success()
         && let Ok(text) = String::from_utf8(out.stdout)
         && let Some(line) = text.lines().nth(1)
@@ -283,6 +288,7 @@ pub(super) struct GatewayMetrics {
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     pub(super) prev_cpu: Option<(u64, u64)>,
+    pub(super) cancellations: Arc<super::cancellation::TurnCancellations>,
 }
 
 impl GatewayMetrics {
@@ -302,6 +308,7 @@ impl GatewayMetrics {
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
+            cancellations: Arc::new(super::cancellation::TurnCancellations::default()),
         }
     }
 
@@ -336,7 +343,7 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = match std::env::var("JCODE_RUNTIME_VERSION") {
+        let version = match jcode_env::var("JCODE_RUNTIME_VERSION") {
             Ok(value) if !value.trim().is_empty() => value,
             Ok(_) | Err(std::env::VarError::NotPresent) => {
                 format!("v{}", env!("CARGO_PKG_VERSION"))

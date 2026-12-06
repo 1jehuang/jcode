@@ -433,7 +433,8 @@ async fn respawn_dead_server(
     terminal: &mut DefaultTerminal,
     state: &mut RemoteRunState,
 ) -> Result<bool> {
-    if !should_respawn_dead_server(state, crate::tui::is_ssh_remote(), Instant::now())
+    if crate::server_spawn::BACKGROUND_STARTUP.pending()?
+        || !should_respawn_dead_server(state, crate::tui::is_ssh_remote(), Instant::now())
         || reload_handoff_active(state)
         || crate::server_spawn::is_running().await
     {
@@ -481,6 +482,7 @@ pub(in crate::tui::app) async fn connect_with_retry(
     session_to_resume: Option<&str>,
     remote_working_dir: Option<&str>,
 ) -> Result<ConnectOutcome> {
+    crate::server_spawn::BACKGROUND_STARTUP.pending()?;
     if let Some(outcome) =
         wait_for_reload_handoff_before_reconnect(app, terminal, event_stream, state).await?
     {
@@ -668,16 +670,15 @@ pub(in crate::tui::app) async fn connect_with_retry(
                 return Ok(ConnectOutcome::Retry);
             }
 
-            let backoff = if (state.initial_server_start && state.reconnect_attempts <= 20)
-                || state.reconnect_attempts <= 2
-            {
-                Duration::from_millis(100)
-            } else {
-                if state.initial_server_start {
-                    state.initial_server_start = false;
-                }
-                Duration::from_secs((1u64 << (state.reconnect_attempts - 2).min(5)).min(30))
-            };
+            let startup_pending = crate::server_spawn::BACKGROUND_STARTUP.pending()?;
+            let backoff = reconnect_backoff(
+                state.initial_server_start,
+                state.reconnect_attempts,
+                startup_pending,
+            );
+            if !startup_pending && state.reconnect_attempts > 20 {
+                state.initial_server_start = false;
+            }
             let sleep = tokio::time::sleep(backoff);
             tokio::pin!(sleep);
             let mut redraw = disconnected_redraw_interval(false, state);
@@ -707,6 +708,46 @@ pub(in crate::tui::app) async fn connect_with_retry(
 
             Ok(ConnectOutcome::Retry)
         }
+    }
+}
+
+// A slow but bounded cloud bootstrap is not a lost connection. Keep probing
+// promptly until it completes instead of backing off for 30 seconds just as
+// its socket becomes ready.
+fn reconnect_backoff(initial_start: bool, attempts: u32, startup_pending: bool) -> Duration {
+    if startup_pending || (initial_start && attempts <= 20) || attempts <= 2 {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs((1u64 << (attempts - 2).min(5)).min(30))
+    }
+}
+
+#[cfg(test)]
+mod startup_backoff_tests {
+    use super::*;
+
+    #[test]
+    fn slow_cloud_bootstrap_never_enters_disconnect_backoff() {
+        for attempts in [0, 2, 20, 21, 22, 100, u32::MAX] {
+            assert_eq!(
+                reconnect_backoff(true, attempts, true),
+                Duration::from_millis(100)
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_disconnects_keep_exponential_backoff() {
+        assert_eq!(
+            reconnect_backoff(false, 2, false),
+            Duration::from_millis(100)
+        );
+        assert_eq!(reconnect_backoff(false, 3, false), Duration::from_secs(2));
+        assert_eq!(
+            reconnect_backoff(true, 20, false),
+            Duration::from_millis(100)
+        );
+        assert_eq!(reconnect_backoff(true, 22, false), Duration::from_secs(30));
     }
 }
 
@@ -779,9 +820,9 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         }
 
         let reload_details = if !app.reload_info.is_empty() {
-            format!("\n  {}", app.reload_info.join("\n  "))
+            format!(" {}", app.reload_info.join(" · "))
         } else if has_reload_ctx_for_session {
-            "\n  Reload context restored".to_string()
+            " Reload context restored.".to_string()
         } else {
             String::new()
         };
