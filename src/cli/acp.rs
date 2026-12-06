@@ -1,15 +1,16 @@
 use super::dispatch;
 use super::provider_init::ProviderChoice;
-use crate::protocol::{Request, ServerEvent};
+use crate::protocol::{MemoryStateSnapshot, NotificationType, Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
@@ -83,22 +84,17 @@ impl JsonRpcMessage {
     }
 }
 
-struct DaemonSession {
-    session_id: String,
-    reader: Mutex<BufReader<ReadHalf>>,
-    writer: Mutex<WriteHalf>,
-    next_request_id: AtomicU64,
-    active_prompt_id: Mutex<Option<u64>>,
-    prompt_running: AtomicBool,
-    /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
-    cancel_requested: AtomicBool,
-    ui_state: Mutex<SessionUiState>,
-    /// Workspace root reported by the ACP client, used to compose the
-    /// project-local skill overlay for slash-skill resolution.
-    working_dir: Option<PathBuf>,
-    /// Sticky skill selection, resent with every prompt. The daemon treats a
-    /// missing `active_skill` as "clear the selection", mirroring the TUI.
-    active_skill: Mutex<Option<String>>,
+mod session;
+
+use session::{DaemonSession, cleanup_prompt_state, read_stdin_lines};
+
+impl DaemonSession {
+    /// Effective skills for this session: global skills plus the workspace's
+    /// project-local skill overlay, loaded fresh so newly installed skills resolve.
+    fn skills(&self) -> crate::skill::SkillRegistry {
+        crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
@@ -316,77 +312,18 @@ impl SessionUiState {
     }
 }
 
-impl DaemonSession {
-    fn new(session_id: String, reader: ReadHalf, writer: WriteHalf, next_request_id: u64) -> Self {
-        Self {
-            session_id,
-            reader: Mutex::new(BufReader::new(reader)),
-            writer: Mutex::new(writer),
-            next_request_id: AtomicU64::new(next_request_id),
-            active_prompt_id: Mutex::new(None),
-            prompt_running: AtomicBool::new(false),
-            cancel_requested: AtomicBool::new(false),
-            ui_state: Mutex::new(SessionUiState::default()),
-            working_dir: None,
-            active_skill: Mutex::new(None),
-        }
-    }
-
-    fn with_working_dir(self, working_dir: PathBuf) -> Self {
-        Self {
-            working_dir: Some(working_dir),
-            ..self
-        }
-    }
-
-    /// Effective skills for this session: global skills plus the workspace's
-    /// project-local overlay, loaded fresh so newly installed skills resolve.
-    fn skills(&self) -> crate::skill::SkillRegistry {
-        crate::skill::SkillRegistry::load_for_working_dir(self.working_dir.as_deref())
-            .unwrap_or_default()
-    }
-
-    fn with_ui_state(self, state: SessionUiState) -> Self {
-        Self {
-            ui_state: Mutex::new(state),
-            ..self
-        }
-    }
-
-    fn next_id(&self) -> u64 {
-        self.next_request_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn send(&self, request: &Request) -> Result<()> {
-        let mut json = serde_json::to_string(request)?;
-        json.push('\n');
-        let mut writer = self.writer.lock().await;
-        writer.write_all(json.as_bytes()).await?;
-        writer.flush().await?;
-        Ok(())
-    }
-
-    async fn read_event(&self) -> Result<ServerEvent> {
-        let mut line = String::new();
-        let mut reader = self.reader.lock().await;
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
-            anyhow::bail!("Jcode daemon disconnected");
-        }
-        let event = serde_json::from_str(&line)
-            .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
-        Ok(super::commands::unwrap_turn_event(event))
-    }
-}
-
 #[derive(Clone)]
 struct AcpRuntime {
-    stdout: Arc<Mutex<tokio::io::Stdout>>,
+    stdout: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     profile: AcpProfile,
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    notices_enabled: Arc<AtomicBool>,
+    /// Whether the client's `initialize` request advertised
+    /// `clientCapabilities.subagents`, gating `subagent_update` output.
+    subagents_supported: Arc<AtomicBool>,
 }
 
 impl AcpRuntime {
@@ -397,26 +334,45 @@ impl AcpRuntime {
         provider_profile: Option<String>,
     ) -> Self {
         Self {
-            stdout: Arc::new(Mutex::new(tokio::io::stdout())),
+            stdout: Arc::new(Mutex::new(
+                Box::new(tokio::io::stdout()) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
+            )),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             profile,
             provider_choice,
             model,
             provider_profile,
+            notices_enabled: Arc::new(AtomicBool::new(false)),
+            subagents_supported: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    /// Whether the client advertised the ACP `subagents` capability.
+    fn subagents_supported(&self) -> bool {
+        self.subagents_supported.load(Ordering::SeqCst)
+    }
+
     async fn run(self) -> Result<()> {
-        let stdin = tokio::io::stdin();
-        let mut reader = BufReader::new(stdin);
-        let mut line = String::new();
+        let stdin = BufReader::new(tokio::io::stdin());
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<Result<String, String>>(64);
+        tokio::spawn(read_stdin_lines(stdin, stdin_tx));
+        // Session-scoped daemon events (todos, swarm snapshots, renames) keep
+        // streaming between prompts; without a periodic drain the daemon's
+        // per-client queue accumulates for as long as the client stays idle.
+        let mut idle_drain = tokio::time::interval(Duration::from_millis(500));
 
         loop {
-            line.clear();
-            let n = reader.read_line(&mut line).await?;
-            if n == 0 {
-                return Ok(());
-            }
+            let line = tokio::select! {
+                line = stdin_rx.recv() => match line {
+                    None => return Ok(()),
+                    Some(Ok(line)) => line,
+                    Some(Err(err)) => anyhow::bail!(err),
+                },
+                _ = idle_drain.tick() => {
+                    self.drain_idle_sessions().await?;
+                    continue;
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -453,12 +409,20 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
+                self.subagents_supported.store(
+                    client_advertises_subagents(&message.params),
+                    Ordering::SeqCst,
+                );
                 if let Some(id) = message.id {
+                    let notices_enabled = client_supports_notices(message.params.as_object());
+                    self.notices_enabled
+                        .store(notices_enabled, Ordering::Relaxed);
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
                 }
             }
             "session/new" => self.handle_session_new(message).await?,
+            "session/list" => self.handle_session_list(message).await?,
             "session/load" => self.handle_session_load(message, true).await?,
             "session/resume" => self.handle_session_load(message, false).await?,
             "session/prompt" => self.handle_session_prompt(message).await?,
@@ -547,6 +511,20 @@ impl AcpRuntime {
                     format!("Failed to create Jcode session: {err:#}"),
                 )
                 .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_session_list(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        match session_list::session_list_result(&message.params) {
+            Ok(result) => self.write_result(id, result).await?,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, format!("{err:#}"))
+                    .await?;
             }
         }
         Ok(())
@@ -888,7 +866,7 @@ impl AcpRuntime {
                         model: value.clone(),
                     })
                     .await?;
-                wait_for_model_changed(&session, request_id).await
+                self.wait_for_model_changed(&session, request_id).await
             }
             CONFIG_ID_EFFORT => {
                 session
@@ -898,7 +876,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                wait_for_effort_changed(&session, request_id).await
+                self.wait_for_effort_changed(&session, request_id).await
             }
             other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
         };
@@ -1042,8 +1020,8 @@ impl AcpRuntime {
                 client_name: None,
             })
             .await?;
-        wait_for_done(&session, subscribe_id).await?;
-        let history = request_history(&session).await?;
+        self.wait_for_done(&session, subscribe_id).await?;
+        let history = self.request_history(&session).await?;
         let (session_id, ui_state) = match history {
             ServerEvent::History {
                 session_id,
@@ -1063,14 +1041,15 @@ impl AcpRuntime {
             ),
             other => anyhow::bail!("expected history after session creation, got {other:?}"),
         };
-        Ok(DaemonSession::new(
-            session_id,
-            session.reader.into_inner().into_inner(),
-            session.writer.into_inner(),
-            session.next_request_id.load(Ordering::Relaxed),
-        )
-        .with_ui_state(ui_state)
-        .with_working_dir(cwd))
+        Ok(session
+            .finalize(session_id)
+            .with_ui_state(ui_state)
+            .with_working_dir(cwd)
+            .configure_mapper(
+                self.profile,
+                self.notices_enabled.load(Ordering::Relaxed),
+                self.subagents_supported(),
+            ))
     }
 
     async fn attach_existing_session(
@@ -1098,7 +1077,7 @@ impl AcpRuntime {
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
-        let session = DaemonSession::new(String::new(), reader, writer, 2);
+        let mut session = DaemonSession::new(String::new(), reader, writer, 2);
         let resume_id = 1;
         session
             .send(&Request::Subscribe {
@@ -1138,6 +1117,9 @@ impl AcpRuntime {
                     ..
                 } => {
                     attached_id = session_id.clone();
+                    // Mapped updates before Done need the real id, not the
+                    // empty placeholder the session was constructed with.
+                    session.session_id = session_id.clone();
                     ui_state = SessionUiState::from_history_fields(
                         provider_name,
                         provider_model,
@@ -1153,6 +1135,10 @@ impl AcpRuntime {
                     anyhow::bail!(message);
                 }
                 other => {
+                    // The daemon sends the saved todo snapshot before Done on
+                    // resume; dropping it here hides the saved plan until the
+                    // next todo change.
+                    self.forward_mapped_event(&session, other.clone()).await?;
                     if self.profile.is_extended() {
                         self.write_jcode_extension_event(&attached_id, &other)
                             .await?;
@@ -1161,14 +1147,15 @@ impl AcpRuntime {
             }
         }
 
-        Ok(DaemonSession::new(
-            attached_id,
-            session.reader.into_inner().into_inner(),
-            session.writer.into_inner(),
-            session.next_request_id.load(Ordering::Relaxed),
-        )
-        .with_ui_state(ui_state)
-        .with_working_dir(cwd))
+        Ok(session
+            .finalize(attached_id)
+            .with_ui_state(ui_state)
+            .with_working_dir(cwd)
+            .configure_mapper(
+                self.profile,
+                self.notices_enabled.load(Ordering::Relaxed),
+                self.subagents_supported(),
+            ))
     }
 
     async fn replay_history(
@@ -1295,13 +1282,19 @@ impl AcpRuntime {
             return Err(err);
         }
 
-        let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
+        let mut mapper = EventMapper::new(
+            session.session_id.clone(),
+            self.profile,
+            self.notices_enabled.load(Ordering::Relaxed),
+            self.subagents_supported(),
+        );
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
             let event = match session.read_event().await {
                 Ok(event) => event,
                 Err(err) => {
+                    let _ = self.finish_turn(&session, true).await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
@@ -1320,11 +1313,15 @@ impl AcpRuntime {
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
+                        // The client pre-marked its tools on session/cancel, so
+                        // only buffer cleanup runs here.
+                        self.finish_turn(&session, false).await?;
                         cleanup_prompt_state(&session).await;
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
                         return Ok(());
                     }
+                    self.finish_turn(&session, true).await?;
                     cleanup_prompt_state(&session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
                         .await?;
@@ -1405,24 +1402,94 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({
-                                "sessionId": session.session_id,
-                                "update": update,
-                            }),
-                        )
-                        .await?;
-                    }
+                    self.forward_mapped_event(&session, other).await?;
                 }
             }
         }
 
-        let stop_reason = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
+        let cancel_requested = session.cancel_requested.load(Ordering::SeqCst);
+        let stop_reason = outcome.stop_reason(cancel_requested);
+        // The client pre-marks its own tools on session/cancel; any other
+        // open tool here is a daemon-side straggler needing a terminal update.
+        self.finish_turn(&session, !cancel_requested).await?;
         cleanup_prompt_state(&session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
+        Ok(())
+    }
+
+    /// Flush end-of-turn mapper cleanup: tools that never finished would stay
+    /// `in_progress` in the client forever. The mapper guard is dropped before
+    /// the first write, matching `forward_mapped_event`.
+    async fn finish_turn(&self, session: &DaemonSession, close_open_tools: bool) -> Result<()> {
+        let updates = session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .turn_ended(close_open_tools);
+        for update in updates {
+            self.write_notification(
+                "session/update",
+                json!({
+                    "sessionId": session.session_id,
+                    "update": update,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Map a daemon event through the session's mapper and forward the ACP
+    /// updates. The mapper guard is dropped before the first write so no
+    /// std mutex is held across an await.
+    async fn forward_mapped_event(
+        &self,
+        session: &DaemonSession,
+        event: ServerEvent,
+    ) -> Result<()> {
+        let updates = session
+            .mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_event(event);
+        for update in updates {
+            self.write_notification(
+                "session/update",
+                json!({
+                    "sessionId": session.session_id,
+                    "update": update,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Forward queued daemon events for sessions with no prompt in flight.
+    /// Unmappable events are discarded, matching the turn loop.
+    async fn drain_idle_sessions(&self) -> Result<()> {
+        const IDLE_DRAIN_EVENT_LIMIT: usize = 512;
+        let idle: Vec<Arc<DaemonSession>> = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .values()
+                .filter(|session| !session.prompt_running.load(Ordering::SeqCst))
+                .cloned()
+                .collect()
+        };
+        for session in idle {
+            for _ in 0..IDLE_DRAIN_EVENT_LIMIT {
+                let Some(event) = session.try_read_event() else {
+                    break;
+                };
+                if self.profile.is_extended() {
+                    self.write_jcode_extension_event(&session.session_id, &event)
+                        .await?;
+                }
+                self.forward_mapped_event(&session, event).await?;
+            }
+        }
         Ok(())
     }
 
@@ -1447,13 +1514,13 @@ impl AcpRuntime {
                         model: model.clone(),
                     })
                     .await?;
-                wait_for_model_changed(session, id).await?;
+                self.wait_for_model_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session.ui_state.lock().await.model.clone().unwrap_or(model);
                 Ok(format!("Switched model to `{selected}`."))
             }
             AcpSlashCommand::Models => {
-                let event = request_model_catalog(session).await?;
+                let event = self.request_model_catalog(session).await?;
                 let ServerEvent::History {
                     provider_name,
                     provider_model,
@@ -1506,7 +1573,7 @@ impl AcpRuntime {
                         target_session_id: None,
                     })
                     .await?;
-                wait_for_effort_changed(session, id).await?;
+                self.wait_for_effort_changed(session, id).await?;
                 self.write_config_option_update(session).await?;
                 let selected = session
                     .ui_state
@@ -1565,6 +1632,35 @@ impl AcpRuntime {
         .await
     }
 
+    /// Reads the next daemon event outside a prompt, forwarding notification
+    /// updates instead of dropping them: model/effort switches and catalog
+    /// fetches can land while a background task is spamming notices.
+    async fn read_event_mapped(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let event = session.read_event().await?;
+        // Every event updates the mapper (its dedupe memory resets on
+        // non-notifications); only notifications are forwarded, since wait
+        // loops answer a single request and must not emit its other events.
+        let updates = {
+            // Poisoning only happens after a panic while holding the lock,
+            // which would already have torn down the runtime.
+            let mut mapper = session
+                .mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            mapper.map_event(event.clone())
+        };
+        if matches!(event, ServerEvent::Notification { .. }) {
+            for update in updates {
+                self.write_notification(
+                    "session/update",
+                    json!({"sessionId": session.session_id, "update": update}),
+                )
+                .await?;
+            }
+        }
+        Ok(event)
+    }
+
     async fn write_jcode_extension_event(
         &self,
         session_id: &str,
@@ -1588,67 +1684,60 @@ impl AcpRuntime {
         stdout.flush().await?;
         Ok(())
     }
-}
 
-async fn cleanup_prompt_state(session: &DaemonSession) {
-    {
-        let mut active = session.active_prompt_id.lock().await;
-        *active = None;
-    }
-    session.cancel_requested.store(false, Ordering::SeqCst);
-    session.prompt_running.store(false, Ordering::SeqCst);
-}
-
-async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::Done { id } if id == request_id => return Ok(()),
-            ServerEvent::Error { id, message, .. } if id == request_id => anyhow::bail!(message),
-            _ => {}
+    async fn wait_for_done(&self, session: &DaemonSession, request_id: u64) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::Done { id } if id == request_id => return Ok(()),
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
+                }
+                _ => {}
+            }
         }
     }
-}
 
-async fn request_history(session: &DaemonSession) -> Result<ServerEvent> {
-    let id = session.next_id();
-    session.send(&Request::GetHistory { id }).await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
-                return Ok(event);
+    async fn request_history(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let id = session.next_id();
+        session.send(&Request::GetHistory { id }).await?;
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
+                    return Ok(event);
+                }
+                ServerEvent::Error {
+                    id: event_id,
+                    message,
+                    ..
+                } if event_id == id => anyhow::bail!(message),
+                _ => {}
             }
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            _ => {}
         }
     }
-}
 
-async fn request_model_catalog(session: &DaemonSession) -> Result<ServerEvent> {
-    let id = session.next_id();
-    session
-        .send(&Request::GetModelCatalog {
-            id,
-            subscribe_usage_updates: false,
-        })
-        .await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
-                return Ok(event);
+    async fn request_model_catalog(&self, session: &DaemonSession) -> Result<ServerEvent> {
+        let id = session.next_id();
+        session
+            .send(&Request::GetModelCatalog {
+                id,
+                subscribe_usage_updates: false,
+            })
+            .await?;
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                event @ ServerEvent::History { id: event_id, .. } if event_id == id => {
+                    return Ok(event);
+                }
+                ServerEvent::Error {
+                    id: event_id,
+                    message,
+                    ..
+                } if event_id == id => anyhow::bail!(message),
+                _ => {}
             }
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            _ => {}
         }
     }
 }
@@ -1656,59 +1745,65 @@ async fn request_model_catalog(session: &DaemonSession) -> Result<ServerEvent> {
 mod session_configuration;
 use session_configuration::*;
 
-async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::ModelChanged {
-                id,
-                model,
-                provider_name,
-                error,
-                ..
-            } if id == request_id => {
-                if let Some(error) = error {
-                    anyhow::bail!(error);
+impl AcpRuntime {
+    async fn wait_for_model_changed(&self, session: &DaemonSession, request_id: u64) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::ModelChanged {
+                    id,
+                    model,
+                    provider_name,
+                    error,
+                    ..
+                } if id == request_id => {
+                    if let Some(error) = error {
+                        anyhow::bail!(error);
+                    }
+                    let mut state = session.ui_state.lock().await;
+                    state.model = Some(model);
+                    if provider_name.is_some() {
+                        state.provider_name = provider_name;
+                    }
+                    return Ok(());
                 }
-                let mut state = session.ui_state.lock().await;
-                state.model = Some(model);
-                if provider_name.is_some() {
-                    state.provider_name = provider_name;
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
                 }
-                return Ok(());
+                _ => {}
             }
-            ServerEvent::Error { id, message, .. } if id == request_id => {
-                anyhow::bail!(message)
-            }
-            _ => {}
         }
     }
-}
 
-async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::ReasoningEffortChanged {
-                id,
-                effort,
-                model,
-                error,
-            } if id == request_id => {
-                if let Some(error) = error {
-                    anyhow::bail!(error);
+    async fn wait_for_effort_changed(
+        &self,
+        session: &DaemonSession,
+        request_id: u64,
+    ) -> Result<()> {
+        loop {
+            match self.read_event_mapped(session).await? {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::ReasoningEffortChanged {
+                    id,
+                    effort,
+                    model,
+                    error,
+                } if id == request_id => {
+                    if let Some(error) = error {
+                        anyhow::bail!(error);
+                    }
+                    let mut state = session.ui_state.lock().await;
+                    state.reasoning_effort = effort;
+                    if let Some(model) = model {
+                        state.model = Some(model);
+                    }
+                    return Ok(());
                 }
-                let mut state = session.ui_state.lock().await;
-                state.reasoning_effort = effort;
-                if let Some(model) = model {
-                    state.model = Some(model);
+                ServerEvent::Error { id, message, .. } if id == request_id => {
+                    anyhow::bail!(message)
                 }
-                return Ok(());
+                _ => {}
             }
-            ServerEvent::Error { id, message, .. } if id == request_id => {
-                anyhow::bail!(message)
-            }
-            _ => {}
         }
     }
 }
@@ -1716,11 +1811,32 @@ async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Re
 struct EventMapper {
     _session_id: String,
     profile: AcpProfile,
+    notices_enabled: bool,
+    last_memory_state: Option<&'static str>,
+    /// Last consecutive notification identity (sender, type tag, message), so
+    /// identical repeats (progress spam) are dropped instead of
+    /// re-notifying. Any other event clears it: only an unbroken run of the
+    /// same notification is treated as a repeat.
+    last_notification: Option<(Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Tool ids started this turn but not yet reported done, in start order.
+    /// Turn-end cleanup closes them so aborted tools cannot stay
+    /// `in_progress` in the client forever.
+    open_tools: Vec<String>,
+    /// Whether the ACP client advertised the `subagents` capability, gating
+    /// `subagent_update` notifications per the ACP v1 spec.
+    subagents_supported: bool,
+    /// Child session IDs already announced with a `subagent_update`, so the
+    /// announcement (title/description) is sent once before state patches.
+    announced_subagents: HashSet<String>,
+    /// Last full state snapshot per child, so repeated broadcasts of the
+    /// same lifecycle state do not spam identical patch updates.
+    subagent_states: HashMap<String, String>,
 }
 
 mod event_mapper;
+mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1754,6 +1870,23 @@ fn compatibility_option_value(
         })
 }
 
+fn client_supports_notices(params: Option<&serde_json::Map<String, Value>>) -> bool {
+    params
+        .and_then(|params| params.get("clientCapabilities"))
+        .and_then(|caps| caps.get("session"))
+        .and_then(|session| session.get("notices"))
+        .is_some_and(|notices| notices.is_object())
+}
+
+/// Whether the client's `initialize` request advertises the ACP
+/// `subagents` capability. Omitted and `null` both mean unsupported.
+fn client_advertises_subagents(params: &Value) -> bool {
+    params
+        .get("clientCapabilities")
+        .and_then(|caps| caps.get("subagents"))
+        .is_some_and(|value| value.is_object())
+}
+
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
     // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
     // version regardless of the `protocolVersion` the client requested.
@@ -1773,6 +1906,7 @@ fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
         "sessionCapabilities": {
             "close": {},
             "fork": {},
+            "list": {},
             "resume": {},
         }
     });
@@ -1957,9 +2091,9 @@ mod turn_envelope_tests {
                 name: "read".into(),
             },
         ] {
-            let plain =
-                EventMapper::new("session".into(), AcpProfile::Standard).map_event(event.clone());
-            let wrapped = EventMapper::new("session".into(), AcpProfile::Standard)
+            let plain = EventMapper::new("session".into(), AcpProfile::Standard, false, false)
+                .map_event(event.clone());
+            let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false, false)
                 .map_event(envelope(envelope(event)));
             assert!(!plain.is_empty());
             assert_eq!(wrapped, plain);
@@ -1978,7 +2112,7 @@ mod turn_envelope_tests {
         peer_writer.write_all(json.as_bytes()).await.unwrap();
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            wait_for_done(&session, 42),
+            session::wait_for_done(&session, 42),
         )
         .await
         .expect("wrapped Done must terminate request waiter")

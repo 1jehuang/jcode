@@ -1,7 +1,7 @@
 {
-  "total": 3853,
+  "total": 3862,
   "totals_by_pattern": {
-    "dot_ok": 1544,
+    "dot_ok": 1553,
     "let_underscore": 1379,
     "unwrap_or_default": 930
   },
@@ -2933,8 +2933,13 @@
     },
     "src/cli/acp.rs": {
       "dot_ok": 1,
-      "let_underscore": 3,
+      "let_underscore": 4,
       "unwrap_or_default": 6
+    },
+    "src/cli/acp/session_list.rs": {
+      "dot_ok": 9,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "src/cli/cloud_managed.rs": {
       "dot_ok": 5,
@@ -3054,6 +3059,11 @@
     "src/cli/dispatch.rs": {
       "dot_ok": 3,
       "let_underscore": 4,
+      "unwrap_or_default": 1
+    },
+    "src/cli/acp/event_mapper.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
       "unwrap_or_default": 1
     }
   },
