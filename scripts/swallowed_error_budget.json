@@ -2026,6 +2026,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
+    "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": {
+      "dot_ok": 0,
+      "let_underscore": 2,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-setup-hints/src/cli_launch_hints.rs": {
       "dot_ok": 0,
       "let_underscore": 4,
@@ -2182,6 +2187,11 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-transport/src/unix.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-transport/src/windows.rs": {
       "dot_ok": 0,
       "let_underscore": 1,
       "unwrap_or_default": 0
@@ -3119,6 +3129,11 @@
     "src/cli/debug.rs": {
       "dot_ok": 0,
       "let_underscore": 1,
+      "unwrap_or_default": 1
+    },
+    "src/cli/dispatch.rs": {
+      "dot_ok": 3,
+      "let_underscore": 4,
       "unwrap_or_default": 1
     },
     "src/cli/hibernate_wait.rs": {
