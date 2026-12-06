@@ -872,8 +872,14 @@ fn notification_notice_drops_heading_repeated_in_title() {
     assert_eq!(updates[0]["title"], "Background task");
     let description = updates[0]["description"].as_str().unwrap();
     assert!(!description.contains("**Background task**"));
-    assert!(description.starts_with("`abc123` · `bash`"));
-    assert!(description.contains("_Full output:_"));
+    assert!(description.starts_with("abc123 · bash"));
+    assert!(description.contains("Compiling..."));
+    assert!(description.contains("Full output:"));
+    assert!(description.contains("bg action=\"output\" task_id=\"abc123\""));
+    assert!(!description.contains("_Full output:_"));
+    assert!(!description.contains("**"));
+    assert!(!description.contains('`'));
+    assert!(!description.contains("```"));
 }
 
 #[test]
@@ -882,13 +888,42 @@ fn notification_notice_keeps_headings_with_extra_detail() {
     let stalled = "**Background task stalled** `abc` · `bash` · no output for 30s\n\n_No output captured yet._";
     let updates = mapper.map_event(notification_event(Some("background_task"), stalled));
     let description = updates[0]["description"].as_str().unwrap();
-    assert!(description.contains("**Background task stalled**"));
+    assert!(description.contains("Background task stalled"));
+    assert!(!description.contains("**"));
 
     let updates = mapper.map_event(notification_event(
         Some("background_task"),
         "**Background task**",
     ));
-    assert_eq!(updates[0]["description"], "**Background task**");
+    assert_eq!(updates[0]["description"], "Background task");
+}
+
+#[test]
+fn notification_notice_completed_task_preview_is_plain() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task**\n\n```text\nstep one done\nstep two done\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(!description.contains("```"));
+    assert!(!description.contains("**"));
+    assert!(!description.contains("_Full output:_"));
+    assert!(!description.contains('`'));
+    assert!(description.contains("step one done"));
+    assert!(description.contains("step two done"));
+    assert!(description.contains("Full output:"));
+    assert!(description.contains("bg action=\"output\" task_id=\"abc123\""));
+}
+
+#[test]
+fn notification_notice_strips_links_and_single_asterisk_emphasis() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let message = "**Background task** `abc123` · rerouted *temporarily*, see [run log](https://example.com/logs)";
+    let updates = mapper.map_event(notification_event(Some("background_task"), message));
+    let description = updates[0]["description"].as_str().unwrap();
+    assert!(description.contains("abc123 · rerouted temporarily, see run log"));
+    assert!(!description.contains('*'));
+    assert!(!description.contains('['));
+    assert!(!description.contains("https://"));
 }
 
 #[test]
