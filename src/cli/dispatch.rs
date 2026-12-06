@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::io::IsTerminal;
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::args::{
@@ -181,7 +181,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Interactive launches run exchange and boot in the background so
             // the TUI paints immediately. API bridges await this same startup
             // before accepting clients.
-            let provider = args.provider.clone();
+            let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
             let startup = async move {

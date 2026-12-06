@@ -775,19 +775,17 @@ impl ByokTenantProvider {
 }
 
 /// Default multi-tenant `ProviderFactory` that executes every turn strictly
+/// Per-tenant routing states, scoped by tenant AND proxy endpoint.
+type RoutingStatesByTenant =
+    std::collections::BTreeMap<(String, String), Arc<std::sync::Mutex<routing::RoutingState>>>;
+
 /// using the tenant's own BYOK credential from `jcode-auth-proxy`.
 pub fn byok_provider_factory() -> ProviderFactory {
     let client = reqwest::Client::new();
     // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
     // alone as a cross-request key, and never store credentials in this map.
-    let routing_states: Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<
-                (String, String),
-                Arc<std::sync::Mutex<routing::RoutingState>>,
-            >,
-        >,
-    > = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let routing_states: Arc<std::sync::Mutex<RoutingStatesByTenant>> =
+        Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport

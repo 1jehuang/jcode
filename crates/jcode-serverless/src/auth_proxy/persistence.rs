@@ -143,11 +143,11 @@ impl TenantSecretVault {
     }
 
     pub(super) fn flush_pending(&self) -> Result<()> {
-        if let Some(file) = &self.persistence {
-            if file.dirty.load(Ordering::Acquire) {
-                let state = self.state.write().unwrap_or_else(|e| e.into_inner());
-                self.persist_state(&state)?;
-            }
+        if let Some(file) = &self.persistence
+            && file.dirty.load(Ordering::Acquire)
+        {
+            let state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            self.persist_state(&state)?;
         }
         Ok(())
     }
