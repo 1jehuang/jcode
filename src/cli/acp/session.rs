@@ -157,7 +157,17 @@ async fn session_read_pump(mut reader: BufReader<ReadHalf>, tx: mpsc::Sender<Pum
     let mut line = String::new();
     loop {
         line.clear();
-        let pumped: PumpedEvent = match reader.read_line(&mut line).await {
+        // On Windows the transport split means dropping the write half never
+        // signals EOF to this read, so a dropped session would otherwise park
+        // here until the daemon speaks next. `tx.closed()` resolves when all
+        // receivers drop and ends the pump without touching the connection
+        // semantics of a live session.
+        let read = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            read = reader.read_line(&mut line) => read,
+        };
+        let pumped: PumpedEvent = match read {
             Ok(0) => return,
             Ok(_) => match serde_json::from_str::<ServerEvent>(&line) {
                 Ok(event) => Ok(crate::cli::commands::unwrap_turn_event(event)),
