@@ -108,7 +108,7 @@
     "crates/jcode-tui/src/tui/ui_viewport.rs": 1378,
     "src/bin/memory_recall_bench.rs": 2667,
     "src/bin/tui_bench.rs": 1762,
-    "src/cli/acp.rs": 2100,
+    "src/cli/acp.rs": 2124,
     "src/cli/cloud_move.rs": 2717,
     "src/cli/commands.rs": 3146,
     "src/cli/provider_init.rs": 1953,

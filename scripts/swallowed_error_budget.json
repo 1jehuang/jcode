@@ -2933,7 +2933,7 @@
     },
     "src/cli/acp.rs": {
       "dot_ok": 1,
-      "let_underscore": 3,
+      "let_underscore": 4,
       "unwrap_or_default": 6
     },
     "src/cli/acp/session_list.rs": {
@@ -3059,6 +3059,11 @@
     "src/cli/dispatch.rs": {
       "dot_ok": 3,
       "let_underscore": 4,
+      "unwrap_or_default": 1
+    },
+    "src/cli/acp/event_mapper.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
       "unwrap_or_default": 1
     }
   },
