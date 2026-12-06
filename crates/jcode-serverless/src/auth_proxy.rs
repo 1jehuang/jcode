@@ -659,7 +659,6 @@ mod tests {
         assert!(wrong_provider.contains("403 Forbidden"), "{wrong_provider}");
     }
 
-<<<<<<< HEAD
     /// Issue `GET /v1/vault/credential` against the proxy.
     async fn send_credential_request(
         proxy: SocketAddr,
