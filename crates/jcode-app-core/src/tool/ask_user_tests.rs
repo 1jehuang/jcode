@@ -64,7 +64,9 @@ fn name_description_and_schema_match_the_registered_tool() {
 #[allow(clippy::await_holding_lock)]
 async fn graceful_shutdown_interrupts_the_wait() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
 
     let tool = AskUserTool::new();
@@ -93,7 +95,9 @@ async fn graceful_shutdown_interrupts_the_wait() {
         output.output
     );
 
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -104,7 +108,9 @@ async fn graceful_shutdown_interrupts_the_wait() {
 #[allow(clippy::await_holding_lock)]
 async fn pre_fired_shutdown_signal_returns_without_waiting_for_notify() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
 
     let tool = AskUserTool::new();
@@ -132,7 +138,9 @@ async fn pre_fired_shutdown_signal_returns_without_waiting_for_notify() {
         output.output
     );
 
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -140,7 +148,9 @@ async fn pre_fired_shutdown_signal_returns_without_waiting_for_notify() {
 #[allow(clippy::await_holding_lock)]
 async fn rejects_fewer_than_two_options() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let input = json!({
@@ -154,7 +164,9 @@ async fn rejects_fewer_than_two_options() {
         "expected guard message, got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -162,7 +174,9 @@ async fn rejects_fewer_than_two_options() {
 #[allow(clippy::await_holding_lock)]
 async fn rejects_more_than_five_options() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let options: Vec<_> = (1..=6)
@@ -179,7 +193,9 @@ async fn rejects_more_than_five_options() {
         "expected guard message, got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -187,7 +203,9 @@ async fn rejects_more_than_five_options() {
 #[allow(clippy::await_holding_lock)]
 async fn without_channel_tells_agent_to_ask_in_plain_text() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let input = json!({
@@ -201,7 +219,9 @@ async fn without_channel_tells_agent_to_ask_in_plain_text() {
         "expected no-chooser message, got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -209,7 +229,9 @@ async fn without_channel_tells_agent_to_ask_in_plain_text() {
 #[allow(clippy::await_holding_lock)]
 async fn answers_option_choice_via_channel() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DecisionInputRequest>();
@@ -253,7 +275,9 @@ async fn answers_option_choice_via_channel() {
             .output
             .contains("Context: schema choice blocks the migration")
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -261,7 +285,9 @@ async fn answers_option_choice_via_channel() {
 #[allow(clippy::await_holding_lock)]
 async fn answers_free_form_text_via_channel() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DecisionInputRequest>();
@@ -290,7 +316,9 @@ async fn answers_free_form_text_via_channel() {
         "got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -298,7 +326,9 @@ async fn answers_free_form_text_via_channel() {
 #[allow(clippy::await_holding_lock)]
 async fn dismissed_chooser_tells_agent_to_ask_in_plain_text() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DecisionInputRequest>();
@@ -325,7 +355,9 @@ async fn dismissed_chooser_tells_agent_to_ask_in_plain_text() {
         "got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -333,7 +365,9 @@ async fn dismissed_chooser_tells_agent_to_ask_in_plain_text() {
 #[allow(clippy::await_holding_lock)]
 async fn disabled_config_returns_plain_text_fallback() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "false");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "false");
+    }
     crate::config::invalidate_config_cache();
 
     let tool = AskUserTool::new();
@@ -353,7 +387,9 @@ async fn disabled_config_returns_plain_text_fallback() {
     // The request must never reach the chooser channel.
     assert!(rx.try_recv().is_err());
 
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -361,7 +397,9 @@ async fn disabled_config_returns_plain_text_fallback() {
 #[allow(clippy::await_holding_lock)]
 async fn timeout_auto_picks_first_option() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISION_TIMEOUT_SECS", "1");
+    unsafe {
+        std::env::set_var("JCODE_DECISION_TIMEOUT_SECS", "1");
+    }
     crate::config::invalidate_config_cache();
 
     let tool = AskUserTool::new();
@@ -395,7 +433,9 @@ async fn timeout_auto_picks_first_option() {
         output.output
     );
 
-    crate::env::remove_var("JCODE_DECISION_TIMEOUT_SECS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISION_TIMEOUT_SECS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -403,7 +443,9 @@ async fn timeout_auto_picks_first_option() {
 #[allow(clippy::await_holding_lock)]
 async fn zero_timeout_waits_for_user_answer() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISION_TIMEOUT_SECS", "0");
+    unsafe {
+        std::env::set_var("JCODE_DECISION_TIMEOUT_SECS", "0");
+    }
     crate::config::invalidate_config_cache();
 
     let tool = AskUserTool::new();
@@ -436,7 +478,9 @@ async fn zero_timeout_waits_for_user_answer() {
     );
     assert!(!output.output.contains("auto-picked"));
 
-    crate::env::remove_var("JCODE_DECISION_TIMEOUT_SECS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISION_TIMEOUT_SECS");
+    }
     crate::config::invalidate_config_cache();
 }
 
@@ -444,7 +488,9 @@ async fn zero_timeout_waits_for_user_answer() {
 #[allow(clippy::await_holding_lock)]
 async fn dropped_response_channel_ends_without_hang() {
     let _guard = crate::storage::lock_test_env();
-    crate::env::set_var("JCODE_DECISIONS", "true");
+    unsafe {
+        std::env::set_var("JCODE_DECISIONS", "true");
+    }
     crate::config::invalidate_config_cache();
     let tool = AskUserTool::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<DecisionInputRequest>();
@@ -468,6 +514,8 @@ async fn dropped_response_channel_ends_without_hang() {
         "got: {}",
         output.output
     );
-    crate::env::remove_var("JCODE_DECISIONS");
+    unsafe {
+        std::env::remove_var("JCODE_DECISIONS");
+    }
     crate::config::invalidate_config_cache();
 }
