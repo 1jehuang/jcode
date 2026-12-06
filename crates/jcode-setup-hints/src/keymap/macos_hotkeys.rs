@@ -252,8 +252,6 @@ pub fn hotkeys_to_bindings(raw: &[RawHotkey]) -> Vec<DiscoveredBinding> {
 /// Returns an empty vec on any failure (missing tools, non-macOS, parse error).
 #[cfg(target_os = "macos")]
 pub fn read_symbolic_hotkeys() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
-
     let export = jcode_env::command("/usr/bin/defaults")
         .args(["export", "com.apple.symbolichotkeys", "-"])
         .output();
