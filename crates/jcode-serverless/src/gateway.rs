@@ -449,13 +449,7 @@ impl ServerlessGateway {
         // generation still owns live turns. Recovery must then be explicitly
         // disabled to avoid replaying those turns and their tool side effects.
         // Only the operator's process environment controls this startup policy.
-<<<<<<< HEAD
         let recover = operator_setting("JCODE_SERVERLESS_RECOVER_INFLIGHT")?;
-||||||| parent of ae2c35924 (fix: clear clippy -D warnings wave and restore recovery_attach test visibility)
-        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
-=======
-        let recover = jcode_env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
->>>>>>> ae2c35924 (fix: clear clippy -D warnings wave and restore recovery_attach test visibility)
         let recovered = if recovery_enabled(recover.as_deref()) {
             scan_inflight_checkpoints(&storage_root)
         } else {
