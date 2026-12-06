@@ -249,7 +249,7 @@ impl EventMapper {
                         "sessionUpdate": "notice",
                         "severity": "info",
                         "title": title,
-                        "description": strip_repeated_notice_heading(&message, title),
+                        "description": notice_plain_description(&message, title),
                     })]
                 } else {
                     vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
@@ -258,6 +258,82 @@ impl EventMapper {
             _ => Vec::new(),
         }
     }
+}
+
+/// ACP notice descriptions are plain text (session-notices RFD), while daemon
+/// notifications carry markdown; drop the markers without losing content.
+fn notice_plain_description(message: &str, title: &str) -> String {
+    let text = strip_repeated_notice_heading(message, title);
+    let mut out = String::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+        } else {
+            out.push_str(&strip_inline_markdown(line));
+        }
+        out.push('\n');
+    }
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+fn strip_inline_markdown(line: &str) -> String {
+    strip_emphasis(&strip_links(line)).replace('`', "")
+}
+
+fn strip_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find("](").and_then(|close| {
+            after[close + 2..]
+                .find(')')
+                .map(|end| (&after[..close], &after[close + 2 + end + 1..]))
+        }) {
+            Some((label, tail)) => {
+                out.push_str(label);
+                rest = tail;
+            }
+            None => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_emphasis(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => {
+                if chars.peek() == Some(&'*') {
+                    chars.next();
+                }
+            }
+            '_' => {
+                if chars.peek() == Some(&'_') {
+                    chars.next();
+                } else if out.ends_with(|c: char| c.is_alphanumeric()) {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// The notice title already says what the message is; drop a first line that only
