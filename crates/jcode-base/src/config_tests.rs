@@ -1665,7 +1665,7 @@ include!("config_tests/browser_handoff.rs");
 #[test]
 fn named_provider_model_reasoning_map_parses_from_toml() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -1731,7 +1731,7 @@ low = { disabled = true }
 #[test]
 fn named_provider_model_reasoning_map_rejects_unknown_rung_keys() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();

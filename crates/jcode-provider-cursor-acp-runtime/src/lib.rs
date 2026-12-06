@@ -71,7 +71,7 @@ const ACP_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 fn shared_discovered_models() -> Arc<RwLock<Vec<String>>> {
     let command = CursorAcpCommand::from_env();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    shared_catalog(&command, &cwd, std::env::var_os("CURSOR_API_ENDPOINT"))
+    shared_catalog(&command, &cwd, jcode_env::var_os("CURSOR_API_ENDPOINT"))
         .models
         .clone()
 }
@@ -111,13 +111,13 @@ impl CursorAcpCommand {
     /// agent tool access and skip the trust prompt; jcode's safe permission mode
     /// (the default) still gates destructive operations.
     pub fn from_env() -> Self {
-        let program = std::env::var("JCODE_CURSOR_ACP_PATH")
+        let program = jcode_env::var("JCODE_CURSOR_ACP_PATH")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| {
-                let path = std::env::var_os("PATH");
+                let path = jcode_env::var_os("PATH");
                 let pathext = if cfg!(windows) {
-                    std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+                    jcode_env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
                 } else {
                     String::new()
                 };
@@ -127,7 +127,7 @@ impl CursorAcpCommand {
         // Build the permission/behavior args that go BEFORE the `acp` subcommand.
         // JCODE_CURSOR_ACP_EXTRA_ARGS replaces the permission portion so users
         // can customize without losing the `acp` subcommand.
-        let extra_args: Vec<String> = std::env::var("JCODE_CURSOR_ACP_EXTRA_ARGS")
+        let extra_args: Vec<String> = jcode_env::var("JCODE_CURSOR_ACP_EXTRA_ARGS")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .map(|value| value.split_whitespace().map(str::to_string).collect())
@@ -140,7 +140,7 @@ impl CursorAcpCommand {
 
         // JCODE_CURSOR_ACP_ARGS fully replaces the arg list (including `acp`),
         // for advanced users who want complete control.
-        let args = std::env::var("JCODE_CURSOR_ACP_ARGS")
+        let args = jcode_env::var("JCODE_CURSOR_ACP_ARGS")
             .ok()
             .map(|value| value.split_whitespace().map(str::to_string).collect())
             .filter(|args: &Vec<String>| !args.is_empty())
@@ -164,11 +164,11 @@ impl CursorAcpCommand {
     /// the auth command helpers in `jcode-base`.
     pub fn configured(&self) -> bool {
         let pathext = if cfg!(windows) {
-            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+            jcode_env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
         } else {
             String::new()
         };
-        let path = std::env::var_os("PATH");
+        let path = jcode_env::var_os("PATH");
         Self::program_resolves(&self.program, path.as_deref(), &pathext)
     }
 }
@@ -510,6 +510,9 @@ impl AcpProcess {
         if let Some(pid) = self.child.id() {
             // libc kill is the workspace-wide way to send SIGTERM (see
             // jcode-base background.rs); start_kill is SIGKILL-only.
+            // Safety: single-threaded shutdown path; kill only targets our
+            // own child pid and libc::kill has no Rust-level safety invariants
+            // beyond the pid we already hold.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGTERM);
             }
@@ -831,7 +834,7 @@ impl AcpProcess {
         // A specific option ID (e.g. "allow-always" / "reject-once"): only that
         // option is selected when the subprocess offers it; otherwise the
         // request is cancelled.
-        let configured = std::env::var("JCODE_CURSOR_ACP_PERMISSION")
+        let configured = jcode_env::var("JCODE_CURSOR_ACP_PERMISSION")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| {
@@ -1058,10 +1061,10 @@ impl CursorAcpProvider {
 
     pub fn with_command(command: CursorAcpCommand) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let model = std::env::var("JCODE_CURSOR_ACP_MODEL")
+        let model = jcode_env::var("JCODE_CURSOR_ACP_MODEL")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        let endpoint = std::env::var_os("CURSOR_API_ENDPOINT");
+        let endpoint = jcode_env::var_os("CURSOR_API_ENDPOINT");
         let shared = shared_catalog(&command, &cwd, endpoint.clone());
         let snapshot = shared
             .snapshot
@@ -1788,24 +1791,22 @@ mod tests {
                 ];
                 for (key, value) in entries {
                     match value {
-                        Some(v) => unsafe { std::env::set_var(key, v) },
-                        None => unsafe { std::env::remove_var(key) },
+                        Some(v) => jcode_env::set_var(key, v),
+                        None => jcode_env::remove_var(key),
                     }
                 }
             }
         }
         let _restore = RestoreEnvOnDrop {
-            path: std::env::var("JCODE_CURSOR_ACP_PATH").ok(),
-            args: std::env::var("JCODE_CURSOR_ACP_ARGS").ok(),
-            extra_args: std::env::var("JCODE_CURSOR_ACP_EXTRA_ARGS").ok(),
+            path: jcode_env::var("JCODE_CURSOR_ACP_PATH").ok(),
+            args: jcode_env::var("JCODE_CURSOR_ACP_ARGS").ok(),
+            extra_args: jcode_env::var("JCODE_CURSOR_ACP_EXTRA_ARGS").ok(),
         };
 
         // 1) Default path: no env overrides → --force --trust acp
-        unsafe {
-            std::env::remove_var("JCODE_CURSOR_ACP_PATH");
-            std::env::remove_var("JCODE_CURSOR_ACP_ARGS");
-            std::env::remove_var("JCODE_CURSOR_ACP_EXTRA_ARGS");
-        }
+        jcode_env::remove_var("JCODE_CURSOR_ACP_PATH");
+        jcode_env::remove_var("JCODE_CURSOR_ACP_ARGS");
+        jcode_env::remove_var("JCODE_CURSOR_ACP_EXTRA_ARGS");
         let command = CursorAcpCommand::from_env();
         assert!(matches!(command.program.as_str(), "agent" | "cursor-agent"));
         assert_eq!(
@@ -1815,9 +1816,7 @@ mod tests {
         );
 
         // 2) JCODE_CURSOR_ACP_EXTRA_ARGS replaces only the permission flags
-        unsafe {
-            std::env::set_var("JCODE_CURSOR_ACP_EXTRA_ARGS", "--auto-review");
-        }
+        jcode_env::set_var("JCODE_CURSOR_ACP_EXTRA_ARGS", "--auto-review");
         let command = CursorAcpCommand::from_env();
         assert_eq!(
             command.args,
@@ -1826,9 +1825,7 @@ mod tests {
         );
 
         // 3) JCODE_CURSOR_ACP_ARGS fully replaces the entire arg list
-        unsafe {
-            std::env::set_var("JCODE_CURSOR_ACP_ARGS", "acp --yolo");
-        }
+        jcode_env::set_var("JCODE_CURSOR_ACP_ARGS", "acp --yolo");
         let command = CursorAcpCommand::from_env();
         assert_eq!(
             command.args,
@@ -1837,10 +1834,8 @@ mod tests {
         );
 
         // Cleanup
-        unsafe {
-            std::env::remove_var("JCODE_CURSOR_ACP_EXTRA_ARGS");
-            std::env::remove_var("JCODE_CURSOR_ACP_ARGS");
-        }
+        jcode_env::remove_var("JCODE_CURSOR_ACP_EXTRA_ARGS");
+        jcode_env::remove_var("JCODE_CURSOR_ACP_ARGS");
     }
 
     #[cfg(unix)]
@@ -2261,7 +2256,7 @@ mod tests {
     done
     "#;
             // Ensure YOLO mode is active (default, but explicit for test clarity).
-            unsafe { std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo") };
+            jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo");
             let provider = CursorAcpProvider::with_command(CursorAcpCommand::new("sh", ["-c", script]));
 
             let mut stream = provider
@@ -2275,7 +2270,7 @@ mod tests {
                 }
             }
             assert_eq!(text, "approved!");
-            unsafe { std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION") };
+            jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
 
         })
         .await;
@@ -2314,7 +2309,7 @@ mod tests {
     "#;
             // Explicitly opt into yolo mode (no longer the default) so this test
             // verifies the allow-always preference path.
-            unsafe { std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo") };
+            jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", "yolo");
             let provider = CursorAcpProvider::with_command(CursorAcpCommand::new("sh", ["-c", script]));
 
             let mut stream = provider
@@ -2328,7 +2323,7 @@ mod tests {
                     // because the script only emits one message after permission).
                 }
             }
-            unsafe { std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION") };
+            jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
 
         })
         .await;
@@ -2380,7 +2375,7 @@ mod tests {
       esac
     done
     "#;
-            unsafe { std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", "jcode") };
+            jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", "jcode");
             let provider = CursorAcpProvider::with_command(CursorAcpCommand::new("sh", ["-c", script]));
 
             let mut stream = provider
@@ -2394,7 +2389,7 @@ mod tests {
                 }
             }
             assert_eq!(text, "cancelled!");
-            unsafe { std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION") };
+            jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
 
         })
         .await;
@@ -2430,7 +2425,7 @@ mod tests {
       esac
     done
     "#;
-            unsafe { std::env::set_var("JCODE_CURSOR_ACP_PERMISSION", "jcode") };
+            jcode_env::set_var("JCODE_CURSOR_ACP_PERMISSION", "jcode");
             let provider = CursorAcpProvider::with_command(CursorAcpCommand::new("sh", ["-c", script]));
 
             let mut stream = provider
@@ -2444,7 +2439,7 @@ mod tests {
                 }
             }
             assert_eq!(text, "allowed!");
-            unsafe { std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION") };
+            jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
 
         })
         .await;
@@ -2459,7 +2454,7 @@ mod tests {
             // Without any explicit JCODE_CURSOR_ACP_PERMISSION env var, the default
             // mode must be jcode (safe), which cancels execute tool permission
             // requests rather than auto-approving them.
-            unsafe { std::env::remove_var("JCODE_CURSOR_ACP_PERMISSION") };
+            jcode_env::remove_var("JCODE_CURSOR_ACP_PERMISSION");
             let script = r#"
     while IFS= read -r line; do
       id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
