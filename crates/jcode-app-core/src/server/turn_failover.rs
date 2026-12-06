@@ -120,6 +120,24 @@ pub(super) fn apply_failover_target(
     target: &FailoverTarget,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
+    // Selection and application can be separated by other work. A user may
+    // withdraw consent, exclude an account or remove its login in between.
+    if let Some(reason) = (jcode_provider_core::AutomaticFailoverEligibility {
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
+            == crate::config::CrossProviderFailoverMode::Countdown,
+        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
+            agent,
+        ),
+        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(
+            &target.spec,
+        ),
+    })
+    .denial_reason()
+    {
+        anyhow::bail!("Auto-switch canceled: {reason}.");
+    }
     match target.selection.as_ref() {
         Some(selection) => agent.set_route_selection(selection)?,
         None => agent.set_model(&target.spec)?,
@@ -456,6 +474,38 @@ mod tests {
     }
 
     #[test]
+    fn applying_failover_rechecks_source_membership_before_switching() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut pool = crate::auth::account_pool::AccountPool {
+            members: vec!["anthropic-api".into(), "openai-api".into()],
+            ..Default::default()
+        };
+        pool.save().unwrap();
+        let provider = TwoAccountProvider {
+            on_openai: Arc::new(StdMutex::new(false)),
+            calls: Arc::new(StdMutex::new(Vec::new())),
+        };
+        let mut agent = Agent::new_with_session(
+            Arc::new(provider.clone()),
+            crate::tool::Registry::empty(),
+            crate::session::Session::create(None, None),
+            None,
+        );
+        let target = pick_failover_target(&agent, "HTTP 429 Too Many Requests")
+            .expect("both accounts are initially enrolled");
+        pool.excluded.push("anthropic-api".into());
+        pool.save().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let error = apply_failover_target(&mut agent, &target, &tx).unwrap_err();
+        assert!(error.to_string().contains("source account"));
+        assert!(!*provider.on_openai.lock().unwrap());
+        assert!(
+            rx.try_recv().is_err(),
+            "a canceled switch emits no model change"
+        );
+    }
+
+    #[test]
     fn usage_limit_switches_pool_account_and_retries_same_turn() {
         let _guard = crate::storage::lock_test_env();
         // Serialize process-wide environment outside the asynchronous runtime.
@@ -638,6 +688,36 @@ mod tests {
                 assert!(result.is_err());
                 assert_eq!(provider.calls.lock().unwrap().len(), 1);
             });
+    }
+
+    #[test]
+    fn prepared_switch_rechecks_source_membership_before_mutation() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        crate::config::Config::invalidate_cache();
+        let provider = TwoAccountProvider {
+            on_openai: Arc::new(StdMutex::new(false)),
+            calls: Arc::new(StdMutex::new(Vec::new())),
+        };
+        let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
+        // This could have been prepared while both accounts were enrolled.
+        let target = FailoverTarget {
+            selection: None,
+            spec: "openai-api:gpt-6.1-sol".into(),
+            label: "backup".into(),
+        };
+        crate::auth::account_pool::AccountPool {
+            members: vec!["anthropic-api".into(), "openai-api".into()],
+            excluded: vec!["anthropic-api".into()],
+            ..Default::default()
+        }
+        .save()
+        .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let error = apply_failover_target(&mut agent, &target, &tx).unwrap_err();
+        assert!(error.to_string().contains("source account"), "{error}");
+        assert!(!*provider.on_openai.lock().unwrap());
+        assert!(rx.try_recv().is_err(), "no model change may be published");
+        crate::config::Config::invalidate_cache();
     }
 
     #[test]
