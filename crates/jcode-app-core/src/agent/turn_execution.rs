@@ -1565,7 +1565,11 @@ mod serverless_route_safety_tests {
         );
         assert_pins_unchanged(&agent);
         let error = agent.run_turn(false).await.unwrap_err();
-        assert!(error.to_string().contains("saved pins were kept unchanged"));
+        assert!(
+            error
+                .to_string()
+                .contains("model and account pins were kept unchanged")
+        );
         let (tx, _rx) = mpsc::unbounded_channel();
         assert!(agent.run_turn_streaming_mpsc(tx).await.is_err());
         assert_pins_unchanged(&agent);

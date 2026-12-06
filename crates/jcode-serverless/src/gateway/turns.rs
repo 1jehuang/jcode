@@ -99,15 +99,18 @@ pub(super) async fn resume_checkpoint(
         "invalid checkpoint session id"
     );
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
-    let result = executor(
-        ctx.clone(),
-        checkpoint.session_id.clone(),
-        TurnRequest {
-            context: checkpoint.context.clone(),
-            prompt: checkpoint.prompt.clone(),
-            provider: checkpoint.provider.clone(),
-        },
-    )
+    let result = super::usage::meter(&ctx, async {
+        executor(
+            ctx.clone(),
+            checkpoint.session_id.clone(),
+            TurnRequest {
+                context: checkpoint.context.clone(),
+                prompt: checkpoint.prompt.clone(),
+                provider: checkpoint.provider.clone(),
+            },
+        )
+        .await
+    })
     .await
     .context("resume checkpoint execution")?;
     store_result(&ctx, &checkpoint, transcript, result)?;
@@ -228,8 +231,20 @@ pub(super) async fn handle_live_turn(
                 }).map_err(|error| ("500 Internal Server Error", error))?;
                 return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
             }
-            result = execute_turn(ctx, session_id, &req, executor) => {
-                result.map_err(|error| (upstream_failure_status(&error), error))?
+            result = super::usage::meter(ctx, execute_turn(ctx, session_id, &req, executor)) => {
+                if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
+                    store_checkpoint(ctx, &TurnCheckpoint {
+                        in_flight: false,
+                        updated_at_unix_s: now_unix_s(),
+                        ..checkpoint.clone()
+                    }).map_err(|error| ("500 Internal Server Error", error))?;
+                }
+                result.map_err(|error| {
+                    let status = if error.downcast_ref::<super::usage::Exhausted>().is_some() {
+                        "402 Payment Required"
+                    } else { upstream_failure_status(&error) };
+                    (status, error)
+                })?
             }
         };
         let response = result.response.clone();
@@ -274,6 +289,10 @@ pub(super) async fn handle_live_turn(
         }
         Err((status, error)) => {
             eprintln!("gateway turn failed ({status}): {error:#}");
+            if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
+                let body = serde_json::to_vec(exhausted)?;
+                return respond(stream, "402 Payment Required", "application/json", &body).await;
+            }
             let body = client_error_body(&format!("{error:#}"));
             respond(stream, status, "text/plain", body.as_bytes()).await
         }

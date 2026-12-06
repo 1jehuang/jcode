@@ -20,6 +20,7 @@ pub mod conversation;
 mod exact_route;
 mod routing_capability;
 mod routing_manifest;
+mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
@@ -959,6 +960,20 @@ pub async fn send_turn_with_context(
             .await
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         let status = effective_turn_failure_status(status, &body);
+        if let Some(notice) = usage_notice::from_response(status, &body) {
+            // The next launch must reverify account entitlements after an
+            // upgrade instead of reusing a still-fresh free-tier grant.
+            if let Some(path) = grant_cache_path() {
+                if let Err(error) = std::fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        crate::logging::warn(&format!(
+                            "could not invalidate serverless grant cache: {error}"
+                        ));
+                    }
+                }
+            }
+            anyhow::bail!("{notice}");
+        }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
     let val: serde_json::Value = resp

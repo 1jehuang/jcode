@@ -57,6 +57,12 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
 /// Any valid Jcode account (including free tier) is accepted; inference uses
 /// the user's own BYOK credentials imported into `jcode-auth-proxy`.
 pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
+    account_verifier_with_storage(None)
+}
+
+fn account_verifier_with_storage(
+    storage_root: Option<PathBuf>,
+) -> jcode_serverless::gateway::AccountVerifier {
     let client = reqwest::Client::new();
     let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
         .filter(|s| !s.trim().is_empty())
@@ -64,6 +70,7 @@ pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
     Arc::new(move |account_token| {
         let client = client.clone();
         let api_base = api_base.clone();
+        let storage_root = storage_root.clone();
         Box::pin(async move {
             let me = crate::subscription_api::fetch_subscription_me_with(
                 &client,
@@ -72,7 +79,16 @@ pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
             )
             .await
             .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
-            TenantId::remote(me.account_id)
+            let tenant = TenantId::remote(me.account_id)?;
+            if let Some(root) = storage_root {
+                let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
+                let limit = me.serverless.map(|allowance| allowance.limit_seconds);
+                tokio::task::spawn_blocking(move || {
+                    jcode_serverless::gateway::set_verified_allowance(&store, limit)
+                })
+                .await??;
+            }
+            Ok(tenant)
         })
     })
 }
@@ -807,6 +823,7 @@ pub async fn start_agent_gateway(
                 })
             });
 
+    let account_verifier = account_verifier_with_storage(Some(storage_root.clone()));
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
@@ -815,7 +832,7 @@ pub async fn start_agent_gateway(
         GatewayHandlers {
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
-            account_verifier: Some(jcode_account_verifier()),
+            account_verifier: Some(account_verifier),
             reload_handler,
             admin_token,
             max_turns_per_minute: None,
@@ -839,6 +856,53 @@ mod tests {
     const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
     const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
     const TEST_GRANT: &str = "tenant-grant-regression-secret";
+
+    #[tokio::test]
+    async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        crate::env::set_var(
+            crate::subscription_catalog::JCODE_API_BASE_ENV,
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        );
+        let server = tokio::spawn(async move {
+            for allowance in [Some(360000_u64), None] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 8192];
+                let n = socket.read(&mut request).await.unwrap();
+                assert!(
+                    std::str::from_utf8(&request[..n])
+                        .unwrap()
+                        .starts_with("GET /v1/me ")
+                );
+                let mut body = serde_json::json!({
+                    "account_id": "account-test", "email": "test@example.com",
+                    "tier": "none", "status": "active"
+                });
+                if let Some(seconds) = allowance {
+                    body["serverless"] = serde_json::json!({"limit_seconds": seconds});
+                }
+                let body = body.to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let verifier = account_verifier_with_storage(Some(root.path().to_owned()));
+        let tenant = verifier("account-test-token".into()).await.unwrap();
+        let store = jcode_serverless::TenantStore::for_tenant(root.path(), tenant).unwrap();
+        let path = store
+            .root()
+            .join("serverless-usage/verified_allowance.json");
+        let allowance: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(allowance["limit_seconds"], 360000);
+        verifier("account-test-token".into()).await.unwrap();
+        assert!(
+            !path.exists(),
+            "a missing paid entitlement must remove the stale override"
+        );
+        server.await.unwrap();
+    }
 
     #[test]
     fn byok_cooldown_matches_local_default_and_preserves_precise_retry_hint() {

@@ -5,7 +5,8 @@
 //! from another tool's login, type a different one, or continue with Google in
 //! the browser. A six-digit code proves the email, the backend creates the
 //! account on first verify, and the account starts with the free monthly
-//! serverless hours. Tools still run on the user's own computer by default.
+//! serverless session hours. Local sessions remain unrestricted. Tools still
+//! run on the user's own computer by default.
 //!
 //! Skipping is allowed but labelled "not recommended". The choice is saved to
 //! `features.serverless` so the page never shows again. Rehearsals
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 /// Free serverless session hours every account gets per month. Shown on the
 /// page. Metering is enforced server side.
-pub(crate) const SERVERLESS_FREE_HOURS_PER_MONTH: u32 = 10;
+pub(crate) const SERVERLESS_FREE_HOURS_PER_MONTH: u32 = 50;
 
 /// What a background account request reported back.
 #[derive(Debug, Clone)]
@@ -238,7 +239,7 @@ impl App {
             }
             self.set_status_notice(match (enabled, email) {
                 (true, Some(email)) => format!(
-                    "Serverless on for {email}: {SERVERLESS_FREE_HOURS_PER_MONTH} free hours/month. Takes effect next launch."
+                    "Serverless on for {email}: {SERVERLESS_FREE_HOURS_PER_MONTH} free serverless session hours/month. Local sessions remain unrestricted. Takes effect next launch."
                 ),
                 (true, None) => "Serverless on. Takes effect next launch.".to_string(),
                 (false, _) => {
@@ -552,5 +553,15 @@ impl App {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SERVERLESS_FREE_HOURS_PER_MONTH;
+
+    #[test]
+    fn serverless_free_allowance_is_fifty_session_hours_per_month() {
+        assert_eq!(SERVERLESS_FREE_HOURS_PER_MONTH, 50);
     }
 }

@@ -255,3 +255,45 @@ async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     assert_eq!(metrics.failed_turns, 1);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
 }
+
+#[tokio::test]
+async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let (first, _) = live_turn(ctx.clone(), Some(executor.clone())).await;
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let path = ctx.store.root().join("serverless-usage/usage.json");
+    let mut ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ledger["used_ms"] = serde_json::json!(180_000_000);
+    std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+    calls.store(0, Ordering::SeqCst);
+    let (response, metrics) = live_turn(ctx.clone(), Some(executor.clone())).await;
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.starts_with("HTTP/1.1 402 Payment Required"),
+        "{response}"
+    );
+    assert!(head.contains("application/json"), "{head}");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["code"], "serverless_hours_exhausted");
+    assert_eq!(body["used_seconds"], 180_000.0);
+    assert_eq!(body["limit_seconds"], 180_000.0);
+    assert_eq!(body["remaining_seconds"], 0.0);
+    assert_eq!(body["upgrade_url"], "https://jcode.sh/pricing");
+    assert!(body["reset_at_unix_s"].as_u64().unwrap() > now_unix_s());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let error = resume_checkpoint(ctx, checkpoint(), &executor)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<super::super::usage::Exhausted>()
+            .is_some()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

@@ -20,12 +20,14 @@ use tokio::net::{TcpListener, TcpStream};
 mod cancellation;
 mod metrics;
 mod turns;
+mod usage;
 pub use metrics::{
     ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, ReloadHandler,
     ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary, WorkerSnapshot,
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
+pub use usage::set_verified_allowance;
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
