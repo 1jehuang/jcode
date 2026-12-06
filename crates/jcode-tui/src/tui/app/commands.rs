@@ -3262,8 +3262,8 @@ fn handle_settings_command(app: &mut App, trimmed: &str) -> bool {
         let saved_config = crate::config::Config::load_saved();
         let decisions_saved = saved_config.features.decisions;
         let decision_timeout_saved = saved_config.features.decision_timeout_secs;
-        let decisions_env = std::env::var("JCODE_DECISIONS").ok();
-        let timeout_env = std::env::var("JCODE_DECISION_TIMEOUT_SECS").ok();
+        let decisions_env = jcode_env::var("JCODE_DECISIONS").ok();
+        let timeout_env = jcode_env::var("JCODE_DECISION_TIMEOUT_SECS").ok();
         let decisions_effective = match &decisions_env {
             // Same parsing as env_overrides::parse_env_bool: an unrecognized
             // value leaves the saved default in force, it does not flip the
