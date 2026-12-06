@@ -119,6 +119,7 @@ fn pending_memory_freshness_and_clear() {
             computed_at: Instant::now() - Duration::from_secs(121),
             count: 1,
             memory_ids: Vec::new(),
+            entry_scopes: Vec::new(),
         },
     );
     assert!(take_pending_memory(sid).is_none());
