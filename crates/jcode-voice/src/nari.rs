@@ -722,6 +722,7 @@ mod tests {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_hdr_async(
                 tcp,
+                #[allow(clippy::result_large_err)]
                 move |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
                       response| {
                     assert_eq!(request.uri().path(), "/voice/realtime");

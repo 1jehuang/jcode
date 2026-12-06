@@ -273,9 +273,10 @@ async fn reload_sends_c_and_requires_completion_acknowledgement() {
             server.write_all(reply).await.unwrap();
         });
         let result = host.reload(root.path(), 5).await;
-        assert_eq!(result.is_ok(), expected_ok);
         if expected_ok {
             assert!(result.unwrap());
+        } else {
+            assert!(result.is_err());
         }
         receiver.await.unwrap();
     }

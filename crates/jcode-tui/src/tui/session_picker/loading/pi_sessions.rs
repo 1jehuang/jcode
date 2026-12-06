@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[cfg_attr(test, allow(dead_code))]
 pub(in crate::tui::session_picker) fn load_pi_preview_from_path(
     path: &Path,
 ) -> Option<Vec<PreviewMessage>> {

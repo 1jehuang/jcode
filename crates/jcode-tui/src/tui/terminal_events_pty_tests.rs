@@ -1,3 +1,7 @@
+#![allow(
+    clippy::undocumented_unsafe_blocks,
+    clippy::multiple_unsafe_ops_per_block
+)]
 //! End-to-end PTY check, in a fresh process so crossterm's process-global
 //! terminal reader cannot race other unit tests or inherit locked mutexes.
 
@@ -5,7 +9,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 async fn next_event(events: &mut EventStream) -> Event {
     use futures::StreamExt;
@@ -73,6 +77,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     // SAFETY: openpty initializes both descriptors, with no name or termios.
     assert_eq!(
         unsafe {
+            #[allow(clippy::multiple_unsafe_ops_per_block)]
             libc::openpty(
                 &mut master,
                 &mut slave,
@@ -84,7 +89,9 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         0
     );
     // SAFETY: these descriptors are newly allocated and exclusively owned.
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
