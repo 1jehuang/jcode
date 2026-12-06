@@ -10,6 +10,7 @@ pub(super) struct VaultState {
     pub routing: HashMap<String, VaultRoutingManifest>,
     pub revisions: HashMap<String, u64>,
     pub oauth: HashMap<(String, String), super::oauth::OAuthCredential>,
+    pub import_origins: HashMap<(String, String), (String, String)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -26,7 +27,7 @@ pub(super) enum VaultImport {
 
 impl TenantSecretVault {
     pub(super) fn import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
-        let (credentials, routing, oauth) = match request {
+        let (mut credentials, routing, mut oauth) = match request {
             VaultImport::Snapshot {
                 credentials,
                 routing,
@@ -41,6 +42,37 @@ impl TenantSecretVault {
         anyhow::ensure!(credentials.len() <= 256, "too many vault credentials");
         let tenant = tenant.as_key().to_string();
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut origins = Vec::new();
+        for (slot, incoming) in &mut oauth {
+            let key = (tenant.clone(), slot.clone());
+            let origin = (
+                hex::encode(Sha256::digest(credentials[slot].as_bytes())),
+                incoming.refresh_fingerprint(),
+            );
+            let same_identity =
+                routing
+                    .as_ref()
+                    .and_then(|manifest| manifest.routes.iter().find(|route| route.slot == *slot))
+                    .zip(state.routing.get(&tenant).and_then(|manifest| {
+                        manifest.routes.iter().find(|route| route.slot == *slot)
+                    }))
+                    .is_some_and(|(new, old)| {
+                        new.account_key == old.account_key && new.provider == old.provider
+                    });
+            if same_identity && state.import_origins.get(&key) == Some(&origin) {
+                if let (Some(current), Some(secret)) =
+                    (state.oauth.get(&key), state.secrets.get(&key))
+                {
+                    *incoming = current.clone();
+                    credentials.insert(slot.clone(), secret.expose().to_string());
+                }
+            }
+            origins.push((key, origin));
+        }
+        state
+            .import_origins
+            .retain(|(owner, _), _| owner != &tenant);
+        state.import_origins.extend(origins);
         // A complete policy snapshot replaces old slots so logout, exclusion,
         // or a changed slot order cannot leave a stale credential selectable.
         if routing.is_some() {

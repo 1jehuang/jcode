@@ -25,6 +25,12 @@ impl Drop for OAuthCredential {
     }
 }
 
+impl OAuthCredential {
+    pub(super) fn refresh_fingerprint(&self) -> String {
+        hex::encode(Sha256::digest(self.refresh_token.as_bytes()))
+    }
+}
+
 pub(super) fn validate_oauth(
     oauth: &HashMap<String, OAuthCredential>,
     credentials: &HashMap<String, String>,
@@ -80,6 +86,15 @@ impl TenantSecretVault {
         rejected_secret: Option<&str>,
     ) -> Result<()> {
         let key = (tenant.to_string(), slot.to_string());
+        if !self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .oauth
+            .contains_key(&key)
+        {
+            return Ok(());
+        }
         // Locks are stable across imports so two generations cannot rotate the
         // same refresh token concurrently. No blocking state lock crosses await.
         let lock = self
@@ -319,5 +334,55 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn repeated_local_upload_preserves_rotated_token_but_new_login_replaces_it() {
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("reimport-tenant").unwrap();
+        let upload = |refresh: &str| -> VaultImport {
+            serde_json::from_value(serde_json::json!({
+                "credentials":{"anthropic":"original-access"},
+                "oauth_credentials":{"anthropic":{"provider":"anthropic","refresh_token":refresh,"expires_at_unix_ms":1}},
+                "routing":{"version":1,"routes":[{"slot":"anthropic","provider":"anthropic","account_key":"claude:personal"}]}
+            })).unwrap()
+        };
+        vault.import(&tenant, upload("original-refresh")).unwrap();
+        let key = (tenant.as_key().to_string(), "anthropic".to_string());
+        let observed = vault.state.read().unwrap().oauth[&key].clone();
+        vault.commit_refresh(&key, 1, &observed, success()).unwrap();
+        vault.import(&tenant, upload("original-refresh")).unwrap();
+        assert_eq!(
+            vault.get(tenant.as_key(), "anthropic").unwrap().expose(),
+            "new-access"
+        );
+        assert_eq!(
+            vault.state.read().unwrap().oauth[&key].refresh_token,
+            "new-refresh"
+        );
+        vault
+            .import(&tenant, upload("fresh-login-refresh"))
+            .unwrap();
+        assert_eq!(
+            vault.get(tenant.as_key(), "anthropic").unwrap().expose(),
+            "original-access"
+        );
+        assert_eq!(
+            vault.state.read().unwrap().oauth[&key].refresh_token,
+            "fresh-login-refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_rejected_old_access_reuses_rotated_snapshot_without_network() {
+        let vault = TenantSecretVault::new();
+        let (key, observed) = prepare(&vault, "tenant-concurrent");
+        vault.commit_refresh(&key, 1, &observed, success()).unwrap();
+        let (a, b) = tokio::join!(
+            vault.refreshed_credential(&key.0, &key.1, Some("old-access")),
+            vault.refreshed_credential(&key.0, &key.1, Some("old-access"))
+        );
+        assert_eq!(a.unwrap().unwrap()["secret"], "new-access");
+        assert_eq!(b.unwrap().unwrap()["secret"], "new-access");
     }
 }
