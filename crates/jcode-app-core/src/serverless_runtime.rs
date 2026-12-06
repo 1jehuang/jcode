@@ -122,7 +122,7 @@ struct ByokTenantProvider {
     grant: String,
     provider_name: String,
     client: reqwest::Client,
-    anthropic_url: String,
+    native_endpoint: Option<String>,
     routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
 }
@@ -158,6 +158,40 @@ struct TenantCredential {
     secret: String,
     oauth: bool,
     account_id: Option<String>,
+    slot: String,
+    routing_revision: Option<u64>,
+}
+
+/// The manifest's stable identity is authoritative, including old OAuth
+/// imports that predate expiry/id-token metadata in the vault.
+fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
+    if account_key == format!("{provider}-api") {
+        return Ok(false);
+    }
+    let prefix = if provider == "anthropic" {
+        "claude"
+    } else {
+        "openai"
+    };
+    anyhow::ensure!(
+        account_key == prefix || account_key.starts_with(&format!("{prefix}:")),
+        "unsupported credential identity in vault routing manifest"
+    );
+    Ok(true)
+}
+
+fn initial_auth_rejection(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}").to_ascii_lowercase();
+    // Inspect the native transport's HTTP status prefix, not arbitrary error
+    // bodies (a model/request error may itself quote the number 401).
+    [
+        "openai api error 401 ",
+        "openai api error 401:",
+        "anthropic api error (401 ",
+        "anthropic api error (401)",
+    ]
+    .iter()
+    .any(|prefix| message.contains(prefix))
 }
 
 #[derive(serde::Deserialize)]
@@ -223,23 +257,45 @@ impl ByokTenantProvider {
             .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
     }
 
+    #[cfg(test)]
     async fn fetch_secret_slot(
         &self,
         slot: &str,
         revision: Option<u64>,
     ) -> Result<TenantCredential> {
+        self.fetch_secret_slot_with(slot, revision, None, None)
+            .await
+    }
+
+    async fn fetch_secret_slot_with(
+        &self,
+        slot: &str,
+        revision: Option<u64>,
+        oauth_hint: Option<bool>,
+        rejected_secret: Option<&str>,
+    ) -> Result<TenantCredential> {
         let url = format!(
-            "{}/v1/vault/credential",
-            self.proxy_endpoint.trim_end_matches('/')
+            "{}/v1/vault/credential{}",
+            self.proxy_endpoint.trim_end_matches('/'),
+            if rejected_secret.is_some() {
+                "/refresh"
+            } else {
+                ""
+            },
         );
-        let resp = self
-            .client
-            .get(&url)
+        let request = if let Some(rejected_secret) = rejected_secret {
+            self.client
+                .post(&url)
+                .json(&serde_json::json!({"rejected_secret": rejected_secret}))
+        } else {
+            self.client.get(&url)
+        };
+        let resp = request
             .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
             .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
             .send()
             .await
-            .map_err(|e| anyhow::anyhow!("auth proxy unreachable: {e}"))?;
+            .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
         if !resp.status().is_success() {
             let status = resp.status();
             anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
@@ -256,13 +312,31 @@ impl ByokTenantProvider {
             .filter(|secret| !secret.trim().is_empty())
             .ok_or_else(|| anyhow::anyhow!("malformed AuthProxy credential response"))?
             .to_owned();
-        let oauth = secret.starts_with("sk-ant-oat")
-            || val["expires_at_unix_ms"].as_i64().is_some()
-            || val["id_token"].as_str().is_some();
+        let jwt_account = (self.provider_name == "openai")
+            .then(|| crate::auth::codex::extract_account_id(&secret))
+            .flatten();
+        let oauth = oauth_hint.unwrap_or_else(|| {
+            secret.starts_with("sk-ant-oat")
+                || val["expires_at_unix_ms"].as_i64().is_some()
+                || val["id_token"].as_str().is_some()
+                || jwt_account.is_some()
+        });
+        anyhow::ensure!(
+            self.provider_name != "openai"
+                || oauth_hint.is_some()
+                || oauth
+                || secret.starts_with("sk-"),
+            "OpenAI credential authentication type requires vault routing metadata"
+        );
         Ok(TenantCredential {
             secret,
             oauth,
-            account_id: val["account_id"].as_str().map(str::to_owned),
+            account_id: val["account_id"]
+                .as_str()
+                .map(str::to_owned)
+                .or(jwt_account),
+            slot: slot.to_owned(),
+            routing_revision: revision,
         })
     }
 }
@@ -308,7 +382,14 @@ impl Provider for ByokTenantProvider {
                     .ready(&health_route, request_started_at),
                 "exact route account unavailable"
             );
-            let secret = self.fetch_secret_slot(&route.slot, revision).await?;
+            let secret = self
+                .fetch_secret_slot_with(
+                    &route.slot,
+                    revision,
+                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
+                    None,
+                )
+                .await?;
             if let Some(oauth) = exact.oauth {
                 let actual_oauth = secret.oauth;
                 anyhow::ensure!(
@@ -342,8 +423,27 @@ impl Provider for ByokTenantProvider {
                 .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
         });
         let Some(mut candidates) = candidates else {
+            let primary = manifest
+                .filter(|manifest| {
+                    manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                })
+                .map(|manifest| {
+                    manifest
+                        .routes
+                        .iter()
+                        .filter(|route| {
+                            route.provider == self.provider_name && route.slot == self.provider_name
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
+            let oauth_hint = primary
+                .first()
+                .map(|route| account_oauth_mode(&self.provider_name, &route.account_key))
+                .transpose()?;
             let secret = self
-                .fetch_secret_slot(&self.provider_name, revision)
+                .fetch_secret_slot_with(&self.provider_name, revision, oauth_hint, None)
                 .await?;
             return self
                 .complete_with_secret(&secret, &model, messages, tools, system)
@@ -363,7 +463,15 @@ impl Provider for ByokTenantProvider {
             {
                 continue;
             }
-            let secret = match self.fetch_secret_slot(&route.slot, revision).await {
+            let secret = match self
+                .fetch_secret_slot_with(
+                    &route.slot,
+                    revision,
+                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
+                    None,
+                )
+                .await
+            {
                 Ok(secret) => secret,
                 Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
                 Err(error) => return Err(last_error.unwrap_or(error)),
@@ -465,7 +573,7 @@ impl Provider for ByokTenantProvider {
             grant: self.grant.clone(),
             provider_name: self.provider_name.clone(),
             client: self.client.clone(),
-            anthropic_url: self.anthropic_url.clone(),
+            native_endpoint: self.native_endpoint.clone(),
             routing_state: Arc::clone(&self.routing_state),
             exact_route: std::sync::Mutex::new(
                 self.exact_route
@@ -486,16 +594,81 @@ impl ByokTenantProvider {
         tools: &[crate::message::ToolDefinition],
         system: &str,
     ) -> Result<crate::provider::EventStream> {
-        let endpoint = (self.provider_name == "anthropic"
-            && self.anthropic_url != "https://api.anthropic.com/v1/messages")
-            .then(|| self.anthropic_url.clone());
+        let initial = self
+            .complete_native(credential, model, messages, tools, system)
+            .await;
+        let error = match initial {
+            Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
+            result => return result,
+        };
+        // Native preflight returns errors only before substantive output. Once
+        // a stream is returned, neither refresh nor account failover may replay
+        // its messages/tools. Refresh tokens remain exclusively in AuthProxy.
+        let renewed = match self
+            .fetch_secret_slot_with(
+                &credential.slot,
+                credential.routing_revision,
+                Some(true),
+                Some(&credential.secret),
+            )
+            .await
+        {
+            Ok(renewed) => renewed,
+            Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+            Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
+        };
+        if renewed.secret == credential.secret {
+            return Err(error.context("auth proxy did not replace rejected credential"));
+        }
+        let redact_error = |error: anyhow::Error| {
+            let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
+                .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
+            jcode_provider_core::retry_after::error_with_retry_after(
+                format!("{error:#}").replace(&credential.secret, "[REDACTED]"),
+                retry,
+            )
+        };
+        let stream = self
+            .complete_native(&renewed, model, messages, tools, system)
+            .await
+            .map_err(redact_error)?;
+        let rejected_secret = credential.secret.clone();
+        use futures::StreamExt;
+        Ok(Box::pin(stream.map(move |event| match event {
+            Err(error) => {
+                let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
+                    .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
+                Err(jcode_provider_core::retry_after::error_with_retry_after(
+                    format!("{error:#}").replace(&rejected_secret, "[REDACTED]"),
+                    retry,
+                ))
+            }
+            Ok(crate::message::StreamEvent::Error {
+                message,
+                retry_after_secs,
+            }) => Ok(crate::message::StreamEvent::Error {
+                message: message.replace(&rejected_secret, "[REDACTED]"),
+                retry_after_secs,
+            }),
+            event => event,
+        })))
+    }
+
+    async fn complete_native(
+        &self,
+        credential: &TenantCredential,
+        model: &str,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+    ) -> Result<crate::provider::EventStream> {
         let provider = native_transport::instantiate(
             &self.provider_name,
             model,
             &credential.secret,
             credential.oauth,
             credential.account_id.clone(),
-            endpoint,
+            self.native_endpoint.clone(),
         )?;
         native_transport::complete(
             provider,
@@ -547,7 +720,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             grant: grant.expose().to_string(),
             provider_name: provider_name.to_string(),
             client: client.clone(),
-            anthropic_url: "https://api.anthropic.com/v1/messages".to_string(),
+            native_endpoint: None,
             routing_state,
             exact_route: std::sync::Mutex::new(None),
         }))
@@ -799,10 +972,20 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             for (expected, status, body) in steps {
+                let (expected, expected_slot) = expected
+                    .split_once("|slot|")
+                    .map_or((expected, None), |(header, slot)| (header, Some(slot)));
+                let (expected, rejected_secret) = expected
+                    .split_once("|rejected|")
+                    .map_or((expected, None), |(header, secret)| (header, Some(secret)));
                 let (expected, expected_model) = expected
                     .split_once("|model|")
                     .map_or((expected, None), |(header, model)| (header, Some(model)));
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
+                        .await
+                        .expect("expected tenant-native request")
+                        .unwrap();
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0u8; 4096];
@@ -829,10 +1012,28 @@ mod tests {
                                         .unwrap();
                                 assert_eq!(body["model"].as_str(), Some(expected_model));
                             }
-                            if headers.starts_with("get ") {
+                            if let Some(rejected_secret) = rejected_secret {
+                                let body: serde_json::Value =
+                                    serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                        .unwrap();
+                                assert_eq!(body["rejected_secret"], rejected_secret);
+                            }
+                            if let Some(expected_slot) = expected_slot {
+                                assert!(
+                                    headers.contains(&format!(
+                                        "x-jcode-provider: {expected_slot}\r\n"
+                                    ))
+                                );
+                            }
+                            if headers.starts_with("get ")
+                                || headers.starts_with("post /v1/vault/credential/refresh ")
+                            {
                                 assert!(headers.contains(TEST_GRANT));
                             } else {
-                                assert!(headers.starts_with("post /v1/messages "));
+                                assert!(
+                                    headers.starts_with("post /v1/messages ")
+                                        || headers.starts_with("post /v1/responses ")
+                                );
                                 assert!(!headers.contains(TEST_GRANT));
                             }
                             break;
@@ -841,8 +1042,12 @@ mod tests {
                 }
                 let is_native_success = (200..300).contains(&status)
                     && !expected.starts_with("get ")
+                    && !expected.starts_with("post /v1/vault/")
                     && !expected.starts_with("x-jcode-provider:");
-                let body = if is_native_success {
+                let body = if is_native_success
+                    && !body.starts_with("event:")
+                    && !body.starts_with("data:")
+                {
                     let response: serde_json::Value = serde_json::from_str(&body).unwrap();
                     let mut sse = String::new();
                     for item in response["content"].as_array().into_iter().flatten() {
@@ -875,7 +1080,7 @@ mod tests {
                     .timeout(std::time::Duration::from_secs(3))
                     .build()
                     .unwrap(),
-                anthropic_url: format!("{endpoint}/v1/messages"),
+                native_endpoint: Some(format!("{endpoint}/v1/messages")),
                 routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
                 exact_route: std::sync::Mutex::new(None),
             },
@@ -906,6 +1111,193 @@ mod tests {
         assert!(snapshot.oauth);
         assert_eq!(snapshot.account_id.as_deref(), Some("tenant-oauth-account"));
         assert_eq!(snapshot.secret, "tenant-oauth-snapshot");
+        server.await.unwrap();
+    }
+
+    async fn openai_mock(
+        steps: Vec<(&'static str, u16, String)>,
+    ) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
+        let (mut provider, server) = byok_mock(steps).await;
+        provider.provider_name = "openai".into();
+        provider.native_endpoint = provider
+            .native_endpoint
+            .map(|url| url.replace("/messages", "/responses"));
+        (provider, server)
+    }
+
+    fn openai_routing_response() -> String {
+        let mut response: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+        for (index, route) in response["routing"]["routes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            route["provider"] = "openai".into();
+            route["slot"] = if index == 0 { "openai" } else { "openai#2" }.into();
+            route["account_key"] = if index == 0 { "openai:a" } else { "openai:b" }.into();
+        }
+        response.to_string()
+    }
+
+    fn responses_sse(text: &str) -> String {
+        format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"type":"response.output_text.delta","delta":text}),
+            serde_json::json!({"type":"response.completed","response":{"id":"response-test","usage":{"input_tokens":3,"output_tokens":2}}}),
+        )
+    }
+
+    #[test]
+    fn byok_manifest_auth_identity_is_authoritative() {
+        assert!(account_oauth_mode("openai", "openai:legacy-account").unwrap());
+        assert!(account_oauth_mode("anthropic", "claude:legacy-account").unwrap());
+        assert!(!account_oauth_mode("openai", "openai-api").unwrap());
+        assert!(!account_oauth_mode("anthropic", "anthropic-api").unwrap());
+        assert!(account_oauth_mode("openai", "claude:wrong-provider").is_err());
+        assert!(!initial_auth_rejection(&anyhow::anyhow!(
+            "provider failed model1401"
+        )));
+    }
+
+    #[tokio::test]
+    async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed() {
+        use base64::Engine;
+        let claims = serde_json::json!({"https://api.openai.com/auth":{"chatgpt_account_id":"tenant-jwt-account"}});
+        let jwt = format!(
+            "header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let (provider, server) = openai_mock(vec![
+            ("x-jcode-provider: openai\r\n", 200, credential(&jwt)),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential("opaque-ambiguous-token"),
+            ),
+        ])
+        .await;
+        let snapshot = provider.fetch_secret_slot("openai", Some(1)).await.unwrap();
+        assert!(snapshot.oauth);
+        assert_eq!(snapshot.account_id.as_deref(), Some("tenant-jwt-account"));
+        let error = provider
+            .fetch_secret_slot("openai", Some(1))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("routing metadata"));
+        assert!(!error.to_string().contains("opaque-ambiguous-token"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_openai_exact_legacy_oauth_refreshes_same_slot_once_on_initial_401() {
+        use futures::StreamExt;
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            ("x-jcode-provider: openai#2\r\n", 200, credential(PRIMARY_SECRET)),
+            ("authorization: bearer sk-primary-regression-secret|model|gpt-future-native-2077", 401, "token expired".into()),
+            ("post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|openai#2", 200,
+                serde_json::json!({"secret":ALTERNATE_SECRET,"routing_revision":1,"account_id":"renewed-account"}).to_string()),
+            ("authorization: bearer sk-alternate-regression-secret|model|gpt-future-native-2077", 200, responses_sse("renewed native response")),
+        ]).await;
+        provider
+            .set_model("openai-oauth@b:gpt-future-native-2077")
+            .unwrap();
+        let events: Vec<_> = provider
+            .complete(&[], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "renewed native response")));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_openai_explicit_api_identity_does_not_refresh_401() {
+        let mut routing: serde_json::Value =
+            serde_json::from_str(&openai_routing_response()).unwrap();
+        routing["routing"]["failover_enabled"] = false.into();
+        routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, routing.to_string()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                401,
+                format!("invalid API key {PRIMARY_SECRET} {TEST_GRANT}"),
+            ),
+        ])
+        .await;
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert!(error.to_string().contains("401"));
+        assert!(!error.to_string().contains("renewal"));
+        assert!(!error.to_string().contains(PRIMARY_SECRET));
+        assert!(!error.to_string().contains(TEST_GRANT));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_openai_second_401_does_not_refresh_again_or_leak_either_snapshot() {
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            ("x-jcode-provider: openai\r\n", 200, credential(PRIMARY_SECRET)),
+            (PRIMARY_SECRET, 401, "token expired".into()),
+            ("post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|openai", 200, credential(ALTERNATE_SECRET)),
+            (ALTERNATE_SECRET, 401, format!("invalid {PRIMARY_SECRET} {ALTERNATE_SECRET} {TEST_GRANT}")),
+        ]).await;
+        provider
+            .set_model("openai-oauth@a:gpt-future-native-2077")
+            .unwrap();
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert!(error.to_string().contains("401"));
+        for secret in [PRIMARY_SECRET, ALTERNATE_SECRET, TEST_GRANT] {
+            assert!(!error.to_string().contains(secret));
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_openai_late_auth_error_never_replays_after_text() {
+        use futures::StreamExt;
+        let body = format!(
+            "data: {}\n\ndata: {}\n\n",
+            serde_json::json!({"type":"response.output_text.delta","delta":"already emitted"}),
+            serde_json::json!({"type":"response.failed","response":{"error":{"message":format!("401 {PRIMARY_SECRET} {TEST_GRANT}")}}}),
+        );
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 200, body),
+        ])
+        .await;
+        let events: Vec<_> = provider
+            .complete(&[], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(events.iter().any(
+            |event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "already emitted")
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|event| event.is_err() || matches!(event, Ok(StreamEvent::Error { .. })))
+        );
+        let errors = format!("{events:?}");
+        assert!(!errors.contains(PRIMARY_SECRET));
+        assert!(!errors.contains(TEST_GRANT));
         server.await.unwrap();
     }
 
