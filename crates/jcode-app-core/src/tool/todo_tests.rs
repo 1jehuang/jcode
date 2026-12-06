@@ -58,6 +58,34 @@ fn hierarchy_flattens_and_clears() {
 }
 
 #[test]
+fn non_array_phases_error_provides_a_valid_example() {
+    let error = parse_todo_input(json!({"phases": {}}))
+        .err()
+        .expect("a phase object is not an array")
+        .to_string();
+    let example = error.split_once("e.g. ").expect("missing example").1;
+    let input: Value = serde_json::from_str(example).expect("example must be valid JSON");
+    assert!(
+        parse_todo_input(input).is_ok(),
+        "example must pass the actual parser"
+    );
+}
+
+#[test]
+fn invalid_todo_confidence_error_lists_valid_values() {
+    let error = parse_todo_input(json!({"todos": [{
+        "id": "a", "content": "Investigate", "status": "pending",
+        "priority": "high", "confidence": "high"
+    }]}))
+    .err()
+    .expect("high is not a confidence state")
+    .to_string();
+    for value in ["speculative", "plausible", "validated", "verified"] {
+        assert!(error.contains(value), "missing {value} in {error}");
+    }
+}
+
+#[test]
 fn hierarchy_rejects_malformed_structures() {
     assert!(
         parse_todo_input(json!({"phases": null}))
