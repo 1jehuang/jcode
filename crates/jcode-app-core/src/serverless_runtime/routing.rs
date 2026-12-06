@@ -12,9 +12,88 @@ pub(super) struct RoutingState {
     /// that observation cannot clear it when its older success arrives late.
     unavailable_until: BTreeMap<(String, String), (u64, u64)>,
     sticky: BTreeMap<String, String>,
+    store: Option<jcode_serverless::TenantStore>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HealthSnapshot {
+    version: u32,
+    unavailable: Vec<(String, String, u64, u64)>,
+    sticky: BTreeMap<String, String>,
+}
+
+const HEALTH_PATH: &str = "routing/account-health-v1.json";
+
 impl RoutingState {
+    pub fn restore(store: jcode_serverless::TenantStore) -> anyhow::Result<Self> {
+        let mut state = Self {
+            store: Some(store.clone()),
+            ..Default::default()
+        };
+        match store.read_scoped(HEALTH_PATH) {
+            Ok(bytes) => {
+                let snapshot: HealthSnapshot = serde_json::from_slice(&bytes)?;
+                anyhow::ensure!(
+                    snapshot.version == 1,
+                    "unsupported tenant routing health version"
+                );
+                anyhow::ensure!(
+                    snapshot.unavailable.len() <= 4096 && snapshot.sticky.len() <= 64,
+                    "tenant routing health snapshot too large"
+                );
+                let now = now_unix_ms();
+                state.unavailable_until = snapshot
+                    .unavailable
+                    .into_iter()
+                    .filter(|(_, _, until, _)| *until > now)
+                    .map(|(provider, key, until, observed)| ((provider, key), (until, observed)))
+                    .collect();
+                state.sticky = snapshot.sticky;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(state)
+    }
+
+    pub fn persist(&self) -> anyhow::Result<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let now = now_unix_ms();
+        let snapshot = HealthSnapshot {
+            version: 1,
+            unavailable: self
+                .unavailable_until
+                .iter()
+                .filter(|(_, (until, _))| *until > now)
+                .map(|((provider, key), (until, observed))| {
+                    (provider.clone(), key.clone(), *until, *observed)
+                })
+                .collect(),
+            sticky: self.sticky.clone(),
+        };
+        let bytes = serde_json::to_vec(&snapshot)?;
+        let temporary = format!("routing/account-health-{}.tmp", uuid::Uuid::new_v4());
+        let path = store.write_scoped(&temporary, &bytes)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .sync_all()?;
+        let target = store.resolve(HEALTH_PATH)?;
+        if let Err(error) = std::fs::rename(&path, target) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
+
     pub fn mark_unavailable(&mut self, route: &VaultAccountRoute, until: u64, observed_at: u64) {
         let deadline = self
             .unavailable_until
@@ -122,6 +201,49 @@ pub(super) fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn durable_health_survives_restart_without_cross_tenant_state() {
+        let root = tempfile::tempdir().unwrap();
+        let store = |tenant| {
+            jcode_serverless::TenantStore::for_tenant(
+                root.path(),
+                jcode_serverless::TenantId::remote(tenant).unwrap(),
+            )
+            .unwrap()
+        };
+        let a = store("durable-a");
+        let b = store("durable-b");
+        let mut state = RoutingState::restore(a.clone()).unwrap();
+        let manifest = manifest();
+        let now = now_unix_ms();
+        state.mark_success(&manifest.routes[1], now);
+        state.mark_unavailable(&manifest.routes[0], now + 300_000, now);
+        state.persist().unwrap();
+        let restarted = RoutingState::restore(a.clone()).unwrap();
+        assert!(!restarted.ready(&manifest.routes[0], now));
+        assert_eq!(
+            keys(restarted.candidates(&manifest, "anthropic", now).unwrap())[0],
+            "claude:1"
+        );
+        let other = RoutingState::restore(b).unwrap();
+        assert!(other.ready(&manifest.routes[0], now));
+        assert_eq!(other.sticky.len(), 0);
+        let snapshot = String::from_utf8(a.read_scoped(HEALTH_PATH).unwrap()).unwrap();
+        assert!(!snapshot.contains("secret"));
+        assert!(!snapshot.contains("grant"));
+    }
+
+    #[test]
+    fn malformed_durable_health_does_not_clear_existing_cooldowns() {
+        let root = tempfile::tempdir().unwrap();
+        let store = jcode_serverless::TenantStore::for_tenant(
+            root.path(),
+            jcode_serverless::TenantId::remote("bad-health").unwrap(),
+        )
+        .unwrap();
+        store.write_scoped(HEALTH_PATH, b"not json").unwrap();
+        assert!(RoutingState::restore(store).is_err());
+    }
     fn manifest() -> VaultRoutingManifest {
         VaultRoutingManifest {
             failover_enabled: true,

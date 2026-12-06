@@ -130,6 +130,8 @@ pdf = ["dep:jcode-pdf"]
 test-support = ["jcode-base/test-support"]
 
 [dev-dependencies]
+jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime" }
+jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its
 # own documentation tests need to embed the real corpus directly.
