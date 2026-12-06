@@ -255,6 +255,8 @@ async fn handle_connection(
     let mut grant_token: Option<String> = None;
     let mut requested_provider: Option<String> = None;
     let mut content_length: usize = 0;
+    let mut saw_content_length = false;
+    let mut has_transfer_encoding = false;
 
     loop {
         let mut line = String::new();
@@ -277,11 +279,55 @@ async fn handle_connection(
                 // Never trust caller-supplied Authorization headers; always inject from vault.
                 continue;
             }
+            if key_lower == "transfer-encoding" {
+                // Hop-by-hop framing the proxy does not honor; strip before forwarding.
+                has_transfer_encoding = true;
+                continue;
+            }
             if key_lower == "content-length" {
-                content_length = val.parse().unwrap_or(0);
+                match val.parse::<usize>() {
+                    Ok(parsed) => {
+                        if saw_content_length && parsed != content_length {
+                            // Duplicate Content-Length with a different value is a
+                            // classic smuggling vector; reject, never pick one.
+                            drop(reader);
+                            return write_error(
+                                &mut client,
+                                "400 Bad Request",
+                                "conflicting duplicate content-length",
+                            )
+                            .await;
+                        }
+                        saw_content_length = true;
+                        content_length = parsed;
+                        headers.push((k.trim().to_string(), val));
+                    }
+                    Err(_) => {
+                        drop(reader);
+                        return write_error(
+                            &mut client,
+                            "400 Bad Request",
+                            "invalid content-length",
+                        )
+                        .await;
+                    }
+                }
+                continue;
             }
             headers.push((k.trim().to_string(), val));
         }
+    }
+
+    if has_transfer_encoding && saw_content_length {
+        // Conflicting framing: the proxy reads by Content-Length while an upstream
+        // honoring Transfer-Encoding would desync the connection. Reject outright.
+        drop(reader);
+        return write_error(
+            &mut client,
+            "400 Bad Request",
+            "conflicting content-length and transfer-encoding",
+        )
+        .await;
     }
 
     let mut body = vec![0u8; content_length];
@@ -497,6 +543,7 @@ mod tests {
                 tokio::spawn(async move {
                     let mut reader = BufReader::new(&mut sock);
                     let mut auth = String::new();
+                    let mut saw_te = false;
                     loop {
                         let mut line = String::new();
                         if reader.read_line(&mut line).await.unwrap_or(0) == 0
@@ -505,15 +552,20 @@ mod tests {
                         {
                             break;
                         }
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("authorization")
-                        {
-                            auth = v.trim().to_string();
+                        if let Some((k, v)) = line.split_once(':') {
+                            let key = k.trim().to_ascii_lowercase();
+                            if key == "authorization" {
+                                auth = v.trim().to_string();
+                            }
+                            if key == "transfer-encoding" {
+                                saw_te = true;
+                            }
                         }
                     }
                     drop(reader);
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{auth}",
+                        "HTTP/1.1 200 OK\r\nX-Jcode-Saw-Te: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{auth}",
+                        if saw_te { "yes" } else { "no" },
                         auth.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -529,6 +581,15 @@ mod tests {
         grant: Option<&str>,
         provider: Option<&str>,
     ) -> String {
+        send_raw_proxy_request(proxy, grant, provider, "").await
+    }
+
+    async fn send_raw_proxy_request(
+        proxy: SocketAddr,
+        grant: Option<&str>,
+        provider: Option<&str>,
+        extra_headers: &str,
+    ) -> String {
         let mut sock = TcpStream::connect(proxy).await.unwrap();
         let mut req = String::from("POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n");
         if let Some(g) = grant {
@@ -537,7 +598,8 @@ mod tests {
         if let Some(p) = provider {
             req.push_str(&format!("{PROVIDER_HEADER}: {p}\r\n"));
         }
-        req.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
+        req.push_str(extra_headers);
+        req.push_str("\r\n");
         sock.write_all(req.as_bytes()).await.unwrap();
         sock.flush().await.unwrap();
         let mut resp = String::new();
@@ -597,6 +659,7 @@ mod tests {
         assert!(wrong_provider.contains("403 Forbidden"), "{wrong_provider}");
     }
 
+<<<<<<< HEAD
     /// Issue `GET /v1/vault/credential` against the proxy.
     async fn send_credential_request(
         proxy: SocketAddr,
@@ -698,5 +761,89 @@ mod tests {
         // Absent header still yields the granted primary secret.
         let primary = send_credential_request(proxy.addr(), Some(grant.expose()), None).await;
         assert!(primary.contains("ANTHROPIC_PRIMARY"), "{primary}");
+    }
+
+    #[tokio::test]
+    async fn conflicting_te_and_cl_is_rejected_with_400() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+        )
+        .await;
+        assert!(resp.contains("400 Bad Request"), "{resp}");
+        assert!(resp.contains("conflicting"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn invalid_content_length_is_rejected_with_400() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Content-Length: 12abc\r\n",
+        )
+        .await;
+        assert!(resp.contains("400 Bad Request"), "{resp}");
+        assert!(resp.contains("invalid content-length"), "{resp}");
+    }
+
+    #[tokio::test]
+    async fn te_only_request_is_forwarded_without_transfer_encoding() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("CANARY_SECRET_A"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+
+        let resp = send_raw_proxy_request(
+            proxy.addr(),
+            Some(grant.expose()),
+            None,
+            "Transfer-Encoding: chunked\r\n",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "{resp}");
+        assert!(resp.contains("X-Jcode-Saw-Te: no"), "{resp}");
     }
 }
