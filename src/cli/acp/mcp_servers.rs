@@ -46,7 +46,7 @@ pub(super) fn stdio_mcp_servers_from_params(
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or_else(|| Vec::new());
+            .unwrap_or_else(Vec::new);
         let mut env = std::collections::HashMap::new();
         for entry in server
             .get("env")
