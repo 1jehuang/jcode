@@ -236,6 +236,9 @@ fn test_multi_provider_with_openai() -> MultiProvider {
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 
@@ -1028,6 +1031,9 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 
@@ -1270,6 +1276,9 @@ fn multi_provider_with_openrouter_stub(stub: Arc<dyn Provider>) -> MultiProvider
         routes_memo: std::sync::Mutex::new(None),
         catalog_scope: next_catalog_scope(),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 
