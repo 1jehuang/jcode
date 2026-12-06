@@ -225,6 +225,7 @@ pub(super) async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
+#[expect(dead_code)]
 pub(super) async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -236,6 +237,7 @@ pub(super) async fn wait_for_done(session: &DaemonSession, request_id: u64) -> R
     }
 }
 
+#[expect(dead_code)]
 pub(super) async fn request_history(session: &DaemonSession) -> Result<ServerEvent> {
     let id = session.next_id();
     session.send(&Request::GetHistory { id }).await?;
@@ -255,6 +257,7 @@ pub(super) async fn request_history(session: &DaemonSession) -> Result<ServerEve
     }
 }
 
+#[expect(dead_code)]
 pub(super) async fn request_model_catalog(session: &DaemonSession) -> Result<ServerEvent> {
     let id = session.next_id();
     session
@@ -279,6 +282,7 @@ pub(super) async fn request_model_catalog(session: &DaemonSession) -> Result<Ser
     }
 }
 
+#[expect(dead_code)]
 pub(super) async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -308,6 +312,7 @@ pub(super) async fn wait_for_model_changed(session: &DaemonSession, request_id: 
     }
 }
 
+#[expect(dead_code)]
 pub(super) async fn wait_for_effort_changed(
     session: &DaemonSession,
     request_id: u64,
