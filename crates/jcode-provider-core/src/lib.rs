@@ -224,6 +224,13 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Stable account-pool key of the credential that served the most recent
+    /// request (e.g. `claude:work`, `anthropic-api`), when the runtime rotates
+    /// across several accounts. Display and usage attribution only.
+    fn serving_account_key(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None

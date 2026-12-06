@@ -156,6 +156,7 @@ async fn execute_turn(
         .context("malformed auth proxy response")?;
     anyhow::ensure!(head.starts_with("HTTP/1.1 200"), "auth proxy rejected turn");
     Ok(TurnResult {
+        served_account: None,
         response: body.to_string(),
         context: None,
     })
@@ -248,9 +249,10 @@ pub(super) async fn handle_live_turn(
             }
         };
         let response = result.response.clone();
+        let served_account = result.served_account.clone();
         let count = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
-        Ok((response, count))
+        Ok((response, count, served_account))
     }
     .await;
     let status = match &outcome {
@@ -277,8 +279,9 @@ pub(super) async fn handle_live_turn(
         });
     }
     match outcome {
-        Ok((response, turn_count)) => {
+        Ok((response, turn_count, served_account)) => {
             let out = serde_json::json!({
+                "served_account": served_account,
                 "session_id": session_id,
                 "tenant_id": ctx.tenant_id.as_key(),
                 "response": response,

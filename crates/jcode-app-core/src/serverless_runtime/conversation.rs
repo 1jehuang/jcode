@@ -207,6 +207,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         })
         .unwrap_or_default();
     Ok(TurnResult {
+        served_account: None,
         response,
         context: Some(TurnContext {
             route: None,

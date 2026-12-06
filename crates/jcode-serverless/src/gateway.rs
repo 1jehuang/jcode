@@ -151,6 +151,10 @@ pub struct TurnResult {
     /// Complete post-turn native history, committed with the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TurnContext>,
+    /// Stable vault account key (e.g. `claude:work`, `anthropic-api`) that
+    /// actually served this turn after any automatic failover. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_account: Option<String>,
 }
 
 pub type TurnExecutor = Arc<

@@ -202,6 +202,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
+            served_account: Default::default(),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),
             ),

@@ -484,6 +484,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
+            served_account: Default::default(),
             execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
         };
         provider.set_session_id("mobile_session");

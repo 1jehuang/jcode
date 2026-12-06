@@ -304,6 +304,8 @@ pub struct ServerlessGatewayProvider {
     /// The upstream model and credential route are one atomic session-local selection.
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
+    /// Vault account key the gateway reported for the latest turn.
+    served_account: std::sync::Mutex<Option<String>>,
 }
 
 impl ServerlessGatewayProvider {
@@ -328,6 +330,7 @@ impl ServerlessGatewayProvider {
                 &provider_name,
                 &Self::vault_provider_keys(),
             )),
+            served_account: Default::default(),
             execution: exec_worker::ExecutionWorker::new(
                 std::env::current_dir().context("cannot determine execution workspace")?,
             ),
@@ -425,7 +428,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
-        let reply = send_turn_with_context(
+        let (reply, served_account) = send_turn_detailed(
             &self.gateway_url,
             &sid,
             &grant,
@@ -434,6 +437,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             Some(context),
         )
         .await?;
+        if served_account.is_some() {
+            *self
+                .served_account
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = served_account;
+        }
         let events: Vec<Result<StreamEvent>> = vec![
             Ok(StreamEvent::TextDelta(reply)),
             Ok(StreamEvent::MessageEnd {
@@ -484,6 +493,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .account_label()
+    }
+
+    fn serving_account_key(&self) -> Option<String> {
+        self.served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The cloud may fail over to another vault account, so report the one
+    /// that actually served the last turn rather than the local active login.
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        let served = self.serving_account_key();
+        match served.as_deref().and_then(served_oauth_label) {
+            Some(label) => Some(label),
+            None if served.is_some() => None,
+            None => self.oauth_account_label(),
+        }
     }
 
     fn active_route_api_method(&self) -> Option<String> {
@@ -579,6 +606,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
+            served_account: Default::default(),
             execution: self.execution.fork(),
         })
     }
@@ -1103,6 +1131,31 @@ pub async fn send_turn_with_context(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
+    send_turn_detailed(gateway_url, session_id, grant, provider, prompt, context)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+/// OAuth label inside a vault account key (`claude:work` -> `work`). API-key
+/// and unlabeled slots carry no saved OAuth account.
+fn served_oauth_label(account_key: &str) -> Option<String> {
+    let (prefix, label) = account_key.split_once(':')?;
+    matches!(prefix, "claude" | "openai")
+        .then(|| label.trim())
+        .filter(|label| !label.is_empty())
+        .map(str::to_string)
+}
+
+/// Like [`send_turn_with_context`], also returning the vault account key the
+/// gateway reports as having served the turn.
+async fn send_turn_detailed(
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    provider: &str,
+    prompt: &str,
+    context: Option<jcode_serverless::gateway::TurnContext>,
+) -> Result<(String, Option<String>)> {
     if context.is_some() {
         conversation::require_context_support(
             gateway_url,
@@ -1178,7 +1231,10 @@ pub async fn send_turn_with_context(
         .json()
         .await
         .context("hosted turn outcome unknown: unreadable turn response")?;
-    Ok(val["response"].as_str().unwrap_or("").to_string())
+    Ok((
+        val["response"].as_str().unwrap_or("").to_string(),
+        val["served_account"].as_str().map(str::to_string),
+    ))
 }
 
 /// Older gateways wrapped every execution failure in HTTP 502. Recover the
@@ -1487,6 +1543,7 @@ mod tests {
         let exec: TurnExecutor = Arc::new(|ctx, sid, req| {
             Box::pin(async move {
                 Ok(TurnResult {
+                    served_account: None,
                     context: None,
                     response: format!(
                         "tenant={} session={} echo={}",
@@ -1528,5 +1585,23 @@ mod tests {
             reply,
             "tenant=free-user-42 session=s-public echo=hello world"
         );
+    }
+}
+
+#[cfg(test)]
+mod served_account_tests {
+    #[test]
+    fn served_oauth_label_extracts_only_oauth_labels() {
+        assert_eq!(
+            super::served_oauth_label("claude:work").as_deref(),
+            Some("work")
+        );
+        assert_eq!(
+            super::served_oauth_label("openai:fox").as_deref(),
+            Some("fox")
+        );
+        assert_eq!(super::served_oauth_label("anthropic-api"), None);
+        assert_eq!(super::served_oauth_label("claude"), None);
+        assert_eq!(super::served_oauth_label("gemini:x"), None);
     }
 }

@@ -127,6 +127,8 @@ struct ByokTenantProvider {
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
+    /// Account key of the vault route that served the latest request.
+    served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Only account-specific quota/auth failures can benefit from rotating the
@@ -214,11 +216,19 @@ impl std::fmt::Display for RoutingRevisionChanged {
 impl std::error::Error for RoutingRevisionChanged {}
 
 impl ByokTenantProvider {
+    fn note_served(&self, account_key: &str) {
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
+    }
+
     fn record_success(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
         started: u64,
     ) -> Result<()> {
+        self.note_served(&route.account_key);
         let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
         state.mark_success(route, started);
         state.persist()
@@ -474,6 +484,7 @@ impl Provider for ByokTenantProvider {
                 })
                 .unwrap_or_default();
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
+            let primary_key = primary.first().map(|route| route.account_key.clone());
             let oauth_hint = primary
                 .first()
                 .map(|route| account_oauth_mode(&self.provider_name, &route.account_key))
@@ -481,9 +492,15 @@ impl Provider for ByokTenantProvider {
             let secret = self
                 .fetch_secret_slot_with(&self.provider_name, revision, oauth_hint, None)
                 .await?;
-            return self
+            let result = self
                 .complete_with_secret(&secret, &model, messages, tools, system)
                 .await;
+            if result.is_ok()
+                && let Some(key) = primary_key
+            {
+                self.note_served(&key);
+            }
+            return result;
         };
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
@@ -610,6 +627,13 @@ impl Provider for ByokTenantProvider {
         Ok(())
     }
 
+    fn serving_account_key(&self) -> Option<String> {
+        self.served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn oauth_account_label(&self) -> Option<String> {
         self.exact_route
             .lock()
@@ -667,6 +691,7 @@ impl Provider for ByokTenantProvider {
             client: self.client.clone(),
             native_endpoint: self.native_endpoint.clone(),
             routing_state: Arc::clone(&self.routing_state),
+            served_account: Arc::clone(&self.served_account),
             exact_route: std::sync::Mutex::new(
                 self.exact_route
                     .lock()
@@ -815,6 +840,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             routing_state,
             exact_route: std::sync::Mutex::new(None),
+            served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
         }))
@@ -918,8 +944,10 @@ pub async fn start_agent_gateway(
                         )
                     })
                 });
+            let served = Arc::clone(&provider);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let result: TurnResult = conversation::execute(&mut agent).await?;
+            let mut result: TurnResult = conversation::execute(&mut agent).await?;
+            result.served_account = served.serving_account_key();
             Ok(result)
         })
     });
@@ -1202,6 +1230,7 @@ mod tests {
                 native_endpoint: Some(format!("{endpoint}/v1/messages")),
                 routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
                 exact_route: std::sync::Mutex::new(None),
+                served_account: Arc::default(),
                 reasoning_effort: std::sync::RwLock::new(None),
                 allow_account_failover: std::sync::atomic::AtomicBool::new(false),
             },

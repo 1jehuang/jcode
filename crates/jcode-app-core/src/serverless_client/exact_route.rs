@@ -132,6 +132,7 @@ mod tests {
             grant: "test-grant".into(),
             grant_lifecycle: None,
             selection: std::sync::Mutex::new(Selection::new("anthropic".into())),
+            served_account: Default::default(),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),
             ),
