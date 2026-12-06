@@ -20,9 +20,13 @@ pub(super) async fn require_context_support(gateway_url: &str) -> Result<()> {
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
     ] {
         ensure!(
-            health["capabilities"].as_array().is_some_and(|capabilities| {
-                capabilities.iter().any(|capability| capability.as_str() == Some(required))
-            }),
+            health["capabilities"]
+                .as_array()
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .iter()
+                        .any(|capability| capability.as_str() == Some(required))
+                }),
             "Serverless gateway does not support required capability ({required}). Upgrade the runtime before retrying. No inference request was sent."
         );
     }
