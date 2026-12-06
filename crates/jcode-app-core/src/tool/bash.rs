@@ -712,6 +712,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         // selects the documented quote handling used with this form.
         cmd.args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{cmd_str}\""));
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
     #[cfg(not(windows))]
@@ -720,6 +721,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         cmd.arg("-c").arg(cmd_str);
         configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
 }
@@ -758,6 +760,7 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
     if let Some(dir) = tool_scratch_dir() {
         cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
     }
+    jcode_env::apply(&mut cmd);
     cmd
 }
 

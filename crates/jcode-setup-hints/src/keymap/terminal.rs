@@ -135,8 +135,6 @@ pub fn parse_ghostty_keybinds(output: &str) -> Vec<DiscoveredBinding> {
 /// any failure. Tries the bundled macOS binary first, then `ghostty` on PATH.
 #[cfg(target_os = "macos")]
 pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
-
     const CANDIDATES: [&str; 2] = [
         "/Applications/Ghostty.app/Contents/MacOS/ghostty",
         "ghostty",
