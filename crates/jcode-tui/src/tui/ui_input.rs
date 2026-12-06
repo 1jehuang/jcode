@@ -193,7 +193,6 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
 }
 
-
 /// Resolve the row Enter would actually accept, for highlight purposes.
 ///
 /// In file-mention mode the selection may rest on a section-header sentinel
