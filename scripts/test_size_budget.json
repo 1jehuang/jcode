@@ -50,7 +50,7 @@
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1461,
     "src/cli/args/tests.rs": 1254,
     "src/cli/commands_tests.rs": 1737,
-    "src/cli/provider_init_tests.rs": 1283
+    "src/cli/provider_init_tests.rs": 1306
   },
   "version": 1
 }
