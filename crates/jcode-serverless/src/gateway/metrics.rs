@@ -80,6 +80,9 @@ pub type ReloadHandler = Arc<
 pub struct VaultTenantSummary {
     pub tenant_id: String,
     pub providers: Vec<String>,
+    /// Account email associated with this tenant, loaded from account.json if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

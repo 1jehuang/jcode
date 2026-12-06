@@ -20,15 +20,9 @@ impl Agent {
                 .model
                 .as_deref()
                 .is_none_or(|model| model == gateway_model);
-            let route_supported = self.session.route_api_method.is_none()
-                && self
-                    .session
-                    .provider_key
-                    .as_deref()
-                    .is_none_or(|key| key == "serverless");
             anyhow::ensure!(
-                model_supported && route_supported,
-                "Serverless gateway cannot preserve this session's saved model/account route yet. The saved pins were kept unchanged. Continue this session locally, or create a new serverless session without a model/account override. No inference request was sent."
+                model_supported,
+                "Serverless gateway could not restore this session's saved model. The saved model and account pins were kept unchanged. Select the model again with /model before retrying. No inference request was sent."
             );
         }
         let account_route = self
@@ -1571,7 +1565,11 @@ mod serverless_route_safety_tests {
         );
         assert_pins_unchanged(&agent);
         let error = agent.run_turn(false).await.unwrap_err();
-        assert!(error.to_string().contains("saved pins were kept unchanged"));
+        assert!(
+            error
+                .to_string()
+                .contains("model and account pins were kept unchanged")
+        );
         let (tx, _rx) = mpsc::unbounded_channel();
         assert!(agent.run_turn_streaming_mpsc(tx).await.is_err());
         assert_pins_unchanged(&agent);

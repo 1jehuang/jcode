@@ -542,7 +542,7 @@ fn test_remote_failover_confirmation_timeout_restores_prompt_once() {
 }
 
 #[test]
-fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() {
+fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source() {
     with_temp_jcode_home(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
@@ -578,21 +578,25 @@ fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() 
             Some("openai-oauth@openai-fox:gpt-5.4")
         );
         app.pending_provider_failover = None;
+        // Start an independent recovery scenario, not a retry of the target
+        // already proposed above (which the bounded-loop guard must reject).
+        app.automatic_failover_targets.clear();
         pool.members.retain(|key| key != "anthropic-api");
         pool.excluded.push("anthropic-api".into());
         pool.save().unwrap();
         assert!(app.offer_fallback_after_error_with_payload("401 invalid API key", payload));
-        assert!(app.pending_provider_failover.is_none());
-        // Unified router: pooled accounts outrank excluded ones even for
-        // the manual offer; the excluded route stays reachable only when no
-        // pooled alternative exists.
+        // A broken source credential cannot serve the turn. Leaving it does
+        // not require pool membership, but the target must still be approved.
+        // Excluding the source must not stall an otherwise consented switch.
+        assert!(app.pending_fallback_offer.is_none());
         assert_eq!(
-            app.pending_fallback_offer
+            app.pending_provider_failover
                 .as_ref()
                 .unwrap()
-                .selection
-                .api_method,
-            "openai-oauth@openai-fox"
+                .prompt
+                .target_route
+                .as_deref(),
+            Some("openai-oauth@openai-fox:gpt-5.4")
         );
     });
 }

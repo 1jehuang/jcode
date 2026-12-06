@@ -5,15 +5,15 @@ on:
   pull_request:
     paths:
       - 'verification/**'
-      - 'crates/jcode-app-core/src/**'
-      - 'src/cli/**'
+      - 'crates/**'
+      - 'src/**'
       - '.github/workflows/session-formal-verification.yml'
   push:
     branches: [main, master]
     paths:
       - 'verification/**'
-      - 'crates/jcode-app-core/src/**'
-      - 'src/cli/**'
+      - 'crates/**'
+      - 'src/**'
       - '.github/workflows/session-formal-verification.yml'
 
 permissions:
