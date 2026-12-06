@@ -779,9 +779,9 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         }
 
         let reload_details = if !app.reload_info.is_empty() {
-            format!("\n  {}", app.reload_info.join("\n  "))
+            format!(" {}", app.reload_info.join(" · "))
         } else if has_reload_ctx_for_session {
-            "\n  Reload context restored".to_string()
+            " Reload context restored.".to_string()
         } else {
             String::new()
         };

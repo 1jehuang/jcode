@@ -237,7 +237,7 @@ impl BuildRequest {
     }
 
     fn terminal_history_limit() -> usize {
-        std::env::var("JCODE_SELFDEV_REQUEST_HISTORY_LIMIT")
+        jcode_env::var("JCODE_SELFDEV_REQUEST_HISTORY_LIMIT")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|limit| *limit > 0)
@@ -620,15 +620,27 @@ impl SelfDevTool {
             props.insert("request_id".into(), json!({ "type": "string" }));
             props.insert("task_id".into(), json!({ "type": "string" }));
             props.insert("size".into(), json!({ "type": "string", "description": "Terminal WxH cells for screenshot/before-after (default 110x34)." }));
-            props.insert("label".into(), json!({ "type": "string", "description": "Slug for screenshot output filename." }));
+            props.insert(
+                "label".into(),
+                json!({ "type": "string", "description": "Slug for screenshot output filename." }),
+            );
             props.insert("crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for screenshot." }));
             props.insert("before".into(), json!({ "type": "string", "description": "Before cells JSON or PNG path for action=before-after." }));
             props.insert("after".into(), json!({ "type": "string", "description": "After cells JSON or PNG path for action=before-after; omit to capture live TUI now." }));
             props.insert("before_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for before panel." }));
             props.insert("after_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for after panel." }));
-            props.insert("before_label".into(), json!({ "type": "string", "description": "Before badge text." }));
-            props.insert("after_label".into(), json!({ "type": "string", "description": "After badge text." }));
-            props.insert("title".into(), json!({ "type": "string", "description": "Header title for action=before-after." }));
+            props.insert(
+                "before_label".into(),
+                json!({ "type": "string", "description": "Before badge text." }),
+            );
+            props.insert(
+                "after_label".into(),
+                json!({ "type": "string", "description": "After badge text." }),
+            );
+            props.insert(
+                "title".into(),
+                json!({ "type": "string", "description": "Header title for action=before-after." }),
+            );
             props.insert("output".into(), json!({ "type": "string", "description": "Output PNG path for screenshot/before-after." }));
             props.insert("highlight_diff".into(), json!({ "type": "boolean", "description": "Draw red/green diff highlight boxes (default true; false for whole-widget size/layout changes)." }));
             props.insert("auto_crop".into(), json!({ "type": "boolean", "description": "Auto-crop both panels around the diff bounding box." }));
@@ -851,7 +863,7 @@ impl Tool for SelfDevTool {
 
 impl SelfDevTool {
     fn is_test_session() -> bool {
-        std::env::var("JCODE_TEST_SESSION")
+        jcode_env::var("JCODE_TEST_SESSION")
             .map(|value| {
                 let trimmed = value.trim();
                 !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -860,7 +872,7 @@ impl SelfDevTool {
     }
 
     fn reload_timeout_secs() -> u64 {
-        std::env::var("JCODE_SELFDEV_RELOAD_TIMEOUT_SECS")
+        jcode_env::var("JCODE_SELFDEV_RELOAD_TIMEOUT_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|secs| *secs > 0)
@@ -871,7 +883,7 @@ impl SelfDevTool {
     /// builds ahead of it in the queue) to finish before giving up and telling
     /// the agent to reload manually.
     fn build_reload_wait_secs() -> u64 {
-        std::env::var("JCODE_SELFDEV_BUILD_WAIT_SECS")
+        jcode_env::var("JCODE_SELFDEV_BUILD_WAIT_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|secs| *secs > 0)
@@ -927,7 +939,6 @@ impl SelfDevTool {
     #[cfg(unix)]
     fn try_acquire_build_lock(worktree_scope: &str) -> Result<Option<BuildLockGuard>> {
         use std::fs::OpenOptions;
-        use std::os::fd::AsRawFd;
 
         let path = Self::build_lock_path(worktree_scope)?;
         let file = OpenOptions::new()
@@ -935,8 +946,7 @@ impl SelfDevTool {
             .write(true)
             .truncate(false)
             .open(&path)?;
-        let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if ret == 0 {
+        if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             Ok(Some(BuildLockGuard {
                 file: Some(file),
                 path,

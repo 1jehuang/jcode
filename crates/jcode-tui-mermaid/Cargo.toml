@@ -13,6 +13,7 @@ renderer = ["dep:mermaid-rs-renderer"]
 mmdr-size-api = ["renderer"]
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
@@ -29,3 +30,6 @@ usvg = "0.46"
 
 [dev-dependencies]
 jcode-plan = { path = "../jcode-plan" }
+
+[lints]
+workspace = true

@@ -72,7 +72,7 @@ async fn resume_heals_stale_credential_route_after_credential_type_change() {
     let _restore = RestoreEnv(
         ["JCODE_HOME", "JCODE_RUNTIME_PROVIDER"]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
     );
     let home = tempfile::tempdir().unwrap();

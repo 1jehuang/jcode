@@ -1,3 +1,6 @@
+#[path = "tool_unlock.rs"]
+mod tool_unlock;
+
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_println as println};
 
@@ -10,17 +13,42 @@ impl Agent {
     /// Refuse to run a model turn when this session moved to another machine
     /// or this in-memory copy is older than the transcript on disk.
     pub(crate) fn ensure_session_lease(&self) -> Result<()> {
+        if self.provider.name() == "serverless" {
+            let gateway_model = self.provider_model();
+            let model_supported = self
+                .session
+                .model
+                .as_deref()
+                .is_none_or(|model| model == gateway_model);
+            let route_supported = self.session.route_api_method.is_none()
+                && self
+                    .session
+                    .provider_key
+                    .as_deref()
+                    .is_none_or(|key| key == "serverless");
+            anyhow::ensure!(
+                model_supported && route_supported,
+                "Serverless gateway cannot preserve this session's saved model/account route yet. The saved pins were kept unchanged. Continue this session locally, or create a new serverless session without a model/account override. No inference request was sent."
+            );
+        }
         let account_route = self
             .session
             .route_api_method
             .as_deref()
             .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
+        // Serverless BYOK turns resolve the tenant's own credential through the
+        // auth proxy, so a locally pinned saved account cannot (and need not)
+        // be restored on the runtime host.
+        let expected = account_route.and_then(jcode_provider_core::oauth_account_label);
+        let observed = self.provider.oauth_account_label();
+        if crate::session_policy::saved_account_mismatch(
+            expected,
+            observed.as_deref(),
+            self.provider.name() == "serverless-byok",
+        ) {
             anyhow::bail!(
                 "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
+                expected.expect("an account mismatch requires a saved account pin")
             );
         }
         match self.session.migration_lease_block() {
@@ -445,33 +473,6 @@ impl Agent {
         crate::hooks::dispatch_observer(event);
     }
 
-    /// Unlock the tool list so the next API request picks up any new tools.
-    /// Called after MCP reload or when the user explicitly wants new tools.
-    pub fn unlock_tools(&mut self) {
-        if self.locked_tools.is_some() {
-            logging::info("Tool list unlocked — next request will pick up current tools");
-            self.locked_tools = None;
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset();
-        }
-        // Allow the late-MCP-registration recheck to fire once for the next
-        // snapshot (e.g. after an explicit `mcp` reload).
-        self.mcp_late_register_resolved = false;
-    }
-
-    /// Unlock tools if a tool execution may have changed the registry
-    /// (e.g., mcp connect/disconnect/reload)
-    pub(super) fn unlock_tools_if_needed(&mut self, tool_name: &str) {
-        // Only explicit `eager` exposes per-server definitions in the cached
-        // tool list. Every other mode keeps that list fixed (native deferred
-        // loading or the `mcp` search/call surface), so an `mcp`
-        // connect/disconnect must not unlock it: that would be a needless
-        // full prompt-cache miss.
-        if tool_name == "mcp" && self.mcp_tools_mode == crate::config::McpToolsMode::Eager {
-            self.unlock_tools();
-        }
-    }
-
     pub fn is_canary(&self) -> bool {
         self.session.is_canary
     }
@@ -559,6 +560,10 @@ impl Agent {
     /// one-shot late-MCP-discovery check before the first real turn.
     pub(crate) async fn prewarm_provider(&self) {
         self.provider.set_session_id(&self.session.id);
+        self.bind_provider_workspace();
+        if self.provider.owns_agent_loop() {
+            return;
+        }
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -677,12 +682,14 @@ impl Agent {
 
     /// Whether this session exposes MCP tools through provider-native deferred
     /// loading (see [`ToolDefinition::defer_loading`]). Eager mode keeps
-    /// top-level definitions; every other mode prefers the native path when
+    /// top-level definitions. Auto and deferred prefer the native path when
     /// the active provider supports it, and falls back to the fixed
     /// `mcp` search/call surface otherwise.
     pub(crate) fn native_deferred_mcp(&self) -> bool {
-        self.mcp_tools_mode != crate::config::McpToolsMode::Eager
-            && self.provider.supports_deferred_tools()
+        matches!(
+            self.mcp_tools_mode,
+            crate::config::McpToolsMode::Auto | crate::config::McpToolsMode::Deferred
+        ) && self.provider.supports_deferred_tools()
     }
 
     /// Tool list for the native deferred MCP path.
@@ -1489,3 +1496,93 @@ const LATE_SKILL_ANNOUNCEMENT_MARKER: &str = "New skills were installed.";
 #[cfg(test)]
 #[path = "turn_token_usage_tests.rs"]
 mod turn_token_usage_tests;
+
+#[cfg(test)]
+mod serverless_route_safety_tests {
+    use super::*;
+
+    struct GatewayOnlyProvider;
+
+    #[async_trait::async_trait]
+    impl Provider for GatewayOnlyProvider {
+        fn name(&self) -> &str {
+            "serverless"
+        }
+        fn model(&self) -> String {
+            "gateway-managed-model".to_string()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            panic!("unsupported saved route must not send inference")
+        }
+    }
+
+    fn old_local_session() -> Session {
+        let mut session = Session::create(None, None);
+        session.runtime = Some("local".to_string());
+        session.model = Some("openai:gpt-local-model".to_string());
+        session.provider_key = Some("openai-oauth@work".to_string());
+        session.route_api_method = Some("openai-oauth@work".to_string());
+        session.provider_session_id = Some("old-local-provider-token".to_string());
+        session
+    }
+
+    fn assert_pins_unchanged(agent: &Agent) {
+        assert_eq!(agent.session.runtime.as_deref(), Some("local"));
+        assert_eq!(
+            agent.session.provider_key.as_deref(),
+            Some("openai-oauth@work")
+        );
+        assert_eq!(
+            agent.session.route_api_method.as_deref(),
+            Some("openai-oauth@work")
+        );
+        assert_eq!(
+            agent.session.model.as_deref(),
+            Some("openai:gpt-local-model")
+        );
+        assert_eq!(
+            agent.session.provider_session_id.as_deref(),
+            Some("old-local-provider-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn serverless_attach_and_headless_resume_preserve_pins_and_block_inference() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-api-key");
+        let fresh = Agent::new(Arc::new(GatewayOnlyProvider), Registry::empty());
+        assert_eq!(fresh.session.provider_key.as_deref(), Some("serverless"));
+        assert!(fresh.ensure_session_lease().is_ok());
+        let local = old_local_session();
+        let mut agent = Agent::new_with_session(
+            Arc::new(GatewayOnlyProvider),
+            Registry::empty(),
+            local,
+            None,
+        );
+        assert_pins_unchanged(&agent);
+        let error = agent.run_turn(false).await.unwrap_err();
+        assert!(error.to_string().contains("saved pins were kept unchanged"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(agent.run_turn_streaming_mpsc(tx).await.is_err());
+        assert_pins_unchanged(&agent);
+        let mut headless = old_local_session();
+        headless.save_prepared().unwrap();
+        agent.restore_session(&headless.id).unwrap();
+        assert_pins_unchanged(&agent);
+        assert!(agent.ensure_session_lease().is_err());
+        let saved = Session::load(&headless.id).unwrap();
+        assert_eq!(saved.model, headless.model);
+        assert_eq!(saved.provider_key, headless.provider_key);
+        assert_eq!(saved.route_api_method, headless.route_api_method);
+    }
+}

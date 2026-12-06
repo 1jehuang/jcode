@@ -14,6 +14,7 @@
 //!
 //! Uses the Anthropic Messages API directly without the Python SDK.
 //! This provides better control and eliminates the Python dependency.
+#![deny(unsafe_code)]
 
 mod reasoning_request;
 mod usage_recording;
@@ -66,9 +67,9 @@ const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_URL_OAUTH: &str = "https://api.anthropic.com/v1/messages?beta=true";
 
 fn direct_api_url() -> String {
-    let base = std::env::var("JCODE_ANTHROPIC_API_BASE")
+    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
         .ok()
-        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .or_else(|| jcode_env::var("ANTHROPIC_BASE_URL").ok())
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
     match base {
@@ -79,7 +80,7 @@ fn direct_api_url() -> String {
 }
 
 fn configured_direct_headers() -> Result<HeaderMap> {
-    let Some(raw) = std::env::var("JCODE_ANTHROPIC_HEADERS")
+    let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
@@ -99,11 +100,11 @@ fn configured_direct_headers() -> Result<HeaderMap> {
 }
 
 fn direct_auth_mode() -> String {
-    std::env::var("JCODE_ANTHROPIC_AUTH")
+    jcode_env::var("JCODE_ANTHROPIC_AUTH")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
-            if std::env::var("ANTHROPIC_AUTH_TOKEN")
+            if jcode_env::var("ANTHROPIC_AUTH_TOKEN")
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty())
             {
@@ -134,14 +135,14 @@ impl DirectTransportConfig {
             oauth_api_url: None,
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
             auth_mode: direct_auth_mode(),
-            auth_header: std::env::var("JCODE_ANTHROPIC_AUTH_HEADER")
+            auth_header: jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
                 .unwrap_or_else(|_| "x-api-key".to_string()),
         }
     }
 }
 
 fn active_anthropic_profile_models() -> Option<Vec<String>> {
-    let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
+    let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
         return None;
     };
     let profile = jcode_base::config::config().providers.get(&profile_name)?;
@@ -376,38 +377,6 @@ async fn ensure_oauth_preflight(
         reqwest::header::HeaderValue::from_static("oauth-2025-04-20"),
     );
 
-    let mut all_ok = true;
-    all_ok &= record_oauth_preflight_result(
-        "bootstrap",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "bootstrap",
-            "https://api.anthropic.com/api/claude_cli/bootstrap",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "account settings",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "account settings",
-            "https://api.anthropic.com/api/oauth/account/settings",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "grove",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "grove",
-            "https://api.anthropic.com/api/claude_code_grove",
-        )
-        .await,
-    );
-
     let eval = OAuthEvalRequest {
         attributes: OAuthEvalAttributes {
             id: device_id.clone(),
@@ -429,17 +398,41 @@ async fn ensure_oauth_preflight(
         url: String::new(),
     };
 
-    all_ok &= record_oauth_preflight_result(
-        "eval",
+    // These calls are nonessential bootstrap traffic. Run them concurrently so
+    // a slow or unreachable endpoint costs at most one per-request timeout
+    // instead of stacking four sequential timeouts before the real request.
+    let (bootstrap, settings, grove, eval_result) = tokio::join!(
+        oauth_preflight_get(
+            client,
+            &headers,
+            "bootstrap",
+            "https://api.anthropic.com/api/claude_cli/bootstrap",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "account settings",
+            "https://api.anthropic.com/api/oauth/account/settings",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "grove",
+            "https://api.anthropic.com/api/claude_code_grove",
+        ),
         oauth_preflight_post_json(
             client,
             &headers,
             "eval",
             "https://api.anthropic.com/api/eval/sdk-zAZezfDKGoZuXXKe",
             &eval,
-        )
-        .await,
+        ),
     );
+    let mut all_ok = true;
+    all_ok &= record_oauth_preflight_result("bootstrap", bootstrap);
+    all_ok &= record_oauth_preflight_result("account settings", settings);
+    all_ok &= record_oauth_preflight_result("grove", grove);
+    all_ok &= record_oauth_preflight_result("eval", eval_result);
 
     done_flag.store(true, Ordering::Relaxed);
     if all_ok {
@@ -589,7 +582,7 @@ impl AnthropicProvider {
     }
 
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
+        let model = jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
             if Self::is_usage_exhausted() {
                 "claude-sonnet-4-6".to_string()
             } else {
@@ -609,7 +602,7 @@ impl AnthropicProvider {
             }
         }
 
-        let max_tokens_override = std::env::var("JCODE_ANTHROPIC_MAX_TOKENS")
+        let max_tokens_override = jcode_env::var("JCODE_ANTHROPIC_MAX_TOKENS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok());
         let reasoning_effort = jcode_base::config::config()
@@ -620,7 +613,7 @@ impl AnthropicProvider {
             .map(|effort| Self::store_effort_for_model(&model, &effort));
 
         let direct_transport = DirectTransportConfig::from_env();
-        let profile_api_key = std::env::var_os("JCODE_ANTHROPIC_API_BASE")
+        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
             .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
         let profile_models = active_anthropic_profile_models();
 
@@ -1967,12 +1960,13 @@ async fn stream_response(
     model_name: &str,
     oauth_session_id: &str,
     direct_transport: &DirectTransportConfig,
+    compression_mode: jcode_provider_core::request_compression::CompressionMode,
     response_accepted: &mut bool,
     usage_label: Option<&str>,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
-    if std::env::var("JCODE_ANTHROPIC_DEBUG")
+    if jcode_env::var("JCODE_ANTHROPIC_DEBUG")
         .map(|v| v == "1")
         .unwrap_or(false)
         && let Ok(json) = serde_json::to_string_pretty(request)
@@ -2064,18 +2058,14 @@ async fn stream_response(
         req = req.header("anthropic-beta", beta_header);
     }
 
-    let req = jcode_provider_core::request_compression::json_body(
-        req,
-        url,
-        request,
-        jcode_base::provider::request_compression_mode(),
-    )?;
+    let req =
+        jcode_provider_core::request_compression::json_body(req, url, request, compression_mode)?;
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
         req,
         stream_idle_timeout,
     )
     .await
-    .context("Failed to send request to Anthropic API")?;
+    .context(stream_retries::AnthropicSendFailure)?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     jcode_base::logging::info(&format!(
@@ -2272,7 +2262,7 @@ fn process_sse_event(
                     }
                     state.served_model = Some(served.to_string());
                     jcode_base::logging::info(&format!("Anthropic served model={}", served));
-                    if std::env::var("JCODE_LOG_SERVED_MODEL").is_ok() {
+                    if jcode_env::var("JCODE_LOG_SERVED_MODEL").is_ok() {
                         eprintln!("[anthropic] served model={served}");
                     }
                     // Anthropic can silently alias an unavailable/retired model

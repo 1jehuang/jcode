@@ -137,6 +137,67 @@ fn newest_focus_and_stable_lease() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
+fn confirm_active_at_reclaims_focus_after_brief_peer_visit_without_going_inactive() {
+    let dir = temp();
+    let mut companion = Registration::new(dir.clone()).unwrap();
+    let mut desktop = Registration::new(dir.clone()).unwrap();
+
+    // Companion starts active on a CLI window.
+    companion.update(Some(true), true).unwrap();
+    assert!(companion.capture(now().unwrap()).unwrap().is_some());
+
+    // Desktop briefly gains focus, then user switches back to CLI faster than
+    // companion's poll interval so companion never observed inactive=false.
+    desktop.update(Some(true), true).unwrap();
+    desktop.update(Some(false), true).unwrap();
+    assert!(
+        companion.capture(now().unwrap()).unwrap().is_none(),
+        "stale companion focus loses to desktop before confirmation"
+    );
+
+    // Companion polls Niri, records pre-query timestamp, sees CLI focused with a
+    // new compositor focus token, and confirms active focus.
+    let observed_at = now().unwrap();
+    companion
+        .confirm_active_at(observed_at, true, true)
+        .unwrap();
+    assert!(
+        companion.capture(now().unwrap()).unwrap().is_some(),
+        "companion reclaims priority without needing a separate focus-away cycle"
+    );
+    assert!(desktop.capture(now().unwrap()).unwrap().is_none());
+
+    drop(companion);
+    drop(desktop);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn confirm_active_at_does_not_steal_focus_from_peer_activated_after_query() {
+    let dir = temp();
+    let mut companion = Registration::new(dir.clone()).unwrap();
+    let mut desktop = Registration::new(dir.clone()).unwrap();
+
+    companion.update(Some(true), true).unwrap();
+    // Companion records pre-query timestamp, then Desktop gains focus *after*
+    // that timestamp while the Niri query was in flight.
+    let observed_at = now().unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    desktop.update(Some(true), true).unwrap();
+
+    companion
+        .confirm_active_at(observed_at, true, true)
+        .unwrap();
+    assert!(
+        desktop.capture(now().unwrap()).unwrap().is_some(),
+        "peer activated after observed_at must keep priority"
+    );
+    assert!(companion.capture(now().unwrap()).unwrap().is_none());
+
+    drop(companion);
+    drop(desktop);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn stale_and_unready_registrations_are_excluded() {
     let dir = temp();
     let mut a = Registration::new(dir.clone()).unwrap();
@@ -182,20 +243,17 @@ fn capability_bitmap_and_native_abi() {
     assert!(advertised(&text, ASSISTANT).unwrap());
     assert!(!advertised(&text, 30).unwrap());
     assert!(advertised("invalid", F23).is_err());
-    assert_eq!(size_of::<InputEvent>(), size_of::<libc::timeval>() + 8);
-    assert_eq!(size_of::<InputMask>(), 16);
-    assert_eq!(request(true, 0x93, 16), 0x40104593);
+    assert_eq!(jcode_sys::evdev::EVENT_SIZE, size_of::<libc::timeval>() + 8);
 }
 fn fake_listener() -> (Listener, File, PathBuf) {
-    use std::os::fd::FromRawFd;
     let dir = temp();
-    let mut fds = [-1; 2];
-    // SAFETY: writable two-fd array. Only a private anonymous pipe, no devices.
-    assert_eq!(
-        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) },
-        0
-    );
-    let (read, write) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    // Only a private anonymous pipe, no devices.
+    let (read, write) = jcode_sys::pipe().unwrap();
+    for fd in [&read, &write] {
+        jcode_sys::set_nonblocking(fd).unwrap();
+        jcode_sys::set_cloexec(fd, true).unwrap();
+    }
+    let (read, write) = (File::from(read), File::from(write));
     let mut listener = Listener {
         registration: Registration::new(dir.clone()).unwrap(),
         allowlist: Vec::new(),
@@ -224,21 +282,13 @@ fn fake_listener() -> (Listener, File, PathBuf) {
 }
 fn send(file: &mut File, kind: u16, code: u16, value: i32) {
     let event = InputEvent {
-        time: libc::timeval {
-            tv_sec: 1,
-            tv_usec: 0,
-        },
+        sec: 1,
+        usec: 0,
         kind,
         code,
         value,
     };
-    // SAFETY: initialized native ABI struct, read-only for its exact size.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(
-            (&event as *const InputEvent).cast::<u8>(),
-            size_of::<InputEvent>(),
-        )
-    };
+    let bytes = &event.to_bytes();
     file.write_all(bytes).unwrap();
 }
 #[test]

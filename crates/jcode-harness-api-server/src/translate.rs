@@ -3,6 +3,7 @@
 
 mod control_replies;
 mod credentials;
+mod metadata;
 mod turn_identity;
 #[cfg(test)]
 mod turn_identity_tests;
@@ -261,29 +262,6 @@ struct PersistedSessionMetadata {
     updated_at_ms: Option<i64>,
     #[serde(skip)]
     last_active_at_ms: Option<i64>,
-}
-
-impl PersistedSessionMetadata {
-    fn display_title(&self) -> Option<String> {
-        self.custom_title
-            .as_deref()
-            .and_then(Self::normalized_title)
-            // Bookmarks labelled before labels doubled as titles.
-            .or_else(|| self.save_label())
-            .or_else(|| self.todo_title.as_deref().and_then(Self::normalized_title))
-            .or_else(|| self.title.as_deref().and_then(Self::normalized_title))
-    }
-
-    fn save_label(&self) -> Option<String> {
-        self.saved
-            .then(|| self.save_label.as_deref().and_then(Self::normalized_title))
-            .flatten()
-    }
-
-    fn normalized_title(title: &str) -> Option<String> {
-        let title = title.trim();
-        (!title.is_empty()).then(|| title.to_string())
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -2873,9 +2851,9 @@ impl BridgeState {
         {
             return None;
         }
-        let home = match std::env::var_os("JCODE_HOME") {
+        let home = match jcode_env::var_os("JCODE_HOME") {
             Some(home) => std::path::PathBuf::from(home),
-            None => std::path::Path::new(&std::env::var_os("HOME")?).join(".jcode"),
+            None => std::path::Path::new(&jcode_env::var_os("HOME")?).join(".jcode"),
         };
         Some(home.join("sessions").join(format!("{session_id}.json")))
     }
@@ -2998,10 +2976,10 @@ impl BridgeState {
     }
 
     fn jcode_home() -> Option<std::path::PathBuf> {
-        std::env::var_os("JCODE_HOME")
+        jcode_env::var_os("JCODE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
+                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
             })
     }
 

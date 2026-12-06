@@ -1,3 +1,10 @@
+#[path = "server_events_reload_guard.rs"]
+mod reload_guard;
+use reload_guard::{
+    auto_reload_loop_guard_tripped_at, clear_auto_reload_loop_guard,
+    format_next_auto_reload_loop_guard,
+};
+
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
@@ -17,7 +24,7 @@ use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
 fn allow_runtime_identity_mismatch() -> bool {
-    std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
+    jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
 }
 
 const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
@@ -29,29 +36,12 @@ fn parse_auto_reload_loop_guard(raw: &str) -> Option<(u64, u32)> {
     Some((ts.parse().ok()?, count.parse().ok()?))
 }
 
-fn format_next_auto_reload_loop_guard(prev: Option<&str>, now_secs: u64) -> String {
-    let next_count = prev
-        .and_then(parse_auto_reload_loop_guard)
-        .filter(|(ts, _)| now_secs.saturating_sub(*ts) <= AUTO_RELOAD_LOOP_WINDOW_SECS)
-        .map(|(_, count)| count.saturating_add(1))
-        .unwrap_or(1);
-    format!("{now_secs}:{next_count}")
-}
-
-fn auto_reload_loop_guard_tripped_at(raw: Option<&str>, now_secs: u64) -> bool {
-    raw.and_then(parse_auto_reload_loop_guard)
-        .is_some_and(|(ts, count)| {
-            now_secs.saturating_sub(ts) <= AUTO_RELOAD_LOOP_WINDOW_SECS
-                && count >= AUTO_RELOAD_LOOP_MAX_ATTEMPTS
-        })
-}
-
 pub(super) fn record_auto_reload_attempt() {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let prev = std::env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
+    let prev = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
     let next = format_next_auto_reload_loop_guard(prev.as_deref(), now_secs);
     crate::env::set_var(AUTO_RELOAD_LOOP_GUARD_ENV, next);
 }
@@ -61,14 +51,8 @@ fn auto_reload_loop_guard_tripped() -> bool {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let raw = std::env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
+    let raw = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
     auto_reload_loop_guard_tripped_at(raw.as_deref(), now_secs)
-}
-
-fn clear_auto_reload_loop_guard() {
-    if std::env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
-        crate::env::remove_var(AUTO_RELOAD_LOOP_GUARD_ENV);
-    }
 }
 
 /// Parse a jcode version string into an orderable `(major, minor, patch)`, but
@@ -128,7 +112,7 @@ fn server_release_is_older_than_client(server_version: Option<&str>, client_vers
 /// unorderable and short-circuit the comparison).
 fn client_release_version() -> String {
     if (cfg!(test) || cfg!(debug_assertions))
-        && let Some(v) = std::env::var_os("JCODE_TEST_CLIENT_VERSION_OVERRIDE")
+        && let Some(v) = jcode_env::var_os("JCODE_TEST_CLIENT_VERSION_OVERRIDE")
     {
         return v.to_string_lossy().into_owned();
     }
@@ -289,6 +273,22 @@ fn handle_server_event_inner(
                 | ServerEvent::ConnectionPhase { .. }
                 | ServerEvent::StatusDetail { .. }
         );
+    if app.restored_failed_input.is_some()
+        && matches!(
+            &event,
+            ServerEvent::TextDelta { .. }
+                | ServerEvent::TextReplace { .. }
+                | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::ReasoningDelta { .. }
+                | ServerEvent::ToolStart { .. }
+                | ServerEvent::ToolInput { .. }
+                | ServerEvent::ToolExec { .. }
+                | ServerEvent::ToolDone { .. }
+                | ServerEvent::BatchProgress { .. }
+        )
+    {
+        app.withdraw_restored_failed_input_on_resume();
+    }
     if externally_started_turn_event {
         app.streaming.response_output.reset();
         crate::logging::info(
@@ -472,17 +472,14 @@ fn handle_server_event_inner(
                 intent: ToolCall::intent_from_input(&parsed_input),
                 thought_signature: None,
             };
-            if let Some(key) = App::experimental_feature_key_for_tool(&tool_call) {
-                app.note_experimental_feature_use(key);
-            }
-            if tool_call.name == "swarm" {
-                app.maybe_surface_swarm_config_hint();
-            }
+            app.note_tool_exec_features(&tool_call);
             if let Some(tc) = app.streaming_tool_calls.iter_mut().find(|tc| tc.id == id) {
                 tc.input = parsed_input;
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
+            // ToolExec is authoritative: a late phase event must not leave long tools looking post-response.
+            app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
                 || app.side_panel.focused_page_id.as_deref()
@@ -1318,6 +1315,22 @@ fn handle_server_event_inner(
                 app.offer_fallback_after_error_with_payload(&message, failed_fallback_payload);
                 return false;
             }
+            // Gateway BYOK failures carry the upstream status inside their
+            // error envelope, including older gateways that returned outer
+            // 502. Without reset timing, another generic connection retry
+            // cannot resolve the upstream limit. Native provider errors and
+            // timed rate-limit holds retain their existing handling.
+            if reset_duration.is_none()
+                && message.contains("turn failed (")
+                && message.contains("turn execution or persistence failed:")
+                && message.contains("BYOK error (429 ")
+            {
+                app.pause_exhausted_auto_resume(
+                    "Paused automatic retries: the gateway's upstream provider is rate limited without a retry time. Your message is back in the input box. Wait for the provider limit to reset, check the provider account, or switch with /model before sending again.".to_string(),
+                    "Paused: upstream provider rate limited",
+                );
+                return false;
+            }
             if rate_limit_retry_exhausted {
                 // Do not fall through to the generic retry or turn-end
                 // auto-poke: either would immediately restart the loop.
@@ -1471,7 +1484,11 @@ fn handle_server_event_inner(
             app.cloud_environment_session_changed(&session_id);
             app.remote_session_id = Some(session_id.clone());
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             app.update_terminal_title();
             false
         }
@@ -1771,7 +1788,11 @@ fn handle_server_event_inner(
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
                 // Drop the previous session's snapshot and polling deadlines.
@@ -3291,11 +3312,11 @@ fn handle_server_event_inner(
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);
-            false
+            true
         }
         ServerEvent::VoiceActivity { activity } => {
             app.apply_external_voice_activity(activity);
-            false
+            true
         }
         ServerEvent::InputShellResult { result } => {
             app.push_display_message(DisplayMessage::system(
@@ -3423,7 +3444,7 @@ fn handle_server_event_inner(
                 .filter(|path| path.is_dir())
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let socket = std::env::var("JCODE_SOCKET").ok();
+            let socket = jcode_env::var("JCODE_SOCKET").ok();
             match spawn_in_new_terminal(&exe, &new_session_id, &cwd, socket.as_deref()) {
                 Ok(true) => {
                     if let Some(label) = split_label.as_deref() {

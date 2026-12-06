@@ -1,5 +1,13 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "input_dropped_files.rs"]
+mod dropped_files;
+use dropped_files::{dropped_image_files, format_dropped_path};
+
+#[path = "input_submission_limits.rs"]
+mod submission_limits;
+use submission_limits::{input_exceeds_submit_limit, merge_turn_reminders};
+
 mod terminal_reports;
 mod word_boundaries;
 
@@ -57,15 +65,6 @@ fn mission_turn_reminder(session_id: &str) -> Option<String> {
         .flatten()
 }
 
-fn merge_turn_reminders(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(format!("{}\n\n{}", a, b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
 pub(super) fn extract_input_shell_command(input: &str) -> Option<&str> {
     input.trim().strip_prefix('!').map(str::trim)
 }
@@ -79,18 +78,6 @@ pub(super) struct PreparedInput {
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
 // low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
-
-fn oversized_message_notice(size: usize) -> String {
-    format!(
-        "Message is too large to send ({} bytes). Save it as a file or attach it instead. Your input was preserved.",
-        crate::util::format_number(size)
-    )
-}
-
-fn input_exceeds_submit_limit(input: &str) -> Option<String> {
-    let size = input.len();
-    (size > MAX_SUBMITTED_TEXT_BYTES).then(|| oversized_message_notice(size))
-}
 
 pub(super) fn paste_from_clipboard(app: &mut App) {
     app.set_status_notice("Reading clipboard...");
@@ -126,7 +113,13 @@ fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
     let session_id = active_clipboard_session_id(app);
     let task_kind = kind.clone();
     spawn_blocking_or_thread(move || {
+        let started = std::time::Instant::now();
         let content = read_clipboard_for_paste(&task_kind);
+        crate::logging::info(&format!(
+            "clipboard_paste: read {:?} in {}ms",
+            std::mem::discriminant(&content),
+            started.elapsed().as_millis()
+        ));
         publish_clipboard_result(session_id, task_kind, content);
     });
 }
@@ -143,10 +136,16 @@ where
 }
 
 fn read_clipboard_text() -> Option<String> {
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Some(text) = read_wayland_clipboard_text()
-    {
-        return Some(text);
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok() {
+        match read_wayland_clipboard_text() {
+            WaylandText::Text(text) => return Some(text),
+            // wl-paste answered authoritatively: there is no text (e.g. an
+            // image-only clipboard). Falling through to arboard here goes via
+            // XWayland and can block for seconds waiting on a selection
+            // conversion that never arrives, which made image paste slow.
+            WaylandText::NoText => return None,
+            WaylandText::Unavailable => {}
+        }
     }
 
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
@@ -155,26 +154,38 @@ fn read_clipboard_text() -> Option<String> {
     clipboard.get_text().ok()
 }
 
-fn read_wayland_clipboard_text() -> Option<String> {
-    let types_output = std::process::Command::new("wl-paste")
-        .arg("--list-types")
-        .output()
-        .ok()?;
+enum WaylandText {
+    Text(String),
+    NoText,
+    Unavailable,
+}
+
+fn read_wayland_clipboard_text() -> WaylandText {
+    let Ok(types_output) = jcode_env::command("wl-paste").arg("--list-types").output() else {
+        return WaylandText::Unavailable;
+    };
     if !types_output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
     let types = String::from_utf8_lossy(&types_output.stdout);
-    let wl_type = preferred_wayland_text_type(&types)?;
-    let output = std::process::Command::new("wl-paste")
+    let Some(wl_type) = preferred_wayland_text_type(&types) else {
+        return WaylandText::NoText;
+    };
+    let Ok(output) = jcode_env::command("wl-paste")
         .args(["--type", wl_type, "--no-newline"])
         .output()
-        .ok()?;
+    else {
+        return WaylandText::Unavailable;
+    };
     if !output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
-    String::from_utf8(output.stdout).ok()
+    match String::from_utf8(output.stdout) {
+        Ok(text) => WaylandText::Text(text),
+        Err(_) => WaylandText::NoText,
+    }
 }
 
 fn preferred_wayland_text_type(types: &str) -> Option<&'static str> {
@@ -382,27 +393,6 @@ pub(super) fn handle_paste(app: &mut App, text: String) {
     } else {
         handle_text_paste(app, text);
     }
-}
-
-fn format_dropped_path(path: &std::path::Path, quote_for_batch: bool) -> String {
-    let value = path.to_string_lossy();
-    if quote_for_batch
-        && value
-            .chars()
-            .any(|ch| ch.is_whitespace() || matches!(ch, '\\' | '\'' | '"'))
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.into_owned()
-    }
-}
-
-fn dropped_image_files(text: &str) -> Option<Vec<(String, Vec<u8>)>> {
-    let paths = parse_dropped_paths(text)?;
-    paths
-        .into_iter()
-        .map(|path| load_dropped_image(&path))
-        .collect()
 }
 
 /// Terminal emulators normally send file drops as bracketed paste, but some send
@@ -2165,6 +2155,27 @@ pub(super) fn delete_input_word_back(app: &mut App) {
     app.sync_model_picker_preview_from_input();
 }
 
+pub(super) fn handle_ctrl_alt_word_navigation(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    if modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return false;
+    }
+    match code {
+        KeyCode::Char('h') => {
+            app.cursor_pos = app.find_word_boundary_back();
+            true
+        }
+        KeyCode::Char('l') => {
+            app.cursor_pos = app.find_word_boundary_forward();
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn handle_alt_key(app: &mut App, code: KeyCode) -> bool {
     match code {
         // Alt/Option+Left/Right move by word, matching Alt+B / Alt+F.
@@ -2520,6 +2531,9 @@ pub(super) fn handle_pre_control_shortcuts(
         return true;
     }
     if app.handle_diff_pane_focus_key(code, modifiers) {
+        return true;
+    }
+    if handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return true;
     }
     if modifiers.contains(KeyModifiers::ALT) && handle_alt_key(app, code) {
@@ -3916,6 +3930,7 @@ impl App {
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
         self.last_submitted_input = Some(raw_input.clone());
+        self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
 

@@ -38,17 +38,46 @@ fn handoff_path(session_id: &str) -> Result<Option<PathBuf>> {
 }
 
 fn file_is_expired(path: &Path, now: SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| now.duration_since(modified).ok())
-        .is_some_and(|age| age >= RELOAD_HANDOFF_MAX_AGE)
+    let modified = match std::fs::metadata(path).and_then(|metadata| metadata.modified()) {
+        Ok(modified) => modified,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Cannot stat reload handoff {}: {error}",
+                path.display()
+            ));
+            return false;
+        }
+    };
+    match now.duration_since(modified) {
+        Ok(age) => age >= RELOAD_HANDOFF_MAX_AGE,
+        // A future timestamp is fresh, not expired.
+        Err(_) => false,
+    }
 }
 
-fn remove_files(path: &Path) {
-    for candidate in [path.to_path_buf(), path.with_extension("bak")] {
-        let _ = std::fs::remove_file(candidate);
+fn remove_file(path: &Path) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot remove reload handoff {}: {error}",
+                path.display()
+            ));
+            false
+        }
     }
+}
+
+fn remove_files(path: &Path) -> bool {
+    let mut removed_primary = false;
+    for candidate in [path.to_path_buf(), path.with_extension("bak")] {
+        let removed = remove_file(&candidate);
+        if candidate == path {
+            removed_primary = removed;
+        }
+    }
+    removed_primary
 }
 
 pub fn save_reload_handoff(session: &Session) -> Result<()> {
@@ -150,8 +179,7 @@ fn prune_reload_handoffs_at(now: SystemTime) -> usize {
         if ext == Some("bak") {
             let primary = path.with_extension("json");
             if !primary.exists() || file_is_expired(&path, now) {
-                let _ = std::fs::remove_file(&path);
-                removed += 1;
+                removed += usize::from(remove_file(&path));
             }
             continue;
         }
@@ -163,8 +191,7 @@ fn prune_reload_handoffs_at(now: SystemTime) -> usize {
             .and_then(|stem| stem.to_str())
             .is_some_and(session_exists);
         if persisted_elsewhere || file_is_expired(&path, now) {
-            remove_files(&path);
-            removed += 1;
+            removed += usize::from(remove_files(&path));
         }
     }
     removed
@@ -175,6 +202,32 @@ mod tests {
     use super::*;
     use crate::message::{ContentBlock, Role};
 
+    #[test]
+    fn handoff_cleanup_reports_only_successful_primary_removals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handoff.json");
+        assert!(!remove_files(&path));
+        std::fs::write(path.with_extension("bak"), "backup").unwrap();
+        assert!(!remove_files(&path));
+        assert!(!path.with_extension("bak").exists());
+        std::fs::create_dir(&path).unwrap();
+        assert!(!remove_files(&path));
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "snapshot").unwrap();
+        assert!(remove_files(&path));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn handoff_future_timestamp_and_metadata_failure_are_not_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handoff.json");
+        assert!(!file_is_expired(&path, SystemTime::now()));
+        std::fs::write(&path, "snapshot").unwrap();
+        assert!(!file_is_expired(&path, SystemTime::UNIX_EPOCH));
+    }
+
     struct IsolatedHome {
         _dir: tempfile::TempDir,
         prev: Option<std::ffi::OsString>,
@@ -183,7 +236,7 @@ mod tests {
     impl IsolatedHome {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             Self { _dir: dir, prev }
         }
@@ -216,11 +269,17 @@ mod tests {
         assert!(has_reload_handoff(&session.id));
 
         let stub = Session::load_startup_stub(&session.id).expect("load stub from handoff");
-        assert_eq!(stub.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+        assert_eq!(
+            stub.working_dir.as_deref(),
+            Some("/workspace/jcode-desktop")
+        );
         assert_eq!(stub.model.as_deref(), Some("gemini-4-neon-low"));
 
         let mut resumed = Session::load_for_resume(&session.id).expect("resume from handoff");
-        assert_eq!(resumed.working_dir.as_deref(), Some("/workspace/jcode-desktop"));
+        assert_eq!(
+            resumed.working_dir.as_deref(),
+            Some("/workspace/jcode-desktop")
+        );
         assert_eq!(resumed.model.as_deref(), Some("gemini-4-neon-low"));
         assert_eq!(resumed.provider_key.as_deref(), Some("antigravity"));
         assert!(matches!(resumed.status, SessionStatus::Closed));

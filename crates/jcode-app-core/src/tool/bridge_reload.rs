@@ -107,37 +107,10 @@ fn socket_accepts(path: &Path) -> bool {
 /// connecting client sees.
 #[cfg(unix)]
 fn listener_pid(socket: &Path) -> Option<i32> {
-    use std::os::fd::AsRawFd;
     let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast(),
-                &mut len,
-            )
-        };
-        (rc == 0 && cred.pid > 1).then_some(cred.pid)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut pid: libc::pid_t = 0;
-        let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_LOCAL,
-                libc::LOCAL_PEERPID,
-                (&mut pid as *mut libc::pid_t).cast(),
-                &mut len,
-            )
-        };
-        (rc == 0 && pid > 1).then_some(pid)
+        jcode_sys::peer_pid(&stream).ok().filter(|pid| *pid > 1)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -163,7 +136,7 @@ fn process_alive(pid: i32) -> bool {
 }
 
 async fn stop_process(pid: i32) {
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let _ = jcode_sys::kill(pid, libc::SIGTERM);
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline {
         if !process_alive(pid) {
@@ -171,7 +144,7 @@ async fn stop_process(pid: i32) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let _ = jcode_sys::kill(pid, libc::SIGKILL);
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline && process_alive(pid) {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -197,7 +170,7 @@ fn spawn_bridge(launch: &BridgeLaunch, log: &Path) -> Result<SpawnedBridge> {
             )
         })
         .unwrap_or_else(|_| (std::process::Stdio::null(), std::process::Stdio::null()));
-    let mut child = std::process::Command::new(&launch.program)
+    let mut child = jcode_env::command(&launch.program)
         .args(&launch.args)
         .stdin(std::process::Stdio::null())
         .stdout(stdout)
@@ -247,7 +220,7 @@ async fn wait_for_socket(socket: &Path, timeout: Duration, bridge: Option<&Spawn
 async fn preflight(launch: &BridgeLaunch) -> Result<()> {
     // A binary that ignores `--help` may start serving instead of exiting.
     // Bound the probe and kill it rather than hanging the reload forever.
-    let probe = tokio::process::Command::new(&launch.program)
+    let probe = jcode_env::tokio_command(&launch.program)
         .args(&launch.args)
         .arg("--help")
         .stdin(std::process::Stdio::null())

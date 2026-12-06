@@ -367,6 +367,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
+        return Ok(());
+    }
+
     if modifiers.contains(KeyModifiers::ALT) || macos_option_shortcut.is_some() {
         let alt_code = macos_option_shortcut.map(KeyCode::Char).unwrap_or(code);
         match alt_code {

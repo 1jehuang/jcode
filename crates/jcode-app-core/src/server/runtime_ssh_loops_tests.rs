@@ -234,7 +234,7 @@ impl Drop for RestoreHome {
 async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progress() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -274,7 +274,7 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
 async fn delegated_work_durable_await_survives_process_task_refresh() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -305,7 +305,7 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
 async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -370,7 +370,7 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
 async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -405,7 +405,7 @@ async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
 async fn ordinary_session_respects_host_default_off_and_explicit_on() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -455,7 +455,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
 async fn cancelled_session_does_not_restart_for_unfinished_todos() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -484,7 +484,7 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
 async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actual_context() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -631,13 +631,17 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
 fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
 
     let session_id = "session_escape_rearm_test";
     initialize_remote_session(session_id, true).unwrap();
     todo::save_todos(session_id, &open_snapshot().todos).unwrap();
-    assert!(read_state(&state_path(session_id).unwrap()).unwrap().poke_enabled);
+    assert!(
+        read_state(&state_path(session_id).unwrap())
+            .unwrap()
+            .poke_enabled
+    );
 
     // Escape pauses auto-poke for the cancelled turn and records pause metadata.
     let (paused, _) = control(session_id, "poke", &["pause".into()])
@@ -673,8 +677,13 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
 
     // Once 5 minutes have elapsed AND a user prompt has been sent, it re-arms.
     assert!(
-        maybe_rearm_paused_state(session_id, &mut state, paused_at + 10, initial_fp.as_deref())
-            .is_none()
+        maybe_rearm_paused_state(
+            session_id,
+            &mut state,
+            paused_at + 10,
+            initial_fp.as_deref()
+        )
+        .is_none()
     );
     assert_eq!(
         maybe_rearm_paused_state(
@@ -690,7 +699,9 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     assert!(!state.user_prompt_since_pause);
 
     // Explicit /poke off stays off even after user prompt and timeout.
-    control(session_id, "poke", &["on".into()]).unwrap().unwrap();
+    control(session_id, "poke", &["on".into()])
+        .unwrap()
+        .unwrap();
     let (stopped, _) = control(session_id, "poke", &["off".into()])
         .unwrap()
         .unwrap();
@@ -705,10 +716,16 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
         .unwrap()
         .unwrap();
     assert!(!rearm_on_user_turn(session_id).unwrap());
-    assert!(!read_state(&state_path(session_id).unwrap()).unwrap().poke_enabled);
+    assert!(
+        !read_state(&state_path(session_id).unwrap())
+            .unwrap()
+            .poke_enabled
+    );
 
     // Todo update after Escape re-arms immediately regardless of timeout.
-    control(session_id, "poke", &["on".into()]).unwrap().unwrap();
+    control(session_id, "poke", &["on".into()])
+        .unwrap()
+        .unwrap();
     control(session_id, "poke", &["pause".into()])
         .unwrap()
         .unwrap();

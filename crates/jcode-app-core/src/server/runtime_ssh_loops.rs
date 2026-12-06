@@ -61,8 +61,24 @@ fn now_unix_secs() -> u64 {
 }
 
 fn todo_fingerprint(session_id: &str) -> Option<String> {
-    let todos = todo::load_todos(session_id).ok()?;
-    serde_json::to_string(&todos).ok()
+    let todos = match todo::load_todos(session_id) {
+        Ok(todos) => todos,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot load loop todo fingerprint for {session_id}: {error}"
+            ));
+            return None;
+        }
+    };
+    match serde_json::to_string(&todos) {
+        Ok(fingerprint) => Some(fingerprint),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot serialize loop todo fingerprint for {session_id}: {error}"
+            ));
+            None
+        }
+    }
 }
 
 fn rearm_state(state: &mut LoopState) {
@@ -256,8 +272,9 @@ pub(super) fn control(
                 workflow.active = false;
             }
             state.policy.disable();
-            let message = "Paused /poke until your next message. The current turn is not cancelled."
-                .to_string();
+            let message =
+                "Paused /poke until your next message. The current turn is not cancelled."
+                    .to_string();
             state.last_notice = Some(message.clone());
             let data = status_data(session_id, state)?;
             Ok(Some((data, message)))

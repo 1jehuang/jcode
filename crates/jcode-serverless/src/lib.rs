@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Unified local-first and multi-tenant serverless primitives for Jcode.
 //!
 //! Both local `jcode` and a hosted multi-tenant runtime share the exact same
@@ -46,14 +47,7 @@ impl fmt::Display for SecretString {
 
 impl Drop for SecretString {
     fn drop(&mut self) {
-        // SAFETY: zeroing the underlying UTF-8 buffer with NUL bytes preserves
-        // valid UTF-8 before deallocation.
-        unsafe {
-            for b in self.0.as_bytes_mut() {
-                std::ptr::write_volatile(b, 0);
-            }
-        }
-        self.0.clear();
+        zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 
@@ -248,8 +242,10 @@ mod tests {
     #[test]
     fn tenant_store_isolates_tenants_and_blocks_traversal() {
         let base = tempfile::tempdir().unwrap();
-        let a = TenantStore::for_tenant(base.path(), TenantId::remote("tenant-a").unwrap()).unwrap();
-        let b = TenantStore::for_tenant(base.path(), TenantId::remote("tenant-b").unwrap()).unwrap();
+        let a =
+            TenantStore::for_tenant(base.path(), TenantId::remote("tenant-a").unwrap()).unwrap();
+        let b =
+            TenantStore::for_tenant(base.path(), TenantId::remote("tenant-b").unwrap()).unwrap();
 
         a.write_scoped("sessions/s1.json", b"SECRET_A_TRANSCRIPT")
             .unwrap();

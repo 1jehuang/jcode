@@ -1,45 +1,7 @@
-#[test]
-fn hierarchy_preserves_declared_order_and_rejects_empty_ids() {
-    let item = |id: &str| json!({"id":id,"content":id,"status":"pending","priority":"high"});
-    let input = json!({"phases":[
-        {"phase":2,"lanes":[{"lane":"one","items":[item("a"),item("b")]},{"lane":"two","items":[item("c")]}]},
-        {"phase":1,"lanes":[{"lane":"one","items":[item("d")]}]}
-    ]});
-    let todos = parse_todo_input(input).unwrap().todos.unwrap();
-    assert_eq!(
-        todos.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-        ["a", "b", "c", "d"]
-    );
-    assert_eq!(
-        todos.iter().map(|t| t.stage).collect::<Vec<_>>(),
-        [Some(2), Some(2), Some(2), Some(1)]
-    );
-    for id in ["", " "] {
-        assert!(
-            parse_todo_input(
-                json!({"phases":[{"phase":1,"lanes":[{"lane":"work","items":[item(id)]}]}]})
-            )
-            .is_err()
-        );
-    }
-    let patched = apply_todo_patch(
-        json!({"add":[{
-            "id":"a","content":"A","status":"pending","priority":"high",
-            "phase":1,"stage":1,"lane":"work","group":"work"
-        }]}),
-        || json!([]),
-    )
-    .unwrap();
-    assert_eq!(
-        parse_todo_input(patched).unwrap().todos.unwrap()[0].stage,
-        Some(1)
-    );
-}
-
 #[tokio::test]
 async fn hierarchy_invalid_writes_are_atomic() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "hierarchy-atomic";
@@ -1207,3 +1169,6 @@ fn goal_updates_for_groups_without_todos_are_reported_not_silently_dropped() {
     let note = ignored_goal_groups_note(&incoming[..1], &flat).unwrap();
     assert!(note.contains("Current groups: (ungrouped)."), "{note}");
 }
+
+#[path = "todo_hierarchy_order_tests.rs"]
+mod todo_hierarchy_order_tests;

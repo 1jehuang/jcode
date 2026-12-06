@@ -82,6 +82,14 @@ async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::
 }
 
 #[tokio::test]
+async fn antigravity_is_not_a_model_callable_tool() {
+    let skills = Arc::new(RwLock::new(SkillRegistry::default()));
+    let tools = Registry::base_tools(&skills);
+    assert!(!tools.contains_key("antigravity"));
+    assert!(!load_tools::is_rarely_used("antigravity"));
+}
+
+#[tokio::test]
 async fn maintainer_feedback_tool_is_registered() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
@@ -166,22 +174,6 @@ fn test_resolve_skill_aliases_to_skill_manage() {
     assert_eq!(Registry::resolve_tool_name("skill"), "skill_manage");
     assert_eq!(Registry::resolve_tool_name("Skill"), "skill_manage");
     assert_eq!(Registry::resolve_tool_name("skill_manage"), "skill_manage");
-}
-
-#[tokio::test]
-async fn test_discover_tools_not_registered_when_sponsors_disabled() {
-    // sponsors.enabled is the legacy config key; when false, integration discovery must not exist.
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider).await;
-    let names = registry.tool_names().await;
-    if crate::config::config().sponsors.enabled {
-        assert!(names.iter().any(|n| n == "integration_tools"));
-    } else {
-        assert!(
-            !names.iter().any(|n| n == "integration_tools"),
-            "integration_tools must not be registered when sponsors are disabled"
-        );
-    }
 }
 
 #[tokio::test]
@@ -310,7 +302,6 @@ fn test_resolve_tool_name_oauth_aliases() {
     assert_eq!(Registry::resolve_tool_name("edit_file"), "edit");
     assert_eq!(Registry::resolve_tool_name("task_runner"), "subagent");
     assert_eq!(Registry::resolve_tool_name("task"), "subagent");
-    assert_eq!(Registry::resolve_tool_name("launch"), "open");
     assert_eq!(Registry::resolve_tool_name("grep"), "agentgrep");
     assert_eq!(Registry::resolve_tool_name("file_grep"), "agentgrep");
     assert_eq!(Registry::resolve_tool_name("todo_read"), "todo");
@@ -613,8 +604,6 @@ async fn print_tool_definition_token_report() {
 #[tokio::test]
 async fn tool_descriptions_stay_under_token_cap() {
     const DESCRIPTION_TOKEN_CAP: usize = 20;
-    // integration_tools keeps a deliberate second sentence explaining that catalog
-    // entries integrate directly with the agent.
     // swarm appends the user-tunable swarm-prompt.md by design.
     // batch carries a deliberate parallel-call example (2f4abae33, pinned by
     // batch_tests::description_includes_parallel_tool_call_example).
@@ -625,15 +614,7 @@ async fn tool_descriptions_stay_under_token_cap() {
     // applet carries the whole view-node vocabulary inline, since the model has
     // no other way to learn which node types and props the host renders.
     // codemode documents its sandbox API.
-    const EXEMPT: &[&str] = &[
-        "integration_tools",
-        "swarm",
-        "batch",
-        "browser",
-        "todo",
-        "applet",
-        "codemode",
-    ];
+    const EXEMPT: &[&str] = &["swarm", "batch", "browser", "todo", "applet", "codemode"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
@@ -1844,30 +1825,6 @@ mod mcp_collision;
 #[path = "tests/sdk.rs"]
 mod sdk_tests;
 
-#[test]
-fn touched_paths_include_patch_headers_and_path_keys() {
-    let ctx = mcp_test_context(std::path::Path::new("/work"));
-    let input = serde_json::json!({
-        "file_path": "notes.md",
-        "patch_text": "*** Begin Patch\n*** Update File: docs/a.md\n@@\n-x\n+y\n*** Add File: /abs/b.txt\n+hi\n*** Update File: notes.md\n*** End Patch",
-    });
-    let paths: Vec<String> = Registry::touched_paths(&input, &ctx)
-        .into_iter()
-        .map(|(key, path)| format!("{key}:{}", path.display()))
-        .collect();
-    assert_eq!(
-        paths,
-        vec![
-            "file_path:/work/notes.md",
-            "patch:/work/docs/a.md",
-            "patch:/abs/b.txt",
-        ]
-    );
-
-    let diff = "--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null\n+++ b/new.md\n";
-    assert_eq!(Registry::patch_paths(diff), vec!["src/x.rs", "new.md"]);
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn post_tool_feedback_hook_appends_stdout_to_tool_result() {
@@ -1934,3 +1891,6 @@ async fn dump_tool_definitions() {
 
 #[path = "tests_additional_tests.rs"]
 mod additional_base_tools_do_not_expose_invalid_reporting_tool;
+
+#[path = "touched_path_tests.rs"]
+mod touched_path_tests;

@@ -1,4 +1,5 @@
 use super::*;
+use std::ffi::OsString;
 use std::path::Path;
 
 #[cfg(unix)]
@@ -64,6 +65,139 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
             "subscription captured"
         );
     }
+}
+
+struct AcpTestHome {
+    _directory: tempfile::TempDir,
+    previous_home: Option<OsString>,
+    previous_runtime_dir: Option<OsString>,
+}
+
+impl AcpTestHome {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().expect("ACP test home");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        crate::env::set_var("JCODE_HOME", directory.path());
+        crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
+        Self {
+            _directory: directory,
+            previous_home,
+            previous_runtime_dir,
+        }
+    }
+}
+
+impl Drop for AcpTestHome {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.previous_home {
+            crate::env::set_var("JCODE_HOME", previous);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+        if let Some(previous) = &self.previous_runtime_dir {
+            crate::env::set_var("JCODE_RUNTIME_DIR", previous);
+        } else {
+            crate::env::remove_var("JCODE_RUNTIME_DIR");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn spawn_fake_acp_daemon(
+    listener: tokio::net::UnixListener,
+) -> tokio::sync::oneshot::Receiver<Value> {
+    let (prompt_tx, prompt_rx) = tokio::sync::oneshot::channel::<Value>();
+    tokio::spawn(async move {
+        let mut prompt_tx = Some(prompt_tx);
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = BufReader::new(reader);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if request["type"] == "message"
+                    && let Some(tx) = prompt_tx.take()
+                {
+                    let _ = tx.send(request.clone());
+                }
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let response = json!({"type": "done", "id": id});
+                if writer
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+    prompt_rx
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    let mut parent = crate::session::Session::create(None, None);
+    parent.save_prepared().expect("save parent session");
+    let parent_id = parent.id.clone();
+    assert!(
+        crate::session::session_exists(&parent_id),
+        "parent session must be visible before forking"
+    );
+
+    let socket = crate::server::socket_path();
+    std::fs::create_dir_all(socket.parent().expect("socket parent")).expect("runtime dir");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind fake daemon");
+    let prompt_rx = spawn_fake_acp_daemon(listener);
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime
+        .handle_session_fork(JsonRpcMessage {
+            id: Some(json!(1)),
+            method: Some("session/fork".into()),
+            params: json!({"sessionId": parent_id}),
+        })
+        .await
+        .expect("fork should attach");
+
+    let child_id = {
+        let sessions = runtime.sessions.lock().await;
+        assert_eq!(sessions.len(), 1, "fork should register one session");
+        sessions.keys().next().expect("forked session").clone()
+    };
+    assert_ne!(child_id, parent_id);
+
+    runtime
+        .handle_session_prompt(JsonRpcMessage {
+            id: Some(json!(2)),
+            method: Some("session/prompt".into()),
+            params: json!({
+                "sessionId": child_id,
+                "prompt": [{"type": "text", "text": "continue in the fork"}]
+            }),
+        })
+        .await
+        .expect("prompt should be accepted");
+
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(2), prompt_rx)
+        .await
+        .expect("prompt should reach the forked connection")
+        .expect("fake daemon should observe the prompt");
+    assert_eq!(prompt["content"], "continue in the fork");
 }
 
 #[test]
@@ -181,6 +315,58 @@ fn initialize_standard_omits_jcode_meta() {
     assert_eq!(result["protocolVersion"], 1);
     assert!(result["agentCapabilities"].get("_meta").is_none());
     assert_eq!(result["agentCapabilities"]["loadSession"], true);
+}
+
+#[test]
+fn initialize_advertises_session_fork() {
+    let result = initialize_result(&json!({"protocolVersion": 1}), AcpProfile::Standard);
+    assert!(
+        result["agentCapabilities"]["sessionCapabilities"]["fork"].is_object(),
+        "ACP clients fork a chat only when the capability is advertised"
+    );
+}
+
+#[test]
+fn fork_cwd_is_optional_but_must_be_absolute() {
+    assert_eq!(optional_absolute_cwd(&json!({})).unwrap(), None);
+    assert_eq!(optional_absolute_cwd(&json!({"cwd": "  "})).unwrap(), None);
+    assert_eq!(
+        optional_absolute_cwd(&json!({"cwd": "/work/tree"})).unwrap(),
+        Some(PathBuf::from("/work/tree"))
+    );
+    assert!(
+        optional_absolute_cwd(&json!({"cwd": "work/tree"}))
+            .unwrap_err()
+            .contains("must be absolute")
+    );
+}
+
+#[test]
+fn fork_rejects_unsupported_options_instead_of_ignoring_them() {
+    assert!(validate_session_fork_params(&json!({"sessionId": "s"})).is_ok());
+    assert!(
+        validate_session_fork_params(
+            &json!({"sessionId": "s", "cursorId": null, "mcpServers": []})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_session_fork_params(&json!({"sessionId": "s", "cursorId": "cur_1"}))
+            .unwrap_err()
+            .contains("cursors")
+    );
+    assert!(
+        validate_session_fork_params(
+            &json!({"sessionId": "s", "mcpServers": [{"name": "server"}]})
+        )
+        .unwrap_err()
+        .contains("not supported")
+    );
+    assert!(
+        validate_session_fork_params(&json!({"sessionId": "s", "mcpServers": "server"}))
+            .unwrap_err()
+            .contains("must be an array")
+    );
 }
 
 #[test]

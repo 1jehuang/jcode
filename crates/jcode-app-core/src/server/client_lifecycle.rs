@@ -82,21 +82,9 @@ const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
 mod subscribe_context;
 use subscribe_context::*;
 
-fn event_for_transport(
-    mut event: ServerEvent,
-    supports_turn_identity: bool,
-) -> Option<ServerEvent> {
-    if supports_turn_identity {
-        return Some(event);
-    }
-    loop {
-        event = match event {
-            ServerEvent::TurnEvent { event, .. } => *event,
-            ServerEvent::TurnStarted { .. } | ServerEvent::TurnState { .. } => return None,
-            event => return Some(event),
-        };
-    }
-}
+#[path = "transport_events.rs"]
+mod transport_events;
+use transport_events::event_for_transport;
 
 struct ProcessingMessage {
     jarvis_voice: bool,
@@ -639,8 +627,10 @@ pub(super) async fn handle_client(
             bus_event = bus_rx.recv(), if client_subscribed => {
                 match bus_event {
                     Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled {
-                            let _ = client_event_tx.send(ServerEvent::ModelUsageUpdated { route });
+                        if model_usage_updates_enabled
+                            && client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err()
+                        {
+                            crate::logging::debug("Client disconnected before model usage update");
                         }
                     }
                     Ok(BusEvent::ModelsUpdated) => {
@@ -3434,29 +3424,9 @@ pub(super) async fn handle_client(
     connection_result
 }
 
-/// A single coalesced refresh, with bounded polling while a turn holds the agent.
-/// Keep retrying until idle rather than losing the last catalog update of a turn.
-#[derive(Default)]
-struct ModelCatalogRetry {
-    deadline: Option<tokio::time::Instant>,
-    attempts: u32,
-}
-
-impl ModelCatalogRetry {
-    fn queue(&mut self) {
-        self.deadline.get_or_insert_with(tokio::time::Instant::now);
-    }
-
-    fn busy(&mut self) {
-        let millis = 100u64 << self.attempts.min(4);
-        self.attempts = self.attempts.saturating_add(1);
-        self.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(millis));
-    }
-
-    fn complete(&mut self) {
-        *self = Self::default();
-    }
-}
+#[path = "model_catalog_retry.rs"]
+mod model_catalog_retry;
+use model_catalog_retry::ModelCatalogRetry;
 
 #[cfg(test)]
 #[path = "client_lifecycle_catalog_retry_tests.rs"]

@@ -1,0 +1,27 @@
+{
+  "version": "1.4.0",
+  "date": "2026-12-01",
+  "title": "ACP images, faster startup, and reliable recovery",
+  "highlights": [
+    "Antigravity now connects and signs in through its official ACP integration",
+    "ACP conversations support image attachments and durable session restoration"
+  ],
+  "visual_ui": [
+    "Codemode tool calls show compact progress and results instead of inline source previews"
+  ],
+  "improvements": [
+    "Sharing an OAuth account email in telemetry now requires explicit opt-in",
+    "Claude OAuth startup runs independent preflight requests concurrently to reduce response delays"
+  ],
+  "fixes": [
+    "Restored ACP sessions retain their model identity and recover more reliably across reconnects",
+    "Antigravity login authenticates the official CLI directly, and authentication failures show the ACP error and a clear sign-in command",
+    "Background reload handoffs retain recoverable state when persistence fails and report failures instead of silently losing them",
+    "Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks",
+    "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities",
+    "Disabled or banned account errors trigger account failover even when the provider omits an HTTP status code",
+    "Selecting a logged-out provider in /model starts its login flow instead of appearing unresponsive",
+    "Updating on Android/Termux downloads the prebuilt aarch64 release instead of compiling from source",
+    "New messages interrupt foreground background-task waits without stopping the background task"
+  ]
+}

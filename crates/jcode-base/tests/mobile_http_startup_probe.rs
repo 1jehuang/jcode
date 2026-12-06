@@ -1,64 +1,31 @@
 //! Standalone startup benchmark: JUSTRUST ... --test mobile_http_startup_probe.
 //! Run this executable directly in fresh processes with MOBILE_HTTP_MODE=two|shared.
 //! CPU and allocation passes are separate: MOBILE_HTTP_COUNT=1 enables counting.
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-struct Counting;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static BYTES: AtomicU64 = AtomicU64::new(0);
-static CALLS: AtomicU64 = AtomicU64::new(0);
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() && ENABLED.load(Ordering::Relaxed) {
-            BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-            CALLS.fetch_add(1, Ordering::Relaxed);
-        }
-        p
-    }
-    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(p, layout) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(p, layout, size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            BYTES.fetch_add(size as u64, Ordering::Relaxed);
-            CALLS.fetch_add(1, Ordering::Relaxed);
-        }
-        next
-    }
-}
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 #[cfg(target_os = "linux")]
 fn cpu_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
-        0
-    );
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
 }
 
 #[test]
 #[ignore = "explicit optimized startup CPU/allocation probe"]
 #[cfg(target_os = "linux")]
 fn mobile_http_startup_probe() {
-    let mode = std::env::var("MOBILE_HTTP_MODE").unwrap_or_else(|_| "shared".into());
-    let count = std::env::var_os("MOBILE_HTTP_COUNT").is_some();
+    let mode = jcode_env::var("MOBILE_HTTP_MODE").unwrap_or_else(|_| "shared".into());
+    let count = jcode_env::var_os("MOBILE_HTTP_COUNT").is_some();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let _guard = runtime.enter();
-    ENABLED.store(count, Ordering::Relaxed);
+    if count {
+        jcode_alloc_counter::start_global();
+    }
     let cpu = cpu_ns();
     let wall = Instant::now();
     // Exactly the old two constructors versus the new OnceLock initializer and
@@ -72,14 +39,13 @@ fn mobile_http_startup_probe() {
     black_box((&sync, &runner));
     let startup_wall_ns = wall.elapsed().as_nanos();
     let startup_cpu_ns = cpu_ns() - cpu;
-    ENABLED.store(false, Ordering::Relaxed);
-    let bytes = BYTES.load(Ordering::Relaxed);
-    let calls = CALLS.load(Ordering::Relaxed);
+    let startup = jcode_alloc_counter::stop_global();
+    let (bytes, calls) = (startup.bytes, startup.calls);
     // Warm identical work: the loops already retain their handles. Build their
     // normal per-request auth and timeout, without performing network I/O.
-    BYTES.store(0, Ordering::Relaxed);
-    CALLS.store(0, Ordering::Relaxed);
-    ENABLED.store(count, Ordering::Relaxed);
+    if count {
+        jcode_alloc_counter::start_global();
+    }
     let cpu = cpu_ns();
     for _ in 0..10_000 {
         black_box(
@@ -100,10 +66,9 @@ fn mobile_http_startup_probe() {
         );
     }
     let warm_cpu_ns = cpu_ns() - cpu;
-    ENABLED.store(false, Ordering::Relaxed);
+    let warm = jcode_alloc_counter::stop_global();
     println!(
         "mobile_http mode={mode} counted={count} startup_cpu_ns={startup_cpu_ns} startup_wall_ns={startup_wall_ns} startup_bytes={bytes} startup_calls={calls} warm_cpu_ns={warm_cpu_ns} warm_bytes={} warm_calls={}",
-        BYTES.load(Ordering::Relaxed),
-        CALLS.load(Ordering::Relaxed)
+        warm.bytes, warm.calls
     );
 }

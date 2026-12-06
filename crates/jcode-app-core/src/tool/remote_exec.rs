@@ -32,6 +32,9 @@ pub const WORKER_ENV: &str = "JCODE_EXEC_WORKER";
 /// Working directory inside the execution environment. Replaces the runtime's
 /// own working directory, which usually does not exist there.
 pub const WORKDIR_ENV: &str = "JCODE_EXEC_WORKDIR";
+/// Name a reverse-connected worker announces for its execution environment.
+/// Defaults to the machine hostname.
+pub const ENV_NAME_ENV: &str = "JCODE_EXEC_ENV_NAME";
 
 /// Per-session worker binding (used by multi-session / multi-tenant runtimes
 /// to attach each session to its own sandbox without relying on process-wide env).
@@ -142,7 +145,7 @@ fn worker_command() -> Option<String> {
     if WORKER_MODE.load(Ordering::Relaxed) {
         return None;
     }
-    match std::env::var(WORKER_ENV) {
+    match jcode_env::var(WORKER_ENV) {
         Ok(command) => (!command.trim().is_empty()).then_some(command),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => {
@@ -174,8 +177,261 @@ pub fn register_session_worker(
     );
 }
 
+/// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
+/// connection from a local machine behind NAT) as the execution worker for
+/// `session_id`.
+pub async fn attach_session_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
+}
+
+/// Like [`attach_session_worker_stream`], but registers the stream as the
+/// named execution environment `env_name` (for example the user's laptop
+/// hostname or `jcode-cloud`). A session can hold several environments; the
+/// active one receives routed tool calls and the `env` tool switches between
+/// them or waits for one to come back online.
+pub async fn attach_named_session_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    env_name: Option<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let session_id = session_id.into();
+    let name = env_name
+        .map(|n| sanitize_env_name(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
+    let client = spawn_client_io(reader, writer, None);
+    let config = SessionWorkerConfig {
+        command: String::new(),
+        working_dir,
+    };
+    let make_active = {
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.entry(session_id.clone()).or_default();
+        entry.envs.insert(
+            name.clone(),
+            EnvSlot {
+                config: config.clone(),
+                client: Some(Arc::clone(&client)),
+                connected_at: Some(std::time::SystemTime::now()),
+            },
+        );
+        // Become active when nothing is active, when this is the active env
+        // reconnecting, or when the active env is offline (failover only
+        // happens to an environment that is actually reachable).
+        let take = match entry.active.as_deref() {
+            None => true,
+            Some(active) if active == name => true,
+            Some(active) => !entry.envs.get(active).is_some_and(EnvSlot::online),
+        };
+        if take {
+            entry.active = Some(name.clone());
+        }
+        take
+    };
+    if make_active {
+        {
+            let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(session_id.clone(), config);
+        }
+        let mut pool = CLIENTS.lock().await;
+        pool.insert(session_id, client);
+    }
+    ENV_CHANGED.notify_waiters();
+}
+
+/// Name used for a worker that did not announce one.
+pub const DEFAULT_ENV_NAME: &str = "worker";
+/// Name of the in-runtime environment for sessions with no remote worker.
+pub const LOCAL_ENV_NAME: &str = "local";
+
+fn sanitize_env_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect()
+}
+
+struct EnvSlot {
+    config: SessionWorkerConfig,
+    client: Option<Arc<Client>>,
+    connected_at: Option<std::time::SystemTime>,
+}
+
+impl EnvSlot {
+    fn online(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_some_and(|c| c.alive.load(Ordering::Relaxed) && !c.frames.is_closed())
+    }
+}
+
+#[derive(Default)]
+struct SessionEnvs {
+    envs: std::collections::BTreeMap<String, EnvSlot>,
+    active: Option<String>,
+}
+
+/// Named execution environments per session.
+static SESSION_ENVS: std::sync::LazyLock<StdMutex<HashMap<String, SessionEnvs>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Fired whenever any execution environment connects, disconnects or the
+/// active environment changes. `env wait` parks on this, so waiting for an
+/// environment costs no model tokens.
+static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Public view of one execution environment.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EnvStatus {
+    pub name: String,
+    pub online: bool,
+    pub active: bool,
+    pub working_dir: Option<PathBuf>,
+    pub connected_secs_ago: Option<u64>,
+}
+
+/// List the execution environments known for `session_id`.
+pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = envs.get(session_id) else {
+        return Vec::new();
+    };
+    entry
+        .envs
+        .iter()
+        .map(|(name, slot)| EnvStatus {
+            name: name.clone(),
+            online: slot.online(),
+            active: entry.active.as_deref() == Some(name),
+            working_dir: slot.config.working_dir.clone(),
+            connected_secs_ago: slot
+                .connected_at
+                .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
+        })
+        .collect()
+}
+
+/// Make `name` the active execution environment for `session_id`.
+pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
+    let (config, client) = {
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = envs.get_mut(session_id).with_context(|| {
+            "no execution environments are registered for this session".to_string()
+        })?;
+        let slot = entry.envs.get(name).with_context(|| {
+            format!(
+                "unknown execution environment `{name}`. Known: {}",
+                entry.envs.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        if !slot.online() {
+            anyhow::bail!(
+                "execution environment `{name}` is offline. Use `env wait` with name=`{name}` to wait for it."
+            );
+        }
+        let out = (slot.config.clone(), slot.client.clone());
+        entry.active = Some(name.to_string());
+        out
+    };
+    {
+        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(session_id.to_string(), config);
+    }
+    if let Some(client) = client {
+        CLIENTS.lock().await.insert(session_id.to_string(), client);
+    }
+    ENV_CHANGED.notify_waiters();
+    list_envs(session_id)
+        .into_iter()
+        .find(|e| e.name == name)
+        .context("environment vanished during switch")
+}
+
+/// Outcome of [`wait_for_env`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvWaitOutcome {
+    Online(EnvStatus),
+    TimedOut,
+}
+
+/// Wait without polling until `name` (or, with `None`, any environment) is
+/// online. Returns immediately when it already is.
+pub async fn wait_for_env(
+    session_id: &str,
+    name: Option<&str>,
+    timeout: std::time::Duration,
+) -> EnvWaitOutcome {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let notified = ENV_CHANGED.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(found) = list_envs(session_id)
+            .into_iter()
+            .find(|e| e.online && name.is_none_or(|n| e.name == n))
+        {
+            return EnvWaitOutcome::Online(found);
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return EnvWaitOutcome::TimedOut;
+        }
+    }
+}
+
+/// Short guidance appended to disconnect errors so the agent can pick a
+/// sensible next step instead of retrying blindly.
+fn env_hint(session_id: &str) -> String {
+    let envs = list_envs(session_id);
+    if envs.is_empty() {
+        return String::new();
+    }
+    let others: Vec<String> = envs
+        .iter()
+        .filter(|e| !e.active)
+        .map(|e| {
+            format!(
+                "{} ({})",
+                e.name,
+                if e.online { "online" } else { "offline" }
+            )
+        })
+        .collect();
+    let mut hint = String::from(
+        " The execution environment is offline. Use the `env` tool: action=wait blocks (no tokens used) until it reconnects",
+    );
+    if others.is_empty() {
+        hint.push('.');
+    } else {
+        hint.push_str(&format!(
+            ", or action=switch to another environment: {}.",
+            others.join(", ")
+        ));
+    }
+    hint.push_str(" A command that was in flight may or may not have completed.");
+    hint
+}
+
 /// Remove a session's worker registration and tear down its live worker if any.
 pub async fn unregister_session_worker(session_id: &str) {
+    SESSION_ENVS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+    ENV_CHANGED.notify_waiters();
     {
         let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(session_id);
@@ -198,7 +454,7 @@ fn session_worker_config(session_id: &str) -> Option<SessionWorkerConfig> {
     }
     worker_command().map(|command| SessionWorkerConfig {
         command,
-        working_dir: std::env::var_os(WORKDIR_ENV).map(PathBuf::from),
+        working_dir: jcode_env::var_os(WORKDIR_ENV).map(PathBuf::from),
     })
 }
 
@@ -219,6 +475,7 @@ type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOu
 
 struct Client {
     frames: mpsc::UnboundedSender<Frame>,
+    alive: Arc<AtomicBool>,
     pending: Pending,
     pending_env: PendingEnv,
     pending_hook: PendingHook,
@@ -229,12 +486,7 @@ static CLIENTS: std::sync::LazyLock<tokio::sync::Mutex<HashMap<String, Arc<Clien
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn fail_all(
-    pending: &Pending,
-    pending_env: &PendingEnv,
-    pending_hook: &PendingHook,
-    reason: &str,
-) {
+fn fail_all(pending: &Pending, pending_env: &PendingEnv, pending_hook: &PendingHook, reason: &str) {
     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending.drain() {
         if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
@@ -243,50 +495,35 @@ fn fail_all(
     }
     let mut pending_env = pending_env.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending_env.drain() {
-        let _ = tx.send(Err(anyhow::anyhow!("{reason}")));
+        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
+            crate::logging::debug("Remote event receiver disconnected before delivery");
+        }
     }
     let mut pending_hook = pending_hook.lock().unwrap_or_else(|e| e.into_inner());
     for (_, tx) in pending_hook.drain() {
-        let _ = tx.send(Err(anyhow::anyhow!("{reason}")));
+        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
+            crate::logging::debug("Remote event receiver disconnected before delivery");
+        }
     }
 }
 
-async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
-    let has_dedicated = SESSION_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(session_id);
-    let pool_key = if has_dedicated {
-        session_id.to_string()
-    } else {
-        GLOBAL_POOL_KEY.to_string()
-    };
-    let config = session_worker_config(session_id)
-        .context("no execution worker is configured for session")?;
-    let mut pool = CLIENTS.lock().await;
-    if let Some(client) = pool.get(&pool_key)
-        && !client.frames.is_closed()
-    {
-        return Ok((Arc::clone(client), config.working_dir));
-    }
-    let command = config.command;
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("could not start execution worker `{command}`"))?;
-    let mut stdin = child.stdin.take().context("worker has no stdin")?;
-    let stdout = child.stdout.take().context("worker has no stdout")?;
+fn spawn_client_io<R, W>(
+    reader: R,
+    mut writer: W,
+    child: Option<tokio::process::Child>,
+) -> Arc<Client>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let pending: Pending = Arc::default();
     let pending_env: PendingEnv = Arc::default();
     let pending_hook: PendingHook = Arc::default();
+    let alive = Arc::new(AtomicBool::new(true));
+    let reader_alive = Arc::clone(&alive);
     let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
 
-    // The writer task owns the child, so closing the channel ends the worker.
+    // The writer task owns the optional child, so closing the channel ends the worker.
     tokio::spawn(async move {
         let _child = child;
         while let Some(frame) = outgoing.recv().await {
@@ -294,7 +531,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
                 continue;
             };
             line.push('\n');
-            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
                 break;
             }
         }
@@ -305,7 +542,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
     let reader_hook = Arc::clone(&pending_hook);
     let reader_frames = frames.clone();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             match serde_json::from_str::<Frame>(&line) {
                 Ok(Frame::Result {
@@ -350,8 +587,9 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
+                        && tx.send(Ok(info)).is_err()
                     {
-                        let _ = tx.send(Ok(info));
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 }
                 Ok(Frame::HookResult { id, outcome }) => {
@@ -359,8 +597,9 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id)
+                        && tx.send(Ok(outcome)).is_err()
                     {
-                        let _ = tx.send(Ok(outcome));
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                 }
                 Ok(Frame::OutputChunk { id, stream, data }) => {
@@ -372,6 +611,8 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
                 _ => {}
             }
         }
+        reader_alive.store(false, Ordering::Relaxed);
+        ENV_CHANGED.notify_waiters();
         fail_all(
             &reader_pending,
             &reader_env,
@@ -383,12 +624,53 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         drop(reader_frames);
     });
 
-    let client = Arc::new(Client {
+    Arc::new(Client {
         frames,
+        alive,
         pending,
         pending_env,
         pending_hook,
-    });
+    })
+}
+
+async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    let has_dedicated = SESSION_WORKERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(session_id);
+    let pool_key = if has_dedicated {
+        session_id.to_string()
+    } else {
+        GLOBAL_POOL_KEY.to_string()
+    };
+    let config = session_worker_config(session_id)
+        .context("no execution worker is configured for session")?;
+    let mut pool = CLIENTS.lock().await;
+    if let Some(client) = pool.get(&pool_key)
+        && !client.frames.is_closed()
+        && client.alive.load(Ordering::Relaxed)
+    {
+        return Ok((Arc::clone(client), config.working_dir));
+    }
+    let command = config.command;
+    if command.trim().is_empty() {
+        anyhow::bail!(
+            "attached execution worker for session `{session_id}` disconnected.{}",
+            env_hint(session_id)
+        );
+    }
+    let mut child = jcode_env::tokio_command("sh")
+        .arg("-c")
+        .arg(&command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("could not start execution worker `{command}`"))?;
+    let stdin = child.stdin.take().context("worker has no stdin")?;
+    let stdout = child.stdout.take().context("worker has no stdout")?;
+    let client = spawn_client_io(stdout, stdin, Some(child));
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }
@@ -507,19 +789,31 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
             tool_call_id: ctx.tool_call_id.clone(),
             working_dir,
         })
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
-    let result = rx
-        .await
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "execution worker disconnected.{}",
+                env_hint(&ctx.session_id)
+            )
+        })?;
+    let result = rx.await.map_err(|_| {
+        anyhow::anyhow!(
+            "execution worker disconnected.{}",
+            env_hint(&ctx.session_id)
+        )
+    })?;
     guard.armed = false;
-    result
+    result.map_err(|e| {
+        let text = e.to_string();
+        if text.contains("execution worker disconnected") {
+            anyhow::anyhow!("{text}.{}", env_hint(&ctx.session_id))
+        } else {
+            e
+        }
+    })
 }
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.
-pub async fn probe_env(
-    session_id: &str,
-    working_dir: Option<PathBuf>,
-) -> Result<WorkerEnvInfo> {
+pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result<WorkerEnvInfo> {
     let (client, configured_dir) = client_for(session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
@@ -590,230 +884,13 @@ impl crate::provider::Provider for NoModel {
     }
 }
 
-/// Serve tool calls from `reader`, answering on `writer`, until EOF.
-///
-/// The worker holds no model credentials and no conversation: it only sees
-/// the tool name, its input, and the identifiers needed to key background
-/// tasks and file locks.
-pub async fn run_worker<R, W>(reader: R, mut writer: W) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    WORKER_MODE.store(true, Ordering::Relaxed);
-    let registry = Registry::new(Arc::new(NoModel)).await;
-    let (results, mut outgoing) = mpsc::unbounded_channel::<Frame>();
-    let write_task = tokio::spawn(async move {
-        while let Some(frame) = outgoing.recv().await {
-            let Ok(mut line) = serde_json::to_string(&frame) else {
-                continue;
-            };
-            line.push('\n');
-            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
-                break;
-            }
-        }
-    });
-
-    let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
-    let mut lines = BufReader::new(reader).lines();
-    while let Some(line) = lines.next_line().await? {
-        running.retain(|_, task| !task.is_finished());
-        match serde_json::from_str::<Frame>(&line) {
-            Ok(Frame::Call {
-                id,
-                name,
-                input,
-                session_id,
-                message_id,
-                tool_call_id,
-                working_dir,
-            }) => {
-                let results = results.clone();
-                let registry = registry.clone();
-                let task = tokio::spawn(async move {
-                    let outcome = if ROUTED.contains(&name.as_str()) {
-                        let ctx = ToolContext {
-                            session_id,
-                            message_id,
-                            tool_call_id,
-                            working_dir,
-                            stdin_request_tx: None,
-                            graceful_shutdown_signal: None,
-                            execution_mode: ToolExecutionMode::AgentTurn,
-                        };
-                        registry.execute_local(&name, input, ctx).await
-                    } else {
-                        Err(anyhow::anyhow!(
-                            "tool `{name}` does not run in the execution environment"
-                        ))
-                    };
-                    let frame = match outcome {
-                        Ok(output) => Frame::Result {
-                            id,
-                            output: output.output,
-                            title: output.title,
-                            metadata: output.metadata,
-                            images: output
-                                .images
-                                .into_iter()
-                                .map(|image| WireImage {
-                                    media_type: image.media_type,
-                                    data: image.data,
-                                    label: image.label,
-                                })
-                                .collect(),
-                            error: None,
-                        },
-                        Err(error) => Frame::Result {
-                            id,
-                            output: String::new(),
-                            title: None,
-                            metadata: None,
-                            images: Vec::new(),
-                            error: Some(format!("{error:#}")),
-                        },
-                    };
-                    if results.send(frame).is_err() {
-                        crate::logging::debug(&format!(
-                            "Execution worker output closed for call {id}"
-                        ));
-                    }
-                });
-                running.insert(id, task.abort_handle());
-            }
-            Ok(Frame::Cancel { id }) => {
-                if let Some(task) = running.remove(&id) {
-                    task.abort();
-                }
-            }
-            Ok(Frame::ProbeEnv { id, working_dir }) => {
-                let results = results.clone();
-                tokio::spawn(async move {
-                    let info = collect_worker_env(working_dir).await;
-                    let _ = results.send(Frame::EnvInfo { id, info });
-                });
-            }
-            Ok(Frame::RunHook {
-                id,
-                command,
-                stdin_json,
-                working_dir,
-                timeout_ms,
-            }) => {
-                let results = results.clone();
-                let task = tokio::spawn(async move {
-                    let outcome =
-                        execute_worker_hook(&command, &stdin_json, working_dir, timeout_ms).await;
-                    let _ = results.send(Frame::HookResult { id, outcome });
-                });
-                running.insert(id, task.abort_handle());
-            }
-            Ok(Frame::Result { .. }
-            | Frame::EnvInfo { .. }
-            | Frame::HookResult { .. }
-            | Frame::OutputChunk { .. })
-            | Err(_) => {}
-        }
-    }
-    for task in running.into_values() {
-        task.abort();
-    }
-    drop(results);
-    write_task
-        .await
-        .map_err(|error| anyhow::anyhow!("Execution worker writer task failed: {error}"))?;
-    Ok(())
-}
-
-async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
-    let dir = working_dir.or_else(|| std::env::current_dir().ok());
-    let hostname = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        });
-    let git_branch = if let Some(ref d) = dir {
-        tokio::process::Command::new("git")
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(d)
-            .output()
-            .await
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
-    WorkerEnvInfo {
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
-        hostname,
-        working_dir: dir,
-        git_branch,
-    }
-}
-
-async fn execute_worker_hook(
-    command: &str,
-    stdin_json: &str,
-    working_dir: Option<PathBuf>,
-    timeout_ms: u64,
-) -> RemoteHookOutcome {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(dir) = working_dir {
-        cmd.current_dir(dir);
-    }
-    let Ok(mut child) = cmd.spawn() else {
-        return RemoteHookOutcome {
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("failed to spawn hook command `{command}`"),
-            timed_out: false,
-        };
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_json.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-    let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => RemoteHookOutcome {
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            timed_out: false,
-        },
-        Ok(Err(err)) => RemoteHookOutcome {
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("hook execution failed: {err}"),
-            timed_out: false,
-        },
-        Err(_) => RemoteHookOutcome {
-            exit_code: 124,
-            stdout: String::new(),
-            stderr: format!("hook timed out after {}ms", timeout.as_millis()),
-            timed_out: true,
-        },
-    }
-}
-
-/// `jcode server exec-worker`: the worker over this process's stdin/stdout.
-pub async fn run_worker_stdio() -> Result<()> {
-    run_worker(tokio::io::stdin(), tokio::io::stdout()).await
-}
+#[path = "remote_exec/worker.rs"]
+mod worker;
+#[cfg(test)]
+use worker::*;
+pub use worker::{
+    connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
+};
 
 impl Registry {
     /// Execute a tool in this process with no hooks, policy, telemetry or
@@ -836,158 +913,5 @@ impl Registry {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn call(
-        to_worker: &mut (impl AsyncWrite + Unpin),
-        from_worker: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
-        id: u64,
-        name: &str,
-        input: Value,
-        dir: &std::path::Path,
-    ) -> Frame {
-        let frame = Frame::Call {
-            id,
-            name: name.into(),
-            input,
-            session_id: "exec-test".into(),
-            message_id: "m".into(),
-            tool_call_id: format!("call-{id}"),
-            working_dir: Some(dir.to_path_buf()),
-        };
-        let line = serde_json::to_string(&frame).unwrap() + "\n";
-        to_worker.write_all(line.as_bytes()).await.unwrap();
-        let line = from_worker.next_line().await.unwrap().unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
-
-    /// The worker performs file and shell work in its own directory, and
-    /// refuses tools that belong to the runtime.
-    #[tokio::test]
-    async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
-        let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
-        let worker = tokio::spawn(run_worker(worker_in, worker_out));
-        let mut from_worker = BufReader::new(from_worker).lines();
-
-        let wrote = call(
-            &mut to_worker,
-            &mut from_worker,
-            1,
-            "write",
-            serde_json::json!({"file_path": "note.txt", "content": "from the worker\n"}),
-            dir.path(),
-        )
-        .await;
-        assert!(matches!(
-            wrote,
-            Frame::Result {
-                id: 1,
-                error: None,
-                ..
-            }
-        ));
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("note.txt")).unwrap(),
-            "from the worker\n"
-        );
-
-        let ran = call(
-            &mut to_worker,
-            &mut from_worker,
-            2,
-            "bash",
-            serde_json::json!({"command": "cat note.txt && pwd"}),
-            dir.path(),
-        )
-        .await;
-        let Frame::Result { output, error, .. } = ran else {
-            panic!("expected a result")
-        };
-        assert_eq!(error, None);
-        assert!(output.contains("from the worker"), "{output}");
-        let real = dir.path().canonicalize().unwrap();
-        assert!(output.contains(&*real.to_string_lossy()), "{output}");
-
-        let refused = call(
-            &mut to_worker,
-            &mut from_worker,
-            3,
-            "todo",
-            serde_json::json!({}),
-            dir.path(),
-        )
-        .await;
-        let Frame::Result { error, .. } = refused else {
-            panic!("expected a result")
-        };
-        assert!(error.unwrap().contains("does not run in the execution"));
-
-        drop(to_worker);
-        worker.await.unwrap().unwrap();
-        WORKER_MODE.store(false, Ordering::Relaxed);
-    }
-
-    #[tokio::test]
-    async fn worker_probes_env_and_runs_shell_hooks() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
-        let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
-        let worker = tokio::spawn(run_worker(worker_in, worker_out));
-        let mut from_worker = BufReader::new(from_worker).lines();
-
-        let probe = Frame::ProbeEnv {
-            id: 10,
-            working_dir: Some(dir.path().to_path_buf()),
-        };
-        to_worker
-            .write_all((serde_json::to_string(&probe).unwrap() + "\n").as_bytes())
-            .await
-            .unwrap();
-        let line = from_worker.next_line().await.unwrap().unwrap();
-        let Frame::EnvInfo { id: 10, info } = serde_json::from_str(&line).unwrap() else {
-            panic!("expected EnvInfo frame, got {line}");
-        };
-        assert_eq!(info.os, std::env::consts::OS);
-        assert_eq!(info.arch, std::env::consts::ARCH);
-        assert_eq!(info.working_dir.as_deref(), Some(dir.path()));
-
-        let hook = Frame::RunHook {
-            id: 11,
-            command: "cat && pwd".into(),
-            stdin_json: r#"{"event":"pre_tool"}"#.into(),
-            working_dir: Some(dir.path().to_path_buf()),
-            timeout_ms: 5_000,
-        };
-        to_worker
-            .write_all((serde_json::to_string(&hook).unwrap() + "\n").as_bytes())
-            .await
-            .unwrap();
-        let line = from_worker.next_line().await.unwrap().unwrap();
-        let Frame::HookResult { id: 11, outcome } = serde_json::from_str(&line).unwrap() else {
-            panic!("expected HookResult frame, got {line}");
-        };
-        assert_eq!(outcome.exit_code, 0);
-        assert!(!outcome.timed_out);
-        assert!(outcome.stdout.contains("pre_tool"), "{}", outcome.stdout);
-
-        drop(to_worker);
-        worker.await.unwrap().unwrap();
-        WORKER_MODE.store(false, Ordering::Relaxed);
-    }
-
-    #[tokio::test]
-    async fn per_session_worker_registration_isolates_routing() {
-        WORKER_MODE.store(false, Ordering::Relaxed);
-        assert!(!has_remote_worker("session-local-only"));
-        register_session_worker("session-remote-1", "cat", Some(PathBuf::from("/tmp/w1")));
-        assert!(has_remote_worker("session-remote-1"));
-        assert!(routes("bash", "session-remote-1"));
-        assert!(!routes("todo", "session-remote-1"));
-        assert!(!has_remote_worker("session-local-only"));
-        unregister_session_worker("session-remote-1").await;
-        assert!(!has_remote_worker("session-remote-1"));
-    }
-}
+#[path = "remote_exec/tests.rs"]
+mod tests;

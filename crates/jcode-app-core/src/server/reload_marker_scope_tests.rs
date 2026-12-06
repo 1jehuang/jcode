@@ -12,7 +12,7 @@ use super::reload_state::ForeignMarkerPolicy;
 fn only_shared_socket_server_may_clear_a_foreign_reload_marker() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
 

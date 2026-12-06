@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and upload a macOS arm64 (aarch64-apple-darwin) release binary directly
+# Build and stage a macOS arm64 (aarch64-apple-darwin) release binary in a draft
 # using the hosted justrust macOS worker, bypassing GitHub Actions runners.
 # Usage: publish_macos_release_direct.sh <40-char-sha> [tag]
 set -euo pipefail
@@ -96,8 +96,15 @@ write_status
 
 work=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/jcode-macos-release.XXXXXX")
 
+# A direct uploader must never mutate public releases or a different source.
+current_step="check_source"
+[[ $sha =~ ^[0-9a-f]{40}$ ]]
+[[ $(git rev-parse HEAD) == "$sha" ]]
+[[ -z $(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) ]]
+
 current_step="check_existing_asset"
-if gh release view "$tag" --repo "$repo" --json assets > "$work/release.json" 2>/dev/null; then
+if gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitish,assets > "$work/release.json" 2>/dev/null; then
+  jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' "$work/release.json" >/dev/null
   if jq -e --arg archive "$archive" '([.assets[] | select(.size > 0) | .name] | index($archive) != null)' "$work/release.json" >/dev/null; then
     echo "Release $tag already has $archive; skipping."
     publish_state="skipped"
@@ -152,9 +159,12 @@ tar czf "$work/$archive" -C "$stage" "$artifact"
 
 current_step="upload_release_asset"
 write_status
+# Recheck after the hosted build in case another process finalized the draft.
+gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitish | \
+  jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' >/dev/null
 gh release upload "$tag" "$work/$archive" "$work/SHA256SUMS.macos-aarch64" --repo "$repo" --clobber
 
-publish_state="published"
-publish_detail="uploaded $archive for $tag ($JCODE_BUILD_GIT_HASH)"
+publish_state="staged"
+publish_detail="staged $archive for $tag ($JCODE_BUILD_GIT_HASH); full release CI must finalize"
 write_status
 echo "=== $(date -Iseconds) macos-release uploaded $archive for $tag ($JCODE_BUILD_GIT_HASH) ==="

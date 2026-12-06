@@ -5,6 +5,9 @@ edition = "2024"
 description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
 
 [dependencies]
+jcode-provider-core = { path = "../jcode-provider-core" }
+jcode-env = { path = "../jcode-env" }
+zeroize = "1"
 anyhow = "1"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -14,3 +17,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

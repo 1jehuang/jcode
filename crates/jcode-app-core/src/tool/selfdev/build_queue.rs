@@ -71,7 +71,7 @@ impl SelfDevTool {
         command: SelfDevBuildCommand,
         output_path: PathBuf,
     ) -> Result<TaskResult> {
-        let mut cmd = tokio::process::Command::new(&command.program);
+        let mut cmd = jcode_env::tokio_command(&command.program);
         cmd.args(&command.args)
             .current_dir(&repo_dir)
             .env(
@@ -710,7 +710,15 @@ impl SelfDevTool {
         // to the background task status otherwise.
         let build_request = request_id
             .as_deref()
-            .and_then(|id| BuildRequest::load(id).ok().flatten());
+            .and_then(|id| match BuildRequest::load(id) {
+                Ok(request) => request,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Could not load selfdev build request {id}: {error}"
+                    ));
+                    None
+                }
+            });
         let task_status = wait_result
             .as_ref()
             .map(|result| result.task.status.clone());
@@ -747,11 +755,7 @@ impl SelfDevTool {
                 build_request
                     .as_ref()
                     .and_then(|request| request.output_file.as_deref())
-                    .or_else(|| {
-                        metadata
-                            .get("output_file")
-                            .and_then(|value| value.as_str())
-                    }),
+                    .or_else(|| metadata.get("output_file").and_then(|value| value.as_str())),
                 25,
             );
             let mut message = format!(

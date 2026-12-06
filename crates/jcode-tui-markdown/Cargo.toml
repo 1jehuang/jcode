@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-render-core = { path = "../jcode-render-core" }
 jcode-tui-mermaid = { path = "../jcode-tui-mermaid", optional = true }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
@@ -23,3 +24,6 @@ wait-timeout = "0.2"
 [features]
 default = ["mermaid-renderer"]
 mermaid-renderer = ["dep:jcode-tui-mermaid"]
+
+[lints]
+workspace = true

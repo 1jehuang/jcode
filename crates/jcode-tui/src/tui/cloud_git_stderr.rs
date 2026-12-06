@@ -80,9 +80,7 @@ impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.0 {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
         }
     }
 }

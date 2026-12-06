@@ -13,7 +13,7 @@ PUBLISH_SCRIPT = REPO_ROOT / 'scripts/publish_macos_release_direct.sh'
 
 
 class PublishMacosReleaseDirectTest(unittest.TestCase):
-    def test_happy_path_builds_verifies_macho_and_uploads(self):
+    def run_publisher(self, **overrides):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / 'repo'
@@ -42,7 +42,13 @@ fi
 set -euo pipefail
 echo "gh:$*" >> "$CALLS"
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
-  echo '{"assets":[]}'
+  count=0
+  if [ -f "$VIEW_COUNT" ]; then count=$(cat "$VIEW_COUNT"); fi
+  count=$((count + 1))
+  echo "$count" > "$VIEW_COUNT"
+  draft=${DRAFT:-true}
+  if [ "${FINALIZE_DURING_BUILD:-0}" = 1 ] && [ "$count" -gt 1 ]; then draft=false; fi
+  printf '{"isDraft":%s,"isPrerelease":%s,"targetCommitish":"%s","assets":[]}\\n' "$draft" "${PRERELEASE:-false}" "${TARGET_SHA:-$SOURCE_SHA}"
   exit 0
 fi
 exit 0
@@ -72,6 +78,7 @@ exit 0
             git('commit', '-qm', 'initial')
             git('tag', 'v1.1.3')
             sha = git('rev-parse', 'HEAD')
+            env.update(SOURCE_SHA=sha, VIEW_COUNT=str(root / 'view-count'), **overrides)
 
             proc = subprocess.run(
                 ['bash', 'scripts/publish_macos_release_direct.sh', sha],
@@ -79,14 +86,35 @@ exit 0
                 env=env,
                 check=False,
             )
-            self.assertEqual(proc.returncode, 0, (jcode_home / 'logs/macos-release.log').read_text())
             status = json.loads((jcode_home / 'logs/macos-release-status.json').read_text())
-            self.assertEqual(status['state'], 'published')
-            self.assertEqual(status['tag'], 'v1.1.3')
-            log = calls.read_text()
-            self.assertIn('justrust:build --remote --platform=macos --locked --release --target aarch64-apple-darwin -p jcode --bin jcode', log)
-            self.assertIn('gh:release upload v1.1.3', log)
-            self.assertIn('jcode-macos-aarch64.tar.gz', log)
+            return proc.returncode, status, calls.read_text(), (jcode_home / 'logs/macos-release.log').read_text()
+
+    def test_happy_path_builds_verifies_macho_and_stages(self):
+        result, status, log, diagnostic = self.run_publisher()
+        self.assertEqual(result, 0, diagnostic)
+        self.assertEqual(status['state'], 'staged')
+        self.assertEqual(status['tag'], 'v1.1.3')
+        self.assertIn('justrust:build --remote --platform=macos --locked --release --target aarch64-apple-darwin -p jcode --bin jcode', log)
+        self.assertIn('gh:release upload v1.1.3', log)
+        self.assertIn('jcode-macos-aarch64.tar.gz', log)
+        self.assertNotIn('release edit', log)
+        self.assertNotIn('workflow run', log)
+
+    def test_public_prerelease_and_wrong_target_are_rejected_before_build(self):
+        for changes in [dict(DRAFT='false'), dict(PRERELEASE='true'), dict(TARGET_SHA='master')]:
+            with self.subTest(changes=changes):
+                result, status, log, diagnostic = self.run_publisher(**changes)
+                self.assertNotEqual(result, 0, diagnostic)
+                self.assertEqual(status['state'], 'failed')
+                self.assertNotIn('justrust:build', log)
+                self.assertNotIn('release upload', log)
+
+    def test_finalization_during_build_stops_upload(self):
+        result, status, log, diagnostic = self.run_publisher(FINALIZE_DURING_BUILD='1')
+        self.assertNotEqual(result, 0, diagnostic)
+        self.assertEqual(status['state'], 'failed')
+        self.assertIn('justrust:build', log)
+        self.assertNotIn('release upload', log)
 
 
 if __name__ == '__main__':

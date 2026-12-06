@@ -121,6 +121,105 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
     assert!(retry_notice.content.contains("Remote request failed"));
 }
 
+fn gateway_byok_rate_limit_error(status: &str) -> String {
+    format!(
+        "turn failed ({status}): turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later."
+    )
+}
+
+#[test]
+fn test_gateway_byok_rate_limit_without_hint_pauses_and_restores_input() {
+    for status in ["502 Bad Gateway", "429 Too Many Requests"] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.remote_model_options.clear();
+        app.current_message_id = Some(11);
+        app.is_processing = true;
+        app.status = ProcessingStatus::Streaming;
+        app.auto_poke_incomplete_todos = true;
+        app.auto_poke_default_on = true;
+        app.last_submitted_input = Some("please help".to_string());
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("please help", false, true, 0));
+
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: gateway_byok_rate_limit_error(status),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+
+        assert!(!app.is_processing, "{status}");
+        assert!(app.rate_limit_pending_message.is_none(), "{status}");
+        assert!(app.rate_limit_reset.is_none(), "{status}");
+        assert!(!app.auto_poke_incomplete_todos, "{status}");
+        assert!(!app.auto_poke_default_on, "{status}");
+        assert_eq!(app.input, "please help", "{status}");
+        assert!(app.pending_fallback_offer.is_none(), "{status}");
+        assert!(
+            app.display_messages().iter().any(|m| m
+                .content
+                .contains("gateway's upstream provider is rate limited")),
+            "{status}"
+        );
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Connection lost")),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn test_gateway_byok_rate_limit_with_retry_hint_keeps_timed_retry() {
+    for status in ["502 Bad Gateway", "429 Too Many Requests"] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.current_message_id = Some(11);
+        app.is_processing = true;
+        app.auto_poke_incomplete_todos = true;
+        app.last_submitted_input = Some("please help".to_string());
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("please help", false, true, 0));
+        let before = Instant::now();
+
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: gateway_byok_rate_limit_error(status),
+                retry_after_secs: Some(30),
+            },
+            &mut remote,
+        );
+
+        let pending = app
+            .rate_limit_pending_message
+            .as_ref()
+            .expect("timed retry remains held");
+        assert_eq!(pending.retry_attempts, 1, "{status}");
+        assert!(
+            app.rate_limit_reset.unwrap() >= before + Duration::from_secs(30),
+            "{status}"
+        );
+        assert!(app.auto_poke_incomplete_todos, "{status}");
+        assert!(app.input.is_empty(), "{status}");
+        assert!(
+            !app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Connection lost")),
+            "{status}"
+        );
+    }
+}
+
 #[test]
 fn test_remote_non_retryable_error_gets_short_auto_poke_retry() {
     let mut app = create_test_app();
@@ -574,7 +673,7 @@ fn test_info_widget_data_includes_connection_type() {
 fn test_remote_tui_state_prefers_cached_model_during_brief_connecting_phase() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_otter_123";
@@ -606,7 +705,7 @@ fn test_remote_tui_state_prefers_cached_model_during_brief_connecting_phase() {
 fn test_remote_tui_state_falls_back_to_cached_model_after_startup_phase_clears() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_otter_124";
@@ -635,7 +734,7 @@ fn test_remote_tui_state_falls_back_to_cached_model_after_startup_phase_clears()
 fn test_new_for_remote_uses_startup_stub_without_loading_full_transcript() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_otter_stub_125";
@@ -689,8 +788,8 @@ fn test_new_for_remote_uses_startup_stub_without_loading_full_transcript() {
 /// otherwise leak a concrete model into the header.
 fn with_neutral_remote_model_hints<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     // "unknown" is sanitized to no-hint and, unlike removing the var, also
     // suppresses the config default_model fallback.
     crate::env::set_var("JCODE_MODEL", "unknown");
@@ -726,8 +825,8 @@ fn test_remote_tui_state_shows_connected_after_startup_phase_clears_without_mode
 #[test]
 fn test_remote_tui_state_hides_brief_connecting_phase_without_cached_model() {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "unknown");
     crate::env::remove_var("JCODE_PROVIDER");
 
@@ -754,8 +853,8 @@ fn test_remote_tui_state_hides_brief_connecting_phase_without_cached_model() {
 #[test]
 fn test_remote_tui_state_prefers_configured_model_during_brief_connecting_phase() {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "gpt-5.4");
     crate::env::set_var("JCODE_PROVIDER", "openai");
 
@@ -1226,7 +1325,7 @@ fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
     let _restore = RestoreEnv(
         tracked_env
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
     );
     for key in tracked_env {
@@ -1349,7 +1448,7 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     //   - bill cache-creation (cache-write) tokens, which Anthropic charges at a
     //     premium over the input rate.
     let _guard = crate::storage::lock_test_env();
-    let saved_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let saved_runtime = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
     crate::env::set_var("JCODE_RUNTIME_PROVIDER", "claude-api");
     crate::auth::AuthStatus::invalidate_cache();
 
@@ -1590,7 +1689,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 fn test_info_widget_local_gemini_shows_oauth_auth_method() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let path = crate::auth::gemini::tokens_path().expect("gemini tokens path");
@@ -2585,3 +2684,60 @@ fn test_server_waiting_for_network_connection_phase_sets_status_and_exempts_stal
 
 #[path = "remote_events_reload_04_additional_tests.rs"]
 mod additional_test_remote_fast_status_tracks_history_tier_including_explicit_off;
+
+#[test]
+fn restored_failed_prompt_is_withdrawn_when_server_resumes_turn() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.last_submitted_input = Some("fix the donut".to_string());
+    app.restore_failed_input_to_box();
+    assert_eq!(app.input, "fix the donut");
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ToolStart {
+            id: "t1".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    assert!(app.input.is_empty(), "resumed turn should withdraw restored prompt");
+    assert_eq!(app.last_submitted_input.as_deref(), Some("fix the donut"));
+}
+
+#[test]
+fn edited_restored_prompt_is_kept_when_server_resumes_turn() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.last_submitted_input = Some("fix the donut".to_string());
+    app.restore_failed_input_to_box();
+    app.input.push_str(" please");
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::ToolStart {
+            id: "t1".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(app.input, "fix the donut please");
+}
+
+#[test]
+fn reload_notices_collapse_to_single_line() {
+    let mut app = create_test_app();
+    let before = app.display_messages().len();
+    app.push_display_message(DisplayMessage::system("✓ Reconnected successfully.".to_string()));
+    app.push_display_message(DisplayMessage::system("Reload complete - continuing. (3 turns, ~5k tokens)".to_string()));
+    app.push_display_message(DisplayMessage::system(
+        "[auto] Your session was interrupted by a server reload. Continue.".to_string(),
+    ));
+    let msgs = &app.display_messages()[before..];
+    assert_eq!(msgs.len(), 1);
+    assert!(msgs[0].content.starts_with("[auto] Your session was interrupted"));
+}

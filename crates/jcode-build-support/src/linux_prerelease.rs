@@ -1,7 +1,7 @@
 use super::SourceState;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxReleaseStatus {
@@ -23,9 +23,13 @@ pub struct LinuxReleaseStatus {
 }
 
 pub fn linux_release_status_path() -> Option<PathBuf> {
-    jcode_storage::jcode_dir()
-        .ok()
-        .map(|dir| dir.join("logs").join("linux-release-status.json"))
+    match jcode_storage::jcode_dir() {
+        Ok(dir) => Some(dir.join("logs").join("linux-release-status.json")),
+        Err(error) => {
+            eprintln!("Cannot locate Linux release status directory: {error:#}");
+            None
+        }
+    }
 }
 
 pub fn read_linux_release_status() -> Option<LinuxReleaseStatus> {
@@ -34,14 +38,30 @@ pub fn read_linux_release_status() -> Option<LinuxReleaseStatus> {
 }
 
 pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!(
+                "Cannot read Linux release status {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(status) => Some(status),
+        Err(error) => {
+            eprintln!("Invalid Linux release status {}: {error}", path.display());
+            None
+        }
+    }
 }
 
 /// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
 pub fn linux_prerelease_candidate(repo: &Path, source: &SourceState) -> bool {
     let matches = |args: &[&str], expected: &str| {
-        Command::new("git")
+        jcode_env::command("git")
             .current_dir(repo)
             .args(args)
             .output()
@@ -70,7 +90,7 @@ const DISPATCH_SCRIPT: &str = include_str!("linux_prerelease.sh");
 
 /// Network I/O happens in a child process so build/reload can finish independently.
 pub fn dispatch_linux_prerelease(repo: &Path, source: &SourceState, release_notes: Option<&str>) {
-    let child = Command::new("sh")
+    let child = jcode_env::command("sh")
         .current_dir(repo)
         .args(["-c", DISPATCH_SCRIPT, "linux-prerelease", &source.full_hash])
         .args(release_notes)
@@ -100,6 +120,22 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn release_status_read_distinguishes_valid_optional_status_from_invalid_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        assert!(read_linux_release_status_from(&path).is_none());
+        fs::write(&path, "{broken").unwrap();
+        assert!(read_linux_release_status_from(&path).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
+        fs::write(&path, r#"{"sha":"abc","state":"running","step":"build"}"#).unwrap();
+        let status = read_linux_release_status_from(&path).unwrap();
+        assert_eq!(status.sha, "abc");
+        assert_eq!(status.state, "running");
+        assert!(status.tag.is_none());
+        assert!(read_linux_release_status_from(dir.path()).is_none());
+    }
     #[test]
     fn prerelease_checks_local_and_remote_state_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();
@@ -107,7 +143,7 @@ mod tests {
         fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| {
             assert!(
-                Command::new("git")
+                jcode_env::command("git")
                     .current_dir(&repo)
                     .args(args)
                     .output()
@@ -143,11 +179,11 @@ mod tests {
         fs::set_permissions(mock, fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths(
             std::iter::once(dir.path().to_owned())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                .chain(std::env::split_paths(&jcode_env::var_os("PATH").unwrap())),
         )
         .unwrap();
         let dispatch = |tip: &str, notes: Option<&str>| {
-            let out = Command::new("sh")
+            let out = jcode_env::command("sh")
                 .current_dir(&repo)
                 .env("PATH", &path)
                 .env("TIP", tip)

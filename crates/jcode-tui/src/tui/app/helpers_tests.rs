@@ -1,8 +1,8 @@
 use super::{
     build_resume_command, effort_display_label, effort_display_label_with_root,
     extract_bracketed_system_message, format_countdown_until, gather_ambient_info_inner,
-    inferred_reasoning_efforts, partition_queued_messages, resume_invocation_args,
-    resumed_window_title,
+    inferred_reasoning_efforts, local_resume_invocation_args, partition_queued_messages,
+    resume_invocation_args, resumed_window_title,
 };
 use crate::ambient::{AmbientManager, Priority, ScheduleRequest, ScheduleTarget};
 use crate::terminal_launch::{detected_resume_terminal, shell_command};
@@ -16,13 +16,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_value(key: &'static str, value: &str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -239,7 +239,7 @@ fn resume_invocation_reaches_the_launcher_and_reports_success() {
 
 #[test]
 fn resume_invocation_args_includes_socket_when_present() {
-    let args = resume_invocation_args("ses_123", Some("/tmp/jcode-test.sock"));
+    let args = local_resume_invocation_args("ses_123", Some("/tmp/jcode-test.sock"), true);
     assert_eq!(
         args,
         vec![
@@ -254,15 +254,25 @@ fn resume_invocation_args_includes_socket_when_present() {
 
 #[test]
 fn resume_invocation_args_omits_blank_socket() {
-    let args = resume_invocation_args("ses_123", Some("   "));
+    let args = local_resume_invocation_args("ses_123", Some("   "), true);
     assert_eq!(
         args,
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            "ses_123".to_string()
+            "ses_123".to_string(),
+            "--serverless".to_string()
         ]
     );
+}
+
+#[test]
+fn fork_of_local_session_stays_local() {
+    for socket in [None, Some("/tmp/jcode-test.sock")] {
+        let args = local_resume_invocation_args("ses_local", socket, false);
+        assert!(args.iter().any(|a| a == "--no-serverless"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--serverless"), "{args:?}");
+    }
 }
 
 /// Pin JCODE_HOME to a tempdir containing a `builds/current/jcode` binary so

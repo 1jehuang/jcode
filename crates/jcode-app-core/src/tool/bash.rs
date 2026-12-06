@@ -618,7 +618,7 @@ fn spawn_detached_progress_follower(task_id: String, output_file: std::path::Pat
 
 #[cfg(not(windows))]
 fn tool_scratch_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("JCODE_SCRATCH_DIR")
+    let dir = jcode_env::var_os("JCODE_SCRATCH_DIR")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -653,11 +653,12 @@ fn configure_non_interactive(command: &mut TokioCommand) {
     command.stdin(Stdio::null());
     command.envs(NON_INTERACTIVE_ENV.iter().copied());
     command.env_remove("SSH_ASKPASS");
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
         command.pre_exec(|| {
             // New session: no controlling tty, own process group (so group
             // kills still work). Ignore failure if already a group leader.
-            libc::setsid();
+            let _ = jcode_sys::setsid();
             Ok(())
         });
     }
@@ -883,7 +884,7 @@ impl Tool for BashTool {
 
             // Give each agent its own browser session without blocking async workers.
             if !cfg!(windows)
-                && std::env::var("BROWSER_SESSION").is_err()
+                && jcode_env::var("BROWSER_SESSION").is_err()
                 && let Some(session_name) =
                     crate::browser::ensure_browser_session_for_async(&ctx.session_id, None).await
             {

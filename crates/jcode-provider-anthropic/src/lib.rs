@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 use jcode_message_types::{
     ContentBlock, Message, Role, TOOL_OUTPUT_MISSING_TEXT, ToolDefinition, sanitize_tool_id,
 };

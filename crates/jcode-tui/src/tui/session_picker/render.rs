@@ -326,6 +326,21 @@ impl SessionPicker {
                 Style::default().fg(rgb(120, 210, 255)),
             ));
         }
+        if let Some(runtime) = session
+            .server_name
+            .as_deref()
+            .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
+        {
+            // Same palette as the overscroll line's serverless badge.
+            line1_spans.push(Span::styled(
+                "  ☁ ",
+                Style::default().fg(rgb(142, 134, 178)),
+            ));
+            line1_spans.push(Span::styled(
+                runtime.to_string(),
+                Style::default().fg(rgb(162, 154, 194)),
+            ));
+        }
         if in_batch_restore {
             line1_spans.push(Span::styled(
                 "  [BATCH]",
@@ -994,7 +1009,7 @@ impl SessionPicker {
 pub(super) fn compact_dir(dir: &str) -> String {
     const MAX: usize = 28;
     let dir = dir.trim_end_matches('/');
-    let dir = match dirs::home_dir() {
+    let dir = match jcode_env::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
             match dir.strip_prefix(home.as_ref()) {
@@ -1047,9 +1062,16 @@ mod tests {
         .collect();
 
         let narrow = SessionPicker::fit_footer_help(&segments, 50);
-        assert!(narrow.width() <= 50, "got width {}: {narrow:?}", narrow.width());
+        assert!(
+            narrow.width() <= 50,
+            "got width {}: {narrow:?}",
+            narrow.width()
+        );
         assert!(narrow.contains("Enter open"), "got: {narrow:?}");
-        assert!(narrow.contains("Ctrl+Enter new terminal"), "got: {narrow:?}");
+        assert!(
+            narrow.contains("Ctrl+Enter new terminal"),
+            "got: {narrow:?}"
+        );
         assert!(narrow.contains("q close"), "got: {narrow:?}");
         assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
 
@@ -1062,7 +1084,11 @@ mod tests {
     fn fit_footer_help_truncates_single_overlong_segment_with_ellipsis() {
         let segments = vec!["Copied session ID to clipboard".to_string()];
         let fitted = SessionPicker::fit_footer_help(&segments, 16);
-        assert!(fitted.width() <= 16, "got width {}: {fitted:?}", fitted.width());
+        assert!(
+            fitted.width() <= 16,
+            "got width {}: {fitted:?}",
+            fitted.width()
+        );
         assert!(fitted.ends_with("… "), "got: {fitted:?}");
     }
 }

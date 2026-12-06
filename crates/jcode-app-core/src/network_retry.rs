@@ -1,7 +1,6 @@
 use std::future::Future;
 use std::time::Duration;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use tokio::process::Command;
 use tokio::time::sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tokio::time::timeout;
@@ -571,7 +570,7 @@ async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn command_exists(command: &str) -> bool {
-    Command::new("sh")
+    jcode_env::tokio_command("sh")
         .arg("-c")
         .arg(format!(
             "command -v {} >/dev/null 2>&1",
@@ -590,7 +589,7 @@ fn shell_escape(value: &str) -> String {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
-    let mut command_builder = Command::new(command);
+    let mut command_builder = jcode_env::tokio_command(command);
     command_builder
         .args(args)
         .stdout(std::process::Stdio::piped())

@@ -94,7 +94,7 @@ pub fn run_command_timed(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, String, String)> {
-    let mut child = Command::new(program)
+    let mut child = jcode_env::command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

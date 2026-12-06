@@ -1,12 +1,16 @@
+#[path = "ui_input_suggestion_geometry.rs"]
+mod suggestion_geometry;
+use suggestion_geometry::{command_suggestion_window_start, command_suggestions_overlay_rect};
+
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
+#[path = "ui_input/serverless_badge.rs"]
+mod serverless_badge;
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
-pub(super) use status_rendering::build_notification_spans;
-pub(super) use status_rendering::draw_input;
-pub(super) use status_rendering::draw_status;
 pub(super) use status_rendering::last_response_age_for_footer;
+pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -67,64 +71,6 @@ fn shell_mode_hint(mode: ComposerMode) -> Option<&'static str> {
 
 fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
-}
-
-fn command_suggestion_window_start(selected: usize, suggestion_count: usize) -> usize {
-    if suggestion_count <= app::COMMAND_SUGGESTION_VISIBLE_LIMIT {
-        0
-    } else {
-        selected
-            .saturating_add(1)
-            .saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT)
-            .min(suggestion_count.saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT))
-    }
-}
-
-/// Where the command-suggestion popover should render, given the input chunk.
-///
-/// Suggestions are an overlay: they never participate in the vertical layout,
-/// so opening the palette never moves the transcript, the status line, or the
-/// pinned footer. Preferred position is directly below the input (over blank
-/// rows / the pinned footer); when the input sits at the bottom of the screen
-/// the popover flips above the input, covering the last transcript rows
-/// instead of reflowing them.
-fn command_suggestions_overlay_rect(
-    input_area: Rect,
-    line_count: u16,
-    frame_area: Rect,
-) -> Option<Rect> {
-    if line_count == 0 || input_area.width == 0 {
-        return None;
-    }
-    let below_start = input_area.y.saturating_add(input_area.height);
-    let space_below = frame_area.bottom().saturating_sub(below_start);
-    if space_below >= line_count {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            line_count,
-        ));
-    }
-    let space_above = input_area.y.saturating_sub(frame_area.y);
-    let above_rows = line_count.min(space_above);
-    if above_rows >= line_count.min(space_below.max(1)) && above_rows > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            input_area.y - above_rows,
-            input_area.width,
-            above_rows,
-        ));
-    }
-    if space_below > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            space_below,
-        ));
-    }
-    None
 }
 
 /// Whether the command palette is active for the current composer state.
@@ -704,6 +650,7 @@ pub(super) fn live_processing_status_line(
         .status_detail
         .as_deref()
         .and_then(normalize_status_detail)
+        .filter(|detail| crate::protocol::parse_turn_step_detail(detail).is_none())
         .filter(|detail| {
             !(status.phase == "streaming"
                 && matches!(detail.as_str(), "opening websocket" | "verifying websocket"))
@@ -753,9 +700,14 @@ pub(super) fn live_processing_status_line(
         ),
         "streaming" => {
             let phase_label = if status.stream_message_ended {
-                "finalizing…"
+                let step = status
+                    .status_detail
+                    .as_deref()
+                    .and_then(crate::protocol::parse_turn_step_detail)
+                    .unwrap_or("response received, waiting for server");
+                format!("{}…", single_line(step))
             } else {
-                "streaming…"
+                "streaming…".to_string()
             };
             let liveness =
                 streaming_liveness_label(elapsed.clone(), stale_secs, status.stream_message_ended);
@@ -763,8 +715,7 @@ pub(super) fn live_processing_status_line(
             if let Some(tps) = status.output_tps_milli {
                 label.push_str(&format!(" · {:.1} tps", tps as f64 / 1000.0));
             }
-            let has_warning =
-                !status.stream_message_ended && stale_secs.is_some_and(|s| s > 2.0);
+            let has_warning = !status.stream_message_ended && stale_secs.is_some_and(|s| s > 2.0);
             streaming_status_spans(spinner, label, status.stream_message_ended, has_warning, "")
         }
         "sending" | "thinking" | "connecting" => {
@@ -1097,8 +1048,9 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
-        machine: app.remote_machine(),
+        machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
             app.working_dir().as_deref(),
@@ -1123,6 +1075,10 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         Alignment::Center
     } else {
         Alignment::Right
+    };
+    let area = match serverless {
+        Some(label) => serverless_badge::render(frame, &label, area),
+        None => area,
     };
     let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
     if spans.is_empty() {
@@ -1258,6 +1214,19 @@ fn overscroll_fact_spans(
         let Some(machine) = &facts.machine else {
             return Vec::new();
         };
+        let is_serverless = machine.to_ascii_lowercase().starts_with("serverless");
+        if is_serverless {
+            let icon = Style::default().fg(rgb(142, 134, 178));
+            let label = Style::default().fg(rgb(162, 154, 194));
+            let mut spans = vec![Span::styled("☁ ", icon)];
+            if levels.machine == 0 {
+                spans.push(Span::styled(overscroll_truncate_label(machine, 24), label));
+                if facts.dir.is_some() {
+                    spans.push(Span::styled("  ", muted));
+                }
+            }
+            return spans;
+        }
         let cloud = Style::default().fg(rgb(170, 200, 255));
         let mut spans = vec![Span::styled("☁ ", cloud)];
         if levels.machine == 0 {

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use jcode_message_types::{ContentBlock, Message, Role, ToolCall, ToolDefinition};
 use serde::{Deserialize, Serialize};
@@ -811,9 +812,9 @@ pub fn gemini_fallback_models(current_model: &str) -> Vec<&'static str> {
 }
 
 pub fn google_cloud_project_from_env() -> Option<String> {
-    std::env::var("GOOGLE_CLOUD_PROJECT")
+    jcode_env::var("GOOGLE_CLOUD_PROJECT")
         .ok()
-        .or_else(|| std::env::var("GOOGLE_CLOUD_PROJECT_ID").ok())
+        .or_else(|| jcode_env::var("GOOGLE_CLOUD_PROJECT_ID").ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }

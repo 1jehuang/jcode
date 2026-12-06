@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -940,34 +941,6 @@ pub struct AutoReviewConfig {
     pub model: Option<String>,
 }
 
-/// Integration discovery configuration (legacy `[sponsors]` section name).
-///
-/// Integration discovery makes third-party developer tools discoverable to
-/// the agent via an `integration_tools` tool backed by a hosted directory. Some
-/// providers may share revenue with Jcode when a referred user becomes a
-/// customer, but partnership status never influences recommendations.
-/// See <https://jcode.sh/discovery-tools>.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SponsorsConfig {
-    /// Enable integration discovery. Disabled by default; set to true to opt
-    /// in. When false, no discovery categories are added to the prompt, the
-    /// `integration_tools` tool is not registered, and jcode never contacts the
-    /// discovery endpoint.
-    pub enabled: bool,
-    /// Base URL of the discovery endpoint.
-    pub endpoint: String,
-}
-
-impl Default for SponsorsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            endpoint: "https://api.jcode.sh/v1/discovery".to_string(),
-        }
-    }
-}
-
 /// Automatic end-of-turn execution judging configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -1159,10 +1132,8 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
-    /// Opt in to automatic todo quality reviews: weak-point digests, confidence
-    /// validation and spike checks, ownership checks, and long-session reviews.
-    /// Requires auto-poke; independent of the display-only completion report.
-    /// Disabled by default for every user.
+    /// Opt in to automatic todo quality reviews (weak-point digests, confidence,
+    /// spike, ownership, long-session). Requires auto-poke. Default: false.
     pub todo_gate_digest: bool,
     /// Show hypothetical disabled-gate findings in todo completion reports (default: false).
     /// Display only: does not enable gates or follow-up turns.
@@ -1172,14 +1143,15 @@ pub struct FeatureConfig {
     /// Persist auto-recalled memory injections into normal session history instead of sending
     /// them as request-only ephemeral suffix messages (default: false)
     pub persist_memory_injections: bool,
-    /// Surface an in-chat system message for each meaningful observed KV cache
-    /// miss, including low/zero reads, route changes, expiry, and harness prefix
-    /// changes. Missing telemetry and ordinary first-request cache fills are not
-    /// classified as misses. Harness changes without a documented cause raise a
-    /// warning, while explained misses are informational (default: true).
+    /// In-chat notice for each meaningful KV cache miss (low/zero reads, route,
+    /// expiry, harness prefix changes). First fills and missing telemetry are not
+    /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
+    /// Run sessions on the serverless runtime. `None` = never chose (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serverless: Option<bool>,
 }
 
 impl Default for FeatureConfig {
@@ -1196,6 +1168,7 @@ impl Default for FeatureConfig {
             persist_memory_injections: false,
             kv_cache_miss_notices: true,
             update_channel: UpdateChannel::default(),
+            serverless: None,
         }
     }
 }
@@ -1265,6 +1238,10 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
+    /// reported as not configured even when credentials exist on disk, so it
+    /// never appears in the account list, `/model`, or automatic failover.
+    pub hidden_providers: Vec<String>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1308,6 +1285,7 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            hidden_providers: Vec::new(),
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,

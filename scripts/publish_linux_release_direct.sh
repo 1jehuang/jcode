@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build and publish a portable Linux x86_64 semver release directly using the
-# hosted justrust service, bypassing GitHub Actions runners.
+# Build and stage portable Linux semver release artifacts using hosted justrust.
+# Only the full release workflow may publish or announce the completed release.
 set -euo pipefail
 
 sha=${1:?usage: publish_linux_release_direct.sh <40-char-sha> [release_notes]}
@@ -20,6 +20,7 @@ echo "=== $(date -Iseconds) linux-release start sha=$sha ==="
 current_step="init"
 publish_state="running"
 publish_detail=""
+linux_arm64_status="pending"
 macos_status="pending"
 discord_status="pending"
 tag=""
@@ -33,6 +34,7 @@ write_status() {
       --arg tag "$tag" \
       --arg state "$publish_state" \
       --arg step "$current_step" \
+      --arg linux_arm64_status "$linux_arm64_status" \
       --arg macos_status "$macos_status" \
       --arg discord_status "$discord_status" \
       --arg detail "$publish_detail" \
@@ -43,6 +45,7 @@ write_status() {
         tag: (if $tag == "" then null else $tag end),
         state: $state,
         step: $step,
+        linux_arm64_status: $linux_arm64_status,
         macos_status: $macos_status,
         discord_status: $discord_status,
         detail: (if $detail == "" then null else $detail end),
@@ -57,10 +60,11 @@ run_with_mirror_retry() {
   local max_attempts=2
   local err_log="$work/justrust-attempt.log"
   while true; do
-    if "$@" > >(tee "$err_log") 2>&1; then
+    local rc=0
+    "$@" > >(tee "$err_log") 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
       return 0
     fi
-    local rc=$?
     if [ "$attempt" -lt "$max_attempts" ] && grep -q "another connection changed the source mirror" "$err_log" 2>/dev/null; then
       echo "Transient justrust source mirror collision; retrying (attempt $((attempt + 1))/$max_attempts)..."
       attempt=$((attempt + 1))
@@ -233,7 +237,43 @@ exec "$self_dir/jcode-linux-x86_64.bin" "$@"
 WRAPPER
 chmod 755 "$stage/$artifact"
 tar czf "$work/$archive" -C "$stage" "$artifact" "$artifact.bin"
-(cd "$work" && sha256sum "$archive" > SHA256SUMS && sha256sum --check SHA256SUMS)
+upload_assets=("$work/$archive")
+
+# Build and package Linux ARM64 on hosted justrust when enabled (default: on).
+current_step="build_hosted_linux_arm64"
+write_status
+arm64_archive="jcode-linux-aarch64.tar.gz"
+if [ "${JCODE_SKIP_LINUX_ARM64_RELEASE:-0}" != "1" ]; then
+  if run_with_mirror_retry env JCODE_BUILD_SEMVER="$tag" bash scripts/build_preview_linux_hosted.sh aarch64-unknown-linux-gnu; then
+    arm64_binary="$repo_root/target/aarch64-unknown-linux-gnu/release/jcode"
+    if [ -f "$arm64_binary" ] && python3 - "$arm64_binary" <<'PY'
+import pathlib, struct, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()[:20]
+if len(data) < 20 or data[:4] != b"\x7fELF" or data[4] != 2 or struct.unpack_from("<H", data, 18)[0] != 183:
+    raise SystemExit("error: expected 64-bit AArch64 ELF binary")
+PY
+    then
+      arm64_stage="$work/stage-arm64"
+      mkdir -p "$arm64_stage"
+      cp "$arm64_binary" "$arm64_stage/jcode-linux-aarch64"
+      chmod 755 "$arm64_stage/jcode-linux-aarch64"
+      tar czf "$work/$arm64_archive" -C "$arm64_stage" "jcode-linux-aarch64"
+      upload_assets+=("$work/$arm64_archive")
+      linux_arm64_status="built"
+    else
+      echo "Warning: hosted Linux ARM64 binary missing or invalid ELF for $tag; continuing without ARM64"
+      linux_arm64_status="failed"
+    fi
+  else
+    echo "Warning: hosted Linux ARM64 build failed for $tag; continuing with Linux x86_64"
+    linux_arm64_status="failed"
+  fi
+else
+  linux_arm64_status="skipped"
+fi
+write_status
+
+(cd "$work" && sha256sum "${upload_assets[@]##*/}" > SHA256SUMS && sha256sum --check SHA256SUMS)
 
 current_step="generate_notes"
 title="jcode $tag · Linux"
@@ -249,7 +289,7 @@ if [ "$existing" = false ] || ! grep -Fxq '## Highlights' "$notes"; then
   SHA="$sha" RELEASE_NOTES="$release_notes" python3 scripts/selfdev_release_highlights.py "$tags" > "$notes"
 fi
 
-current_step="publish_github_release"
+current_step="stage_github_release"
 write_status
 if [ "$existing" = false ]; then
   gh release create "$tag" --repo "$repo" --target "$sha" --draft --prerelease=false --latest=false \
@@ -257,14 +297,19 @@ if [ "$existing" = false ]; then
 fi
 gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitish | \
   jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' >/dev/null
-gh release upload "$tag" "$work/$archive" "$work/SHA256SUMS" --repo "$repo" --clobber
+gh release upload "$tag" "${upload_assets[@]}" "$work/SHA256SUMS" --repo "$repo" --clobber
+if [ "$linux_arm64_status" = "built" ]; then
+  linux_arm64_status="staged"
+fi
 
 # Build and upload macOS arm64 asset on hosted justrust when enabled (default: on).
 current_step="build_hosted_macos"
 write_status
 if [ "${JCODE_SKIP_MACOS_RELEASE:-0}" != "1" ] && [ -x scripts/publish_macos_release_direct.sh ]; then
-  if run_with_mirror_retry bash scripts/publish_macos_release_direct.sh "$sha" "$tag"; then
-    macos_status="published"
+  if run_with_mirror_retry bash scripts/publish_macos_release_direct.sh "$sha" "$tag" \
+    && gh release view "$tag" --repo "$repo" --json assets \
+      | jq -e '([.assets[] | select(.size > 0) | .name] | index("jcode-macos-aarch64.tar.gz") != null)' >/dev/null; then
+    macos_status="staged"
     title="jcode $tag · Linux + macOS"
   else
     echo "Warning: hosted macOS arm64 release build failed for $tag; continuing with Linux release"
@@ -275,40 +320,13 @@ else
 fi
 write_status
 
-gh release edit "$tag" --repo "$repo" --title "$title" --notes-file "$notes" --draft=false --prerelease=false --latest
-
-# Announce on Discord directly when a local webhook is available, else fall back to workflow dispatch.
-current_step="dispatch_discord"
-write_status
-discord_webhook="${DISCORD_RELEASE_WEBHOOK:-}"
-if [ -z "$discord_webhook" ] && [ -f "${JCODE_HOME:-$HOME/.jcode}/discord-release-webhook" ]; then
-  discord_webhook=$(tr -d '\r\n' < "${JCODE_HOME:-$HOME/.jcode}/discord-release-webhook")
-fi
-if [ -n "$discord_webhook" ] && [ -f scripts/post_discord_release.py ]; then
-  gh_token="${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}"
-  if ! GITHUB_REPOSITORY="$repo" GH_TOKEN="$gh_token" DISCORD_RELEASE_WEBHOOK="$discord_webhook" python3 scripts/post_discord_release.py --tag "$tag"; then
-    echo "Failed to post Discord announcement directly for $tag"
-    discord_status="failed"
-    publish_state="failed"
-    publish_detail="direct post_discord_release.py failed for $tag"
-    write_status
-    exit 1
-  fi
-  discord_status="posted"
-else
-  if ! gh workflow run discord-release.yml --repo "$repo" --ref master -f "tag=$tag"; then
-    echo "Failed to dispatch discord-release.yml for $tag"
-    discord_status="failed"
-    publish_state="failed"
-    publish_detail="gh workflow run discord-release.yml failed for $tag"
-    write_status
-    exit 1
-  fi
-  discord_status="dispatched"
-fi
-
-publish_state="published"
-publish_detail="published $tag ($short_sha) and announced on Discord ($discord_status)"
+# Deliberately do not publish, mark latest, or announce here. Uploading Linux
+# artifacts is not proof of exact-commit CI or of the required platform set.
+# release.yml owns those gates and the only final publication/announcement.
+current_step="awaiting_ci_finalizer"
+discord_status="deferred"
+publish_state="staged"
+publish_detail="staged $tag ($short_sha); full release CI must finalize and announce"
 write_status
 
-echo "=== $(date -Iseconds) linux-release published $tag ($short_sha) ==="
+echo "=== $(date -Iseconds) linux-release staged $tag ($short_sha), awaiting full release CI ==="
