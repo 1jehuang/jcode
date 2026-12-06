@@ -1797,6 +1797,7 @@ impl Provider for MultiProvider {
         {
             provider.set_working_dir(dir);
         }
+        self.bind_working_dir(dir);
     }
 
     fn owns_agent_loop(&self) -> bool {
@@ -1808,10 +1809,6 @@ impl Provider for MultiProvider {
 
     fn set_session_id(&self, session_id: &str) {
         self.bind_session_id(session_id);
-    }
-
-    fn set_working_dir(&self, working_dir: &std::path::Path) {
-        self.bind_working_dir(working_dir);
     }
 
     fn catalog_sharing_identity(&self) -> Option<String> {
