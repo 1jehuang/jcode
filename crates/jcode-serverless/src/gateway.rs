@@ -315,7 +315,7 @@ impl ServerlessGateway {
         // generation still owns live turns. Recovery must then be explicitly
         // disabled to avoid replaying those turns and their tool side effects.
         // Only the operator's process environment controls this startup policy.
-        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
+        let recover = jcode_env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
         let recovered = if recovery_enabled(recover.as_deref()) {
             scan_inflight_checkpoints(&storage_root)
         } else {
@@ -803,15 +803,15 @@ async fn handle_request(
             .insert(tenant_id.as_key().to_string());
         // Persist cosmetic account metadata (email) so the operator dashboard can
         // display it instead of the opaque tenant ID key.
-        if let Some(ref email) = req.account_email {
-            if let TenantId::Remote(ref id) = tenant_id {
-                let meta_path = storage_root.join("tenants").join(id).join("account.json");
-                if let Some(parent) = meta_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let meta = serde_json::json!({ "email": email });
-                let _ = std::fs::write(&meta_path, meta.to_string());
+        if let Some(ref email) = req.account_email
+            && let TenantId::Remote(ref id) = tenant_id
+        {
+            let meta_path = storage_root.join("tenants").join(id).join("account.json");
+            if let Some(parent) = meta_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            let meta = serde_json::json!({ "email": email });
+            let _ = std::fs::write(&meta_path, meta.to_string());
         }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
