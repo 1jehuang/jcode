@@ -94,11 +94,13 @@ impl TenantGrantSigner {
     }
 }
 
+type RefreshLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 /// Secret vault held exclusively inside the Auth Proxy process.
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
-    refresh_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>,
+    refresh_locks: Arc<std::sync::Mutex<RefreshLocks>>,
     persistence: Option<Arc<persistence::VaultFile>>,
 }
 

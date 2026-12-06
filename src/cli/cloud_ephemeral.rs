@@ -5,7 +5,6 @@ use super::cloud_managed;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 const HOST_PREFIX: &str = "jcode-ephemeral-";
