@@ -2,7 +2,7 @@
 //! provider credentials, and never let a completed refresh resurrect a logged-out slot.
 use super::*;
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OAuthCredential {
     provider: String,
@@ -13,9 +13,9 @@ pub(super) struct OAuthCredential {
     #[serde(default)]
     pub(super) id_token: Option<String>,
     #[serde(skip)]
-    rejected: bool,
+    pub(super) rejected: bool,
     #[serde(skip)]
-    retry_after_unix_ms: u64,
+    pub(super) retry_after_unix_ms: u64,
 }
 
 impl Drop for OAuthCredential {
@@ -85,6 +85,7 @@ impl TenantSecretVault {
         slot: &str,
         rejected_secret: Option<&str>,
     ) -> Result<()> {
+        self.flush_pending()?;
         let key = (tenant.to_string(), slot.to_string());
         if !self
             .state
@@ -220,15 +221,17 @@ impl TenantSecretVault {
                     .secrets
                     .insert(key.clone(), SecretString::new(tokens.access_token));
                 // Routing revision describes identity/policy, not token generation.
-                Ok(())
+                // A remote rotation cannot be rolled back. Keep it in memory if
+                // disk fails, fail this request closed, and retry the durable
+                // write before serving any later credential.
+                self.persist_rotated_state(&state)
             }
             Err(permanent) => {
                 current.rejected = permanent;
                 current.retry_after_unix_ms = now.saturating_add(30_000);
-                anyhow::ensure!(
-                    !permanent && current.expires_at_unix_ms > now,
-                    "OAuth renewal failed"
-                );
+                let valid = !permanent && current.expires_at_unix_ms > now;
+                self.persist_rotated_state(&state)?;
+                anyhow::ensure!(valid, "OAuth renewal failed");
                 Ok(())
             }
         }
@@ -384,5 +387,75 @@ mod tests {
         );
         assert_eq!(a.unwrap().unwrap()["secret"], "new-access");
         assert_eq!(b.unwrap().unwrap()["secret"], "new-access");
+    }
+
+    #[test]
+    fn rotated_refresh_and_rejection_survive_restart_and_concurrent_other_tenant_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vault.json");
+        let vault = TenantSecretVault::open(&path).unwrap();
+        let (key, observed) = prepare(&vault, "rotation-tenant");
+        let concurrent = vault.clone();
+        let thread = std::thread::spawn(move || {
+            let tenant = TenantId::remote("concurrent-tenant").unwrap();
+            concurrent
+                .import(
+                    &tenant,
+                    VaultImport::Legacy(HashMap::from([("openai".into(), "other-secret".into())])),
+                )
+                .unwrap();
+        });
+        vault.commit_refresh(&key, 1, &observed, success()).unwrap();
+        thread.join().unwrap();
+        let observed = vault.state.read().unwrap().oauth[&key].clone();
+        assert!(vault.commit_refresh(&key, 1, &observed, Err(true)).is_err());
+        drop(vault);
+        let restored = TenantSecretVault::open(&path).unwrap();
+        assert_eq!(
+            restored
+                .get("rotation-tenant", "anthropic")
+                .unwrap()
+                .expose(),
+            "new-access"
+        );
+        assert_eq!(
+            restored
+                .get("concurrent-tenant", "openai")
+                .unwrap()
+                .expose(),
+            "other-secret"
+        );
+        let state = restored.state.read().unwrap();
+        assert_eq!(state.oauth[&key].refresh_token, "new-refresh");
+        assert!(state.oauth[&key].rejected);
+    }
+
+    #[test]
+    fn persistence_failure_keeps_irreversible_rotation_in_memory_and_retries_before_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory.path().join("store");
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("vault.json");
+        let vault = TenantSecretVault::open(&path).unwrap();
+        let (key, observed) = prepare(&vault, "rotation-tenant");
+        let displaced = directory.path().join("displaced");
+        std::fs::rename(&parent, &displaced).unwrap();
+        assert!(vault.commit_refresh(&key, 1, &observed, success()).is_err());
+        assert_eq!(
+            vault.state.read().unwrap().oauth[&key].refresh_token,
+            "new-refresh"
+        );
+        assert!(
+            vault.get(&key.0, &key.1).is_none(),
+            "failed durability must block use"
+        );
+        std::fs::rename(&displaced, &parent).unwrap();
+        assert_eq!(vault.get(&key.0, &key.1).unwrap().expose(), "new-access");
+        drop(vault);
+        let restored = TenantSecretVault::open(&path).unwrap();
+        assert_eq!(
+            restored.state.read().unwrap().oauth[&key].refresh_token,
+            "new-refresh"
+        );
     }
 }

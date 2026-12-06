@@ -4,7 +4,7 @@
 use super::*;
 use jcode_provider_core::VaultRoutingManifest;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct VaultState {
     pub secrets: HashMap<(String, String), SecretString>,
     pub routing: HashMap<String, VaultRoutingManifest>,
@@ -41,7 +41,8 @@ impl TenantSecretVault {
         };
         anyhow::ensure!(credentials.len() <= 256, "too many vault credentials");
         let tenant = tenant.as_key().to_string();
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut stored = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = stored.clone();
         let mut origins = Vec::new();
         for (slot, incoming) in &mut oauth {
             let key = (tenant.clone(), slot.clone());
@@ -101,6 +102,8 @@ impl TenantSecretVault {
         }
         let revision = state.revisions.entry(tenant).or_default();
         *revision = revision.saturating_add(1);
+        self.persist_state(&state)?;
+        *stored = state;
         Ok(count)
     }
 
@@ -117,6 +120,7 @@ impl TenantSecretVault {
         tenant: &str,
         slot: &str,
     ) -> Option<serde_json::Value> {
+        self.flush_pending().ok()?;
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let secret = state.secrets.get(&(tenant.to_string(), slot.to_string()))?;
         Some(serde_json::json!({
@@ -129,7 +133,7 @@ impl TenantSecretVault {
     }
 }
 
-fn validate_manifest(
+pub(super) fn validate_manifest(
     manifest: &VaultRoutingManifest,
     credentials: &HashMap<String, String>,
 ) -> Result<()> {

@@ -17,6 +17,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 mod oauth;
+mod persistence;
+#[cfg(test)]
+mod persistence_tests;
 mod routing;
 use routing::{VaultImport, VaultState};
 
@@ -96,6 +99,7 @@ impl TenantGrantSigner {
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
     refresh_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>,
+    persistence: Option<Arc<persistence::VaultFile>>,
 }
 
 impl TenantSecretVault {
@@ -105,23 +109,30 @@ impl TenantSecretVault {
 
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
         let mut map = self.state.write().unwrap_or_else(|e| e.into_inner());
-        map.secrets.insert(
+        let mut next = map.clone();
+        next.secrets.insert(
             (tenant_id.as_key().to_string(), provider.to_string()),
             secret,
         );
         // Only an atomic snapshot can authorize alternate identities. A legacy
         // mutation must revoke policy rather than reuse stale slot metadata.
-        map.oauth
+        next.oauth
             .remove(&(tenant_id.as_key().to_string(), provider.to_string()));
-        map.routing.remove(tenant_id.as_key());
-        let revision = map
+        next.routing.remove(tenant_id.as_key());
+        let revision = next
             .revisions
             .entry(tenant_id.as_key().to_string())
             .or_default();
         *revision = revision.saturating_add(1);
+        if self.persist_state(&next).is_ok() {
+            *map = next;
+        } else {
+            eprintln!("auth proxy vault update could not be persisted");
+        }
     }
 
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
+        self.flush_pending().ok()?;
         let map = self.state.read().unwrap_or_else(|e| e.into_inner());
         map.secrets
             .get(&(tenant_key.to_string(), provider.to_string()))
