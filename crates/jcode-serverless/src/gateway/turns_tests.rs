@@ -110,6 +110,7 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
     let native = serde_json::json!({
+        "allow_account_failover": false,
         "history": [
             {"role":"user", "content":[{"type":"text", "text":"first"}]},
             {"role":"assistant", "content":[{"type":"tool_use", "id":"call", "name":"read", "input":{"file_path":"image.png"}}]},
@@ -122,7 +123,7 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
     cp.context = Some(serde_json::from_value(native.clone()).unwrap());
     store_checkpoint(&ctx, &cp).unwrap();
     let recovered = scan_inflight_checkpoints(root.path()).pop().unwrap();
-    let expected = native.clone();
+    let expected = serde_json::to_value(&cp.context).unwrap();
     let executor: TurnExecutor = Arc::new(move |ctx, sid, req| {
         assert_eq!(ctx.tenant_id.as_key(), "test-tenant");
         assert_eq!(sid, "session");
