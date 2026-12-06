@@ -4914,6 +4914,7 @@ dependencies = [
 name = "jcode-tui-markdown"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "image",
  "jcode-env",
  "jcode-render-core",
