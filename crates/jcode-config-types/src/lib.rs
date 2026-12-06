@@ -1378,9 +1378,6 @@ impl Default for ProviderConfig {
     }
 }
 
-mod provider_config;
-pub use provider_config::*;
-
 /// Ambient mode configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

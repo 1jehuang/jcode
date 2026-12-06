@@ -1,6 +1,7 @@
 //! Explicitly configured external synthesis. No redirects or implicit service discovery.
 #![allow(clippy::collapsible_if)]
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener, sync::mpsc};

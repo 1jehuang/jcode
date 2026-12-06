@@ -932,6 +932,11 @@ impl Config {
             self.provider.request_compression = v.trim().to_ascii_lowercase();
         }
 
+        if let Ok(v) = jcode_env::var("JCODE_RISK_GATE_ENABLED") {
+            if let Some(enabled) = risk_gate::env_override(&v) {
+                self.provider.risk_gate_enabled = enabled;
+            }
+        }
         if let Ok(v) = jcode_env::var("JCODE_AUTO_RETRY_BASE_DELAY_SECS") {
             if let Ok(parsed) = v.trim().parse::<u64>() {
                 self.provider.auto_retry_base_delay_secs =
@@ -948,11 +953,6 @@ impl Config {
                 if parsed > 0 {
                     self.provider.auto_retry_max_attempts = parsed;
                 }
-            }
-        }
-        if let Ok(v) = std::env::var("JCODE_RISK_GATE_ENABLED") {
-            if let Some(enabled) = risk_gate::env_override(&v) {
-                self.provider.risk_gate_enabled = enabled;
             }
         }
 
@@ -1014,7 +1014,7 @@ pub mod risk_gate {
 
     /// The raw `JCODE_RISK_GATE_ENABLED` value if set.
     pub fn env_override_raw() -> Option<String> {
-        std::env::var("JCODE_RISK_GATE_ENABLED").ok()
+        jcode_env::var("JCODE_RISK_GATE_ENABLED").ok()
     }
 
     /// The effective gate decision for an env value: explicit falsy spellings

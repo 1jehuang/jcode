@@ -163,26 +163,6 @@ fn delivered_replay_is_reminder_only(content: &str, image_count: usize) -> bool 
     content.trim().is_empty() && image_count == 0
 }
 
-#[cfg(test)]
-mod delivered_replay_tests {
-    use super::delivered_replay_is_reminder_only;
-
-    #[test]
-    fn reminder_only_replay_is_suppressed() {
-        assert!(delivered_replay_is_reminder_only("", 0));
-        assert!(delivered_replay_is_reminder_only("  \n", 0));
-    }
-
-    #[test]
-    fn queued_followup_with_delivered_reminder_is_not_suppressed() {
-        assert!(!delivered_replay_is_reminder_only(
-            "please also fix the tests",
-            0
-        ));
-        assert!(!delivered_replay_is_reminder_only("", 1));
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_processing_message(
     message: ProcessingMessage,
@@ -508,6 +488,28 @@ pub(super) async fn start_processing_message(
     });
 }
 
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod delivered_replay_tests {
+    use super::delivered_replay_is_reminder_only;
+
+    #[test]
+    fn reminder_only_replay_is_suppressed() {
+        assert!(delivered_replay_is_reminder_only("", 0));
+        assert!(delivered_replay_is_reminder_only("  \n", 0));
+    }
+
+    #[test]
+    fn queued_followup_with_delivered_reminder_is_not_suppressed() {
+        assert!(!delivered_replay_is_reminder_only(
+            "please also fix the tests",
+            0
+        ));
+        assert!(!delivered_replay_is_reminder_only("", 1));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_processing_message(
     state: &mut ProcessingState<'_>,
     session_control: &SessionControlHandle,
