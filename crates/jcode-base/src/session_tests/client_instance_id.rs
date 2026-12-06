@@ -34,7 +34,10 @@ fn client_instance_id_round_trips_through_snapshot_journal_and_startup_loaders()
         Ok(())
     };
     assert_loaders(Some("acp"))?;
-    // Force a journal entry so the marker is asserted in the append stream too.
+    // Force a journal entry carrying a marker NEWER than the snapshot's.
+    // If journal replay (apply_journal_meta) ever stops restoring the field,
+    // loaders fall back to the stale snapshot value and this catches it.
+    session.client_instance_id = Some("acp-relabel".into());
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -43,10 +46,10 @@ fn client_instance_id_round_trips_through_snapshot_journal_and_startup_loaders()
         }],
     );
     session.save()?;
-    assert_loaders(Some("acp"))?;
+    assert_loaders(Some("acp-relabel"))?;
     assert!(session_journal_path(id)?.exists());
     let journal_raw = std::fs::read_to_string(session_journal_path(id)?)?;
-    assert!(journal_raw.contains("\"client_instance_id\":\"acp\""));
+    assert!(journal_raw.contains("\"client_instance_id\":\"acp-relabel\""));
     Ok(())
 }
 
