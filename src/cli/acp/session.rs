@@ -121,6 +121,10 @@ impl DaemonSession {
     }
 
     pub(super) fn with_working_dir(self, working_dir: PathBuf) -> Self {
+        self.mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_working_dir(working_dir.display().to_string());
         Self {
             working_dir: Some(working_dir),
             ..self
