@@ -5,11 +5,27 @@
 use super::*;
 use jcode_base::provider::external::TenantNativeProviderSpec;
 
-#[derive(Clone)]
 pub struct TenantOpenAIProvider {
     spec: TenantNativeProviderSpec,
     endpoint: String,
     client: Client,
+    reasoning_effort: StdRwLock<Option<String>>,
+}
+
+impl Clone for TenantOpenAIProvider {
+    fn clone(&self) -> Self {
+        Self {
+            spec: self.spec.clone(),
+            endpoint: self.endpoint.clone(),
+            client: self.client.clone(),
+            reasoning_effort: StdRwLock::new(
+                self.reasoning_effort
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ),
+        }
+    }
 }
 
 impl TenantOpenAIProvider {
@@ -42,6 +58,7 @@ impl TenantOpenAIProvider {
             spec,
             endpoint,
             client: Client::new(),
+            reasoning_effort: StdRwLock::new(None),
         })
     }
 
@@ -60,6 +77,21 @@ impl TenantOpenAIProvider {
         let local = native_web_search::without_local_websearch(tools, &hosted);
         let mut api_tools = build_tools(&local);
         api_tools.extend(hosted);
+        let effort = self.reasoning_effort();
+        // Swarm is a UI sentinel, never a provider wire value. Resolve against
+        // this model's pure ladder, not host config or a local catalog cache.
+        let wire_effort = effort.as_deref().map(|effort| {
+            if effort == "swarm" {
+                self.available_efforts()
+                    .into_iter()
+                    .rev()
+                    .find(|effort| *effort != "swarm")
+                    .unwrap_or("high")
+                    .to_owned()
+            } else {
+                effort.to_owned()
+            }
+        });
         OpenAIProvider::build_response_request(
             &self.spec.model,
             system.to_owned(),
@@ -67,7 +99,7 @@ impl TenantOpenAIProvider {
             &api_tools,
             self.spec.oauth,
             None,
-            None,
+            wire_effort.as_deref(),
             None,
             None,
             None,
@@ -110,7 +142,14 @@ impl Provider for TenantOpenAIProvider {
             )
             .await;
             if let Err(error) = result {
-                let _ = tx.send(Err(anyhow::anyhow!("{error:?}"))).await;
+                let error = match error {
+                    OpenAIStreamFailure::Other(error)
+                    | OpenAIStreamFailure::FallbackToHttps(error) => error,
+                    OpenAIStreamFailure::OpaqueWsRejection => {
+                        anyhow::anyhow!("opaque tenant OpenAI response rejection")
+                    }
+                };
+                let _ = tx.send(Err(error)).await;
             }
         });
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -134,6 +173,42 @@ impl Provider for TenantOpenAIProvider {
     }
     fn model(&self) -> String {
         self.spec.model.clone()
+    }
+    fn reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .or_else(|| OpenAIProvider::default_reasoning_effort_for_model(&self.spec.model))
+    }
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let effort = effort.trim().to_ascii_lowercase();
+        let selected = if effort.is_empty() {
+            None
+        } else {
+            anyhow::ensure!(
+                self.available_efforts().contains(&effort.as_str()),
+                "unsupported tenant OpenAI reasoning effort"
+            );
+            Some(effort)
+        };
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = selected;
+        Ok(())
+    }
+    fn available_efforts(&self) -> Vec<&'static str> {
+        let model = jcode_provider_core::model_id::canonical(&self.spec.model);
+        if jcode_provider_core::is_openai_api_only_pro_model(&model) {
+            if model.starts_with("gpt-5-pro") {
+                vec!["high", "swarm"]
+            } else {
+                vec!["medium", "high", "xhigh", "swarm"]
+            }
+        } else {
+            jcode_provider_core::inferred_reasoning_efforts(Some("openai"), Some(&model))
+        }
     }
     fn supports_image_input(&self) -> bool {
         true
@@ -172,6 +247,33 @@ mod endpoint_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn tenant_reasoning_settings_reach_native_builder_and_fork_independently() {
+        let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
+            model: "gpt-future-reasoning-model".into(),
+            access_token: "tenant-secret".into(),
+            oauth: false,
+            account_id: None,
+            endpoint: None,
+        })
+        .unwrap();
+        provider.set_reasoning_effort(" HIGH ").unwrap();
+        let request = provider.request(&[], &[], "");
+        assert_eq!(
+            request["reasoning"],
+            serde_json::json!({"effort":"high","summary":"auto"})
+        );
+        let fork = provider.fork();
+        fork.set_reasoning_effort("low").unwrap();
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+        assert_eq!(fork.reasoning_effort().as_deref(), Some("low"));
+        provider.set_reasoning_effort("swarm").unwrap();
+        assert_eq!(provider.request(&[], &[], "")["reasoning"]["effort"], "max");
+        assert!(provider.set_reasoning_effort("invented-effort").is_err());
+        provider.set_reasoning_effort("").unwrap();
+        assert!(provider.request(&[], &[], "").get("reasoning").is_none());
     }
 }
 

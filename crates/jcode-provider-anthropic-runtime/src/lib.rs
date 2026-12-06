@@ -2081,9 +2081,10 @@ async fn stream_response(
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
-    if jcode_env::var("JCODE_ANTHROPIC_DEBUG")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    if !direct_transport.tenant
+        && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
+            .map(|v| v == "1")
+            .unwrap_or(false)
         && let Ok(json) = serde_json::to_string_pretty(request)
     {
         jcode_base::logging::info(&format!("Anthropic request payload:\n{}", json));
@@ -2539,7 +2540,7 @@ fn process_sse_event(
             });
         }
         "error" => {
-            jcode_base::logging::error(&format!("Anthropic stream error: {}", event.data));
+            jcode_base::logging::error("Anthropic stream error (upstream body omitted)");
             events.push(StreamEvent::Error {
                 message: event.data.clone(),
                 retry_after_secs: None,

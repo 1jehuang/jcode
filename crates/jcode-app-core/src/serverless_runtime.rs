@@ -125,12 +125,14 @@ struct ByokTenantProvider {
     native_endpoint: Option<String>,
     routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
+    reasoning_effort: std::sync::RwLock<Option<String>>,
+    allow_account_failover: std::sync::atomic::AtomicBool,
 }
 
 /// Only account-specific quota/auth failures can benefit from rotating the
 /// same provider. Context-size and transport errors cannot.
 fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
-    if error.chain().any(|source| source.is::<reqwest::Error>()) {
+    if native_transport::is_transport_error(error) {
         return false;
     }
     jcode_provider_core::classify_failover_error_message(&format!("{error:#}"))
@@ -365,7 +367,39 @@ impl Provider for ByokTenantProvider {
         let manifest = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.routing.as_ref());
-        if let Some(exact) = exact {
+        let automatic_source = if self
+            .allow_account_failover
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            exact
+                .as_ref()
+                .map(|exact| {
+                    let manifest = manifest.ok_or_else(|| {
+                        anyhow::anyhow!("automatic routes require a fresh vault routing manifest")
+                    })?;
+                    exact
+                        .account_with_health(&self.provider_name, manifest, false)
+                        .cloned()
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let automatic_candidates = automatic_source.as_ref().and_then(|source| {
+            manifest.and_then(|manifest| {
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .candidates_for_source(
+                        manifest,
+                        &self.provider_name,
+                        &source.account_key,
+                        routing::now_unix_ms(),
+                    )
+                    .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+            })
+        });
+        if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
             let manifest = manifest.ok_or_else(|| {
                 anyhow::anyhow!("exact routes require a fresh vault routing manifest")
             })?;
@@ -415,12 +449,14 @@ impl Provider for ByokTenantProvider {
             }
             return result;
         }
-        let candidates = manifest.and_then(|manifest| {
-            self.routing_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .candidates(manifest, &self.provider_name, routing::now_unix_ms())
-                .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+        let candidates = automatic_candidates.or_else(|| {
+            manifest.and_then(|manifest| {
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .candidates(manifest, &self.provider_name, routing::now_unix_ms())
+                    .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+            })
         });
         let Some(mut candidates) = candidates else {
             let primary = manifest
@@ -501,7 +537,22 @@ impl Provider for ByokTenantProvider {
                             .collect();
                         state.rotate_after(&mut ordered, &route.account_key);
                         let ready = state
-                            .candidates(manifest, &self.provider_name, routing::now_unix_ms())
+                            .candidates_for_source(
+                                manifest,
+                                &self.provider_name,
+                                automatic_source
+                                    .as_ref()
+                                    .map(|source| source.account_key.as_str())
+                                    .unwrap_or_else(|| {
+                                        manifest
+                                            .routes
+                                            .iter()
+                                            .find(|route| route.slot == self.provider_name)
+                                            .map(|route| route.account_key.as_str())
+                                            .unwrap_or("")
+                                    }),
+                                routing::now_unix_ms(),
+                            )
                             .unwrap_or_default();
                         candidates = ordered
                             .into_iter()
@@ -567,6 +618,47 @@ impl Provider for ByokTenantProvider {
             .and_then(|route| route.label.clone())
     }
 
+    fn reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_automatic_account_failover(&self, enabled: bool) {
+        self.allow_account_failover
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let effort = effort.trim().to_ascii_lowercase();
+        let selected = if matches!(effort.as_str(), "" | "auto" | "default") {
+            None
+        } else {
+            let effort = match effort.as_str() {
+                "off" | "disabled" => "none",
+                effort => effort,
+            };
+            anyhow::ensure!(
+                self.available_efforts().contains(&effort),
+                "unsupported tenant reasoning effort for selected model"
+            );
+            Some(effort.to_owned())
+        };
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = selected;
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&self.provider_name),
+            Some(&self.model()),
+        )
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             proxy_endpoint: self.proxy_endpoint.clone(),
@@ -580,6 +672,11 @@ impl Provider for ByokTenantProvider {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
+            ),
+            reasoning_effort: std::sync::RwLock::new(self.reasoning_effort()),
+            allow_account_failover: std::sync::atomic::AtomicBool::new(
+                self.allow_account_failover
+                    .load(std::sync::atomic::Ordering::Acquire),
             ),
         })
     }
@@ -621,12 +718,9 @@ impl ByokTenantProvider {
             return Err(error.context("auth proxy did not replace rejected credential"));
         }
         let redact_error = |error: anyhow::Error| {
-            let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
-                .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
-            jcode_provider_core::retry_after::error_with_retry_after(
-                format!("{error:#}").replace(&credential.secret, "[REDACTED]"),
-                retry,
-            )
+            native_transport::sanitized_error(error, &|message| {
+                message.replace(&credential.secret, "[REDACTED]")
+            })
         };
         let stream = self
             .complete_native(&renewed, model, messages, tools, system)
@@ -635,14 +729,9 @@ impl ByokTenantProvider {
         let rejected_secret = credential.secret.clone();
         use futures::StreamExt;
         Ok(Box::pin(stream.map(move |event| match event {
-            Err(error) => {
-                let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
-                    .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
-                Err(jcode_provider_core::retry_after::error_with_retry_after(
-                    format!("{error:#}").replace(&rejected_secret, "[REDACTED]"),
-                    retry,
-                ))
-            }
+            Err(error) => Err(native_transport::sanitized_error(error, &|message| {
+                message.replace(&rejected_secret, "[REDACTED]")
+            })),
             Ok(crate::message::StreamEvent::Error {
                 message,
                 retry_after_secs,
@@ -670,6 +759,9 @@ impl ByokTenantProvider {
             credential.account_id.clone(),
             self.native_endpoint.clone(),
         )?;
+        if let Some(effort) = self.reasoning_effort() {
+            provider.set_reasoning_effort(&effort)?;
+        }
         native_transport::complete(
             provider,
             messages,
@@ -723,6 +815,8 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             routing_state,
             exact_route: std::sync::Mutex::new(None),
+            reasoning_effort: std::sync::RwLock::new(None),
+            allow_account_failover: std::sync::atomic::AtomicBool::new(false),
         }))
     })
 }
@@ -782,11 +876,24 @@ pub async fn start_agent_gateway(
                     provider.set_model(&route.model)?;
                 }
             }
+            provider.set_automatic_account_failover(
+                req.context
+                    .as_ref()
+                    .is_some_and(|context| context.allow_account_failover),
+            );
+            if let Some(effort) = req
+                .context
+                .as_ref()
+                .and_then(|context| context.reasoning_effort.as_deref())
+            {
+                provider.set_reasoning_effort(effort)?;
+            }
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
             session.id = scoped;
             conversation::restore(&ctx, &session_id, &req, &mut session)?;
             session.model = Some(provider.model());
+            session.reasoning_effort = provider.reasoning_effort();
             session.provider_key = Some(
                 req.context
                     .as_ref()
@@ -972,6 +1079,9 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
             for (expected, status, body) in steps {
+                let (expected, expected_effort) = expected
+                    .split_once("|effort|")
+                    .map_or((expected, None), |(header, effort)| (header, Some(effort)));
                 let (expected, expected_slot) = expected
                     .split_once("|slot|")
                     .map_or((expected, None), |(header, slot)| (header, Some(slot)));
@@ -1011,6 +1121,15 @@ mod tests {
                                     serde_json::from_slice(&request[end + 4..end + 4 + length])
                                         .unwrap();
                                 assert_eq!(body["model"].as_str(), Some(expected_model));
+                            }
+                            if let Some(expected_effort) = expected_effort {
+                                let body: serde_json::Value =
+                                    serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                        .unwrap();
+                                assert_eq!(
+                                    body["reasoning"]["effort"].as_str(),
+                                    Some(expected_effort)
+                                );
                             }
                             if let Some(rejected_secret) = rejected_secret {
                                 let body: serde_json::Value =
@@ -1083,6 +1202,8 @@ mod tests {
                 native_endpoint: Some(format!("{endpoint}/v1/messages")),
                 routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
                 exact_route: std::sync::Mutex::new(None),
+                reasoning_effort: std::sync::RwLock::new(None),
+                allow_account_failover: std::sync::atomic::AtomicBool::new(false),
             },
             task,
         )
@@ -1191,6 +1312,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn byok_automatic_source_rotates_but_manual_pin_does_not() {
+        use futures::StreamExt;
+        for automatic in [false, true] {
+            let mut steps = vec![
+                ("get /v1/vault/routing ", 200, openai_routing_response()),
+                (
+                    "x-jcode-provider: openai\r\n",
+                    200,
+                    credential(PRIMARY_SECRET),
+                ),
+                (
+                    "sk-primary-regression-secret|model|gpt-future-native-2077|effort|high",
+                    429,
+                    "rate limit exceeded".into(),
+                ),
+            ];
+            if automatic {
+                steps.extend([
+                    (
+                        "x-jcode-provider: openai#2\r\n",
+                        200,
+                        credential(ALTERNATE_SECRET),
+                    ),
+                    (
+                        "sk-alternate-regression-secret|model|gpt-future-native-2077|effort|high",
+                        200,
+                        responses_sse("rotated"),
+                    ),
+                ]);
+            }
+            let (provider, server) = openai_mock(steps).await;
+            provider
+                .set_model("openai-oauth@a:gpt-future-native-2077")
+                .unwrap();
+            provider.set_automatic_account_failover(automatic);
+            provider.set_reasoning_effort("high").unwrap();
+            let result = provider.complete(&[], &[], "", None).await;
+            if automatic {
+                let events: Vec<_> = result.unwrap().collect().await;
+                assert!(events.iter().any(
+                    |event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "rotated")
+                ));
+            } else {
+                assert!(result.is_err());
+            }
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn byok_openai_exact_legacy_oauth_refreshes_same_slot_once_on_initial_401() {
         use futures::StreamExt;
         let (provider, server) = openai_mock(vec![
@@ -1294,6 +1465,68 @@ mod tests {
             events
                 .iter()
                 .any(|event| event.is_err() || matches!(event, Ok(StreamEvent::Error { .. })))
+        );
+        let errors = format!("{events:?}");
+        assert!(!errors.contains(PRIMARY_SECRET));
+        assert!(!errors.contains(TEST_GRANT));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_openai_native_retry_hint_survives_error_redaction() {
+        let mut routing: serde_json::Value =
+            serde_json::from_str(&openai_routing_response()).unwrap();
+        routing["routing"]["failover_enabled"] = false.into();
+        routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, routing.to_string()),
+            ("x-jcode-provider: openai\r\n", 200, credential(PRIMARY_SECRET)),
+            (PRIMARY_SECRET, 429, serde_json::json!({"retry_after_seconds":30,"message":format!("rate limited {PRIMARY_SECRET} {TEST_GRANT}")}).to_string()),
+        ]).await;
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        let delay = jcode_provider_core::retry_after::retry_after_from_error(&error).unwrap();
+        assert!(delay > std::time::Duration::from_secs(1));
+        assert!(delay <= std::time::Duration::from_secs(30));
+        assert!(!format!("{error:#}").contains(PRIMARY_SECRET));
+        assert!(!format!("{error:#}").contains(TEST_GRANT));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
+        use futures::StreamExt;
+        let body = format!(
+            "event: content_block_delta\ndata: {}\n\nevent: error\ndata: {}\n\n",
+            serde_json::json!({"index":0,"delta":{"type":"text_delta","text":"partial output"}}),
+            serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded {PRIMARY_SECRET} {TEST_GRANT}")}),
+        );
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 200, body),
+        ])
+        .await;
+        let stream = provider.complete(&[], &[], "", None).await.unwrap();
+        let events: Vec<_> =
+            tokio::time::timeout(std::time::Duration::from_secs(2), stream.collect())
+                .await
+                .expect("tenant stream must never replay partial output");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(StreamEvent::TextDelta(_))))
+                .count(),
+            1
+        );
+        assert!(events.iter().any(Result::is_err));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(StreamEvent::RetryRollback { .. })))
         );
         let errors = format!("{events:?}");
         assert!(!errors.contains(PRIMARY_SECRET));

@@ -72,10 +72,38 @@ pub(super) async fn complete(
     anyhow::bail!("native provider ended before response events")
 }
 
-fn sanitized_error(error: anyhow::Error, redact: &impl Fn(&str) -> String) -> anyhow::Error {
+#[derive(Debug)]
+struct NativeTransportFailure(String);
+
+impl std::fmt::Display for NativeTransportFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NativeTransportFailure {}
+
+pub(super) fn is_transport_error(error: &anyhow::Error) -> bool {
+    error.is::<NativeTransportFailure>()
+        || error
+            .chain()
+            .any(|source| source.is::<reqwest::Error>() || source.is::<NativeTransportFailure>())
+}
+
+pub(super) fn sanitized_error(
+    error: anyhow::Error,
+    redact: &impl Fn(&str) -> String,
+) -> anyhow::Error {
+    let transport = is_transport_error(&error);
+    let message = redact(&format!("{error:#}"));
     let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
         .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
-    jcode_provider_core::retry_after::error_with_retry_after(redact(&format!("{error:#}")), retry)
+    let error = jcode_provider_core::retry_after::error_with_retry_after(message.clone(), retry);
+    if transport {
+        error.context(NativeTransportFailure(message))
+    } else {
+        error
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +187,23 @@ mod tests {
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
         assert!(stream.next().await.is_none());
+    }
+
+    #[test]
+    fn redacted_transport_errors_stay_nonrotating_even_with_429_in_context() {
+        let transport = reqwest::Client::new().get("http://[").build().unwrap_err();
+        let error = anyhow::Error::new(transport).context("429 tenant-token tenant-grant");
+        let redact = |message: &str| {
+            message
+                .replace("tenant-token", "[REDACTED]")
+                .replace("tenant-grant", "[REDACTED]")
+        };
+        let error = sanitized_error(error, &redact);
+        let error = sanitized_error(error, &redact);
+        assert!(is_transport_error(&error));
+        assert!(!super::super::byok_error_should_rotate(&error));
+        assert!(!format!("{error:#?}").contains("tenant-token"));
+        assert!(!format!("{error:#?}").contains("tenant-grant"));
     }
 }
 

@@ -272,6 +272,9 @@ pub trait Provider: Send + Sync {
         self.set_model(&selection.routed_model_spec())
     }
 
+    /// Allow consented account rotation for an automatically selected source route.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
+
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
         vec![]

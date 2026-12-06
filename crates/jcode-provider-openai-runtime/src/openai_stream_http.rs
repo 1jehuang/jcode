@@ -362,7 +362,14 @@ pub(crate) async fn stream_response_explicit(
                             "https_stream_retryable_error",
                             vec![
                                 ("model", request_model.clone()),
-                                ("error", message.clone()),
+                                (
+                                    "error",
+                                    if tenant {
+                                        "<tenant upstream error omitted>".to_owned()
+                                    } else {
+                                        message.clone()
+                                    },
+                                ),
                                 (
                                     "elapsed_ms",
                                     stream_started_at.elapsed().as_millis().to_string(),
@@ -403,7 +410,14 @@ pub(crate) async fn stream_response_explicit(
             Err(e) => {
                 let mut fields = vec![
                     ("model", request_model.clone()),
-                    ("error", e.to_string()),
+                    (
+                        "error",
+                        if tenant {
+                            "<tenant upstream error omitted>".to_owned()
+                        } else {
+                            e.to_string()
+                        },
+                    ),
                     (
                         "elapsed_ms",
                         stream_started_at.elapsed().as_millis().to_string(),

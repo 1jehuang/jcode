@@ -134,13 +134,27 @@ impl RoutingState {
         provider: &str,
         now: u64,
     ) -> Option<Vec<&'a VaultAccountRoute>> {
+        let source = manifest
+            .routes
+            .iter()
+            .find(|route| route.slot == provider)?;
+        self.candidates_for_source(manifest, provider, &source.account_key, now)
+    }
+
+    pub fn candidates_for_source<'a>(
+        &self,
+        manifest: &'a VaultRoutingManifest,
+        provider: &str,
+        source_account_key: &str,
+        now: u64,
+    ) -> Option<Vec<&'a VaultAccountRoute>> {
         if manifest.version != VAULT_ROUTING_MANIFEST_VERSION || !manifest.failover_enabled {
             return None;
         }
         let source = manifest
             .routes
             .iter()
-            .find(|route| route.slot == provider)?;
+            .find(|route| route.provider == provider && route.account_key == source_account_key)?;
         if !source.auto_switch || source.provider != provider {
             return None;
         }
@@ -201,6 +215,30 @@ pub(super) fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_consent_is_bound_to_selected_stable_identity() {
+        let state = RoutingState::default();
+        let mut manifest = manifest();
+        manifest.routes[1].auto_switch = false;
+        let source = manifest.routes[1].account_key.clone();
+        assert!(
+            state
+                .candidates_for_source(&manifest, "anthropic", &source, now_unix_ms())
+                .is_none()
+        );
+        assert!(
+            state
+                .candidates_for_source(&manifest, "anthropic", "anthropic-api", now_unix_ms())
+                .is_none()
+        );
+        manifest.routes[1].auto_switch = true;
+        manifest.routes[1].known_exhausted = true;
+        let routes = state
+            .candidates_for_source(&manifest, "anthropic", &source, now_unix_ms())
+            .unwrap();
+        assert!(routes.iter().all(|route| route.account_key != source));
+    }
+
     #[test]
     fn durable_health_survives_restart_without_cross_tenant_state() {
         let root = tempfile::tempdir().unwrap();

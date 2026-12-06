@@ -125,7 +125,11 @@ pub(super) async fn run_stream_with_retries(
             &oauth_session_id,
             &direct_transport,
             attempt_compression(
-                jcode_base::provider::request_compression_mode(),
+                if direct_transport.tenant {
+                    CompressionMode::Off
+                } else {
+                    jcode_base::provider::request_compression_mode()
+                },
                 retry_http1,
             ),
             &mut response_accepted,
@@ -139,6 +143,13 @@ pub(super) async fn run_stream_with_retries(
             }
             Err(e) => {
                 let saw_output = attempt_guard.finish().await;
+                // Tenant inference is exactly one attempt. Never roll back or
+                // replay streamed tools/text, and never log an upstream body
+                // before the tenant facade can redact it.
+                if direct_transport.tenant {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
                 // Use the full anyhow source chain ({:#}) rather than just the top
                 // context. The underlying cause (e.g. the HTTP/2 "stream error" or
                 // a connection reset) lives deeper than "Failed to send request to
@@ -148,11 +159,6 @@ pub(super) async fn run_stream_with_retries(
                 // The cloud router owns request-local account selection and
                 // refresh. Never retry against or consult the host's saved pool
                 // before exposing an initial tenant auth/quota failure.
-                if direct_transport.tenant && !saw_output {
-                    let _ = tx.send(Err(e)).await;
-                    return;
-                }
-
                 // OAuth auth failures: force refresh and retry once immediately.
                 if !direct_transport.tenant
                     && is_oauth

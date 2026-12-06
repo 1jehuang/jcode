@@ -65,6 +65,15 @@ impl ExactRoute {
         provider: &str,
         manifest: &'a VaultRoutingManifest,
     ) -> Result<&'a VaultAccountRoute> {
+        self.account_with_health(provider, manifest, true)
+    }
+
+    pub fn account_with_health<'a>(
+        &self,
+        provider: &str,
+        manifest: &'a VaultRoutingManifest,
+        check_health: bool,
+    ) -> Result<&'a VaultAccountRoute> {
         anyhow::ensure!(
             manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION,
             "unsupported exact routing manifest version"
@@ -135,10 +144,11 @@ impl ExactRoute {
             "ambiguous exact route account"
         );
         anyhow::ensure!(
-            !route.known_exhausted
-                && route
-                    .unavailable_until_unix_ms
-                    .is_none_or(|until| until <= routing::now_unix_ms()),
+            !check_health
+                || (!route.known_exhausted
+                    && route
+                        .unavailable_until_unix_ms
+                        .is_none_or(|until| until <= routing::now_unix_ms())),
             "exact route account unavailable"
         );
         Ok(route)
