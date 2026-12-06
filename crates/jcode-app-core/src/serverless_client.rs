@@ -17,6 +17,7 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod conversation;
+mod credential_lifecycle;
 mod exact_route;
 mod routing_capability;
 mod routing_catalog;
@@ -299,6 +300,7 @@ mod exec_worker;
 pub struct ServerlessGatewayProvider {
     gateway_url: String,
     grant: String,
+    grant_lifecycle: Option<credential_lifecycle::GrantLifecycle>,
     /// The upstream model and credential route are one atomic session-local selection.
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
@@ -313,6 +315,13 @@ impl ServerlessGatewayProvider {
         let provider_name =
             jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
         Ok(Self {
+            grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
+                gateway_url.clone(),
+                grant.clone(),
+                provider_name.clone(),
+                jcode_env::var(SERVERLESS_TENANT_ENV)
+                    .context("JCODE_SERVERLESS_TENANT is not set")?,
+            )),
             gateway_url,
             grant,
             selection: std::sync::Mutex::new(exact_route::Selection::new(provider_name)),
@@ -401,16 +410,20 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
         context.route = selection.route;
+        let grant = match &self.grant_lifecycle {
+            Some(lifecycle) => lifecycle.grant().await?,
+            None => self.grant.clone(),
+        };
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let sid = self
             .execution
-            .ensure_ready(&self.gateway_url, &self.grant)
+            .ensure_ready(&self.gateway_url, &grant)
             .await?;
         let reply = send_turn_with_context(
             &self.gateway_url,
             &sid,
-            &self.grant,
+            &grant,
             &selection.provider,
             &prompt,
             Some(context),
@@ -514,6 +527,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
+            grant_lifecycle: self.grant_lifecycle.clone(),
             selection: std::sync::Mutex::new(
                 self.selection
                     .lock()
@@ -982,6 +996,11 @@ pub async fn exchange_grant_with_routing(
         "credentials": credentials,
     });
     if let Some(routing) = routing {
+        let oauth_credentials =
+            credential_lifecycle::collect_oauth_credentials(&credentials, &routing);
+        if !oauth_credentials.is_empty() {
+            body["oauth_credentials"] = serde_json::to_value(oauth_credentials)?;
+        }
         body["routing"] = serde_json::to_value(routing)?;
     }
     let resp = client

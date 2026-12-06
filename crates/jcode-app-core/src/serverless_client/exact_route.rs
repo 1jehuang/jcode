@@ -121,6 +121,7 @@ mod tests {
         super::super::ServerlessGatewayProvider {
             gateway_url: "https://runtime.jcode.sh".into(),
             grant: "test-grant".into(),
+            grant_lifecycle: None,
             selection: std::sync::Mutex::new(Selection::new("anthropic".into())),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),

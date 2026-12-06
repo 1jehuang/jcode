@@ -188,6 +188,7 @@ mod tests {
         let provider = super::super::ServerlessGatewayProvider {
             gateway_url: gateway,
             grant: "grant".into(),
+            grant_lifecycle: None,
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),

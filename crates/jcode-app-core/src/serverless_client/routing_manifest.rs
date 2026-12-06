@@ -104,7 +104,7 @@ pub(super) fn fingerprint(
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     // Separate namespace guarantees grants cached before policy support miss.
-    hash.update(b"serverless-routing-v1\0");
+    hash.update(b"serverless-routing-v2-oauth-lifecycle\0");
     hash.update(grant_cache_fingerprint(
         gateway_url,
         account_token,
