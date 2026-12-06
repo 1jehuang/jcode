@@ -323,7 +323,6 @@ mod runtime_context_tests {
     }
 }
 
-#[cfg(unix)]
 /// Compute the window/terminal title used when (re)launching a session.
 pub fn resumed_window_title(session_id: &str) -> String {
     let session_name = crate::process_title::session_name(session_id);

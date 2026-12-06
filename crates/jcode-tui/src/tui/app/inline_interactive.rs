@@ -115,11 +115,40 @@ fn model_picker_favorites_path() -> Option<std::path::PathBuf> {
 /// Check whether a model entry matches the persisted memory model.
 /// The marker is stored as the routed spec (`copilot:gpt-5.6-luna`), but
 /// plain entries can match a legacy bare-name marker too.
-fn model_is_memory_model(store: &MemoryModelStore, name: &str, effort: Option<&str>) -> bool {
+fn model_is_memory_model(
+    store: &MemoryModelStore,
+    name: &str,
+    effort: Option<&str>,
+    route: Option<&PickerOption>,
+) -> bool {
     let Some(memory_model) = store.model() else {
         return false;
     };
     let base_name = name.trim();
+    // The Alt+M marker is saved as the routed spec (`copilot:gpt-5.6-luna`),
+    // so the badge comparison must use the same routed form. Plain entries
+    // without a route fall back to the legacy bare-name match.
+    if let Some(route) = route {
+        let entry = PickerEntry {
+            name: name.to_string(),
+            options: vec![route.clone()],
+            action: PickerAction::Model,
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            is_memory_model: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: effort.map(str::to_string),
+        };
+        if memory_model == model_entry_saved_spec(&entry) {
+            return true;
+        }
+    }
     if let Some(eff) = effort {
         let display_with_effort = format!("{} ({})", base_name, eff);
         memory_model == base_name || memory_model == display_with_effort.as_str()
@@ -1681,6 +1710,7 @@ impl App {
                                 &memory_store,
                                 name,
                                 Some(effort),
+                                Some(route),
                             ),
                         });
                     }
@@ -1714,7 +1744,12 @@ impl App {
                         effort: None,
                         is_default,
                         is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),
-                        is_memory_model: model_is_memory_model(&memory_store, name, None),
+                        is_memory_model: model_is_memory_model(
+                            &memory_store,
+                            name,
+                            None,
+                            Some(&route),
+                        ),
                     });
                 }
             }

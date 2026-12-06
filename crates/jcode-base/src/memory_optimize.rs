@@ -75,15 +75,15 @@ pub fn mark_started(now: DateTime<Utc>) -> MemoryOptimizeState {
 
 /// The prompt for the optimization turn. Runs with real tool access, so the
 /// forget rules stay conservative: preferences and corrections are never
-/// dropped, superseded or duplicated factual entries go first, a dedup match
-/// (the remember call returning a different id) never triggers a forget, and
+/// dropped, superseded or duplicated factual entries go first, an explicit
+/// `dedup:` note from the remember call never triggers a forget, and
 /// every replacement stays in global scope.
 pub fn optimize_prompt() -> String {
     "Optimize the long-term memory store now. Use the memory tool.\n\
      \n\
      1. memory list, scope global. Read every entry before changing anything.\n\
-     2. Compress verbose entries: remember a terse replacement first (same category and tags, every id, name, path, number and command copied verbatim), then forget the original. The memory tool returns the id of the stored entry: if the returned id differs from the one you supplied (an exact duplicate matched an existing entry), skip the forget for that step entirely and move on.\n\
-     3. Merge near-duplicate or overlapping entries into one: remember the merged entry first, check its returned id the same way, and only then forget the originals.\n\
+     2. Compress verbose entries: remember a terse replacement first (same category and tags, every id, name, path, number and command copied verbatim), then forget the original. A fresh remember returns just `[id: <new>]`; a `dedup:` note means an exact duplicate matched an existing entry, so skip the forget for that step entirely and move on.\n\
+     3. Merge near-duplicate or overlapping entries into one: remember the merged entry first, apply the same dedup check, and only then forget the originals.\n\
      4. Forget entries that are stale, superseded, or about things that no longer exist. Never forget preferences, corrections, or feedback about the user.\n\
      5. memory list again, scope global, and verify: no facts lost, no duplicates left, no invented content, every surviving entry still scope global.\n\
      6. End with one line: entries before, after, merged, forgotten.\n\
@@ -230,10 +230,10 @@ mod tests {
         assert!(prompt.contains("Never forget preferences"));
         assert!(prompt.contains("verbatim"));
         assert!(prompt.contains("no invented content"));
-        // A remember call that dedups onto an existing entry returns that
-        // entry's id; the prompt must tell the pass to check it before any
-        // forget, or compression can delete the surviving fact.
-        assert!(prompt.contains("returned id differs"));
+        // A remember call that dedups onto an existing entry says so
+        // explicitly; the prompt must tell the pass to check that note
+        // before any forget, or compression can delete the surviving fact.
+        assert!(prompt.contains("dedup:"));
         // Replacements must stay global, not land in project scope.
         assert!(prompt.contains("must use scope global"));
     }

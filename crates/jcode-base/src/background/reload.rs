@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "reload/tests.rs"]
 mod tests;
 
 /// How long a reload waits for in-flight in-process background tasks to finish

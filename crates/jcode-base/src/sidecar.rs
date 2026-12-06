@@ -245,6 +245,27 @@ impl Sidecar {
         } else {
             model
         };
+        // An explicit memory_sidecar_backend wins over the marked-model
+        // provider route: resolve it first so `copilot:...`-style markers
+        // cannot bypass a forced `openai`/`claude`/`provider` backend.
+        let cfg = &crate::config::config().agents;
+        let explicit_backend =
+            cfg.memory_sidecar_backend
+                .as_deref()
+                .map(str::trim)
+                .filter(|backend| {
+                    matches!(
+                        backend.to_ascii_lowercase().as_str(),
+                        "provider" | "openai" | "claude"
+                    )
+                });
+        if explicit_backend.is_some() {
+            return Self::with_session_memory_model(
+                model,
+                cfg.memory_sidecar_backend.clone(),
+                None,
+            );
+        }
         if let Some(model) = model.as_deref()
             && let Some(provider) = crate::provider::active_provider_fork()
         {
@@ -578,6 +599,9 @@ impl Sidecar {
     /// Callers that already hold the session must use this so the gate and
     /// the sidecar built from that same session agree. (Greptile 4307810523)
     pub fn llm_backend_available_for_session(session: Option<&crate::session::Session>) -> bool {
+        if !crate::config::config().agents.memory_sidecar_enabled {
+            return false;
+        }
         if Self::memory_sidecar_dormant_for(session) {
             return false;
         }
