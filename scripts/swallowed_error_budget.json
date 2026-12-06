@@ -3,7 +3,7 @@
   "totals_by_pattern": {
     "dot_ok": 1564,
     "let_underscore": 1414,
-    "unwrap_or_default": 934
+    "unwrap_or_default": 935
   },
   "tracked_files": {
     "crates/jcode-alloc-counter/src/lib.rs": {
