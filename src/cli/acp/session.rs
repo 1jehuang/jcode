@@ -33,6 +33,11 @@ pub(super) struct DaemonSession {
     /// and deduplicated state patches must survive across prompts, so the
     /// mapper lives on the session rather than per turn.
     pub(super) mapper: std::sync::Mutex<EventMapper>,
+    /// History-kind daemon events that arrived while no prompt was running.
+    /// The ACP spec forbids message/tool updates outside a turn, but dropping
+    /// them would silently discard conversation content (F-3), so they wait
+    /// here and replay at the next turn start.
+    pub(super) deferred_history: std::sync::Mutex<Vec<ServerEvent>>,
     /// Session-scoped MCP servers the ACP client passed on `session/new` /
     /// `session/load`. Kept alive for the session's lifetime so their stdio
     /// child processes and tools stay connected.
@@ -67,6 +72,7 @@ impl DaemonSession {
                 false,
                 false,
             )),
+            deferred_history: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -178,6 +184,25 @@ impl DaemonSession {
             }
             Err(_) => None,
         }
+    }
+
+    /// Structural check for conversation-content events without touching the
+    /// mapper (map_event mutates dedup and tool bookkeeping, so calling it
+    /// twice for one event would corrupt that state).
+    pub(super) fn event_carries_history(&self, event: &ServerEvent) -> bool {
+        matches!(
+            event,
+            ServerEvent::TextDelta { .. }
+                | ServerEvent::TextReplace { .. }
+                | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::ReasoningDelta { .. }
+                | ServerEvent::ToolStart { .. }
+                | ServerEvent::ToolInput { .. }
+                | ServerEvent::ToolExec { .. }
+                | ServerEvent::ToolDone { .. }
+                | ServerEvent::PeerUserMessage { .. }
+                | ServerEvent::Notification { .. }
+        )
     }
 }
 
