@@ -48,7 +48,7 @@
     "crates/jcode-tui/src/tui/ui_messages/tests.rs": 3568,
     "crates/jcode-tui/src/tui/ui_tests/prepare.rs": 1278,
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1476,
-    "src/cli/acp/tests.rs": 1300,
+    "src/cli/acp/tests.rs": 1757,
     "src/cli/args/tests.rs": 1239,
     "src/cli/commands_tests.rs": 1737
   },

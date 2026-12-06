@@ -1,10 +1,127 @@
 use super::*;
+use super::session::wait_for_done;
 use crate::protocol::MemoryActivitySnapshot;
 use std::ffi::OsString;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use tokio::io::AsyncBufReadExt;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_resume_forwards_saved_todo_plan() {
+    use tokio::io::AsyncWriteExt;
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let (buffer_tx, mut buffer_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let captured = tokio::io::BufWriter::new(CaptureWriter { tx: buffer_tx });
+    let daemon = tokio::spawn(async move {
+        let (reader, mut writer) = server.into_split();
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let request: Request = serde_json::from_str(&line).unwrap();
+        let Request::Subscribe { id, .. } = request else {
+            panic!("expected ACP subscription");
+        };
+        let ack = json!({"type": "ack", "id": id});
+        writer
+            .write_all(format!("{ack}\n").as_bytes())
+            .await
+            .unwrap();
+        let history = json!({
+            "type": "history",
+            "id": id,
+            "session_id": "existing",
+            "messages": [],
+            "provider_name": "anthropic",
+            "provider_model": "claude",
+            "available_models": [],
+            "reasoning_effort": null,
+        });
+        writer
+            .write_all(format!("{history}\n").as_bytes())
+            .await
+            .unwrap();
+        let todos = json!({
+            "type": "todos",
+            "session_id": "existing",
+            "payload": "{\"todos\":[{\"content\":\"saved step\",\"status\":\"pending\",\"priority\":\"medium\"}]}",
+            "pushes": true,
+        });
+        writer
+            .write_all(format!("{todos}\n").as_bytes())
+            .await
+            .unwrap();
+        let done = json!({"type": "done", "id": id});
+        writer
+            .write_all(format!("{done}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(captured) as _));
+    let cwd = PathBuf::from("/acp-test");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        runtime
+            .attach_existing_session_connected("existing".into(), cwd, false, reader, writer)
+            .await
+    })
+    .await
+    .expect("ACP resume timed out");
+    daemon.abort();
+    result.expect("resume completes");
+    let mut output = String::new();
+    while let Ok(chunk) = buffer_rx.try_recv() {
+        output.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let mut saw_plan = false;
+    for line in output.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["method"] == "session/update"
+            && value["params"]["sessionId"] == "existing"
+            && value["params"]["update"]["sessionUpdate"] == "plan"
+        {
+            saw_plan = true;
+        }
+    }
+    assert!(
+        saw_plan,
+        "saved todo snapshot must reach the client on resume"
+    );
+}
+
+struct CaptureWriter {
+    tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl tokio::io::AsyncWrite for CaptureWriter {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let _ = self.tx.send(buf.to_vec());
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
 
 #[cfg(unix)]
 #[tokio::test]
@@ -75,6 +192,7 @@ struct AcpTestHome {
     _directory: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_runtime_dir: Option<OsString>,
+    previous_socket: Option<OsString>,
 }
 
 impl AcpTestHome {
@@ -82,12 +200,17 @@ impl AcpTestHome {
         let directory = tempfile::tempdir().expect("ACP test home");
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        // A leaked JCODE_SOCKET would override the test runtime dir and make
+        // the fake daemon bind a real session's socket.
+        let previous_socket = jcode_env::var_os("JCODE_SOCKET");
+        crate::env::remove_var("JCODE_SOCKET");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
         Self {
             _directory: directory,
             previous_home,
             previous_runtime_dir,
+            previous_socket,
         }
     }
 }
@@ -103,6 +226,11 @@ impl Drop for AcpTestHome {
             crate::env::set_var("JCODE_RUNTIME_DIR", previous);
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
+        }
+        if let Some(previous) = &self.previous_socket {
+            crate::env::set_var("JCODE_SOCKET", previous);
+        } else {
+            crate::env::remove_var("JCODE_SOCKET");
         }
     }
 }
@@ -331,6 +459,27 @@ fn initialize_advertises_session_fork() {
 }
 
 #[test]
+fn subagents_capability_requires_an_object_shape() {
+    // Per the ACP v1 schema, clientCapabilities.subagents is an object
+    // capability (`{}`); scalars and null are not advertisements.
+    assert!(client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": {}}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": true}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": false}
+    })));
+    assert!(!client_advertises_subagents(&json!({
+        "clientCapabilities": {"subagents": null}
+    })));
+    assert!(!client_advertises_subagents(
+        &json!({"clientCapabilities": {}})
+    ));
+}
+
+#[test]
 fn fork_cwd_is_optional_but_must_be_absolute() {
     assert_eq!(optional_absolute_cwd(&json!({})).unwrap(), None);
     assert_eq!(optional_absolute_cwd(&json!({"cwd": "  "})).unwrap(), None);
@@ -384,7 +533,7 @@ fn initialize_full_advertises_jcode_extension_meta() {
 
 #[test]
 fn event_mapper_maps_tool_lifecycle() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
         name: "bash".to_string(),
@@ -409,8 +558,61 @@ fn event_mapper_maps_tool_lifecycle() {
 }
 
 #[test]
+fn turn_ended_closes_abandoned_tools_as_failed() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "straggler".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolExec {
+        id: "straggler".to_string(),
+        name: "bash".to_string(),
+    });
+    let updates = mapper.turn_ended(true);
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "straggler",
+            "status": "failed",
+        })]
+    );
+    // Completed tools are not re-closed and a second turn starts clean.
+    assert!(mapper.turn_ended(true).is_empty());
+}
+
+#[test]
+fn turn_ended_after_client_cancel_only_clears_buffers() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "cancelled".to_string(),
+        name: "bash".to_string(),
+    });
+    let updates = mapper.turn_ended(false);
+    assert!(updates.is_empty());
+    assert!(mapper.tool_inputs.is_empty());
+    assert!(mapper.open_tools.is_empty());
+}
+
+#[test]
+fn turn_ended_leaves_finished_tools_alone() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "done".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolDone {
+        id: "done".to_string(),
+        name: "bash".to_string(),
+        output: "ok".to_string(),
+        error: None,
+    });
+    assert!(mapper.turn_ended(true).is_empty());
+}
+
+#[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     for id in ["a", "b"] {
         mapper.map_event(ServerEvent::ToolStart {
             id: id.to_string(),
@@ -453,7 +655,7 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
 
 #[test]
 fn event_mapper_suppresses_incomplete_legacy_tool_input() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     assert!(
         mapper
             .map_event(ServerEvent::ToolInput {
@@ -798,6 +1000,349 @@ fn acp_turn_outcome_maps_terminal_limits_and_refusals() {
     assert_eq!(o.stop_reason(false), "end_turn");
 }
 
+fn subagent_member(session_id: &str, status: &str) -> crate::protocol::SwarmMemberStatus {
+    crate::protocol::SwarmMemberStatus {
+        session_id: session_id.to_string(),
+        report_back_to_session_id: Some("session1".to_string()),
+        status: status.to_string(),
+        task_label: Some(format!("task for {session_id}")),
+        friendly_name: None,
+        detail: None,
+        role: None,
+        is_headless: None,
+        live_attachments: None,
+        status_age_secs: None,
+        output_tail: None,
+        todo_progress: None,
+        todo_items: Vec::new(),
+        runtime: Default::default(),
+    }
+}
+
+#[test]
+fn event_mapper_emits_subagent_update_only_when_client_advertises_subagents() {
+    let members = vec![subagent_member("child-1", "running")];
+
+    let mut supported = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    let updates = supported.map_event(ServerEvent::SwarmStatus {
+        members: members.clone(),
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "subagent_update");
+    assert_eq!(updates[0]["sessionId"], "child-1");
+    assert_eq!(updates[0]["state"]["state"], "running");
+    assert_eq!(updates[0]["title"], "task for child-1");
+
+    let mut unsupported = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let updates = unsupported.map_event(ServerEvent::SwarmStatus { members });
+    assert!(
+        updates.is_empty(),
+        "swarm status must stay invisible without the subagents capability"
+    );
+}
+
+#[test]
+fn event_mapper_maps_reasoning_delta_to_agent_thought_chunk() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let updates = mapper.map_event(ServerEvent::ReasoningDelta {
+        text: "weighing options".to_string(),
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {
+                "type": "text",
+                "text": "weighing options",
+            }
+        })]
+    );
+}
+
+#[test]
+fn event_mapper_maps_todos_to_plan_updates() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let payload = json!({
+        "todos": [
+            {"content": "write tests", "status": "completed", "priority": "high"},
+            {"content": "review", "status": "in_progress", "priority": "medium"},
+            {"content": "ship", "status": "pending"},
+            {"content": "abandoned idea", "status": "cancelled"},
+        ]
+    })
+    .to_string();
+    let updates = mapper.map_event(ServerEvent::Todos {
+        session_id: "session1".to_string(),
+        payload,
+        pushes: true,
+    });
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionUpdate": "plan",
+            "entries": [
+                {"content": "write tests", "status": "completed", "priority": "high"},
+                {"content": "review", "status": "in_progress", "priority": "medium"},
+                {"content": "ship", "status": "pending", "priority": "medium"},
+            ]
+        })]
+    );
+}
+
+#[test]
+fn event_mapper_tolerates_malformed_todo_payloads() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    for payload in ["not json at all", "{\"todos\": \"not an array\"}"] {
+        let updates = mapper.map_event(ServerEvent::Todos {
+            session_id: "session1".to_string(),
+            payload: payload.to_string(),
+            pushes: true,
+        });
+        assert!(
+            updates.is_empty(),
+            "payload `{payload}` must map to nothing"
+        );
+    }
+}
+
+#[test]
+fn event_mapper_maps_subagent_lifecycle_states() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    // Broadcasts are full snapshots, so keep every announced member present.
+    let mut members = Vec::new();
+    for (status, state, stop_reason) in [
+        ("running", "running", None),
+        ("streaming", "running", None),
+        ("thinking", "running", None),
+        ("queued", "running", None),
+        ("running_stale", "unknown", None),
+        ("ready", "idle", None),
+        ("completed", "idle", Some("end_turn")),
+        ("done", "idle", Some("end_turn")),
+        ("failed", "idle", Some("error")),
+        ("crashed", "idle", Some("error")),
+        ("stopped", "idle", Some("cancelled")),
+        ("closed", "idle", Some("cancelled")),
+        ("disconnected", "idle", Some("cancelled")),
+        ("hibernating", "unknown", None),
+    ] {
+        members.push(subagent_member(&format!("member-{status}"), status));
+        let updates = mapper.map_event(ServerEvent::SwarmStatus {
+            members: members.clone(),
+        });
+        assert_eq!(updates.len(), 1, "status `{status}` must announce once");
+        assert_eq!(updates[0]["sessionId"], format!("member-{status}"));
+        assert_eq!(updates[0]["state"]["state"], state, "status `{status}`");
+        match stop_reason {
+            Some(reason) => assert_eq!(updates[0]["state"]["stopReason"], reason),
+            None => assert!(updates[0]["state"].get("stopReason").is_none()),
+        }
+    }
+
+    // A repeat broadcast with an unchanged state is deduplicated.
+    let same = mapper.map_event(ServerEvent::SwarmStatus {
+        members: members.clone(),
+    });
+    assert!(same.is_empty(), "unchanged state must not re-emit");
+
+    // A transition emits a state-only patch (no title).
+    let members: Vec<_> = members
+        .into_iter()
+        .map(|mut member| {
+            if member.session_id == "member-running" {
+                member.status = "failed".to_string();
+            }
+            member
+        })
+        .collect();
+    let changed = mapper.map_event(ServerEvent::SwarmStatus {
+        members: members.clone(),
+    });
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["state"]["state"], "idle");
+    assert_eq!(changed[0]["state"]["stopReason"], "error");
+    assert!(changed[0].get("title").is_none());
+}
+
+#[test]
+fn event_mapper_clears_the_plan_when_all_todos_are_cancelled() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    for payload in [
+        "{\"todos\": []}".to_string(),
+        json!({"todos": [
+            {"content": "dropped", "status": "cancelled"},
+        ]})
+        .to_string(),
+    ] {
+        let updates = mapper.map_event(ServerEvent::Todos {
+            session_id: "session1".to_string(),
+            payload,
+            pushes: true,
+        });
+        assert_eq!(
+            updates,
+            vec![json!({"sessionUpdate": "plan", "entries": []})],
+            "an all-cancelled snapshot must clear the client plan"
+        );
+    }
+}
+
+#[test]
+fn event_mapper_emits_terminal_update_once_for_a_vanished_member() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![
+            subagent_member("child-1", "running"),
+            subagent_member("child-2", "completed"),
+        ],
+    });
+    assert_eq!(updates.len(), 2);
+
+    // A broadcast without child-1 but still containing child-2 GC'd child-1.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-2", "completed")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionId"], "child-1");
+    assert_eq!(updates[0]["state"]["state"], "idle");
+    assert_eq!(updates[0]["state"]["stopReason"], "cancelled");
+
+    // The terminal update is emitted once; repeats stay silent.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-2", "completed")],
+    });
+    assert!(
+        updates.is_empty(),
+        "vanished member must not be re-announced"
+    );
+
+    // An empty snapshot never vanishes members (may precede spawn completion).
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: Vec::new(),
+    });
+    assert!(updates.is_empty());
+}
+
+#[test]
+fn event_mapper_shows_nested_workers_through_the_report_back_chain() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    let mut grandchild = subagent_member("grandchild", "running");
+    grandchild.report_back_to_session_id = Some("child-1".to_string());
+    let mut unrelated = subagent_member("other-swarm-member", "running");
+    unrelated.report_back_to_session_id = Some("elsewhere".to_string());
+
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "running"), grandchild, unrelated],
+    });
+    let ids: Vec<&str> = updates
+        .iter()
+        .map(|update| update["sessionId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["child-1", "grandchild"]);
+}
+
+#[test]
+fn event_mapper_keeps_grandchildren_reachable_after_parent_leaves_broadcasts() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    let mut grandchild = subagent_member("grandchild", "running");
+    grandchild.report_back_to_session_id = Some("child-1".to_string());
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "completed"), grandchild],
+    });
+
+    // The terminal parent ages out of retention; the grandchild still
+    // updates and the vanished parent needs no cancel update.
+    let mut completed = subagent_member("grandchild", "completed");
+    completed.report_back_to_session_id = Some("child-1".to_string());
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![completed],
+    });
+    assert_eq!(
+        updates.len(),
+        1,
+        "grandchild must stay visible without its parent"
+    );
+    assert_eq!(updates[0]["sessionId"], "grandchild");
+    assert_eq!(updates[0]["state"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn event_mapper_emits_updates_for_terminal_transitions_sharing_a_coarse_state() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "ready")],
+    });
+    // ready -> stopped stays idle->idle; the cancellation must still emit.
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "stopped")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["state"]["stopReason"], "cancelled");
+
+    // completed -> failed flips only the stop reason, which must still emit.
+    mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "completed")],
+    });
+    let updates = mapper.map_event(ServerEvent::SwarmStatus {
+        members: vec![subagent_member("child-1", "failed")],
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["state"]["stopReason"], "error");
+}
+
+#[test]
+fn event_mapper_maps_legacy_todo_status_synonyms() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    let payload = json!({
+        "todos": [
+            {"content": "shipped", "status": "done"},
+            {"content": "ongoing", "status": "in progress"},
+            {"content": "later", "status": "Finished"},
+        ]
+    })
+    .to_string();
+    let updates = mapper.map_event(ServerEvent::Todos {
+        session_id: "session1".to_string(),
+        payload,
+        pushes: true,
+    });
+    let entries = updates[0]["entries"].as_array().unwrap();
+    let statuses: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["completed", "in_progress", "completed"]);
+}
+
+#[test]
+fn event_mapper_forgets_tool_input_after_tool_done() {
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
+    mapper.map_event(ServerEvent::ToolStart {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+    });
+    mapper.map_event(ServerEvent::ToolInput {
+        id: Some("tool1".to_string()),
+        delta: "{\"command\":\"true\"}".to_string(),
+    });
+    let updates = mapper.map_event(ServerEvent::ToolDone {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+        output: "ok".to_string(),
+        error: None,
+    });
+    // The done update still carries the input, then the buffer is dropped.
+    assert_eq!(updates[0]["rawInput"]["command"], "true");
+    assert!(mapper.tool_inputs.is_empty());
+    let updates = mapper.map_event(ServerEvent::ToolDone {
+        id: "tool1".to_string(),
+        name: "bash".to_string(),
+        output: "again".to_string(),
+        error: None,
+    });
+    assert!(updates[0].get("rawInput").is_none());
+}
+
 #[test]
 fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     let mut o = TurnOutcome::default();
@@ -810,7 +1355,7 @@ fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
 
 #[test]
 fn memory_injected_notices_enabled_emits_notice() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let updates = mapper.map_event(ServerEvent::MemoryInjected {
         count: 3,
         prompt: "p".into(),
@@ -827,7 +1372,7 @@ fn memory_injected_notices_enabled_emits_notice() {
 
 #[test]
 fn memory_injected_notices_disabled_falls_back_to_chunk() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false, false);
     let updates = mapper.map_event(ServerEvent::MemoryInjected {
         count: 2,
         prompt: String::new(),
@@ -866,7 +1411,7 @@ fn notification_event(scope: Option<&str>, message: &str) -> ServerEvent {
 
 #[test]
 fn notification_notice_drops_heading_repeated_in_title() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let message = "**Background task** `abc123` · `bash` · ✓ completed · 12.5s · exit 0\n\n```text\nCompiling...\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
     let updates = mapper.map_event(notification_event(Some("background_task"), message));
     assert_eq!(updates.len(), 1);
@@ -887,7 +1432,7 @@ fn notification_notice_drops_heading_repeated_in_title() {
 
 #[test]
 fn notification_notice_keeps_headings_with_extra_detail() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let stalled = "**Background task stalled** `abc` · `bash` · no output for 30s\n\n_No output captured yet._";
     let updates = mapper.map_event(notification_event(Some("background_task"), stalled));
     let description = updates[0]["description"].as_str().unwrap();
@@ -903,7 +1448,7 @@ fn notification_notice_keeps_headings_with_extra_detail() {
 
 #[test]
 fn notification_notice_completed_task_preview_is_plain() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let message = "**Background task**\n\n```text\nstep one done\nstep two done\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
     let updates = mapper.map_event(notification_event(Some("background_task"), message));
     let description = updates[0]["description"].as_str().unwrap();
@@ -919,7 +1464,7 @@ fn notification_notice_completed_task_preview_is_plain() {
 
 #[test]
 fn notification_notice_strips_links_and_single_asterisk_emphasis() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let message = "**Background task** `abc123` · rerouted *temporarily*, see [run log](https://example.com/logs)";
     let updates = mapper.map_event(notification_event(Some("background_task"), message));
     let description = updates[0]["description"].as_str().unwrap();
@@ -931,7 +1476,7 @@ fn notification_notice_strips_links_and_single_asterisk_emphasis() {
 
 #[test]
 fn notification_notice_strips_paired_underscores_fully() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let updates = mapper.map_event(notification_event(
         Some("background_task"),
         "_temporarily_ rerouted",
@@ -941,7 +1486,7 @@ fn notification_notice_strips_paired_underscores_fully() {
 
 #[test]
 fn notification_notice_keeps_inline_code_content_verbatim() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let updates = mapper.map_event(notification_event(
         Some("background_task"),
         "cleaned logs: `rm *.log` in _tmp_",
@@ -954,7 +1499,7 @@ fn notification_notice_keeps_inline_code_content_verbatim() {
 
 #[test]
 fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     assert_eq!(
         mapper
             .map_event(notification_event(Some("background_activity"), "working"))
@@ -969,7 +1514,7 @@ fn notification_dedupes_repeats_and_falls_back_when_notices_disabled() {
     let from_name = mapper.map_event(notification_event(None, "hello"));
     assert_eq!(from_name[0]["title"], "worker");
 
-    let mut fallback = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let mut fallback = EventMapper::new("s".into(), AcpProfile::Standard, false, false);
     let updates = fallback.map_event(notification_event(Some("background_task"), "progress"));
     assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
     assert!(
@@ -995,7 +1540,7 @@ fn notification_dedupe_distinguishes_senders_and_types() {
         }
     }
 
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     // Same message from two different senders: both notify.
     mapper.map_event(named_notification(
         "worker",
@@ -1025,7 +1570,7 @@ fn notification_dedupe_distinguishes_senders_and_types() {
 
 #[test]
 fn memory_activity_dedupes_repeated_state() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
     let first = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
         reason: "turn end".into(),
     }));
@@ -1044,7 +1589,7 @@ fn memory_activity_dedupes_repeated_state() {
 
 #[test]
 fn memory_activity_fallback_only_for_long_running_states() {
-    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false);
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, false, false);
     let extracting = mapper.map_event(memory_activity(MemoryStateSnapshot::Extracting {
         reason: "turn end".into(),
     }));
@@ -1095,9 +1640,9 @@ fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
             name: "read".into(),
         },
     ] {
-        let plain = EventMapper::new("session".into(), AcpProfile::Standard, false)
+        let plain = EventMapper::new("session".into(), AcpProfile::Standard, false, false)
             .map_event(event.clone());
-        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false)
+        let wrapped = EventMapper::new("session".into(), AcpProfile::Standard, false, false)
             .map_event(turn_envelope(turn_envelope(event)));
         assert!(!plain.is_empty());
         assert_eq!(wrapped, plain);
@@ -1108,23 +1653,15 @@ fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
 async fn reader_unwraps_terminal_events_before_request_waiters() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new(
-        "session".into(),
-        reader,
-        writer,
-        1,
-        AcpProfile::Standard,
-        false,
-    );
+    let session = DaemonSession::new("session".into(), reader, writer, 1);
     let (_, mut peer_writer) = peer.into_split();
     let event = turn_envelope(turn_envelope(ServerEvent::Done { id: 42 }));
     let mut json = serde_json::to_string(&event).unwrap();
     json.push('\n');
     peer_writer.write_all(json.as_bytes()).await.unwrap();
-    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Jcode, None, None);
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        runtime.wait_for_done(&session, 42),
+        wait_for_done(&session, 42),
     )
     .await
     .expect("wrapped Done must terminate request waiter")
@@ -1140,14 +1677,8 @@ static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 async fn wait_loops_reemit_notice_after_unrelated_event() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new(
-        "session".into(),
-        reader,
-        writer,
-        1,
-        AcpProfile::Standard,
-        true,
-    );
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
     let (_, mut peer_writer) = peer.into_split();
 
     let feed = |event: ServerEvent| {
@@ -1220,14 +1751,8 @@ async fn wait_loops_reemit_notice_after_unrelated_event() {
 async fn wait_loops_forward_notifications_instead_of_dropping() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new(
-        "session".into(),
-        reader,
-        writer,
-        1,
-        AcpProfile::Standard,
-        true,
-    );
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
     let (_, mut peer_writer) = peer.into_split();
 
     let feed = |event: ServerEvent| {
@@ -1278,7 +1803,7 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
     // Done event reset its dedupe memory: a later identical message still
     // notifies.
     let mapper = session
-        .notice_mapper
+        .mapper
         .lock()
         .expect("notice mapper poisoned");
     assert!(mapper.last_notification.is_none());
