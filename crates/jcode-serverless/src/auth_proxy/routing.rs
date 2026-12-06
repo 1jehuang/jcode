@@ -9,6 +9,7 @@ pub(super) struct VaultState {
     pub secrets: HashMap<(String, String), SecretString>,
     pub routing: HashMap<String, VaultRoutingManifest>,
     pub revisions: HashMap<String, u64>,
+    pub oauth: HashMap<(String, String), super::oauth::OAuthCredential>,
 }
 
 #[derive(serde::Deserialize)]
@@ -17,21 +18,25 @@ pub(super) enum VaultImport {
     Snapshot {
         credentials: HashMap<String, String>,
         routing: VaultRoutingManifest,
+        #[serde(default)]
+        oauth_credentials: HashMap<String, super::oauth::OAuthCredential>,
     },
     Legacy(HashMap<String, String>),
 }
 
 impl TenantSecretVault {
     pub(super) fn import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
-        let (credentials, routing) = match request {
+        let (credentials, routing, oauth) = match request {
             VaultImport::Snapshot {
                 credentials,
                 routing,
+                oauth_credentials,
             } => {
                 validate_manifest(&routing, &credentials)?;
-                (credentials, Some(routing))
+                super::oauth::validate_oauth(&oauth_credentials, &credentials)?;
+                (credentials, Some(routing), oauth_credentials)
             }
-            VaultImport::Legacy(credentials) => (credentials, None),
+            VaultImport::Legacy(credentials) => (credentials, None, HashMap::new()),
         };
         anyhow::ensure!(credentials.len() <= 256, "too many vault credentials");
         let tenant = tenant.as_key().to_string();
@@ -40,6 +45,10 @@ impl TenantSecretVault {
         // or a changed slot order cannot leave a stale credential selectable.
         if routing.is_some() {
             state.secrets.retain(|(owner, _), _| owner != &tenant);
+        }
+        state.oauth.retain(|(owner, _), _| owner != &tenant);
+        for (slot, credential) in oauth {
+            state.oauth.insert((tenant.clone(), slot), credential);
         }
         let mut count = 0;
         for (slot, secret) in credentials {
@@ -80,6 +89,9 @@ impl TenantSecretVault {
         let secret = state.secrets.get(&(tenant.to_string(), slot.to_string()))?;
         Some(serde_json::json!({
             "secret": secret.expose(),
+            "expires_at_unix_ms": state.oauth.get(&(tenant.to_string(), slot.to_string())).map(|o| o.expires_at_unix_ms),
+            "account_id": state.oauth.get(&(tenant.to_string(), slot.to_string())).and_then(|o| o.account_id.as_deref()),
+            "id_token": state.oauth.get(&(tenant.to_string(), slot.to_string())).and_then(|o| o.id_token.as_deref()),
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
         }))
     }
@@ -205,6 +217,7 @@ mod tests {
         VaultImport::Snapshot {
             credentials: HashMap::from([(slot.to_string(), "canary".to_string())]),
             routing: manifest,
+            oauth_credentials: HashMap::new(),
         }
     }
 
@@ -266,6 +279,7 @@ mod tests {
                 VaultImport::Snapshot {
                     credentials: HashMap::new(),
                     routing: VaultRoutingManifest::default(),
+                    oauth_credentials: HashMap::new(),
                 },
             )
             .unwrap();

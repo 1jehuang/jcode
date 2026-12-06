@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+mod oauth;
 mod routing;
 use routing::{VaultImport, VaultState};
 
@@ -94,6 +95,7 @@ impl TenantGrantSigner {
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
+    refresh_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl TenantSecretVault {
@@ -109,6 +111,8 @@ impl TenantSecretVault {
         );
         // Only an atomic snapshot can authorize alternate identities. A legacy
         // mutation must revoke policy rather than reuse stale slot metadata.
+        map.oauth
+            .remove(&(tenant_id.as_key().to_string(), provider.to_string()));
         map.routing.remove(tenant_id.as_key());
         let revision = map
             .revisions
@@ -335,9 +339,41 @@ async fn handle_connection(
         client.flush().await?;
         return Ok(());
     }
-    if request_line.starts_with("GET /v1/vault/credential ") {
+    if request_line.starts_with("GET /v1/vault/credential ")
+        || request_line.starts_with("POST /v1/vault/credential/refresh ")
+    {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
-        let Some(snapshot) = vault.credential_snapshot(&tenant_key, lookup_provider) else {
+        let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
+            serde_json::from_slice(&body).ok()
+        } else {
+            None
+        };
+        let rejected_secret = rejected
+            .as_ref()
+            .and_then(|v| v["rejected_secret"].as_str());
+        if request_line.starts_with("POST ") && rejected_secret.is_none() {
+            return write_error(
+                &mut client,
+                "400 Bad Request",
+                "missing rejected credential",
+            )
+            .await;
+        }
+        let snapshot = match vault
+            .refreshed_credential(&tenant_key, lookup_provider, rejected_secret)
+            .await
+        {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                return write_error(
+                    &mut client,
+                    "503 Service Unavailable",
+                    "credential refresh unavailable",
+                )
+                .await;
+            }
+        };
+        let Some(snapshot) = snapshot else {
             return write_error(
                 &mut client,
                 "404 Not Found",
@@ -359,6 +395,18 @@ async fn handle_connection(
         && req_prov != provider
     {
         return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
+    }
+    if vault
+        .refresh_if_needed(&tenant_key, &provider)
+        .await
+        .is_err()
+    {
+        return write_error(
+            &mut client,
+            "503 Service Unavailable",
+            "credential renewal unavailable",
+        )
+        .await;
     }
     let Some(secret) = vault.get(&tenant_key, &provider) else {
         return write_error(&mut client, "403 Forbidden", "no credential for tenant").await;
