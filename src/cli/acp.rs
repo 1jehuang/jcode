@@ -1621,7 +1621,8 @@ impl AcpRuntime {
                 mapper.map_event(event.clone())
             };
             for update in updates {
-                self.write_notification("session/update", update).await?;
+                let params = json!({"sessionId": session.session_id, "update": update});
+                self.write_notification("session/update", params).await?;
             }
         }
         Ok(event)
