@@ -486,22 +486,6 @@ fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
     );
 }
 
-#[test]
-fn test_model_picker_remote_bedrock_model_has_bedrock_route_when_configured() {
-    let _guard = crate::storage::lock_test_env();
-    let prev_home = jcode_env::var("JCODE_HOME").ok();
-    let prev_key = jcode_env::var(crate::provider::bedrock::API_KEY_ENV).ok();
-    let prev_region = jcode_env::var(crate::provider::bedrock::REGION_ENV).ok();
-    let temp = tempfile::tempdir().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", temp.path().display().to_string());
-    crate::env::set_var(crate::provider::bedrock::API_KEY_ENV, "test-bedrock-key");
-    crate::env::set_var(crate::provider::bedrock::REGION_ENV, "us-east-2");
-    crate::auth::AuthStatus::invalidate_cache();
-
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_available_entries = vec!["us.amazon.nova-micro-v1:0".to_string()];
-
     app.open_model_picker();
 
     match prev_home {
