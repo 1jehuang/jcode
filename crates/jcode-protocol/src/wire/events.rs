@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// One injected memory and the store it came from ("project" or "global").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryInjectionEntry {
+    pub id: String,
+    pub scope: String,
+}
+
 /// A provider-reported account limit beyond the two legacy quota slots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountUsageWindow {
@@ -500,6 +507,10 @@ pub enum ServerEvent {
         /// Age of the precomputed memory payload at injection time
         #[serde(default)]
         computed_age_ms: u64,
+        /// Which memories were injected and from which store, when the
+        /// injection path tracked selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entries: Option<Vec<MemoryInjectionEntry>>,
     },
 
     /// Memory activity state update for remote clients.

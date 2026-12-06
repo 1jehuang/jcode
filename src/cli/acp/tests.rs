@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::MemoryActivitySnapshot;
+use crate::protocol::{MemoryActivitySnapshot, MemoryInjectionEntry};
 use std::ffi::OsString;
 use std::io::Read;
 #[cfg(unix)]
@@ -1506,12 +1506,96 @@ fn memory_injected_notices_enabled_emits_notice() {
         display_prompt: None,
         prompt_chars: 120,
         computed_age_ms: 50,
+        entries: None,
     });
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["sessionUpdate"], "notice");
     assert_eq!(updates[0]["severity"], "info");
     assert_eq!(updates[0]["title"], "Memory injected");
     assert!(updates[0]["description"].as_str().unwrap().contains("3"));
+    let meta = &updates[0]["_meta"]["com.jcode/memoryInjection"];
+    assert_eq!(meta["count"], 3);
+    assert_eq!(meta["prompt"], "p");
+    assert_eq!(meta["prompt_chars"], 120);
+    assert_eq!(meta["computed_age_ms"], 50);
+    assert_eq!(meta["entries"].as_array().unwrap().len(), 0);
+    // No custom keys at the update root beyond the standard fields and _meta.
+    let root = updates[0].as_object().unwrap();
+    for key in root.keys() {
+        assert!(
+            matches!(
+                key.as_str(),
+                "sessionUpdate" | "severity" | "title" | "description" | "_meta"
+            ),
+            "unexpected root key {key}"
+        );
+    }
+}
+
+#[test]
+fn memory_injected_notice_meta_carries_entry_scopes() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
+    let updates = mapper.map_event(ServerEvent::MemoryInjected {
+        count: 2,
+        prompt: "p".into(),
+        display_prompt: None,
+        prompt_chars: 10,
+        computed_age_ms: 1,
+        entries: Some(vec![
+            MemoryInjectionEntry {
+                id: "mem-1".into(),
+                scope: "project".into(),
+            },
+            MemoryInjectionEntry {
+                id: "mem-2".into(),
+                scope: "global".into(),
+            },
+        ]),
+    });
+    assert_eq!(updates.len(), 1);
+    let entries = updates[0]["_meta"]["com.jcode/memoryInjection"]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries[0]["id"], "mem-1");
+    assert_eq!(entries[0]["scope"], "project");
+    assert_eq!(entries[1]["id"], "mem-2");
+    assert_eq!(entries[1]["scope"], "global");
+}
+
+#[test]
+fn kv_cache_miss_emits_notice_with_meta() {
+    let mut mapper = EventMapper::new("s".into(), AcpProfile::Standard, true, false);
+    let updates = mapper.map_event(ServerEvent::KvCacheMiss {
+        reason: "tools_changed".into(),
+        harness_caused: true,
+        missed_tokens: 500,
+        expected_tokens: 900,
+        read_tokens: 400,
+        documented_cause: Some("tool list changed".into()),
+        message: "KV cache missed 500 tokens".into(),
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["sessionUpdate"], "notice");
+    assert_eq!(updates[0]["severity"], "info");
+    assert_eq!(updates[0]["title"], "KV cache miss");
+    assert_eq!(updates[0]["description"], "KV cache missed 500 tokens");
+    let meta = &updates[0]["_meta"]["com.jcode/kvCacheMiss"];
+    assert_eq!(meta["reason"], "tools_changed");
+    assert_eq!(meta["harness_caused"], true);
+    assert_eq!(meta["missed_tokens"], 500);
+    assert_eq!(meta["expected_tokens"], 900);
+    assert_eq!(meta["read_tokens"], 400);
+    assert_eq!(meta["documented_cause"], "tool list changed");
+    let root = updates[0].as_object().unwrap();
+    for key in root.keys() {
+        assert!(
+            matches!(
+                key.as_str(),
+                "sessionUpdate" | "severity" | "title" | "description" | "_meta"
+            ),
+            "unexpected root key {key}"
+        );
+    }
 }
 
 #[test]
@@ -1523,6 +1607,7 @@ fn memory_injected_notices_disabled_falls_back_to_chunk() {
         display_prompt: None,
         prompt_chars: 40,
         computed_age_ms: 10,
+        entries: None,
     });
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["sessionUpdate"], "agent_message_chunk");
