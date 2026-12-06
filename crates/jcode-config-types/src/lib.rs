@@ -1311,6 +1311,23 @@ pub struct ProviderConfig {
     /// (OpenAI API), and WebSocket permessage-deflate (Responses sockets).
     /// Overridable via `JCODE_REQUEST_COMPRESSION`.
     pub request_compression: String,
+    /// Base delay (seconds) between auto-retry attempts after a remote request
+    /// error. The actual backoff is linear: `base * attempt_number`. Default: 2.
+    /// Overridable via `JCODE_AUTO_RETRY_BASE_DELAY_SECS`. Raise this for shared
+    /// gateways that return 429 without a `retry-after` header, so retries are
+    /// gentler instead of hammering the endpoint at 2s/4s/6s.
+    #[serde(
+        default = "default_auto_retry_base_delay_secs",
+        deserialize_with = "deserialize_auto_retry_base_delay_secs"
+    )]
+    pub auto_retry_base_delay_secs: u64,
+    /// Whether jcode should automatically retry transient remote failures.
+    /// Default: true. Overridable via `JCODE_AUTO_RETRY_ENABLED`.
+    pub auto_retry_enabled: bool,
+    /// Maximum auto-retry attempts before giving up and surfacing the error.
+    /// Default: 3. Overridable via `JCODE_AUTO_RETRY_MAX_ATTEMPTS`. Raise this
+    /// for shared services that need more time to free up capacity.
+    pub auto_retry_max_attempts: u8,
     /// Whether the destructive-command risk gate is enabled.
     /// When enabled (default), the bash tool refuses catastrophic commands
     /// and requires justification for risky ones. When disabled, all commands
@@ -1353,6 +1370,9 @@ impl Default for ProviderConfig {
             max_retries: 8,
             retry_backoff_cap_secs: 30,
             request_compression: "auto".to_string(),
+            auto_retry_base_delay_secs: 2,
+            auto_retry_enabled: true,
+            auto_retry_max_attempts: 3,
             risk_gate_enabled: true,
         }
     }
