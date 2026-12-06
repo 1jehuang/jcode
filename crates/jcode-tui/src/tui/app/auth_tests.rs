@@ -20,7 +20,6 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
         ]
         .map(|key| (key, jcode_env::var_os(key))),
     );
->>>>>>> 347f6c993 (isolate named-profile auth tests from ambient JCODE_PROVIDER_PROFILE_* env)
     crate::env::set_var("JCODE_HOME", temp.path());
     for (key, _) in _restore.0.iter().skip(1) {
         crate::env::remove_var(key);
