@@ -1176,7 +1176,7 @@ impl App {
     ) {
         self.model_picker_load_request_id = self.model_picker_load_request_id.wrapping_add(1);
         let request_id = self.model_picker_load_request_id;
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&self.remote_model_options);
         let (tx, rx) = std::sync::mpsc::channel();
         let build = move || {
             let routes_started = std::time::Instant::now();
@@ -1333,14 +1333,17 @@ impl App {
         preserve_input: bool,
         cache_entries: bool,
     ) -> Vec<crate::provider::ModelRoute> {
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&routes);
         let outcome = Self::build_model_picker_entries(ctx, routes, routes_ms, picker_started);
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
     }
 
     /// Snapshot of the App state the picker entry builder needs, so the
     /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
+    fn model_picker_build_context(
+        &self,
+        routes: &[crate::provider::ModelRoute],
+    ) -> ModelPickerBuildContext {
         ModelPickerBuildContext {
             is_remote: self.is_remote,
             current_model: if self.is_remote {
@@ -1358,7 +1361,8 @@ impl App {
                 self.provider.display_name()
             },
             remote_provider_name: self.remote_provider_name.clone(),
-            current_api_method: self.current_route_api_method(),
+            // Synchronous remote builds have moved the catalog out of App.
+            current_api_method: self.current_route_api_method_with_routes(routes),
             current_effort: if self.is_remote {
                 self.remote_reasoning_effort.clone()
             } else {

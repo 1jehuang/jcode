@@ -992,6 +992,7 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             return matches!(
                 api_method,
                 crate::provider::ModelRouteApiMethod::AntigravityHttps
+                    | crate::provider::ModelRouteApiMethod::AntigravityAcp
             ) || route.provider.eq_ignore_ascii_case("Antigravity");
         }
         "jcode" => {

@@ -1100,6 +1100,172 @@ fn test_fallback_uses_remote_openai_credential_over_stale_route() {
 }
 
 #[test]
+fn test_remote_antigravity_route_method_and_picker_follow_advertised_transport() {
+    for method in ["https", "acp", "antigravity-acp"] {
+        // Exercise both the synchronous (catalog moved out of App) and
+        // background picker builders.
+        for route_count in [1, 257] {
+            with_temp_jcode_home(|| {
+                let mut app = create_test_app();
+                app.is_remote = true;
+                app.remote_provider_name = Some("Antigravity".into());
+                app.remote_provider_model = Some("gemini-4-neon-low".into());
+                // Historical metadata from the other transport must not win.
+                app.session.route_api_method =
+                    Some(if method == "https" { "acp" } else { "https" }.into());
+                app.remote_model_options = (0..route_count)
+                    .map(|index| crate::provider::ModelRoute {
+                        model: if index == 0 {
+                            "gemini-4-neon-low".into()
+                        } else {
+                            format!("gemini-future-{index}")
+                        },
+                        provider: "Antigravity".into(),
+                        api_method: method.into(),
+                        available: true,
+                        detail: String::new(),
+                        usage: None,
+                        cheapness: None,
+                    })
+                    .collect();
+                assert_eq!(app.current_route_api_method().as_deref(), Some(method));
+                app.session.route_api_method = None;
+                assert_eq!(app.current_route_api_method().as_deref(), Some(method));
+
+                app.open_model_picker();
+                wait_for_model_picker_load(&mut app);
+                let picker = app.inline_interactive_state.as_ref().unwrap();
+                let current: Vec<_> = picker.entries.iter().filter(|e| e.is_current).collect();
+                assert_eq!(current.len(), 1, "{method}, {route_count} routes");
+                assert_eq!(current[0].name, "gemini-4-neon-low");
+                assert_eq!(current[0].active_option().unwrap().api_method, method);
+                assert_eq!(app.current_route_api_method().as_deref(), Some(method));
+            });
+        }
+    }
+}
+
+#[test]
+fn test_antigravity_route_method_defaults_and_session_metadata() {
+    with_temp_jcode_home(|| {
+        let mut app = create_named_provider_test_app("Antigravity", "gemini-4-neon-low");
+        // Local Antigravity runs ACP, regardless of a historical HTTPS route.
+        app.session.route_api_method = Some("https".into());
+        assert_eq!(app.current_route_api_method().as_deref(), Some("acp"));
+
+        app.is_remote = true;
+        app.remote_provider_name = Some("Antigravity".into());
+        app.remote_provider_model = Some("gemini-4-neon-low".into());
+        for method in ["https", "acp", "antigravity-acp"] {
+            app.session.route_api_method = Some(method.into());
+            assert_eq!(app.current_route_api_method().as_deref(), Some(method));
+        }
+        app.session.route_api_method = Some("claude-oauth".into());
+        assert_eq!(app.current_route_api_method().as_deref(), Some("acp"));
+        app.session.route_api_method = None;
+        assert_eq!(app.current_route_api_method().as_deref(), Some("acp"));
+
+        let route = crate::provider::ModelRoute {
+            model: "gemini-4-neon-low".into(),
+            provider: "Antigravity".into(),
+            api_method: "https".into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        let mut wrong_model = route.clone();
+        wrong_model.model = "other-model".into();
+        let mut wrong_provider = route.clone();
+        wrong_provider.provider = "other-provider".into();
+        let mut wrong_method = route.clone();
+        wrong_method.api_method = "claude-oauth".into();
+        app.remote_model_options = vec![wrong_model, wrong_provider, wrong_method];
+        assert_eq!(app.current_route_api_method().as_deref(), Some("acp"));
+
+        // If both transports are advertised, prefer the selected wire method.
+        app.remote_model_options = vec![route.clone(), route];
+        app.remote_model_options[1].api_method = "acp".into();
+        for method in ["https", "acp"] {
+            app.session.route_api_method = Some(method.into());
+            assert_eq!(app.current_route_api_method().as_deref(), Some(method));
+        }
+    });
+}
+
+#[test]
+fn test_remote_antigravity_fallback_excludes_legacy_login_in_manual_and_auto_modes() {
+    for mode in ["manual", "countdown"] {
+        for (active, advertised) in [("acp", "https"), ("https", "acp")] {
+            with_temp_jcode_home(|| {
+                write_test_config(&format!(
+                    "[provider]\ncross_provider_failover = \"{mode}\"\nexhausted_usage_immediate_failover = false\n"
+                ));
+                seed_failover_openai_fox();
+                let mut pool = crate::auth::account_pool::AccountPool::load();
+                pool.members = vec!["antigravity".into(), "openai:openai-fox".into()];
+                pool.save().unwrap();
+
+                let mut app = create_test_app();
+                app.is_remote = true;
+                app.remote_provider_name = Some("Antigravity".into());
+                app.remote_provider_model = Some("gemini-4-neon-low".into());
+                app.session.route_api_method = Some(active.into());
+                app.remote_model_options = ["gemini-4-neon-low", "gemini-4-neon-high"]
+                    .into_iter()
+                    .map(|model| crate::provider::ModelRoute {
+                        model: model.into(),
+                        provider: "Antigravity".into(),
+                        api_method: advertised.into(),
+                        available: true,
+                        detail: String::new(),
+                        usage: None,
+                        cheapness: None,
+                    })
+                    .collect();
+                let mut target = openai_oauth_route("gpt-5.4");
+                target.api_method = "openai-oauth@openai-fox".into();
+                app.remote_model_options.push(target);
+                assert!(app.offer_fallback_after_error_with_payload(
+                    "Antigravity token expired; please log in again",
+                    Some(FallbackResendPayload {
+                        retry_attempts: 0,
+                        content: "retry me".into(),
+                        images: vec![],
+                        is_system: false,
+                        auto_retry: false,
+                        system_reminder: None,
+                        raw_input: None,
+                    }),
+                ));
+                if mode == "manual" {
+                    assert!(app.pending_provider_failover.is_none());
+                    assert_eq!(
+                        app.pending_fallback_offer
+                            .as_ref()
+                            .unwrap()
+                            .selection
+                            .api_method,
+                        "openai-oauth@openai-fox"
+                    );
+                } else {
+                    assert!(app.pending_fallback_offer.is_none());
+                    assert_eq!(
+                        app.pending_provider_failover
+                            .as_ref()
+                            .unwrap()
+                            .prompt
+                            .target_route
+                            .as_deref(),
+                        Some("openai-oauth@openai-fox:gpt-5.4")
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn test_fallback_remote_without_credential_preserves_route_metadata() {
     with_temp_jcode_home(|| {
         let (mut app, _) = create_dual_method_test_app();
