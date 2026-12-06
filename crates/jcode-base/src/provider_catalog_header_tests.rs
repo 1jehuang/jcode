@@ -226,7 +226,7 @@ fn anthropic_bridge_serializes_merged_headers_with_profile_precedence() {
     apply_named_provider_profile_env("corporate-claude").expect("apply Anthropic profile");
 
     let headers: std::collections::BTreeMap<String, String> = serde_json::from_str(
-        &std::env::var("JCODE_ANTHROPIC_HEADERS").expect("custom headers env"),
+        &jcode_env::var("JCODE_ANTHROPIC_HEADERS").expect("custom headers env"),
     )
     .expect("headers JSON");
     assert_eq!(
@@ -282,7 +282,7 @@ fn anthropic_bridge_removes_headers_env_when_no_overrides_apply() {
 
     crate::env::set_var("JCODE_ANTHROPIC_HEADERS", r#"{"stale":"yes"}"#);
     apply_named_provider_profile_env("corporate-claude").expect("apply Anthropic profile");
-    assert!(std::env::var_os("JCODE_ANTHROPIC_HEADERS").is_none());
+    assert!(jcode_env::var_os("JCODE_ANTHROPIC_HEADERS").is_none());
 
     crate::config::Config::invalidate_cache();
 }
