@@ -935,6 +935,9 @@ pub(crate) mod calibration {
             (Role::Dim, "#586e75"),
             (Role::UserBg, "#073642"),
             (Role::SelectionBg, "#073642"),
+            (Role::Link, "#268bd2"),
+            (Role::InlineCode, "#93a1a1"),
+            (Role::CodeBg, "#073642"),
         ])
     }
 
@@ -953,6 +956,9 @@ pub(crate) mod calibration {
             (Role::Dim, "#665c54"),
             (Role::UserBg, "#3c3836"),
             (Role::SelectionBg, "#504945"),
+            (Role::Link, "#83a598"),
+            (Role::InlineCode, "#ebdbb2"),
+            (Role::CodeBg, "#3c3836"),
         ])
     }
 
@@ -971,6 +977,9 @@ pub(crate) mod calibration {
             (Role::Dim, "#6272a4"),
             (Role::UserBg, "#282a36"),
             (Role::SelectionBg, "#44475a"),
+            (Role::Link, "#8be9fd"),
+            (Role::InlineCode, "#f8f8f2"),
+            (Role::CodeBg, "#282a36"),
         ])
     }
 
@@ -989,6 +998,9 @@ pub(crate) mod calibration {
             (Role::Dim, "#4c566a"),
             (Role::UserBg, "#3b4252"),
             (Role::SelectionBg, "#434c5e"),
+            (Role::Link, "#88c0d0"),
+            (Role::InlineCode, "#eceff4"),
+            (Role::CodeBg, "#3b4252"),
         ])
     }
 
@@ -1005,6 +1017,9 @@ pub(crate) mod calibration {
             (Role::Error, "#494338"),
             (Role::AiText, "#4a4438"),
             (Role::UserText, "#4a4539"),
+            (Role::Link, "#4b4438"),
+            (Role::InlineCode, "#494437"),
+            (Role::CodeBg, "#4a4538"),
         ])
     }
 
@@ -1019,6 +1034,7 @@ pub(crate) mod calibration {
             (Role::Success, "#0000ff"),
             (Role::Warning, "#ff0080"),
             (Role::Error, "#80ff00"),
+            (Role::Link, "#8000ff"),
         ])
     }
 
