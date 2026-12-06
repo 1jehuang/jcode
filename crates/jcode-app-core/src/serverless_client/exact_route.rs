@@ -43,6 +43,7 @@ impl Selection {
                 .into(),
             ));
         }
+        let model_only = !request.contains(':');
         let (provider, model, method) = if let Some((prefix, model)) = request.split_once(':') {
             ensure!(
                 !model.trim().is_empty(),
@@ -89,7 +90,9 @@ impl Selection {
                 model,
                 api_method: method,
             }),
-            allow_account_failover: false,
+            // A model-only change retains the current account policy as well
+            // as its credential. Only an explicit route selection pins it.
+            allow_account_failover: model_only && self.allow_account_failover,
             reasoning_effort: self.reasoning_effort.clone(),
         })
     }
@@ -237,6 +240,42 @@ mod tests {
             .unwrap();
         assert_eq!(changed.account_label(), selected.account_label());
         assert_eq!(changed.route.unwrap().model, "claude-sonnet-5");
+    }
+
+    #[test]
+    fn model_only_switch_preserves_automatic_routing_but_explicit_pin_disables_it() {
+        let mut automatic = Selection::new("anthropic".into())
+            .select("claude-oauth@work:opus", "https://runtime.jcode.sh")
+            .unwrap();
+        automatic.allow_account_failover = true;
+        automatic.reasoning_effort = Some("high".into());
+        let changed = automatic
+            .select("sonnet-future", "https://runtime.jcode.sh")
+            .unwrap();
+        assert!(changed.allow_account_failover);
+        assert_eq!(changed.account_label().as_deref(), Some("work"));
+        assert_eq!(changed.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(changed.route.as_ref().unwrap().model, "sonnet-future");
+
+        let pinned = changed
+            .select(
+                "claude-oauth@work:sonnet-future",
+                "https://runtime.jcode.sh",
+            )
+            .unwrap();
+        assert!(!pinned.allow_account_failover);
+        assert!(
+            !pinned
+                .select("opus-future", "https://runtime.jcode.sh")
+                .unwrap()
+                .allow_account_failover
+        );
+        assert!(
+            !changed
+                .select("openai-api:gpt-future", "https://runtime.jcode.sh")
+                .unwrap()
+                .allow_account_failover
+        );
     }
 
     #[test]
