@@ -54,6 +54,7 @@ fn review_gap_doubles_up_to_cap() {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
