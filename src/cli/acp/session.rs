@@ -33,6 +33,10 @@ pub(super) struct DaemonSession {
     /// and deduplicated state patches must survive across prompts, so the
     /// mapper lives on the session rather than per turn.
     pub(super) mapper: std::sync::Mutex<EventMapper>,
+    /// Session-scoped MCP servers the ACP client passed on `session/new` /
+    /// `session/load`. Kept alive for the session's lifetime so their stdio
+    /// child processes and tools stay connected.
+    pub(super) mcp_pool: tokio::sync::Mutex<Option<crate::mcp::SharedMcpPool>>,
 }
 
 impl DaemonSession {
@@ -56,6 +60,7 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            mcp_pool: Mutex::new(None),
             mapper: std::sync::Mutex::new(EventMapper::new(
                 mapper_session_id,
                 AcpProfile::Standard,
@@ -63,6 +68,12 @@ impl DaemonSession {
                 false,
             )),
         }
+    }
+
+    /// Attach a pool of session-scoped MCP servers connected for this session.
+    pub(super) async fn with_mcp_pool(self, pool: crate::mcp::SharedMcpPool) -> Self {
+        *self.mcp_pool.lock().await = Some(pool);
+        self
     }
 
     /// Configure the session's mapper after the profile and client
@@ -74,6 +85,7 @@ impl DaemonSession {
         notices_enabled: bool,
         subagents_supported: bool,
         compaction_enabled: bool,
+        plan_supported: bool,
     ) -> Self {
         self.mapper
             .lock()
@@ -83,6 +95,7 @@ impl DaemonSession {
                 notices_enabled,
                 subagents_supported,
                 compaction_enabled,
+                plan_supported,
             );
         self
     }
@@ -92,7 +105,7 @@ impl DaemonSession {
         self.mapper
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reconfigure(AcpProfile::Standard, notices_enabled, false, false);
+            .reconfigure(AcpProfile::Standard, notices_enabled, false, false, false);
         self
     }
 

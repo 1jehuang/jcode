@@ -1,10 +1,15 @@
 use super::*;
 
-pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
-    let cwd = match params.get("cwd").and_then(Value::as_str) {
-        Some(cwd) if !cwd.trim().is_empty() => PathBuf::from(cwd),
-        _ => std::env::current_dir().map_err(|err| err.to_string())?,
-    };
+/// `session/new`, `session/load` and `session/resume` require an absolute
+/// `cwd`; jcode must not substitute its own process directory silently.
+pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or_else(|| "Missing required cwd".to_string())?;
+    let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("ACP cwd must be absolute: {}", cwd.display()));
     }
