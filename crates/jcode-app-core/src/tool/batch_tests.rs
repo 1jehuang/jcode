@@ -392,3 +392,30 @@ async fn batch_preserves_images_in_input_order_across_failures() {
     assert_eq!(output.images[1].media_type, "image/png");
     assert!(output.output.contains("Completed: 2 succeeded, 1 failed"));
 }
+
+#[tokio::test]
+async fn batch_rejects_provider_server_tools_with_direct_call_guidance() {
+    let registry = registry_with_batch_and_echo().await;
+
+    let err = registry
+        .execute(
+            "batch",
+            json!({
+                "tool_calls": [
+                    {"tool": "echo", "parameters": {"text": "not run"}},
+                    {"tool": "web_search", "parameters": {"query": "rust"}}
+                ]
+            }),
+            test_context(),
+        )
+        .await
+        .expect_err("a server-side tool inside batch must be refused up front");
+
+    let msg = err.to_string();
+    assert!(
+        msg.contains("'web_search' is a provider server-side tool"),
+        "{msg}"
+    );
+    assert!(msg.contains("Call 'web_search' directly"), "{msg}");
+    assert!(!msg.contains("Unknown tool"), "{msg}");
+}
