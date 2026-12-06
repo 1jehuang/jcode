@@ -594,7 +594,14 @@ fn is_raw_ip_https(url: &str) -> bool {
 }
 
 fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(120));
+    build_client(gateway_url, Some(Duration::from_secs(120)))
+}
+
+fn build_client(gateway_url: &str, deadline: Option<Duration>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
+    if let Some(deadline) = deadline {
+        builder = builder.timeout(deadline);
+    }
     if is_raw_ip_https(gateway_url) {
         builder = builder.danger_accept_invalid_certs(true);
     }
@@ -1108,7 +1115,8 @@ pub async fn send_turn_with_context(
         )
         .await?;
     }
-    let client = build_http_client(gateway_url)?;
+    // The gateway replies only after the agent finishes, including local tools.
+    let client = build_client(gateway_url, None)?;
     let url = format!(
         "{}/v1/sessions/{session_id}/turn",
         gateway_url.trim_end_matches('/')
@@ -1132,7 +1140,14 @@ pub async fn send_turn_with_context(
         })
         .send()
         .await
-        .with_context(|| format!("failed to send turn to {url}"))?;
+        .map_err(|error| {
+            if error.is_connect() {
+                anyhow::Error::new(error).context(format!("failed to connect to {url}"))
+            } else {
+                anyhow::Error::new(error)
+                    .context("hosted turn outcome unknown: lost submission response")
+            }
+        })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp
@@ -1162,7 +1177,7 @@ pub async fn send_turn_with_context(
     let val: serde_json::Value = resp
         .json()
         .await
-        .context("invalid JSON from /v1/sessions/:id/turn")?;
+        .context("hosted turn outcome unknown: unreadable turn response")?;
     Ok(val["response"].as_str().unwrap_or("").to_string())
 }
 

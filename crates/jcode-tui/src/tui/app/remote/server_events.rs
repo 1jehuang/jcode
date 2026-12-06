@@ -1283,6 +1283,19 @@ fn handle_server_event_inner(
             }
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
+            if message.contains("hosted turn outcome unknown:")
+                || message
+                    .contains("turn failed (409 Conflict): session already has an active turn")
+            {
+                app.restore_terminal_remote_retry_input();
+                app.clear_pending_remote_retry();
+                crate::tui::app::commands::disable_auto_poke(app);
+                app.overnight_auto_poke = None;
+                app.push_display_message(DisplayMessage::system(
+                    "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
+                ));
+                return false;
+            }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
             // the error line above is the whole explanation. Offer the next
             // pool account as one line and skip retry/poke chatter, since
