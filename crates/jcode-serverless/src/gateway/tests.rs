@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn legacy_turn_context_never_grants_automatic_account_rotation() {
+    let context: TurnContext = serde_json::from_value(serde_json::json!({
+        "route":{"model":"gpt-future","api_method":"openai-oauth@work"}
+    }))
+    .unwrap();
+    assert!(!context.allow_account_failover);
+    assert_eq!(context.reasoning_effort, None);
+}
+
+#[test]
+fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
+    let metadata = serde_json::json!({"anthropic#2": {
+        "provider":"anthropic", "refresh_token":"private-refresh",
+        "expires_at_unix_ms":123456, "account_id":null, "id_token":null
+    }});
+    let request = serde_json::json!({
+        "account_token":"account", "credentials":{"anthropic#2":"access"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[]},
+        "oauth_credentials":metadata,
+    });
+    let request: AuthExchangeRequest = serde_json::from_value(request).unwrap();
+    let forwarded: serde_json::Value =
+        serde_json::from_str(&request.vault_import_payload().unwrap()).unwrap();
+    assert_eq!(forwarded["oauth_credentials"], metadata);
+    assert_eq!(forwarded["credentials"]["anthropic#2"], "access");
+    let mut unbound = request.clone();
+    unbound.routing = None;
+    assert!(unbound.vault_import_payload().is_err());
+    let legacy: AuthExchangeRequest = serde_json::from_value(
+        serde_json::json!({"account_token":"account", "credentials":{"openai":"api-key"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&legacy.vault_import_payload().unwrap()).unwrap(),
+        serde_json::json!({"openai":"api-key"})
+    );
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,

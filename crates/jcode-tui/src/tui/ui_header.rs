@@ -875,6 +875,18 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
     )
 }
 
+/// Provider used to mark the active account row. Wrapper runtimes such as
+/// serverless report their own name, so fall back to the model's provider.
+fn router_provider_name(app: &dyn TuiState) -> String {
+    let name = app.provider_name();
+    if jcode_provider_core::parse_provider_hint(&name).is_some() {
+        return name;
+    }
+    crate::provider::provider_for_model(&app.provider_model())
+        .map(str::to_string)
+        .unwrap_or(name)
+}
+
 fn build_header_lines_with_auth(
     app: &dyn TuiState,
     width: u16,
@@ -893,7 +905,7 @@ fn build_header_lines_with_auth(
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
         match account_router::remote_lines(
-            &app.provider_name(),
+            &router_provider_name(app),
             app.startup_oauth_account_label().as_deref(),
         ) {
             Some(lines) if !lines.is_empty() => (
@@ -908,7 +920,7 @@ fn build_header_lines_with_auth(
             account_router::lines(
                 auth,
                 active,
-                &app.provider_name(),
+                &router_provider_name(app),
                 app.startup_oauth_account_label().as_deref(),
             ),
         )

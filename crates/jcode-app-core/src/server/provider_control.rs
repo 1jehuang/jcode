@@ -280,10 +280,41 @@ fn apply_set_model(
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     let name = provider.name().to_ascii_lowercase();
+    let is_gateway = name == "serverless";
+    // A relay's display name is not an account identity. Only an explicit
+    // session route can authorize leaving an account through this path.
+    let gateway_method = is_gateway
+        .then(|| agent.session_route_api_method())
+        .flatten();
+    if is_gateway {
+        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
+        let expected = match gateway_method.as_deref().map(ModelRouteApiMethod::parse) {
+            Some(ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey) => {
+                Some(ResolvedCredential::ApiKey)
+            }
+            _ => return false,
+        };
+        if provider.active_resolved_credential() != expected {
+            return false;
+        }
+    }
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        "serverless" => match gateway_method
+            .as_deref()
+            .map(jcode_provider_core::ModelRouteApiMethod::parse)
+        {
+            Some(jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey) => "claude",
+            Some(jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey) => "openai",
+            _ => return false,
+        },
         _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
@@ -291,7 +322,14 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
             // Unpinned sessions run on the global active login, which is
             // exactly the account the router just proposed leaving.
             let Some(label) = provider.oauth_account_label().or_else(|| {
-                if name == "openai" {
+                if is_gateway {
+                    // Never substitute this machine's global login for an
+                    // unidentified account selected by a remote default.
+                    gateway_method
+                        .as_deref()
+                        .and_then(jcode_provider_core::oauth_account_label)
+                        .map(str::to_string)
+                } else if name == "openai" {
                     crate::auth::codex::active_account_label()
                 } else {
                     crate::auth::claude::active_account_label()
@@ -374,20 +412,19 @@ fn apply_set_route(
     let result = {
         let ineligible = if !automatic_failover {
             None
-        } else if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
-        {
-            Some("countdown auto-switch is disabled")
-        } else if !automatic_failover_source_is_pool_member(agent) {
-            Some("source account is not in the auto-switch group")
-        } else if !crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &selection.routed_model_spec(),
-        ) {
-            Some("target account is not eligible in the auto-switch group")
         } else {
-            None
+            jcode_provider_core::AutomaticFailoverEligibility {
+                automatic_consent: crate::config::Config::load()
+                    .provider
+                    .cross_provider_failover
+                    == crate::config::CrossProviderFailoverMode::Countdown,
+                source_pool_member: automatic_failover_source_is_pool_member(agent),
+                target_pool_approved:
+                    crate::provider::MultiProvider::is_failover_route_pool_approved(
+                        &selection.routed_model_spec(),
+                    ),
+            }
+            .denial_reason()
         };
         let result = if let Some(why) = ineligible {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
@@ -1253,3 +1290,74 @@ use account_switch::{account_switch_selection, apply_account_switch};
 #[cfg(test)]
 #[path = "provider_control_busy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod gateway_consent_tests {
+    use super::*;
+    use crate::provider::{EventStream, Provider};
+
+    struct GatewayApi;
+
+    #[async_trait::async_trait]
+    impl Provider for GatewayApi {
+        async fn complete(
+            &self,
+            _: &[crate::message::Message],
+            _: &[crate::message::ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<EventStream> {
+            unreachable!("consent tests never send inference requests")
+        }
+
+        fn name(&self) -> &str {
+            "serverless"
+        }
+
+        fn model(&self) -> String {
+            "gpt-future".into()
+        }
+
+        fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+            Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        }
+
+        fn set_model(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+    }
+
+    #[test]
+    fn gateway_api_source_requires_exact_route_and_explicit_pool_membership() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = crate::session::Session::create(None, None);
+        session.model = Some("gpt-future".into());
+        session.route_api_method = Some("openai-api".into());
+        let agent = Agent::new_with_session(
+            Arc::new(GatewayApi),
+            crate::tool::Registry::empty(),
+            session.clone(),
+            None,
+        );
+        assert!(!automatic_failover_source_is_pool_member(&agent));
+        let mut pool = crate::auth::account_pool::AccountPool::default();
+        pool.members.push("openai-api".into());
+        pool.save().unwrap();
+        assert!(automatic_failover_source_is_pool_member(&agent));
+        pool.excluded.push("openai-api".into());
+        pool.save().unwrap();
+        assert!(!automatic_failover_source_is_pool_member(&agent));
+        session.route_api_method = None;
+        let unqualified = Agent::new_with_session(
+            Arc::new(GatewayApi),
+            crate::tool::Registry::empty(),
+            session,
+            None,
+        );
+        assert!(!automatic_failover_source_is_pool_member(&unqualified));
+    }
+}

@@ -1509,7 +1509,7 @@ fn gateway_provider_if_requested(
     if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
         if model != gateway.model() {
             gateway.set_model(model).with_context(|| format!(
-                "Serverless gateway cannot preserve requested model '{model}'. Exact model/account route forwarding is not supported yet. Keep this session local or start a new serverless session without a model override. No local provider was initialized."
+                "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
             ))?;
         }
     }
@@ -1520,6 +1520,9 @@ pub async fn init_provider_quiet(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
     init_provider_with_options(choice, model, false, true, false).await
 }
 

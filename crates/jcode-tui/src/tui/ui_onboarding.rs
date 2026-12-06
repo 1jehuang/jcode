@@ -835,11 +835,12 @@ fn serverless_page_lines(
         Line::from(""),
         text(
             format!(
-                "Free: {} serverless hours every month with a Jcode account.",
+                "Free: {} serverless session hours per user per month.",
                 view.free_hours
             ),
             Style::default().fg(rgb(120, 200, 140)),
         ),
+        text("Local sessions remain unrestricted.".into(), dim),
         Line::from(""),
     ];
     match &view.step {
@@ -944,4 +945,35 @@ fn truncate_cells(s: &str, max: usize) -> String {
     }
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod serverless_allowance_tests {
+    use super::*;
+
+    #[test]
+    fn serverless_onboarding_scopes_monthly_allowance_to_serverless_sessions() {
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        let rendered = serverless_page_lines(&view, Alignment::Left)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("50 serverless session hours per user per month"));
+        assert!(rendered.contains("Local sessions remain unrestricted."));
+        assert!(!rendered.to_lowercase().contains("token"));
+    }
 }

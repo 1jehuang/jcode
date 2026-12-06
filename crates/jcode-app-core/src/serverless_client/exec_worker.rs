@@ -15,6 +15,8 @@ struct State {
     session_id: String,
     working_dir: PathBuf,
     worker: Option<Worker>,
+    generation: u64,
+    attachment: Option<(String, String)>,
 }
 
 pub(super) struct ExecutionWorker {
@@ -29,6 +31,8 @@ impl ExecutionWorker {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
                 worker: None,
+                generation: 0,
+                attachment: None,
             }),
             startup: tokio::sync::Mutex::new(()),
         }
@@ -48,6 +52,8 @@ impl ExecutionWorker {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.session_id != session_id {
             state.worker.take();
+            state.attachment = None;
+            state.generation = state.generation.wrapping_add(1);
             state.session_id = session_id.to_string();
         }
     }
@@ -56,28 +62,63 @@ impl ExecutionWorker {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.working_dir != dir {
             state.worker.take();
+            state.attachment = None;
+            state.generation = state.generation.wrapping_add(1);
             state.working_dir = dir.to_path_buf();
         }
     }
 
     /// No turn is submitted until the upgrade and local tool registry are ready.
     /// Failed or dead connections are replaced on the next completion attempt.
+    #[cfg(test)]
     pub(super) async fn ensure_ready(&self, gateway: &str, grant: &str) -> Result<String> {
+        self.ensure_ready_inner(gateway, grant, false).await
+    }
+
+    /// A surviving TCP socket can still point to a draining gateway generation.
+    /// Attach through the current endpoint before each new turn rather than
+    /// discovering missing tools after inference has already started. Never
+    /// retry or replay an already submitted turn here.
+    pub(super) async fn ensure_ready_for_turn(&self, gateway: &str, grant: &str) -> Result<String> {
+        self.ensure_ready_inner(gateway, grant, true).await
+    }
+
+    async fn ensure_ready_inner(
+        &self,
+        gateway: &str,
+        grant: &str,
+        new_turn: bool,
+    ) -> Result<String> {
         let _startup = self.startup.lock().await;
-        let (session_id, working_dir) = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state
-                .worker
+        let (session_id, working_dir, generation) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let same_attachment = state
+                .attachment
                 .as_ref()
-                .is_some_and(|worker| !worker.0.is_finished())
+                .is_some_and(|(url, token)| url == gateway && token == grant);
+            if !new_turn
+                && same_attachment
+                && state
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.0.is_finished())
             {
                 return Ok(state.session_id.clone());
             }
-            (state.session_id.clone(), state.working_dir.clone())
+            // A renewed grant or endpoint is a new connection generation even
+            // when an earlier socket still looks live. Never reuse its binding.
+            state.worker.take();
+            state.attachment = None;
+            (
+                state.session_id.clone(),
+                state.working_dir.clone(),
+                state.generation,
+            )
         };
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let gateway = gateway.to_string();
         let grant = grant.to_string();
+        let attachment = (gateway.clone(), grant.clone());
         let sid = session_id.clone();
         let dir = working_dir.clone();
         let mut worker = Worker(tokio::spawn(async move {
@@ -102,13 +143,17 @@ impl ExecutionWorker {
             Err(_) => anyhow::bail!("execution worker attachment timed out after 15 seconds"),
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.session_id != session_id || state.working_dir != working_dir {
+        if state.generation != generation
+            || state.session_id != session_id
+            || state.working_dir != working_dir
+        {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
         if worker.0.is_finished() {
             anyhow::bail!("execution worker disconnected before turn submission");
         }
         state.worker = Some(worker);
+        state.attachment = Some(attachment);
         Ok(session_id)
     }
 }
@@ -129,6 +174,97 @@ mod tests {
                 return headers;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn renewed_grant_reconnects_even_while_old_worker_is_live() {
+        assert_reattaches(["old-grant", "renewed-grant"], false).await;
+    }
+
+    #[tokio::test]
+    async fn new_turn_reattaches_to_current_gateway_even_with_same_grant() {
+        assert_reattaches(["same-grant", "same-grant"], true).await;
+    }
+
+    async fn assert_reattaches(grants: [&'static str; 2], fresh_turn: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+        let server = tokio::spawn(async move {
+            let mut previous: Option<BufReader<TcpStream>> = None;
+            for grant in grants {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let request = headers(&mut socket).await;
+                assert!(request.contains(&format!(
+                    "{}: {grant}",
+                    jcode_serverless::auth_proxy::GRANT_HEADER
+                )));
+                socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
+                if let Some(mut previous) = previous.take() {
+                    let mut line = String::new();
+                    assert_eq!(previous.read_line(&mut line).await.unwrap(), 0);
+                }
+                previous = Some(socket);
+            }
+            let mut line = String::new();
+            assert_eq!(previous.unwrap().read_line(&mut line).await.unwrap(), 0);
+        });
+        execution.ensure_ready(&gateway, grants[0]).await.unwrap();
+        if fresh_turn {
+            execution
+                .ensure_ready_for_turn(&gateway, grants[1])
+                .await
+                .unwrap();
+        } else {
+            execution.ensure_ready(&gateway, grants[1]).await.unwrap();
+        }
+        drop(execution);
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn workspace_aba_change_rejects_inflight_attachment() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let original = std::env::current_dir().unwrap();
+        let execution = std::sync::Arc::new(ExecutionWorker::new(original.clone()));
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            headers(&mut socket).await;
+            accepted_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
+            let mut line = String::new();
+            assert_eq!(socket.read_line(&mut line).await.unwrap(), 0);
+        });
+        let attach = tokio::spawn({
+            let execution = execution.clone();
+            async move { execution.ensure_ready(&gateway, "grant").await }
+        });
+        accepted_rx.await.unwrap();
+        execution.set_working_dir(&original.join("other"));
+        execution.set_working_dir(&original);
+        release_tx.send(()).unwrap();
+        assert!(
+            attach
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("changed during")
+        );
+        assert!(execution.state.lock().unwrap().worker.is_none());
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
@@ -344,7 +480,10 @@ mod tests {
         let provider = super::super::ServerlessGatewayProvider {
             gateway_url: gateway,
             grant: "grant".to_string(),
-            provider_name: "anthropic".to_string(),
+            grant_lifecycle: None,
+            selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
+                "anthropic".into(),
+            )),
             execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
         };
         provider.set_session_id("mobile_session");

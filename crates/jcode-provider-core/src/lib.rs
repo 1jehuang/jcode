@@ -40,8 +40,8 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, parse_failover_prompt_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
@@ -217,6 +217,13 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -264,6 +271,9 @@ pub trait Provider: Send + Sync {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
     }
+
+    /// Allow consented account rotation for an automatically selected source route.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {

@@ -17,8 +17,13 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod conversation;
+mod credential_lifecycle;
+mod exact_route;
 mod routing_capability;
+mod routing_catalog;
+mod routing_consent;
 mod routing_manifest;
+mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
 pub const SERVERLESS_URL_ENV: &str = "JCODE_SERVERLESS_URL";
@@ -295,7 +300,9 @@ mod exec_worker;
 pub struct ServerlessGatewayProvider {
     gateway_url: String,
     grant: String,
-    provider_name: String,
+    grant_lifecycle: Option<credential_lifecycle::GrantLifecycle>,
+    /// The upstream model and credential route are one atomic session-local selection.
+    selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
 }
 
@@ -308,13 +315,84 @@ impl ServerlessGatewayProvider {
         let provider_name =
             jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
         Ok(Self {
+            grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
+                gateway_url.clone(),
+                grant.clone(),
+                provider_name.clone(),
+                jcode_env::var(SERVERLESS_TENANT_ENV)
+                    .context("JCODE_SERVERLESS_TENANT is not set")?,
+            )),
             gateway_url,
             grant,
-            provider_name,
+            selection: std::sync::Mutex::new(routing_catalog::initial_selection(
+                &provider_name,
+                &Self::vault_provider_keys(),
+            )),
             execution: exec_worker::ExecutionWorker::new(
                 std::env::current_dir().context("cannot determine execution workspace")?,
             ),
         })
+    }
+
+    /// Return the uploaded provider keys for this session from the environment.
+    /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
+    /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
+    fn vault_provider_keys() -> Vec<String> {
+        jcode_env::var(SERVERLESS_VAULT_KEYS_ENV)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Map a vault pool key to the api_method string used in model routes.
+    fn pool_key_to_api_method(key: &str) -> String {
+        let (base, label) = key
+            .split_once(':')
+            .map_or((key, None), |(base, label)| (base, Some(label)));
+        match base {
+            "claude" => label.map_or_else(
+                || "claude-oauth".to_string(),
+                |label| format!("claude-oauth@{label}"),
+            ),
+            "anthropic-api" => "anthropic-api-key".to_string(),
+            "openai" => label.map_or_else(
+                || "openai-oauth".to_string(),
+                |label| format!("openai-oauth@{label}"),
+            ),
+            "openai-api" => "openai-api-key".to_string(),
+            "openrouter" => "openrouter".to_string(),
+            "gemini" => "gemini".to_string(),
+            other => other.to_string(),
+        }
+    }
+
+    /// A display-friendly label for a vault pool key.
+    fn pool_key_display(key: &str) -> String {
+        let base = key.split(':').next().unwrap_or(key);
+        match base {
+            "claude" => {
+                if let Some(label) = key.split(':').nth(1) {
+                    format!("Claude ({})", label)
+                } else {
+                    "Claude".to_string()
+                }
+            }
+            "openai" => {
+                if let Some(label) = key.split(':').nth(1) {
+                    format!("OpenAI ({})", label)
+                } else {
+                    "OpenAI".to_string()
+                }
+            }
+            "anthropic-api" => "Claude (API key)".to_string(),
+            "openai-api" => "OpenAI (API key)".to_string(),
+            "openrouter" => "OpenRouter".to_string(),
+            "gemini" => "Gemini".to_string(),
+            other => other.to_string(),
+        }
     }
 }
 
@@ -328,18 +406,30 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let (prompt, context) = conversation::prepare_turn(messages, _system)?;
+        let selection = self
+            .selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.route = selection.route;
+        context.allow_account_failover = selection.allow_account_failover;
+        context.reasoning_effort = selection.reasoning_effort;
+        let grant = match &self.grant_lifecycle {
+            Some(lifecycle) => lifecycle.grant().await?,
+            None => self.grant.clone(),
+        };
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let sid = self
             .execution
-            .ensure_ready(&self.gateway_url, &self.grant)
+            .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
         let reply = send_turn_with_context(
             &self.gateway_url,
             &sid,
-            &self.grant,
-            &self.provider_name,
+            &grant,
+            &selection.provider,
             &prompt,
             Some(context),
         )
@@ -375,14 +465,120 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .strip_prefix("https://")
             .or_else(|| self.gateway_url.strip_prefix("http://"))
             .unwrap_or(&self.gateway_url);
-        format!("{} ({host})", self.provider_name)
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        selection
+            .route
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| format!("{} ({host})", selection.provider))
+    }
+
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        *selection = selection.select(model, &self.gateway_url)?;
+        Ok(())
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .account_label()
+    }
+
+    fn active_route_api_method(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .route
+            .as_ref()
+            .and_then(|route| route.api_method.clone())
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reasoning_effort
+            .clone()
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let normalized = effort.trim().to_ascii_lowercase();
+        let effort = if normalized == "swarm" {
+            "swarm"
+        } else {
+            jcode_provider_core::canonical_reasoning_effort(&normalized)
+                .ok_or_else(|| anyhow::anyhow!("Invalid reasoning effort '{effort}'"))?
+        };
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reasoning_effort = Some(effort.to_owned());
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&selection.provider),
+            selection.route.as_ref().map(|route| route.model.as_str()),
+        )
+    }
+
+    fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .explicit_credential()
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        // Only an explicit session pin is authoritative here. An unqualified
+        // gateway default must not be resolved from credentials on this client.
+        self.active_explicit_credential()
+    }
+
+    fn available_models_display(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.model_routes()
+            .into_iter()
+            .map(|route| route.model)
+            .filter(|model| seen.insert(model.clone()))
+            .collect()
+    }
+
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        routing_catalog::routes(&Self::vault_provider_keys())
+    }
+
+    async fn prefetch_models(&self) -> Result<()> {
+        routing_catalog::refresh(&Self::vault_provider_keys(), false).await
+    }
+
+    async fn refresh_model_catalog(&self) -> Result<crate::provider::ModelCatalogRefreshSummary> {
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
+        Ok(crate::provider::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
     }
 
     fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
-            provider_name: self.provider_name.clone(),
+            grant_lifecycle: self.grant_lifecycle.clone(),
+            selection: std::sync::Mutex::new(
+                self.selection
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             execution: self.execution.fork(),
         })
     }
@@ -844,7 +1040,21 @@ pub async fn exchange_grant_with_routing(
         "provider": provider,
         "credentials": credentials,
     });
+    // Cosmetic operator metadata, never an authentication or routing input.
+    if let Some(email) = crate::provider_catalog::load_env_value_from_env_or_config(
+        crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV,
+        crate::subscription_catalog::JCODE_ENV_FILE,
+    )
+    .filter(|email| !email.trim().is_empty())
+    {
+        body["account_email"] = serde_json::Value::String(email.trim().to_owned());
+    }
     if let Some(routing) = routing {
+        let oauth_credentials =
+            credential_lifecycle::collect_oauth_credentials(&credentials, &routing);
+        if !oauth_credentials.is_empty() {
+            body["oauth_credentials"] = serde_json::to_value(oauth_credentials)?;
+        }
         body["routing"] = serde_json::to_value(routing)?;
     }
     let resp = client
@@ -887,7 +1097,16 @@ pub async fn send_turn_with_context(
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
     if context.is_some() {
-        conversation::require_context_support(gateway_url).await?;
+        conversation::require_context_support(
+            gateway_url,
+            context
+                .as_ref()
+                .is_some_and(|context| context.route.is_some()),
+            context.as_ref().is_some_and(|context| {
+                context.allow_account_failover || context.reasoning_effort.is_some()
+            }),
+        )
+        .await?;
     }
     let client = build_http_client(gateway_url)?;
     let url = format!(
@@ -920,7 +1139,24 @@ pub async fn send_turn_with_context(
             .text()
             .await
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
+        if let Some(prompt) = routing_consent::from_response(&body) {
+            anyhow::bail!("{}", prompt.to_error_message());
+        }
         let status = effective_turn_failure_status(status, &body);
+        if let Some(notice) = usage_notice::from_response(status, &body) {
+            // The next launch must reverify account entitlements after an
+            // upgrade instead of reusing a still-fresh free-tier grant.
+            if let Some(path) = grant_cache_path() {
+                if let Err(error) = std::fs::remove_file(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        crate::logging::warn(&format!(
+                            "could not invalidate serverless grant cache: {error}"
+                        ));
+                    }
+                }
+            }
+            anyhow::bail!("{notice}");
+        }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
     let val: serde_json::Value = resp

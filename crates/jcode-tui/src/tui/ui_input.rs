@@ -792,8 +792,10 @@ fn live_status_snapshot(app: &dyn TuiState, elapsed: f32) -> crate::protocol::Sw
     let (input, output) = app.streaming_tokens();
     crate::protocol::SwarmLiveStatus {
         elapsed_ms: (elapsed * 1000.0) as u64,
-        input_tokens: Some(input),
-        output_tokens: Some(output),
+        // 0 means the provider has not reported usage yet. Treat it as absent
+        // so the status line does not show a misleading "↑0 ↓0".
+        input_tokens: (input > 0).then_some(input),
+        output_tokens: (output > 0).then_some(output),
         output_tps_milli: app.output_tps().map(|tps| (tps * 1000.0) as u64),
         connection_type: app.connection_type(),
         status_detail: app.status_detail(),

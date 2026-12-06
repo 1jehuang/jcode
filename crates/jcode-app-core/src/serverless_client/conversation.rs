@@ -6,7 +6,11 @@ use jcode_serverless::gateway::TurnContext;
 
 /// Old gateways accept unknown JSON fields and would silently drop history.
 /// Check on every native turn, including after a runtime downgrade/reconnect.
-pub(super) async fn require_context_support(gateway_url: &str) -> Result<()> {
+pub(super) async fn require_context_support(
+    gateway_url: &str,
+    exact_route: bool,
+    turn_controls: bool,
+) -> Result<()> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
         .get(&url)
@@ -15,14 +19,25 @@ pub(super) async fn require_context_support(gateway_url: &str) -> Result<()> {
         .await?
         .error_for_status()?;
     let health: serde_json::Value = response.json().await?;
-    for required in [
+    let mut required = vec![
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
-    ] {
+    ];
+    if exact_route {
+        required.push(jcode_serverless::gateway::CAP_EXACT_ROUTE_V1);
+    }
+    if turn_controls {
+        required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
+    }
+    for required in required {
         ensure!(
-            health["capabilities"].as_array().is_some_and(|capabilities| {
-                capabilities.iter().any(|capability| capability.as_str() == Some(required))
-            }),
+            health["capabilities"]
+                .as_array()
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .iter()
+                        .any(|capability| capability.as_str() == Some(required))
+                }),
             "Serverless gateway does not support required capability ({required}). Upgrade the runtime before retrying. No inference request was sent."
         );
     }
@@ -51,6 +66,9 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            route: None,
+            allow_account_failover: false,
+            reasoning_effort: None,
             history: history
                 .iter()
                 .map(serde_json::to_value)
@@ -132,8 +150,13 @@ mod tests {
             {"role":"assistant", "content":[{"type":"text", "text":"first answer"}]},
             {"role":"user", "content":[{"type":"text", "text":"second prompt"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
         ])).unwrap();
-        let expected =
-            serde_json::to_value(prepare_turn(&messages, "native system").unwrap().1).unwrap();
+        let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
+        expected_context.reasoning_effort = Some("high".into());
+        expected_context.route = Some(jcode_serverless::gateway::TurnRoute {
+            model: "claude-opus-5-5".into(),
+            api_method: Some("claude-oauth@claude-otter".into()),
+        });
+        let expected = serde_json::to_value(expected_context).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -148,7 +171,7 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut health = BufReader::new(stream);
             assert!(headers(&mut health).await.starts_with("GET /health "));
-            let body = r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1"]}"#;
+            let body = r#"{"capabilities":["turns.v1","turn_context.v1","turn_controls.v1","turns.cancel.v1","exact_route.v1"]}"#;
             health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut turn = BufReader::new(stream);
@@ -175,12 +198,19 @@ mod tests {
         let provider = super::super::ServerlessGatewayProvider {
             gateway_url: gateway,
             grant: "grant".into(),
-            provider_name: "anthropic".into(),
+            grant_lifecycle: None,
+            selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
+                "anthropic".into(),
+            )),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),
             ),
         };
+        provider
+            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
+            .unwrap();
         provider.set_session_id("native-session");
+        provider.set_reasoning_effort("high").unwrap();
         let mut stream = provider
             .complete(&messages, &[], "native system", None)
             .await
@@ -198,6 +228,20 @@ mod tests {
 
     #[tokio::test]
     async fn native_turn_refuses_gateway_without_context_capability_before_inference() {
+        assert_missing_capability(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn saved_account_refuses_gateway_without_exact_route_capability_before_inference() {
+        assert_missing_capability(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn requested_effort_refuses_gateway_without_turn_controls_before_inference() {
+        assert_missing_capability(false, true).await;
+    }
+
+    async fn assert_missing_capability(exact_route: bool, turn_controls: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -214,7 +258,11 @@ mod tests {
                     break;
                 }
             }
-            let body = r#"{"capabilities":["turns.v1"]}"#;
+            let body = if exact_route || turn_controls {
+                r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1"]}"#
+            } else {
+                r#"{"capabilities":["turns.v1"]}"#
+            };
             stream.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
@@ -230,6 +278,12 @@ mod tests {
             "anthropic",
             "prompt",
             Some(TurnContext {
+                allow_account_failover: false,
+                reasoning_effort: turn_controls.then(|| "high".into()),
+                route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
+                    model: "claude-opus-5-5".into(),
+                    api_method: Some("claude-oauth@claude-otter".into()),
+                }),
                 history: Vec::new(),
                 system: None,
                 current_message: None,
@@ -237,7 +291,13 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("turn_context.v1"));
+        assert!(error.to_string().contains(if turn_controls {
+            "turn_controls.v1"
+        } else if exact_route {
+            "exact_route.v1"
+        } else {
+            "turn_context.v1"
+        }));
         assert!(error.to_string().contains("No inference request was sent"));
         server.await.unwrap();
     }
