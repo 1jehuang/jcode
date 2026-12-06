@@ -297,7 +297,7 @@ pub(super) fn member_owner_pid(session_id: &str) -> Option<u32> {
 pub(super) fn stuck_member_transitions(
     members: &HashMap<String, SwarmMember>,
     spawned_timeout: Duration,
-    owner_pid_alive: impl Fn(&SwarmMember) -> bool,
+    owner_pid_alive: impl Fn(&SwarmMember) -> Option<bool>,
 ) -> Vec<(String, &'static str, &'static str)> {
     let mut transitions = Vec::new();
     for member in members.values() {
@@ -316,7 +316,7 @@ pub(super) fn stuck_member_transitions(
 pub(super) fn stuck_member_transition(
     member: &SwarmMember,
     spawned_timeout: Duration,
-    owner_pid_alive: impl Fn(&SwarmMember) -> bool,
+    owner_pid_alive: impl Fn(&SwarmMember) -> Option<bool>,
 ) -> Option<(&'static str, &'static str)> {
     if member.status == "spawned" && member.last_status_change.elapsed() >= spawned_timeout {
         return Some(("failed", "spawned client never subscribed"));
@@ -329,7 +329,7 @@ pub(super) fn stuck_member_transition(
     }
     if member.status == "running"
         && member.last_status_change.elapsed() >= spawned_timeout
-        && !owner_pid_alive(member)
+        && !owner_pid_alive(member).unwrap_or(true)
     {
         return Some(("crashed", "owning process exited"));
     }
@@ -366,8 +366,11 @@ async fn sweep_stuck_swarm_members(
     swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
 ) {
     let timeout = swarm_spawned_member_timeout();
+    // None means "cannot tell" (missing or invalid pid marker, e.g. the
+    // register write failed): a live worker must not be reclaimed on a
+    // missing marker, so it is not treated as a confirmed-dead owner.
     let owner_pid_alive = |member: &SwarmMember| {
-        member_owner_pid(&member.session_id).is_some_and(crate::server::lifecycle::process_alive)
+        member_owner_pid(&member.session_id).map(crate::server::lifecycle::process_alive)
     };
     let candidates = {
         let members = swarm_members.read().await;
