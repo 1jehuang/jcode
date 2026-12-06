@@ -492,12 +492,16 @@ async fn refresh_bootstrap_accounts<A, F, Fut>(
     // cannot consume the startup budget for every other account. Failures never
     // delete credentials: collection reloads all successful and still-live ones.
     // Do not log OAuth errors, which can contain credential-bearing responses.
-    futures::future::join_all(
-        accounts
-            .into_iter()
-            .map(|account| tokio::time::timeout(timeout, refresh(account))),
-    )
-    .await;
+    use futures::StreamExt;
+    futures::stream::iter(accounts)
+        .map(|account| tokio::time::timeout(timeout, refresh(account)))
+        .buffer_unordered(2)
+        .for_each(|_| async {})
+        .await;
+}
+
+fn oauth_upload_is_live(expires_at: Option<i64>, now_ms: i64) -> bool {
+    expires_at.is_none_or(|expires_at| expires_at > now_ms)
 }
 
 /// Collect the user's local BYOK provider keys from environment variables and
@@ -552,9 +556,12 @@ fn collect_local_byok_upload() -> (
         );
     }
     if let Ok(accounts) = crate::auth::codex::list_accounts() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let usable: Vec<(String, String)> = accounts
             .into_iter()
-            .filter(|a| !a.access_token.trim().is_empty())
+            .filter(|a| {
+                !a.access_token.trim().is_empty() && oauth_upload_is_live(a.expires_at, now_ms)
+            })
             .map(|a| (a.label, a.access_token))
             .collect();
         insert_account_slots(
@@ -582,6 +589,7 @@ fn collect_local_byok_upload() -> (
     }
     if !creds.contains_key("openai")
         && let Ok(c) = crate::auth::codex::load_credentials()
+        && oauth_upload_is_live(c.expires_at, chrono::Utc::now().timestamp_millis())
         && !c.access_token.trim().is_empty()
     {
         creds.insert("openai".to_string(), c.access_token);
@@ -1090,6 +1098,36 @@ mod tests {
         })
         .await;
         assert_eq!(completed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn expired_oauth_is_not_uploaded_after_refresh_failure() {
+        assert!(oauth_upload_is_live(None, 1000));
+        assert!(oauth_upload_is_live(Some(1001), 1000));
+        assert!(!oauth_upload_is_live(Some(1000), 1000));
+        assert!(!oauth_upload_is_live(Some(999), 1000));
+    }
+
+    #[tokio::test]
+    async fn oauth_bootstrap_refresh_bounds_parallel_network_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        refresh_bootstrap_accounts(0..8, Duration::from_secs(1), |_| {
+            let (active, peak, completed) = (&active, &peak, &completed);
+            async move {
+                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(count, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                completed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .await;
+        assert_eq!(completed.load(Ordering::SeqCst), 8);
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
     }
 
     #[test]

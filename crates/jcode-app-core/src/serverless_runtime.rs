@@ -116,6 +116,21 @@ fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
         .should_mark_provider_unavailable()
 }
 
+fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
+    // Match the local account router's five-minute runtime cooldown unless
+    // the provider supplied a more precise reset hint.
+    jcode_provider_core::retry_after::retry_after_from_error(error)
+        .unwrap_or(std::time::Duration::from_secs(5 * 60))
+}
+
+fn require_supported_byok_provider(provider: &str) -> Result<()> {
+    anyhow::ensure!(
+        matches!(provider, "anthropic" | "openai"),
+        "unsupported serverless BYOK provider `{provider}`"
+    );
+    Ok(())
+}
+
 #[derive(serde::Deserialize)]
 struct RoutingSnapshot {
     routing: Option<jcode_provider_core::VaultRoutingManifest>,
@@ -198,6 +213,7 @@ impl Provider for ByokTenantProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
+        require_supported_byok_provider(&self.provider_name)?;
         let snapshot = self.fetch_routing().await?;
         let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot
@@ -249,8 +265,7 @@ impl Provider for ByokTenantProvider {
                     return Ok(stream);
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let delay = jcode_provider_core::retry_after::retry_after_from_error(&error)
-                        .unwrap_or(std::time::Duration::from_secs(60));
+                    let delay = byok_failure_cooldown(&error);
                     let observed_at = routing::now_unix_ms();
                     let until = observed_at
                         .saturating_add(delay.as_millis().min(u128::from(u64::MAX)) as u64);
@@ -534,6 +549,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
     // alone as a cross-request key, and never store credentials in this map.
     let routing_states = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     Arc::new(move |ctx, provider_name| {
+        require_supported_byok_provider(provider_name)?;
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
         else {
             anyhow::bail!("serverless turn missing AuthProxy transport");
@@ -652,6 +668,30 @@ mod tests {
     const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
     const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
     const TEST_GRANT: &str = "tenant-grant-regression-secret";
+
+    #[test]
+    fn byok_cooldown_matches_local_default_and_preserves_precise_retry_hint() {
+        assert_eq!(
+            byok_failure_cooldown(&anyhow::anyhow!("429 quota exhausted")),
+            std::time::Duration::from_secs(300)
+        );
+        let error = jcode_provider_core::retry_after::error_with_retry_after(
+            "429 rate limited".to_string(),
+            jcode_provider_core::retry_after::retry_after_body(r#"{"retry_after_seconds":7}"#),
+        );
+        let delay = byok_failure_cooldown(&error);
+        assert!(delay <= std::time::Duration::from_secs(7));
+        assert!(delay > std::time::Duration::from_secs(6));
+    }
+
+    #[test]
+    fn unsupported_provider_never_uses_anthropic_transport() {
+        assert!(require_supported_byok_provider("anthropic").is_ok());
+        assert!(require_supported_byok_provider("openai").is_ok());
+        for provider in ["gemini", "openrouter", "anthropic#2", ""] {
+            assert!(require_supported_byok_provider(provider).is_err());
+        }
+    }
 
     // One listener serves both protocols. Every expected request is checked in
     // order, and an unexpected request receives no response, failing the bounded

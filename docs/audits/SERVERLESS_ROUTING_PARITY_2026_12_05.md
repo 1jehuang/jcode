@@ -30,10 +30,18 @@ upgraded. Validation and deployment must be reported separately.
   not a substitute for that workflow.
 - The serverless OpenAI transport uses Chat Completions, not the native Codex
   OAuth transport. Uploading an OAuth access token does not make those equivalent.
+- Bootstrap refresh before credential import is not the native providers'
+  per-request OAuth lifecycle. The runtime only receives access tokens and
+  cannot yet refresh tenant OAuth during a long-running session by itself.
 - The reduced BYOK transports do not have all native streaming, image, tool and
   model-catalog behavior. Transport parity needs separate acceptance tests.
 - Runtime health learned remotely and local health caches need a clear
-  synchronization contract, including reset expiry and concurrent request rules.
+  synchronization contract, including reset expiry. Remote cooldown/sticky state
+  is tenant-scoped and protected from late-success races, but remains in memory
+  and is not session pinning or restart-persistent health.
+- Unsupported providers are rejected instead of sending their credentials to
+  the Anthropic transport. This is deliberately safer, not Gemini/OpenRouter
+  feature parity.
 
 ## Safety and rollout
 
@@ -50,3 +58,21 @@ A proxy restart loses its current in-memory vault. Production rollout must
 preserve or deliberately reimport tenant credentials, drain turns, coordinate
 other runtime users, and verify the capabilities of the actually running binary.
 A successful local or hosted test is not proof of live deployment.
+
+## Validation recorded during this audit
+
+- Shared ordering and rotation: exhaustive small-rank assignments plus existing
+  local AccountPool tests, 15 focused tests passed on hosted builds.
+- Gateway and auth proxy: `justrust test -p jcode-serverless --lib`, 29 tests
+  passed, including real HTTP manifest forwarding, authenticated metadata,
+  tenant isolation, revision matching, legacy revocation and logout cleanup.
+- `justrust clippy -p jcode-serverless --lib -- -D warnings` passed.
+- Final integrated `justrust check -p jcode-app-core` passed and
+  `justrust test -p jcode-app-core --lib serverless_` passed all 59 selected
+  client/runtime tests. This includes the routing capability gate, bounded
+  OAuth refresh concurrency, expired-upload filtering, five-minute default
+  cooldown and unsupported-provider rejection.
+- The five focused local cooldown snapshot tests passed on hosted builds.
+- No production restart or credential-vault migration was performed for this
+  audit. The mobile runtime readiness requirement remains a separate rollout
+  acceptance gate, not something satisfied by committing capability constants.
