@@ -60,6 +60,7 @@ pub(in crate::tui::app) fn late_mcp_announcement_summary(body: &str) -> Option<S
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod late_mcp_summary_tests {
     use super::late_mcp_announcement_summary;
 

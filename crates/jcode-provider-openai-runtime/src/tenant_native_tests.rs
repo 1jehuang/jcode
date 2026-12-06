@@ -70,7 +70,7 @@ const RESPONSE: &str = concat!(
 #[allow(clippy::await_holding_lock)]
 async fn tenant_native_responses_isolate_credentials_and_preserve_images_tools() {
     let _lock = jcode_base::storage::lock_test_env();
-    let env_before: Vec<_> = std::env::vars_os().collect();
+    let env_before: Vec<_> = jcode_env::vars_os().collect();
     let (a_endpoint, a_server) = mock(RESPONSE);
     let (b_endpoint, b_server) = mock(RESPONSE);
     let a = TenantOpenAIProvider::new(spec("tenant-a", true, Some(a_endpoint))).unwrap();
@@ -118,7 +118,7 @@ async fn tenant_native_responses_isolate_credentials_and_preserve_images_tools()
         assert!(body["input"].to_string().contains("tenant-history-result"));
         assert!(body["input"].to_string().contains("call_history"));
     }
-    assert_eq!(env_before, std::env::vars_os().collect::<Vec<_>>());
+    assert_eq!(env_before, jcode_env::vars_os().collect::<Vec<_>>());
 }
 
 #[tokio::test]
