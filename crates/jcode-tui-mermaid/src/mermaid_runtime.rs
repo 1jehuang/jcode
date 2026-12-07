@@ -265,7 +265,7 @@ fn detect_env_protocol() -> Option<ProtocolType> {
         jcode_env::var("LC_TERMINAL").ok().as_deref(),
         jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
     );
-    if from_env.is_some() {
+    if from_env.is_some() || real_iterm2_without_opt_in() {
         return from_env;
     }
     outer_terminal_is_ghostty(

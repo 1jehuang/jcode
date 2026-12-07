@@ -60,21 +60,22 @@ impl ImageProtocol {
             }
         }
 
-        // Multiplexers overwrite TERM and TERM_PROGRAM. Ghostty variables and
-        // the macOS bundle id still reach the child process.
-        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
-            || jcode_env::var("__CFBundleIdentifier")
-                .is_ok_and(|id| id.to_ascii_lowercase().contains("ghostty"))
-        {
-            return Self::Kitty;
-        }
-
         // Check LC_TERMINAL for iTerm2
         if let Ok(lc_terminal) = jcode_env::var("LC_TERMINAL")
             && lc_terminal == "iTerm2"
         {
             return iterm2_protocol();
+        }
+
+        // Multiplexers overwrite TERM and TERM_PROGRAM, but Ghostty's variables
+        // and the macOS bundle id still reach the child. Checked after the
+        // explicit iTerm2 branches so an inherited variable cannot override them.
+        if outer_terminal_is_ghostty(
+            jcode_env::var("GHOSTTY_RESOURCES_DIR").ok().as_deref(),
+            jcode_env::var("GHOSTTY_BIN_DIR").ok().as_deref(),
+            jcode_env::var("__CFBundleIdentifier").ok().as_deref(),
+        ) {
+            return Self::Kitty;
         }
 
         // Check for Sixel-capable terminals
@@ -151,6 +152,17 @@ fn iterm2_images_enabled() -> bool {
             .as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+fn outer_terminal_is_ghostty(
+    resources_dir: Option<&str>,
+    bin_dir: Option<&str>,
+    bundle_id: Option<&str>,
+) -> bool {
+    let set = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
+    set(resources_dir)
+        || set(bin_dir)
+        || bundle_id.is_some_and(|id| id.to_ascii_lowercase().contains("ghostty"))
 }
 
 fn iterm2_protocol() -> ImageProtocol {
@@ -495,6 +507,15 @@ fn display_sixel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ghostty_outer_terminal_ignores_blank_values() {
+        use super::outer_terminal_is_ghostty as g;
+        assert!(g(Some("/x"), None, None));
+        assert!(g(None, Some("/x"), None));
+        assert!(g(None, None, Some("com.mitchellh.ghostty")));
+        assert!(!g(Some(" "), Some(""), Some("com.apple.Terminal")));
+    }
+
     use super::*;
 
     #[test]

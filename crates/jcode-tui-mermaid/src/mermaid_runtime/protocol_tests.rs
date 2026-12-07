@@ -416,5 +416,5 @@ fn outer_ghostty_is_detected_through_multiplexer_env() {
         None,
         Some("com.apple.Terminal")
     ));
-    assert!(!outer_terminal_is_ghostty(Some(" "), None, None));
+    assert!(!outer_terminal_is_ghostty(Some(" "), Some(""), None));
 }
