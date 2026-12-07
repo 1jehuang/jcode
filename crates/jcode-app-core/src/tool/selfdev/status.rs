@@ -130,6 +130,19 @@ pub fn selfdev_status_output() -> Result<ToolOutput> {
         }
     }
 
+    if let Some(path) = build::linux_release_status_path()
+        && let Some(watch) = build::read_linux_release_status_from(
+            &path.with_file_name("release-watch").join("latest.json"),
+        )
+    {
+        status.push_str(&format!(
+            "\n## Background release monitor\n\n**{}** (`{}`): {}\n",
+            watch.state,
+            watch.sha.chars().take(9).collect::<String>(),
+            watch.detail.as_deref().unwrap_or(""),
+        ));
+    }
+
     if let Some(reload_state) = server::ReloadState::load() {
         status.push_str("\n## Reload State\n\n");
         status.push_str(&format!(
