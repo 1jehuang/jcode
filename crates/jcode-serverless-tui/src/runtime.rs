@@ -153,7 +153,9 @@ pub(super) fn run() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn dashboard_lock(shared: &Mutex<DashboardState>) -> std::sync::MutexGuard<'_, DashboardState> {
+pub(super) fn dashboard_lock(
+    shared: &Mutex<DashboardState>,
+) -> std::sync::MutexGuard<'_, DashboardState> {
     shared.lock().unwrap_or_else(|poisoned| {
         eprintln!("dashboard state lock poisoned, recovering last available snapshot");
         shared.clear_poison();

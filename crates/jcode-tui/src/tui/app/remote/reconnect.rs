@@ -822,7 +822,9 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         if !app.reload_info.is_empty() {
             app.push_display_message(DisplayMessage::system(app.reload_info.join(" · ")));
         } else if has_reload_ctx_for_session {
-            app.push_display_message(DisplayMessage::system("Reload context restored.".to_string()));
+            app.push_display_message(DisplayMessage::system(
+                "Reload context restored.".to_string(),
+            ));
         }
     }
 
