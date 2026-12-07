@@ -1,5 +1,5 @@
 //! Linux dashboard executable handoff. Only follow a launcher verified to name this image.
-use crate::{Panel, View};
+use crate::View;
 use std::{
     env, fs, io,
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -67,35 +67,11 @@ impl Watch {
     }
 }
 fn encode(v: &View) -> String {
-    format!(
-        "{},{},{},{},{},{}",
-        v.focus as usize, v.tabs[0], v.tabs[1], v.cursor[0], v.cursor[1], v.zoom as usize
-    )
+    v.scroll.get().to_string()
 }
 fn decode(s: &str) -> Option<View> {
-    let mut fields = s.split(',');
-    let mut n = || fields.next()?.parse::<usize>().ok();
-    let focus = *Panel::ALL.get(n()?)?;
-    let tabs = [n()?, n()?];
-    let cursor = [n()?, n()?];
-    let zoom = match n()? {
-        0 => false,
-        1 => true,
-        _ => return None,
-    };
-    if fields.next().is_some()
-        || Panel::ALL
-            .iter()
-            .zip(tabs)
-            .any(|(p, t)| t >= p.tabs().len())
-    {
-        return None;
-    }
     Some(View {
-        focus,
-        tabs,
-        cursor,
-        zoom,
+        scroll: s.parse::<usize>().ok()?.into(),
     })
 }
 pub(super) fn saved_view() -> View {
@@ -116,7 +92,7 @@ mod tests {
     use super::*;
     #[test]
     fn view_round_trip() {
-        let s = "1,2,3,4,5,1";
+        let s = "42";
         assert_eq!(encode(&decode(s).unwrap()), s);
         assert!(decode("1,999,3,4,5,1").is_none());
     }
