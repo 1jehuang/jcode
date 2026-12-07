@@ -275,6 +275,22 @@ pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEn
     }
 }
 
+// The caller keeps the leader unreaped until output is drained, so its PID
+// cannot be recycled while this guard can still signal the group.
+#[cfg(unix)]
+struct HookGroup(Option<i32>);
+
+#[cfg(unix)]
+impl Drop for HookGroup {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            // SAFETY: process_group(0) created a new group led by this child.
+            // A fresh child PID is positive and is not PID 1.
+            unsafe { libc::kill(-id, libc::SIGKILL) };
+        }
+    }
+}
+
 pub(super) async fn execute_worker_hook(
     command: &str,
     stdin_json: &str,
@@ -291,6 +307,8 @@ pub(super) async fn execute_worker_hook(
     if let Some(dir) = working_dir {
         cmd.current_dir(dir);
     }
+    #[cfg(unix)]
+    cmd.process_group(0);
     let Ok(mut child) = cmd.spawn() else {
         return RemoteHookOutcome {
             exit_code: -1,
@@ -299,33 +317,54 @@ pub(super) async fn execute_worker_hook(
             timed_out: false,
         };
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let input_result = async {
-            stdin.write_all(stdin_json.as_bytes()).await?;
-            stdin.shutdown().await
-        }
-        .await;
-        if let Err(error) = input_result {
-            return RemoteHookOutcome {
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: format!("failed to write hook input: {error}"),
-                timed_out: false,
-            };
-        }
-    }
+    #[cfg(unix)]
+    let mut group = HookGroup(child.id().map(|id| id as i32));
     let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => RemoteHookOutcome {
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    let complete = async {
+        use tokio::io::AsyncReadExt;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = child.stdout.take().expect("piped hook stdout");
+        let mut err = child.stderr.take().expect("piped hook stderr");
+        let stdin = child.stdin.take();
+        let input = async move {
+            if let Some(mut stdin) = stdin {
+                stdin.write_all(stdin_json.as_bytes()).await?;
+                stdin.shutdown().await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(
+            async { input.await.context("failed to write hook input") },
+            async {
+                out.read_to_end(&mut stdout)
+                    .await
+                    .context("read hook stdout")
+            },
+            async {
+                err.read_to_end(&mut stderr)
+                    .await
+                    .context("read hook stderr")
+            },
+        )?;
+        let status = child.wait().await?;
+        #[cfg(unix)]
+        {
+            group.0 = None;
+        }
+        Ok::<_, anyhow::Error>(RemoteHookOutcome {
+            exit_code: status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
             timed_out: false,
-        },
+        })
+    };
+    match tokio::time::timeout(timeout, complete).await {
+        Ok(Ok(output)) => output,
         Ok(Err(err)) => RemoteHookOutcome {
             exit_code: -1,
             stdout: String::new(),
-            stderr: format!("hook execution failed: {err}"),
+            stderr: format!("hook execution failed: {err:#}"),
             timed_out: false,
         },
         Err(_) => RemoteHookOutcome {
