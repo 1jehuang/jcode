@@ -658,8 +658,15 @@ fn configure_non_interactive(command: &mut TokioCommand) {
         command.pre_exec(|| {
             // New session: no controlling tty, own process group (so group
             // kills still work). Ignore failure if already a group leader.
-            let _ = jcode_sys::setsid();
-            Ok(())
+            match jcode_sys::setsid() {
+                Err(error)
+                    if error.raw_os_error() == Some(libc::EPERM)
+                        && jcode_sys::getpgrp() as u32 == std::process::id() =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
         });
     }
 }

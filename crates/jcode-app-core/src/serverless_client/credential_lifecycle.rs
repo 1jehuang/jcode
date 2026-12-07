@@ -112,13 +112,20 @@ pub(super) fn collect_oauth_credentials(
     credentials: &HashMap<String, String>,
     routing: &jcode_provider_core::VaultRoutingManifest,
 ) -> HashMap<String, serde_json::Value> {
+    fn optional_metadata<T>(result: anyhow::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(_) => {
+                crate::logging::debug("Serverless OAuth refresh metadata unavailable");
+                None
+            }
+        }
+    }
     collect_oauth_with(credentials, routing, |kind, label| match kind {
-        "claude" => crate::auth::claude::load_credentials_for_account(label)
-            .ok()
+        "claude" => optional_metadata(crate::auth::claude::load_credentials_for_account(label))
             .map(|c| (c.access_token, c.refresh_token, c.expires_at, None, None)),
-        "openai" => crate::auth::codex::load_credentials_for_account(label)
-            .ok()
-            .map(|c| {
+        "openai" => {
+            optional_metadata(crate::auth::codex::load_credentials_for_account(label)).map(|c| {
                 (
                     c.access_token,
                     c.refresh_token,
@@ -126,7 +133,8 @@ pub(super) fn collect_oauth_credentials(
                     c.account_id,
                     c.id_token,
                 )
-            }),
+            })
+        }
         _ => None,
     })
 }

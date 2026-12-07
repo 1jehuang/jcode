@@ -106,16 +106,29 @@ fn socket_accepts(path: &Path) -> bool {
 /// PID of the process listening on `socket`, from the peer credentials a
 /// connecting client sees.
 #[cfg(unix)]
-fn listener_pid(socket: &Path) -> Option<i32> {
-    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+fn listener_pid(socket: &Path) -> Result<Option<i32>> {
+    let stream = match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).context("could not inspect bridge socket"),
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        jcode_sys::peer_pid(&stream).ok().filter(|pid| *pid > 1)
+        let pid = jcode_sys::peer_pid(&stream).context("could not identify bridge listener")?;
+        anyhow::ensure!(pid > 1, "invalid bridge listener PID");
+        Ok(Some(pid))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = stream;
-        None
+        drop(stream);
+        Ok(None)
     }
 }
 
@@ -135,20 +148,29 @@ fn process_alive(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(crate::platform::is_process_running)
 }
 
-async fn stop_process(pid: i32) {
-    let _ = jcode_sys::kill(pid, libc::SIGTERM);
+fn signal_bridge(pid: i32, signal: i32) -> std::io::Result<()> {
+    match jcode_sys::kill(pid, signal) {
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        result => result,
+    }
+}
+
+async fn stop_process(pid: i32) -> Result<()> {
+    signal_bridge(pid, libc::SIGTERM).context("could not stop bridge")?;
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline {
         if !process_alive(pid) {
-            return;
+            return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _ = jcode_sys::kill(pid, libc::SIGKILL);
+    signal_bridge(pid, libc::SIGKILL).context("could not kill bridge")?;
     let deadline = Instant::now() + BRIDGE_STOP_TIMEOUT;
     while Instant::now() < deadline && process_alive(pid) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    anyhow::ensure!(!process_alive(pid), "bridge pid {pid} did not stop");
+    Ok(())
 }
 
 /// Start a bridge in its own process group so it outlives daemon reloads, and
@@ -268,7 +290,7 @@ async fn restart_bridge(
         return Ok(TaskResult::failed(Some(1), format!("{error:#}")));
     }
 
-    let old_pid = listener_pid(&socket);
+    let old_pid = listener_pid(&socket)?;
     let old_launch = old_pid.and_then(running_launch);
     match (old_pid, &old_launch) {
         (Some(pid), Some(launch)) => say!("old bridge: pid {pid}: {}", launch.display()),
@@ -276,19 +298,20 @@ async fn restart_bridge(
         (None, _) => say!("no bridge listening on {}", socket.display()),
     }
     if let Some(pid) = old_pid {
-        stop_process(pid).await;
-        if process_alive(pid) {
-            let message = format!("old bridge pid {pid} did not exit; aborting");
-            say!("{message}");
-            return Ok(TaskResult::failed(Some(1), message));
-        }
+        stop_process(pid).await?;
     }
 
     let new_bridge = spawn_bridge(&new_launch, &log);
     let new_pid = new_bridge.as_ref().map(|bridge| bridge.pid).unwrap_or(0);
     if let Ok(bridge) = &new_bridge
         && wait_for_socket(&socket, BRIDGE_START_TIMEOUT, Some(bridge)).await
-        && listener_pid(&socket).is_none_or(|pid| pid as u32 == new_pid)
+        && match listener_pid(&socket) {
+            Ok(pid) => pid.is_none_or(|pid| pid as u32 == new_pid),
+            Err(error) => {
+                say!("could not verify new bridge: {error:#}");
+                false
+            }
+        }
     {
         say!("new bridge pid {new_pid} accepting on {}", socket.display());
         return Ok(TaskResult::completed(Some(0)));
@@ -310,7 +333,7 @@ async fn restart_bridge(
     if let Ok(bridge) = &new_bridge
         && !bridge.has_exited()
     {
-        stop_process(new_pid as i32).await;
+        stop_process(new_pid as i32).await?;
     }
 
     let Some(old_launch) = old_launch else {
@@ -439,7 +462,7 @@ mod tests {
 
         let first = spawn_bridge(&python(&[]), &log).unwrap().pid;
         assert!(wait_for_socket(&socket, BRIDGE_START_TIMEOUT, None).await);
-        assert_eq!(listener_pid(&socket), Some(first as i32));
+        assert_eq!(listener_pid(&socket).unwrap(), Some(first as i32));
 
         let result = restart_bridge(
             python(&[]),
@@ -453,7 +476,7 @@ mod tests {
             result.status,
             Some(crate::bus::BackgroundTaskStatus::Completed)
         );
-        let second = listener_pid(&socket).unwrap();
+        let second = listener_pid(&socket).unwrap().unwrap();
         assert_ne!(second, first as i32);
         assert!(!process_alive(first as i32));
 
@@ -473,8 +496,8 @@ mod tests {
         let progress = std::fs::read_to_string(dir.path().join("out2")).unwrap();
         assert!(progress.contains("exited before accepting"), "{progress}");
         assert!(progress.contains("rolled back"), "{progress}");
-        let restored = listener_pid(&socket).unwrap();
+        let restored = listener_pid(&socket).unwrap().unwrap();
         assert_ne!(restored, second);
-        stop_process(restored).await;
+        stop_process(restored).await.unwrap();
     }
 }

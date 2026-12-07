@@ -617,7 +617,11 @@ where
         }
         // Offline environment metadata may retain the sender. Do not retain its socket.
         writer_task.abort();
-        let _ = writer_task.await;
+        if let Err(error) = writer_task.await
+            && !error.is_cancelled()
+        {
+            crate::logging::warn("Execution worker writer task panicked");
+        }
         reader_alive.store(false, Ordering::Relaxed);
         ENV_CHANGED.notify_waiters();
         fail_all(

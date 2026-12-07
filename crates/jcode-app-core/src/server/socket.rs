@@ -317,8 +317,8 @@ pub(super) fn acquire_daemon_lock_for(socket: &std::path::Path) -> Result<Daemon
 }
 
 #[cfg(unix)]
-pub(super) fn mark_close_on_exec<T: std::os::fd::AsFd>(io: &T) {
-    let _ = jcode_sys::set_cloexec(io, true);
+pub(super) fn mark_close_on_exec<T: std::os::fd::AsFd>(io: &T) -> std::io::Result<()> {
+    jcode_sys::set_cloexec(io, true)
 }
 
 pub fn set_socket_path(path: &str) {
@@ -347,7 +347,7 @@ pub async fn spawn_server_notify(cmd: &mut std::process::Command) -> Result<std:
     let write_fd = write_end.as_raw_fd();
 
     // Set CLOEXEC on the read end (parent only)
-    let _ = jcode_sys::set_cloexec(&read_end, true);
+    jcode_sys::set_cloexec(&read_end, true)?;
 
     // Pass the write-end fd to the child and tell it the fd number.
     // SAFETY: the hook only makes async-signal-safe fcntl and setsid calls on
@@ -355,9 +355,8 @@ pub async fn spawn_server_notify(cmd: &mut std::process::Command) -> Result<std:
     unsafe {
         cmd.pre_exec(move || {
             // Clear CLOEXEC on the write end so it survives exec
-            let _ = jcode_sys::set_cloexec_raw(write_fd, false);
-            let _ = jcode_sys::setsid();
-            Ok(())
+            jcode_sys::set_cloexec_raw(write_fd, false)?;
+            jcode_sys::setsid()
         });
     }
     cmd.env("JCODE_READY_FD", write_fd.to_string());

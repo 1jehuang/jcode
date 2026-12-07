@@ -517,10 +517,8 @@ fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
-    let pid = jcode_sys::peer_pid(stream)
-        .ok()
-        .filter(|pid| *pid > 0)
-        .context("Cannot authenticate Desktop peer PID")?;
+    let pid = jcode_sys::peer_pid(stream).context("Cannot authenticate Desktop peer PID")?;
+    anyhow::ensure!(pid > 0, "Invalid Desktop peer PID");
     let path = jcode_sys::proc_pidpath(pid)?;
     Ok((pid as u32, path))
 }
@@ -641,7 +639,11 @@ struct ProcessGroup(u32);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
-        let _ = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn("Could not terminate Desktop process group");
+        }
     }
 }
 

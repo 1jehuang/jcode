@@ -85,7 +85,11 @@ impl RoutingState {
             .sync_all()?;
         let target = store.resolve(HEALTH_PATH)?;
         if let Err(error) = std::fs::rename(&path, target) {
-            let _ = std::fs::remove_file(&path);
+            if let Err(cleanup) = std::fs::remove_file(&path)
+                && cleanup.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::warn("Could not remove temporary routing health snapshot");
+            }
             return Err(error.into());
         }
         if let Some(parent) = path.parent() {
@@ -193,7 +197,7 @@ impl RoutingState {
         Some(routes)
     }
 
-    pub fn rotate_after<'a>(&self, routes: &mut Vec<&'a VaultAccountRoute>, current: &str) {
+    pub fn rotate_after(&self, routes: &mut Vec<&VaultAccountRoute>, current: &str) {
         jcode_provider_core::order_account_candidates(routes, |route| {
             account_routing_rank(route.priority, route.known_available)
         });
@@ -205,11 +209,13 @@ impl RoutingState {
 }
 
 pub(super) fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
+        Err(_) => {
+            crate::logging::warn("Routing clock is before the Unix epoch");
+            0
+        }
+    }
 }
 
 #[cfg(test)]

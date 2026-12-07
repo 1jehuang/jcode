@@ -49,14 +49,15 @@ async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
     let pid: i32 = leader.trim().parse().unwrap();
     assert!(pid > 1);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        // SAFETY: signal zero only tests existence of this positive hook PID.
-        while unsafe { libc::kill(pid, 0) } == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        loop {
+            match jcode_sys::kill(pid, 0) {
+                Ok(()) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+                    break;
+                }
+            }
         }
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
     })
     .await
     .expect("cancelled shell reaped before peer release");

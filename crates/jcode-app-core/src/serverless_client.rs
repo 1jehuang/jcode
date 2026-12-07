@@ -53,11 +53,23 @@ pub const SERVERLESS_VAULT_KEYS_ENV: &str = "JCODE_SERVERLESS_VAULT_KEYS";
 /// *creates* the session — the daemon, not the client that asked for it.
 pub const SERVERLESS_RUNTIME_ENV: &str = "JCODE_SERVERLESS_RUNTIME";
 
+// Missing optional configuration is normal. Never log malformed environment values.
+fn optional_serverless_env(key: &str) -> Option<String> {
+    match jcode_env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::warn(&format!("Ignoring non-Unicode {key}"));
+            None
+        }
+    }
+}
+
 /// Pin a replacement client to the current runtime instead of reapplying the
 /// user's startup default. In particular, `--no-serverless` is not persisted
 /// in the environment, so merely inheriting it loses the opt-out on reload.
 pub fn reexec_runtime_arg() -> &'static str {
-    runtime_arg_for(jcode_env::var(SERVERLESS_RUNTIME_ENV).ok().as_deref())
+    runtime_arg_for(optional_serverless_env(SERVERLESS_RUNTIME_ENV).as_deref())
 }
 
 fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
@@ -171,9 +183,13 @@ fn now_unix_s() -> u64 {
 }
 
 fn grant_cache_path() -> Option<std::path::PathBuf> {
-    crate::storage::jcode_dir()
-        .ok()
-        .map(|d| d.join("cloud").join("serverless-grant.json"))
+    match crate::storage::jcode_dir() {
+        Ok(dir) => Some(dir.join("cloud").join("serverless-grant.json")),
+        Err(_) => {
+            crate::logging::warn("Serverless grant cache directory unavailable");
+            None
+        }
+    }
 }
 
 /// Hash of everything the exchange depends on. Any change (other gateway,
@@ -213,8 +229,18 @@ fn cached_grant_if_fresh(
 }
 
 fn load_cached_grant(fingerprint: &str, now: u64) -> Option<GrantExchange> {
-    let bytes = std::fs::read(grant_cache_path()?).ok()?;
-    let cached: CachedGrant = serde_json::from_slice(&bytes).ok()?;
+    let bytes = match std::fs::read(grant_cache_path()?) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            crate::logging::warn("Could not read serverless grant cache");
+            return None;
+        }
+    };
+    let Ok(cached) = serde_json::from_slice(&bytes) else {
+        crate::logging::warn("Invalid serverless grant cache; requesting a fresh grant");
+        return None;
+    };
     cached_grant_if_fresh(cached, fingerprint, now)
 }
 
@@ -222,9 +248,6 @@ fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
     let Some(path) = grant_cache_path() else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let cached = CachedGrant {
         fingerprint: fingerprint.to_string(),
         expires_at: now.saturating_add(ex.expires_in),
@@ -287,8 +310,9 @@ impl ServerlessGatewayProvider {
     /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
     /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
     fn vault_provider_keys() -> Vec<String> {
-        jcode_env::var(SERVERLESS_VAULT_KEYS_ENV)
-            .unwrap_or_default()
+        optional_serverless_env(SERVERLESS_VAULT_KEYS_ENV)
+            .as_deref()
+            .unwrap_or("")
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1130,7 +1154,7 @@ fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> req
 
 #[path = "serverless_client/interactive.rs"]
 mod interactive;
-pub use interactive::{run_interactive_session};
+pub use interactive::run_interactive_session;
 
 #[cfg(test)]
 #[path = "serverless_client_tests.rs"]

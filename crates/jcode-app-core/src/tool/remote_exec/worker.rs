@@ -71,7 +71,9 @@ where
     let _writer_guard = WorkerTasks(vec![write_task.abort_handle()]);
     let mut tasks = WorkerTasks::default();
     if let Some(ready) = ready {
-        let _ = ready.send(());
+        ready
+            .send(())
+            .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
     }
     let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut lines = BufReader::new(reader).lines();
@@ -286,13 +288,17 @@ impl Drop for HookGroup {
         if let Some(mut child) = self.0.take()
             && let Some(id) = child.id()
         {
-            // SAFETY: process_group(0) created a new group led by this child.
-            // A fresh child PID is positive and is not PID 1.
-            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+            if let Err(error) = jcode_sys::kill_group(id as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn("Could not terminate remote hook process group");
+            }
             // Aborting the request drops its future. Keep an explicit waiter:
             // Tokio orphan cleanup need not run while a peer hook stays live.
             tokio::spawn(async move {
-                let _ = child.wait().await;
+                if child.wait().await.is_err() {
+                    crate::logging::warn("Could not reap remote hook process");
+                }
             });
         }
     }
@@ -326,17 +332,17 @@ pub(super) async fn execute_worker_hook(
     };
     #[cfg(unix)]
     let mut group = HookGroup(Some(child));
-    #[cfg(unix)]
-    let child = group.0.as_mut().expect("new hook group");
     #[cfg(not(unix))]
     let mut child = child;
     let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
     let complete = async {
         use tokio::io::AsyncReadExt;
+        #[cfg(unix)]
+        let child = group.0.as_mut().context("hook child unavailable")?;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let mut out = child.stdout.take().expect("piped hook stdout");
-        let mut err = child.stderr.take().expect("piped hook stderr");
+        let mut out = child.stdout.take().context("hook stdout unavailable")?;
+        let mut err = child.stderr.take().context("hook stderr unavailable")?;
         let stdin = child.stdin.take();
         let input = async move {
             if let Some(mut stdin) = stdin {

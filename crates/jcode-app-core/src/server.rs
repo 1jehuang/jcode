@@ -2048,8 +2048,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this

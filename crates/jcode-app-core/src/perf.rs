@@ -573,9 +573,13 @@ fn detect_memory() -> (Option<u64>, Option<u64>) {
 
 #[cfg(target_os = "macos")]
 fn detect_memory() -> (Option<u64>, Option<u64>) {
-    let total = jcode_sys::sysctl_u64(c"hw.memsize")
-        .ok()
-        .map(|size| size / (1024 * 1024));
+    let total = match jcode_sys::sysctl_u64(c"hw.memsize") {
+        Ok(size) => Some(size / (1024 * 1024)),
+        Err(error) => {
+            crate::logging::debug(&format!("Memory-size probe unavailable: {error}"));
+            None
+        }
+    };
 
     // macOS doesn't have a simple "available" metric like Linux's MemAvailable.
     // vm_stat gives pages free + inactive but parsing it adds complexity.

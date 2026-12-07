@@ -869,6 +869,7 @@ pub async fn start_agent_gateway(
                     workdir.map(PathBuf::from),
                 )
                 .await;
+                // The sender is dropped to signal EOF, not sent a value.
                 let _ = disconnected.await;
             })
         });
