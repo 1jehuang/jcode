@@ -35,14 +35,16 @@ impl Agent {
         // be restored on the runtime host.
         let expected = account_route.and_then(jcode_provider_core::oauth_account_label);
         let observed = self.provider.oauth_account_label();
-        if crate::session_policy::saved_account_mismatch(
-            expected,
-            observed.as_deref(),
-            self.provider.name() == "serverless-byok",
-        ) {
+        if let Some(expected) = expected
+            && crate::session_policy::saved_account_mismatch(
+                Some(expected),
+                observed.as_deref(),
+                self.provider.name() == "serverless-byok",
+            )
+        {
             anyhow::bail!(
                 "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected.expect("an account mismatch requires a saved account pin")
+                expected
             );
         }
         match self.session.migration_lease_block() {

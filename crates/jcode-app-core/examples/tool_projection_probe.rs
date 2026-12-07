@@ -33,8 +33,8 @@ fn baseline(msg: &StoredMessage) -> Cow<'_, str> {
         _ => Cow::Owned(parts.join("\n")),
     }
 }
-fn cpu_ns() -> u128 {
-    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos()
+fn cpu_ns() -> std::io::Result<u128> {
+    Ok(jcode_sys::thread_cpu_time()?.as_nanos())
 }
 fn execute(msg: &StoredMessage, new: bool) {
     if new {
@@ -105,7 +105,7 @@ fn cases() -> Vec<(&'static str, StoredMessage)> {
         ),
     ]
 }
-fn main() {
+fn main() -> std::io::Result<()> {
     for (name, msg) in cases() {
         assert_eq!(
             projection::searchable_message_text(&msg, true),
@@ -129,11 +129,11 @@ fn main() {
         }
         for round in 0..rounds {
             for index in [round % 2, 1 - round % 2] {
-                let start = cpu_ns();
+                let start = cpu_ns()?;
                 for _ in 0..iterations {
                     execute(&msg, index == 1);
                 }
-                samples[index].push((cpu_ns() - start) / iterations as u128);
+                samples[index].push((cpu_ns()? - start) / iterations as u128);
             }
         }
         for samples in &mut samples {
@@ -147,6 +147,7 @@ fn main() {
             allocations[1]
         );
     }
+    Ok(())
 }
 #[test]
 fn tool_serialization_matches_frozen_oracle() {

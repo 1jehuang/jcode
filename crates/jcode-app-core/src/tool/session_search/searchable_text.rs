@@ -90,10 +90,10 @@ pub(super) fn searchable_message_text(msg: &StoredMessage, include_tools: bool) 
             _ => None,
         })
         .collect();
-    match parts.len() {
-        0 => Cow::Borrowed(""),
-        1 => parts.pop().unwrap(),
-        _ => Cow::Owned(parts.join("\n")),
+    if parts.len() < 2 {
+        parts.pop().unwrap_or(Cow::Borrowed(""))
+    } else {
+        Cow::Owned(parts.join("\n"))
     }
 }
 

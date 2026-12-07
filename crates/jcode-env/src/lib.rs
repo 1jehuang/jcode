@@ -89,14 +89,12 @@ pub fn vars_os() -> std::vec::IntoIter<(OsString, OsString)> {
     out.into_iter()
 }
 
-/// Overlay-aware `std::env::vars`. Like std, panics on non-unicode entries.
+/// Overlay-visible Unicode environment. Use [`vars_os`] to include non-Unicode entries.
 pub fn vars() -> std::vec::IntoIter<(String, String)> {
     vars_os()
-        .map(|(k, v)| {
-            (
-                k.into_string().expect("non-unicode env key"),
-                v.into_string().expect("non-unicode env value"),
-            )
+        .filter_map(|(k, v)| match (k.into_string(), v.into_string()) {
+            (Ok(k), Ok(v)) => Some((k, v)),
+            _ => None,
         })
         .collect::<Vec<_>>()
         .into_iter()
@@ -182,6 +180,17 @@ impl Drop for EnvVarGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unicode_iteration_skips_unrepresentable_values() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = "JCODE_ENV_TEST_NON_UNICODE";
+        let raw = OsStr::from_bytes(b"\xff");
+        let _guard = EnvVarGuard::set(key, raw);
+        assert!(vars_os().any(|(k, v)| k == key && v == raw));
+        assert!(!vars().any(|(k, _)| k == key));
+    }
 
     #[test]
     fn overlay_set_remove_and_children() {

@@ -115,7 +115,7 @@ pub async fn bootstrap_serverless_tui_env(
     };
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let fingerprint =
-        routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing);
+        routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing)?;
     let ex = match load_cached_grant(&fingerprint, now_unix_s()) {
         Some(ex) => {
             // A downgrade or load-balanced legacy gateway must not revive an

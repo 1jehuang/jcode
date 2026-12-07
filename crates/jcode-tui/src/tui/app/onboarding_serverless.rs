@@ -45,7 +45,7 @@ pub(crate) struct AsyncSlot(
 
 impl AsyncSlot {
     fn cancel(&mut self) {
-        if let Some(task) = self.1.lock().unwrap().take() {
+        if let Some(task) = self.1.lock().unwrap_or_else(|e| e.into_inner()).take() {
             task.abort();
         }
         *self = Self::default();
@@ -59,7 +59,7 @@ impl AsyncSlot {
         let task = handle.spawn(async move {
             slot.put(fut.await);
         });
-        *self.1.lock().unwrap() = Some(task.abort_handle());
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.abort_handle());
     }
     fn put(&self, value: ServerlessAsync) {
         if let Ok(mut slot) = self.0.lock() {

@@ -60,14 +60,15 @@ impl AsFd for Inotify {
 /// Decode a buffer of `struct inotify_event` records without unsafe casts.
 pub fn parse_inotify_events(bytes: &[u8]) -> Vec<InotifyEvent> {
     const HEADER: usize = std::mem::size_of::<libc::inotify_event>();
-    let word = |at: usize| u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap());
     let mut out = Vec::new();
     let mut off = 0;
-    while off + HEADER <= bytes.len() {
-        let wd = word(off) as i32;
-        let mask = word(off + 4);
-        let len = word(off + 12) as usize;
-        let end = (off + HEADER + len).min(bytes.len());
+    while let Some(header) = bytes.get(off..).and_then(<[u8]>::first_chunk::<HEADER>) {
+        let word =
+            |at| u32::from_ne_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+        let wd = word(0usize) as i32;
+        let mask = word(4);
+        let len = word(12) as usize;
+        let end = (off + HEADER).saturating_add(len).min(bytes.len());
         let raw = &bytes[off + HEADER..end];
         let name_len = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
         out.push(InotifyEvent {
@@ -75,7 +76,7 @@ pub fn parse_inotify_events(bytes: &[u8]) -> Vec<InotifyEvent> {
             mask,
             name: raw[..name_len].to_vec(),
         });
-        off = off + HEADER + len;
+        off = end;
     }
     out
 }

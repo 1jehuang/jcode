@@ -61,7 +61,9 @@ impl Lease {
         loop {
             tokio::time::sleep(delay).await;
             let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = &sessions[&self.key];
+            let entry = sessions
+                .get(&self.key)
+                .ok_or_else(|| std::io::Error::other("idle lease no longer tracked"))?;
             delay = if entry.turns > 0 {
                 self.timeout
             } else {
@@ -76,7 +78,9 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = sessions.get_mut(&self.key).expect("live idle lease");
+        let Some(entry) = sessions.get_mut(&self.key) else {
+            return;
+        };
         entry.users -= 1;
         if self.turn {
             entry.turns -= 1;

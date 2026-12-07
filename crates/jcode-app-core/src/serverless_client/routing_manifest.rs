@@ -100,7 +100,7 @@ pub(super) fn fingerprint(
     provider: &str,
     credentials: &HashMap<String, String>,
     routing: &VaultRoutingManifest,
-) -> String {
+) -> serde_json::Result<String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     // Separate namespace guarantees grants cached before policy support miss.
@@ -111,8 +111,8 @@ pub(super) fn fingerprint(
         provider,
         credentials,
     ));
-    hash.update(serde_json::to_vec(routing).expect("routing manifest serializes"));
-    format!("{:x}", hash.finalize())
+    hash.update(serde_json::to_vec(routing)?);
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]
@@ -297,7 +297,7 @@ mod tests {
         });
         let credentials = HashMap::from([("anthropic".into(), "unchanged-secret".into())]);
         let fingerprint = |routing: &VaultRoutingManifest| {
-            super::fingerprint("https://x", "account", "anthropic", &credentials, routing)
+            super::fingerprint("https://x", "account", "anthropic", &credentials, routing).unwrap()
         };
         let before = fingerprint(&manifest);
         assert_ne!(

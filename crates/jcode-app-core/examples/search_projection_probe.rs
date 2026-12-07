@@ -20,8 +20,8 @@ mod projection;
 use std::hint::black_box;
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
-fn cpu_ns() -> u128 {
-    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos()
+fn cpu_ns() -> std::io::Result<u128> {
+    Ok(jcode_sys::thread_cpu_time()?.as_nanos())
 }
 fn execute(msg: &StoredMessage, tools: bool, new: bool) {
     if new {
@@ -30,7 +30,7 @@ fn execute(msg: &StoredMessage, tools: bool, new: bool) {
         black_box(oracle::legacy(black_box(msg), tools));
     }
 }
-fn main() {
+fn main() -> std::io::Result<()> {
     for (name, msg, tools) in fixtures::cases() {
         assert_eq!(
             projection::searchable_message_text(&msg, tools),
@@ -57,11 +57,11 @@ fn main() {
         let mut samples = [vec![], vec![]];
         for round in 0..rounds {
             for index in [round % 2, 1 - round % 2] {
-                let start = cpu_ns();
+                let start = cpu_ns()?;
                 for _ in 0..iterations {
                     execute(&msg, tools, index == 1);
                 }
-                samples[index].push((cpu_ns() - start) / iterations as u128);
+                samples[index].push((cpu_ns()? - start) / iterations as u128);
             }
         }
         for samples in &mut samples {
@@ -75,4 +75,5 @@ fn main() {
             allocations[1]
         );
     }
+    Ok(())
 }
