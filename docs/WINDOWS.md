@@ -39,7 +39,7 @@ $script = [scriptblock]::Create((irm https://jcode.sh/install.ps1))
 & $script -ConfigureAlacritty -ConfigureHotkey
 ```
 
-Jcode can also offer these options interactively after launch.
+To start your first session, open PowerShell in your project directory and run `jcode`. You do not need Git Bash, Alacritty, or a global hotkey. If you want a shortcut later, run `jcode setup-hotkey` separately. Optional setup should never take keyboard input away from sign-in.
 
 If a release does not contain a matching prebuilt Windows asset, the installer
 fails with an actionable message rather than silently starting a long build.
@@ -145,6 +145,7 @@ For every release that changes Windows behavior:
 Windows is covered by:
 
 - `.github/workflows/ci.yml`: release build, test compilation, targeted platform tests, runtime smoke tests, lifecycle end-to-end tests, installer verification, and PowerShell syntax checks.
+- `.github/workflows/windows-onboarding.yml`: installs the public release using the checked-out installer on fresh Windows runners, checks immediate and persistent PATH, and exercises offline upgrades and failed reinstalls in both Windows PowerShell and PowerShell 7.
 - `.github/workflows/windows-smoke.yml`: manually dispatchable x64 and ARM64 smoke validation.
 - `.github/workflows/release.yml`: x64 and ARM64 builds, managed signing required for Windows publication, signature verification, packaging, and checksums. Every platform and architecture publishes independently, so a Windows failure cannot block any successful Unix asset.
 
