@@ -22,8 +22,9 @@ mod metrics;
 mod turns;
 mod usage;
 pub use metrics::{
-    ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources, MemoryProfile, ReloadHandler,
-    ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary, WorkerSnapshot,
+    ClosedSessionSnapshot, ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources,
+    MemoryProfile, ReloadHandler, ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary,
+    WorkerSnapshot,
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
@@ -957,19 +958,15 @@ async fn handle_request(
             );
             stream.write_all(switch_resp.as_bytes()).await?;
             stream.flush().await?;
-            {
+            let connection = {
                 let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-                m.total_worker_connections += 1;
-                m.active_workers.retain(|w| {
-                    !(w.tenant_id == ctx.tenant_id.as_key() && w.session_id == session_id)
-                });
-                m.active_workers.push(WorkerSnapshot {
+                m.worker_opened(WorkerSnapshot {
                     tenant_id: ctx.tenant_id.as_key().to_string(),
                     session_id: session_id.to_string(),
                     workdir: workdir_header.clone(),
                     connected_at_unix_s: now_unix_s(),
-                });
-            }
+                })
+            };
             attach(
                 ctx,
                 session_id.to_string(),
@@ -978,6 +975,10 @@ async fn handle_request(
                 env_name_header,
             )
             .await;
+            metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .worker_closed(connection);
             return Ok(());
         }
         if let Some(session_id) = rest.strip_suffix("/turn") {

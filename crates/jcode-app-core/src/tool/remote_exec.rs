@@ -189,7 +189,8 @@ pub async fn attach_session_worker_stream<R, W>(
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
+    let _disconnected =
+        attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
 }
 
 /// Like [`attach_session_worker_stream`], but registers the stream as the
@@ -203,7 +204,8 @@ pub async fn attach_named_session_worker_stream<R, W>(
     reader: R,
     writer: W,
     working_dir: Option<PathBuf>,
-) where
+) -> tokio::sync::oneshot::Receiver<()>
+where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
@@ -212,7 +214,7 @@ pub async fn attach_named_session_worker_stream<R, W>(
         .map(|n| sanitize_env_name(&n))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let client = spawn_client_io(reader, writer, None);
+    let (client, disconnected) = spawn_client_io(reader, writer, None);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -250,6 +252,7 @@ pub async fn attach_named_session_worker_stream<R, W>(
         pool.insert(session_id, client);
     }
     ENV_CHANGED.notify_waiters();
+    disconnected
 }
 
 /// Name used for a worker that did not announce one.
@@ -511,7 +514,7 @@ fn spawn_client_io<R, W>(
     reader: R,
     mut writer: W,
     child: Option<tokio::process::Child>,
-) -> Arc<Client>
+) -> (Arc<Client>, tokio::sync::oneshot::Receiver<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -540,6 +543,7 @@ where
     let reader_pending = Arc::clone(&pending);
     let reader_env = Arc::clone(&pending_env);
     let reader_hook = Arc::clone(&pending_hook);
+    let (eof, disconnected) = tokio::sync::oneshot::channel();
     let reader_frames = frames.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -622,15 +626,19 @@ where
         // Dropping the last sender stops the writer and reaps the child. A
         // later call sees the closed channel and starts a fresh worker.
         drop(reader_frames);
+        drop(eof);
     });
 
-    Arc::new(Client {
-        frames,
-        alive,
-        pending,
-        pending_env,
-        pending_hook,
-    })
+    (
+        Arc::new(Client {
+            frames,
+            alive,
+            pending,
+            pending_env,
+            pending_hook,
+        }),
+        disconnected,
+    )
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
@@ -670,7 +678,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let client = spawn_client_io(stdout, stdin, Some(child));
+    let (client, _) = spawn_client_io(stdout, stdin, Some(child));
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }

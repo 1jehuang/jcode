@@ -11,6 +11,13 @@ pub struct WorkerSnapshot {
     pub connected_at_unix_s: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ClosedSessionSnapshot {
+    pub session_id: String,
+    pub tenant_id: String,
+    pub closed_at_unix_s: u64,
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnSnapshot {
     pub tenant_id: String,
@@ -104,6 +111,8 @@ pub struct GatewayStatusSnapshot {
     #[serde(default)]
     pub resumed_on_boot: usize,
     pub active_workers: Vec<WorkerSnapshot>,
+    #[serde(default)]
+    pub closed_sessions: Vec<ClosedSessionSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -284,7 +293,8 @@ pub(super) struct GatewayMetrics {
     pub(super) total_worker_connections: u64,
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
-    pub(super) active_workers: Vec<WorkerSnapshot>,
+    active_workers: Vec<(u64, WorkerSnapshot)>,
+    closed_sessions: Vec<ClosedSessionSnapshot>,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     pub(super) prev_cpu: Option<(u64, u64)>,
@@ -305,10 +315,77 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
             active_workers: Vec::new(),
+            closed_sessions: Self::load_closed(&storage_root),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
             cancellations: Arc::new(super::cancellation::TurnCancellations::default()),
+        }
+    }
+
+    fn load_closed(root: &std::path::Path) -> Vec<ClosedSessionSnapshot> {
+        match std::fs::File::open(root.join("closed_sessions.json")) {
+            Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
+                eprintln!("gateway closed session history unavailable: {error}");
+                Vec::new()
+            }),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("gateway closed session history unavailable: {error}");
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn persist_closed(&self) -> Result<()> {
+        let root = std::path::Path::new(&self.storage_root);
+        std::fs::create_dir_all(root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(&mut tmp, &self.closed_sessions)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(root.join("closed_sessions.json"))?;
+        Ok(())
+    }
+
+    pub(super) fn worker_opened(&mut self, worker: WorkerSnapshot) -> u64 {
+        let before = self.closed_sessions.len();
+        self.closed_sessions
+            .retain(|c| c.session_id != worker.session_id || c.tenant_id != worker.tenant_id);
+        if before != self.closed_sessions.len()
+            && let Err(error) = self.persist_closed()
+        {
+            eprintln!("gateway closed session history write failed: {error:#}");
+        }
+        self.total_worker_connections += 1;
+        self.active_workers
+            .push((self.total_worker_connections, worker));
+        self.total_worker_connections
+    }
+
+    pub(super) fn worker_closed(&mut self, id: u64) {
+        let Some(index) = self.active_workers.iter().position(|(key, _)| *key == id) else {
+            return;
+        };
+        let (_, worker) = self.active_workers.remove(index);
+        if self
+            .active_workers
+            .iter()
+            .any(|(_, w)| w.session_id == worker.session_id && w.tenant_id == worker.tenant_id)
+        {
+            return;
+        }
+        self.closed_sessions.insert(
+            0,
+            ClosedSessionSnapshot {
+                session_id: worker.session_id,
+                tenant_id: worker.tenant_id,
+                closed_at_unix_s: now_unix_s(),
+            },
+        );
+        self.closed_sessions.truncate(256);
+        if let Err(error) = self.persist_closed() {
+            eprintln!("gateway closed session history write failed: {error:#}");
         }
     }
 
@@ -334,9 +411,9 @@ impl GatewayMetrics {
         let host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
-        for w in &self.active_workers {
+        for (id, w) in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
-                id: format!("worker:{}", w.session_id),
+                id: format!("worker:{id}"),
                 kind: "exec-worker".to_string(),
                 tenant_id: w.tenant_id.clone(),
                 session_id: w.session_id.clone(),
@@ -374,7 +451,8 @@ impl GatewayMetrics {
             total_worker_connections: self.total_worker_connections,
             tenants_seen: self.tenants_seen.len(),
             resumed_on_boot: self.resumed_on_boot,
-            active_workers: self.active_workers.clone(),
+            active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
+            closed_sessions: self.closed_sessions.clone(),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -406,4 +484,46 @@ pub(super) fn now_unix_s() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+
+    #[test]
+    fn closure_requires_last_worker_and_survives_restart_until_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = || GatewayMetrics::new(String::new(), dir.path().to_owned());
+        let worker = |tenant: &str| WorkerSnapshot {
+            tenant_id: tenant.into(),
+            session_id: "same".into(),
+            workdir: None,
+            connected_at_unix_s: 1,
+        };
+        let mut metrics = new();
+        let a = metrics.worker_opened(worker("a"));
+        let a2 = metrics.worker_opened(worker("a"));
+        let b = metrics.worker_opened(worker("b"));
+        metrics.worker_closed(a);
+        assert!(metrics.closed_sessions.is_empty());
+        metrics.worker_closed(b);
+        metrics.worker_closed(a2);
+        let mut restored = new();
+        assert_eq!(metrics.closed_sessions, restored.closed_sessions);
+        assert_eq!(restored.closed_sessions.len(), 2);
+        assert_eq!(restored.closed_sessions[0].tenant_id, "a");
+        assert!(restored.closed_sessions[0].closed_at_unix_s > 0);
+        restored.worker_opened(worker("a"));
+        let snapshot = new().snapshot();
+        assert_eq!(snapshot.closed_sessions.len(), 1);
+        assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
+        let mut legacy = serde_json::to_value(snapshot).unwrap();
+        legacy.as_object_mut().unwrap().remove("closed_sessions");
+        assert!(
+            serde_json::from_value::<GatewayStatusSnapshot>(legacy)
+                .unwrap()
+                .closed_sessions
+                .is_empty()
+        );
+    }
 }

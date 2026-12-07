@@ -861,7 +861,7 @@ pub async fn start_agent_gateway(
             Box::pin(async move {
                 let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
                 let (read_half, write_half) = stream.into_split();
-                remote_exec::attach_named_session_worker_stream(
+                let disconnected = remote_exec::attach_named_session_worker_stream(
                     scoped,
                     env_name,
                     read_half,
@@ -869,6 +869,7 @@ pub async fn start_agent_gateway(
                     workdir.map(PathBuf::from),
                 )
                 .await;
+                let _ = disconnected.await;
             })
         });
 
