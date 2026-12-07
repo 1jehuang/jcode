@@ -4,6 +4,7 @@
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
 #![deny(unsafe_code)]
 
+mod cost;
 mod runtime;
 mod widgets;
 
@@ -51,7 +52,7 @@ impl Panel {
         match self {
             Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
-            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints"],
+            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
         }
     }
 }
@@ -149,8 +150,20 @@ pub fn fetch_aws_host() -> AwsHostStatus {
         }
     };
 
+    let region = ["AWS_REGION", "AWS_DEFAULT_REGION"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or(region);
     let out = match jcode_env::command("aws")
-        .args(["ec2", "describe-instances", "--output", "json"])
+        .args([
+            "ec2",
+            "describe-instances",
+            "--region",
+            &region,
+            "--output",
+            "json",
+        ])
         .output()
     {
         Ok(o) if o.status.success() => o.stdout,
@@ -893,6 +906,9 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             let mut row = vec![s("AWS EC2 Host: ", MUTED)];
             row.extend(pill(label, tone));
             row.push(s(format!("  (region {})", host.region), MUTED));
+            if let Some(summary) = cost::summary(host) {
+                row.push(s(summary, MUTED));
+            }
             lines.push(fit_line(row, w));
             if let Some(id) = &host.instance_id {
                 lines.push(fit_line(
@@ -1089,6 +1105,8 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         } else {
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
+    } else if tab == 4 {
+        lines.extend(cost::lines(state.aws_host.as_ref(), w));
     } else {
         lines.push(fit_line(
             vec![s("GET  /health", GOOD), s("  liveness probe", MUTED)],
