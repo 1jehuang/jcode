@@ -2,16 +2,15 @@
 
 use super::client_lifecycle::process_reserved_message_streaming_mpsc;
 use super::{
-    ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
-    VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    queue_soft_interrupt_for_session, remove_session_channel_subscriptions,
+    SwarmEvent, SwarmMember, SwarmState, VersionedPlan, broadcast_swarm_status,
+    fanout_session_event, persist_swarm_state_for, remove_session_channel_subscriptions,
     remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
-use crate::protocol::{FeatureToggle, NotificationType, ServerEvent};
+use crate::protocol::{FeatureToggle, ServerEvent};
 use crate::session::Session;
 use crate::util::truncate_str;
-use jcode_agent_runtime::{SoftInterruptSource, StreamError};
+use jcode_agent_runtime::StreamError;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -35,101 +34,8 @@ fn derive_subagent_description(prompt: &str) -> String {
 
 #[path = "input_shell_output.rs"]
 mod input_shell_output;
+pub(super) use super::notify::{NotifySessionContext, handle_notify_session};
 use input_shell_output::{build_input_shell_command, combine_input_shell_output};
-pub(super) struct NotifySessionContext<'a> {
-    pub sessions: &'a SessionAgents,
-    pub soft_interrupt_queues: &'a SessionInterruptQueues,
-    pub client_connections: &'a Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
-    pub swarm_members: &'a Arc<RwLock<HashMap<String, SwarmMember>>>,
-    pub swarms_by_id: &'a Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    pub event_history: &'a Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
-    pub event_counter: &'a Arc<std::sync::atomic::AtomicU64>,
-    pub swarm_event_tx: &'a broadcast::Sender<SwarmEvent>,
-    pub client_event_tx: &'a mpsc::UnboundedSender<ServerEvent>,
-}
-
-pub(super) async fn handle_notify_session(
-    id: u64,
-    session_id: String,
-    message: String,
-    ctx: NotifySessionContext<'_>,
-) {
-    let target_has_client = {
-        let connections = ctx.client_connections.read().await;
-        connections
-            .values()
-            .any(|connection| connection.session_id == session_id)
-    };
-
-    let ran_immediately = if target_has_client {
-        super::live_turn::run_live_system_turn_if_idle(
-            &session_id,
-            &message,
-            ctx.sessions,
-            super::live_turn::LiveTurnSwarmContext::new(
-                ctx.swarm_members,
-                ctx.swarms_by_id,
-                ctx.event_history,
-                ctx.event_counter,
-                ctx.swarm_event_tx,
-            ),
-        )
-        .await
-    } else {
-        false
-    };
-
-    let notified = if ran_immediately {
-        false
-    } else {
-        let members = ctx.swarm_members.read().await;
-        if members.contains_key(&session_id) {
-            drop(members);
-            fanout_session_event(
-                ctx.swarm_members,
-                &session_id,
-                ServerEvent::Notification {
-                    from_session: "schedule".to_string(),
-                    from_name: Some("scheduled task".to_string()),
-                    notification_type: NotificationType::Message {
-                        scope: Some("scheduled".to_string()),
-                        channel: None,
-                        tldr: None,
-                    },
-                    message: message.clone(),
-                },
-            )
-            .await
-                > 0
-        } else {
-            false
-        }
-    };
-
-    let queued_interrupt = if ran_immediately {
-        false
-    } else {
-        queue_soft_interrupt_for_session(
-            &session_id,
-            message.clone(),
-            false,
-            SoftInterruptSource::System,
-            ctx.soft_interrupt_queues,
-            ctx.sessions,
-        )
-        .await
-    };
-
-    if ran_immediately || notified || queued_interrupt {
-        let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
-    } else {
-        let _ = ctx.client_event_tx.send(ServerEvent::Error {
-            id,
-            message: format!("Session '{}' is not currently live", session_id),
-            retry_after_secs: None,
-        });
-    }
-}
 
 /// A user pressed something in an agent applet: store its state, publish, then
 /// resolve a waiting `applet` tool call or wake the agent like a notification.
