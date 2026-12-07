@@ -1,20 +1,5 @@
 # Desktop panels
 
-## Native TUI Ponytail card
-
-The TUI HUD shows a native Ponytail rules/status card immediately below Overview
-when the global `prompt-overlay.md` contains the
-`# Ponytail global Jcode integration` marker. This is shared across projects,
-models, and sessions, not a session-specific desktop panel. The global directory
-honors `JCODE_HOME` and otherwise defaults to `~/.jcode`.
-
-The client caches an installed-on-disk snapshot on first use. **Installed globally**
-does not prove that a session loaded the overlay or that a model follows its rules.
-Relaunch the TUI client after changing the overlay to refresh the snapshot. The
-card is hidden when Overview is absent or there is insufficient space.
-
-## Desktop panel tool
-
 The model-facing `panel` tool opens and manages separate desktop panels within the
 current session. Each spawn creates a fresh panel, even for the same source file.
 Panels persist across reconnects. Closing a linked panel never deletes its source.

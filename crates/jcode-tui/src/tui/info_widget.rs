@@ -52,7 +52,7 @@ use ratatui::{
 use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
@@ -74,29 +74,6 @@ pub(crate) use usage_render::render_inline_limit_bar;
 pub(crate) use usage_render::render_labeled_bar as render_usage_limit_bar;
 pub(crate) use usage_render::{LimitBar, limit_color as usage_limit_color};
 use usage_render::{render_usage_compact, render_usage_widget};
-
-/// Installed-on-disk snapshot for this client, not proof of prompt loading or compliance.
-fn ponytail_installed_globally() -> bool {
-    static INSTALLED: OnceLock<bool> = OnceLock::new();
-    *INSTALLED.get_or_init(|| {
-        crate::storage::jcode_dir()
-            .ok()
-            .and_then(|dir| std::fs::read_to_string(dir.join("prompt-overlay.md")).ok())
-            .is_some_and(|overlay| overlay.contains("# Ponytail global Jcode integration"))
-    })
-}
-
-const PONYTAIL_CARD_HEIGHT: u16 = 6;
-
-fn ponytail_card_height(available: u16) -> u16 {
-    if available >= PONYTAIL_CARD_HEIGHT + WidgetKind::Overview.min_height()
-        && ponytail_installed_globally()
-    {
-        PONYTAIL_CARD_HEIGHT
-    } else {
-        0
-    }
-}
 
 /// Overview rows used by the Changes section, mirroring [`render_sections`].
 pub(super) fn changes_section_height(data: &InfoWidgetData) -> u16 {
@@ -1309,9 +1286,7 @@ pub(crate) fn calculate_widget_height(
             let mut overview = data.clone();
             // Keep memory in its own widget so graph rendering stays focused.
             overview.memory_info = None;
-            // Reserve the attached card in the same slot so other cards cannot overlap it.
-            let card_height = ponytail_card_height(max_height);
-            let inner_h = max_height.saturating_sub(border_height + card_height);
+            let inner_h = max_height.saturating_sub(border_height);
             let layout = compute_page_layout(&overview, inner_width, inner_h);
             if layout.max_page_height == 0 {
                 // Taller than the pocket even as a compact page. Rather than
@@ -1330,14 +1305,7 @@ pub(crate) fn calculate_widget_height(
                 }
                 return max_height;
             }
-            if card_height > 0 {
-                layout
-                    .max_page_height
-                    .max(WidgetKind::Overview.min_height() - border_height)
-                    + card_height
-            } else {
-                layout.max_page_height
-            }
+            layout.max_page_height
         }
         WidgetKind::Diagrams => {
             if data.diagrams.is_empty() {
@@ -1422,13 +1390,7 @@ fn tight_rects(rect: Rect, inner: Rect, body_lines: usize) -> (Rect, Rect) {
 
 /// Render a single widget at its placement
 fn render_single_widget(frame: &mut Frame, placement: &WidgetPlacement, data: &InfoWidgetData) {
-    let mut rect = placement.rect;
-    let card_height = if placement.kind == WidgetKind::Overview {
-        ponytail_card_height(rect.height)
-    } else {
-        0
-    };
-    rect.height = rect.height.saturating_sub(card_height);
+    let rect = placement.rect;
 
     // Semi-transparent looking border (using dim colors)
     let block = Block::default()
@@ -1451,26 +1413,8 @@ fn render_single_widget(frame: &mut Frame, placement: &WidgetPlacement, data: &I
             return;
         };
         let (rect, inner) = tight_rects(rect, inner, framed.lines.len());
-        frame.render_widget(framed.apply(block.clone(), rect.width), rect);
+        frame.render_widget(framed.apply(block, rect.width), rect);
         frame.render_widget(Paragraph::new(framed.lines), inner);
-        if card_height > 0 {
-            let card = Rect::new(rect.x, rect.bottom(), rect.width, card_height);
-            let card_inner = block.inner(card);
-            let lines = [
-                "Installed globally",
-                "Reuse existing code",
-                "Smallest complete change",
-                "Report skipped checks",
-            ]
-            .into_iter()
-            .map(|text| Line::from(frame::dim(clip(text, card_inner.width as usize))))
-            .collect();
-            let framed = Framed::body(lines)
-                .title(frame::label("Ponytail"))
-                .footer(frame::dim("Installed snapshot · restart to refresh"));
-            frame.render_widget(framed.apply(block, card.width), card);
-            frame.render_widget(Paragraph::new(framed.lines), card_inner);
-        }
         return;
     }
     if placement.kind == WidgetKind::WorkspaceMap {
