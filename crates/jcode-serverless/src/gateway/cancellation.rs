@@ -16,6 +16,17 @@ pub(super) struct ActiveTurn {
     pub(super) signal: watch::Receiver<bool>,
 }
 impl TurnCancellations {
+    /// Only identities leave the registry, never turn/cancellation tokens.
+    pub(super) fn working_sessions(&self) -> Vec<(String, String)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .keys()
+            .map(|(tenant, session, _)| (tenant.clone(), session.clone()))
+            .collect()
+    }
+
     pub(super) fn register(
         self: &Arc<Self>,
         tenant: &str,

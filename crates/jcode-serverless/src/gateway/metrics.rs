@@ -110,6 +110,8 @@ pub struct GatewayStatusSnapshot {
     pub tenants_seen: usize,
     #[serde(default)]
     pub resumed_on_boot: usize,
+    #[serde(default)]
+    pub working_sessions: Option<Vec<(String, String)>>,
     pub active_workers: Vec<WorkerSnapshot>,
     #[serde(default)]
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -466,6 +468,7 @@ impl GatewayMetrics {
             total_worker_connections: self.total_worker_connections,
             tenants_seen: self.tenants_seen.len(),
             resumed_on_boot: self.resumed_on_boot,
+            working_sessions: Some(self.cancellations.working_sessions()),
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
             recent_turns: self.recent_turns.iter().cloned().collect(),

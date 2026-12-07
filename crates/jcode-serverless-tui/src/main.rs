@@ -259,7 +259,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         uptime_secs: 14_820,
         proxy_endpoint: "http://127.0.0.1:8787".to_string(),
         storage_root: "/var/lib/jcode-serverless".to_string(),
-        active_turns: 2,
+        active_turns: 1,
+        working_sessions: Some(vec![("jeremy".into(), "sess_jcode_main".into())]),
         total_turns: 184,
         failed_turns: 3,
         auth_rejections: 1,
@@ -564,6 +565,12 @@ fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&s
                 .filter(|c| !c.session_id.starts_with("sock:"))
                 .map(|c| (c.tenant_id.as_str(), c.session_id.as_str())),
         )
+        .chain(
+            snap.working_sessions
+                .iter()
+                .flatten()
+                .map(|(t, s)| (t.as_str(), s.as_str())),
+        )
         .collect()
 }
 
@@ -575,10 +582,7 @@ fn session_lines(
     focused: bool,
     now: u64,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![fit_line(
-        vec![bold("STATE   CLOSED AGO  SESSION", HEADER)],
-        width,
-    )];
+    let mut lines = vec![fit_line(vec![bold("SESSION STATUS", HEADER)], width)];
     let live = live_sessions(snap);
     // Old gateways only report recent turns. They establish session identity, not time of closure.
     let mut offline = std::collections::BTreeMap::new();
@@ -612,14 +616,30 @@ fn session_lines(
         .skip(first)
         .take(height)
     {
+        let (label, color) = match status {
+            "live"
+                if snap
+                    .working_sessions
+                    .iter()
+                    .flatten()
+                    .any(|(t, s)| t == tenant && s == session) =>
+            {
+                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / 150)
+                    % frames.len() as u128;
+                (format!("{} Working", frames[frame as usize]), GOOD)
+            }
+            "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
+                ("● Idle".into(), INK)
+            }
+            "live" => ("● Connected".into(), INK),
+            "closed" => (format!("Closed {age} ago"), MUTED),
+            _ => ("Offline · close time unknown".into(), MUTED),
+        };
         let mut line = fit_line(
             vec![
-                s(
-                    format!("{status:<8}"),
-                    if status == "live" { GOOD } else { MUTED },
-                ),
-                s(format!("{age:<12}"), MUTED),
-                s(session.to_owned(), INK),
+                s(label, color),
                 s(format!("  {}", tenant_email(snap, tenant)), MUTED),
             ],
             width,
@@ -1230,19 +1250,17 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(
-            rows.iter()
-                .filter(|line| line.contains("sess_jcode_main"))
-                .count(),
+            rows.iter().filter(|line| line.contains("Working")).count(),
             1
         );
-        assert!(rows.iter().any(|line| line.contains("closed")
-            && line.contains("2m 5s")
-            && line.contains("sess_previous")));
+        assert!(rows.iter().any(|line| line.contains("Idle")));
+        assert!(rows.iter().all(|line| !line.contains("sess_")));
+        assert!(rows.iter().any(|line| line.contains("Closed 2m 5s ago")));
         let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
         assert_eq!(scrolled.len(), 2);
         let last = scrolled[1].to_string();
         assert!(
-            last.contains("unknown") && last.contains("legacy_session"),
+            last.contains("Offline") && last.contains("unknown"),
             "{last}"
         );
     }
