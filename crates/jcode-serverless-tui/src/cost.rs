@@ -4,9 +4,13 @@ use ratatui::text::Line;
 
 const RATE_ENV: &str = "JCODE_EC2_RATE";
 
-fn rate(region: &str, kind: &str, configured: Option<&str>) -> Option<(f64, &'static str)> {
+fn rate(
+    region: &str,
+    kind: &str,
+    configured: Option<&std::ffi::OsStr>,
+) -> Option<(f64, &'static str)> {
     if let Some(config) = configured {
-        let mut fields = config.split(':');
+        let mut fields = config.to_str()?.split(':');
         if fields.next()? != region || fields.next()? != kind {
             return None;
         }
@@ -25,7 +29,7 @@ pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
     let (usd, _) = rate(
         &host.region,
         host.instance_type.as_deref()?,
-        std::env::var(RATE_ENV).ok().as_deref(),
+        jcode_env::var_os(RATE_ENV).as_deref(),
     )?;
     Some(format!(
         "  ·  Compute estimate ${usd:.4}/running hour (Cost tab)"
@@ -43,7 +47,7 @@ pub(super) fn lines(host: Option<&AwsHostStatus>, width: usize) -> Vec<Line<'sta
     {
         row(format!("{kind} · {} · {} · {id}", host.region, host.state));
         if let Some((hourly, source)) =
-            rate(&host.region, kind, std::env::var(RATE_ENV).ok().as_deref())
+            rate(&host.region, kind, jcode_env::var_os(RATE_ENV).as_deref())
         {
             row(format!(
                 "${hourly:.4}/h · ${:.2} for 730 running hours",
@@ -87,8 +91,17 @@ mod tests {
             "us-east-1:t3.small:1e308",
             "us-east-1:t3.small:1:2",
         ] {
-            assert!(rate("us-east-1", "t3.small", Some(config)).is_none());
+            assert!(rate("us-east-1", "t3.small", Some(config.as_ref())).is_none());
         }
-        assert_eq!(rate("r", "t", Some("r:t:0.25")).unwrap().0, 0.25);
+        #[cfg(unix)]
+        assert!(
+            rate(
+                "us-east-1",
+                "t3.small",
+                Some(std::os::unix::ffi::OsStrExt::from_bytes(b"\xff"))
+            )
+            .is_none()
+        );
+        assert_eq!(rate("r", "t", Some("r:t:0.25".as_ref())).unwrap().0, 0.25);
     }
 }

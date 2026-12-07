@@ -152,7 +152,14 @@ pub fn fetch_aws_host() -> AwsHostStatus {
 
     let region = ["AWS_REGION", "AWS_DEFAULT_REGION"]
         .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
+        .filter_map(|key| match jcode_env::var(key) {
+            Ok(region) => Some(region),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                eprintln!("Ignoring non-Unicode {key} region override");
+                None
+            }
+        })
         .find(|v| !v.trim().is_empty())
         .unwrap_or(region);
     let out = match jcode_env::command("aws")

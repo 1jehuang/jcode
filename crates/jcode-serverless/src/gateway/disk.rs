@@ -1,4 +1,5 @@
 //! Directory usage is slower than `df`. Keep scans off the status request path.
+use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -10,19 +11,30 @@ pub struct DiskProfile {
     pub runtime_kib: Option<u64>,
 }
 
-fn directory_kib(path: &Path) -> Option<u64> {
+fn directory_kib(path: &Path) -> Result<u64> {
     let out = jcode_env::command("du")
         .args(["-skx", "--"])
         .arg(path)
         .output()
-        .ok()?;
-    out.status.success().then_some(())?;
-    std::str::from_utf8(&out.stdout)
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+        .context("could not start du")?;
+    anyhow::ensure!(out.status.success(), "du exited with {}", out.status);
+    // Only the size is text. The pathname printed after it need not be UTF-8.
+    let size = out
+        .stdout
+        .split(|b| b.is_ascii_whitespace())
+        .next()
+        .context("missing du size")?;
+    Ok(std::str::from_utf8(size)?.parse()?)
+}
+
+fn sample_kib(label: &str, path: &Path) -> Option<u64> {
+    match directory_kib(path) {
+        Ok(size) => Some(size),
+        Err(err) => {
+            eprintln!("gateway {label} disk usage unavailable: {err:#}");
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,18 +61,18 @@ impl DiskCache {
             self.attempted = Some(Instant::now());
             let root = root.to_owned();
             let (tx, rx) = channel();
-            if std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("disk-profile".into())
                 .spawn(move || {
+                    // The cache may have been dropped while du was running.
                     let _ = tx.send(DiskProfile {
-                        storage_kib: directory_kib(&root),
-                        logs_kib: directory_kib(Path::new("/var/log")),
-                        runtime_kib: directory_kib(Path::new("/opt/jcode-cloud")),
+                        storage_kib: sample_kib("storage", &root),
+                        logs_kib: sample_kib("logs", Path::new("/var/log")),
+                        runtime_kib: sample_kib("runtime", Path::new("/opt/jcode-cloud")),
                     });
-                })
-                .is_ok()
-            {
-                self.pending = Some(rx);
+                }) {
+                Ok(_) => self.pending = Some(rx),
+                Err(err) => eprintln!("gateway disk sampler unavailable: {err}"),
             }
         }
         self.sample.clone()
@@ -98,6 +110,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("data"), vec![1; 16384]).unwrap();
         assert!(directory_kib(dir.path()).unwrap() >= 16);
-        assert_eq!(directory_kib(&dir.path().join("missing")), None);
+        assert!(directory_kib(&dir.path().join("missing")).is_err());
     }
 }

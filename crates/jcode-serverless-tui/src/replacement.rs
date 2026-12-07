@@ -28,9 +28,11 @@ impl Watch {
         let launcher = if arg.components().count() > 1 || arg.is_absolute() {
             std::path::absolute(arg).ok()
         } else {
-            env::split_paths(&env::var_os("PATH").unwrap_or_default())
-                .map(|d| d.join(&arg))
-                .find(|p| identity(p) == Some(running))
+            env::var_os("PATH").as_ref().and_then(|path| {
+                env::split_paths(path)
+                    .map(|d| d.join(&arg))
+                    .find(|p| identity(p) == Some(running))
+            })
         };
         let path = launcher
             .filter(|p| identity(p) == Some(running))
@@ -97,10 +99,16 @@ fn decode(s: &str) -> Option<View> {
     })
 }
 pub(super) fn saved_view() -> View {
-    env::var(VIEW)
-        .ok()
-        .and_then(|s| decode(&s))
-        .unwrap_or_default()
+    let Some(saved) = env::var_os(VIEW) else {
+        return View::default();
+    };
+    match saved.to_str().and_then(decode) {
+        Some(view) => view,
+        None => {
+            eprintln!("Invalid saved dashboard view, using the default layout");
+            View::default()
+        }
+    }
 }
 
 #[cfg(test)]

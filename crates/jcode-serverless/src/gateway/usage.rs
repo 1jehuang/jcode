@@ -82,11 +82,34 @@ impl std::fmt::Display for Exhausted {
 }
 impl std::error::Error for Exhausted {}
 
-fn now_ms() -> u64 {
-    SystemTime::now()
+fn operator_limit(tenant: &str) -> u64 {
+    // Never trust task overlays for quota increases. Do not log config or tenant IDs.
+    #[allow(clippy::disallowed_methods)]
+    let Some(config) = std::env::var_os("JCODE_SERVERLESS_TENANT_HOURS") else {
+        return DEFAULT_LIMIT_MS;
+    };
+    if let Some(config) = config.to_str()
+        && let Ok(limits) = serde_json::from_str::<std::collections::HashMap<String, f64>>(config)
+    {
+        match limits.get(tenant) {
+            None => return DEFAULT_LIMIT_MS,
+            Some(n) if n.is_finite() && *n >= 50.0 => return (n * 3_600_000.0) as u64,
+            _ => (),
+        }
+    }
+    // Reservations run every second: report a bad configuration once, not per slice.
+    static WARNING: std::sync::Once = std::sync::Once::new();
+    WARNING.call_once(|| {
+        eprintln!("Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance")
+    });
+    DEFAULT_LIMIT_MS
+}
+
+fn now_ms() -> Result<u64> {
+    Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .context("usage clock precedes Unix epoch")?
+        .as_millis() as u64)
 }
 
 // UTC Gregorian month, without a timezone or platform date dependency.
@@ -165,16 +188,6 @@ impl Store {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        // Deliberately bypass task/session overlays: allowance increases are operator-only.
-        #[allow(clippy::disallowed_methods)]
-        let override_hours = std::env::var("JCODE_SERVERLESS_TENANT_HOURS")
-            .ok()
-            .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, f64>>(&s).ok())
-            .and_then(|m| m.get(tenant).copied())
-            .filter(|n| n.is_finite() && *n >= 50.0);
-        let operator_limit = override_hours
-            .map(|n| (n * 3_600_000.0) as u64)
-            .unwrap_or(DEFAULT_LIMIT_MS);
         // A verified downgrade must replace a prior paid allowance, not keep
         // the historical maximum. Usage itself is never reset by tier changes.
         let limit = match std::fs::read(self.root.join("verified_allowance.json")) {
@@ -186,7 +199,7 @@ impl Store {
                     .max(DEFAULT_LIMIT_MS / 1000)
                     .saturating_mul(1000)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => operator_limit,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => operator_limit(tenant),
             Err(error) => return Err(error.into()),
         };
         let result = op(&mut state, limit, end);
@@ -230,7 +243,7 @@ impl Reservation {
             root: ctx.store.root().join("serverless-usage"),
         };
         // Include tenant key in the override lookup without trusting client input.
-        let (amount, month) = store.reserve(now_ms())?;
+        let (amount, month) = store.reserve(now_ms()?)?;
         Ok(Self {
             store,
             amount,
@@ -247,11 +260,13 @@ impl Drop for Reservation {
         if unused == 0 {
             return;
         }
-        if let Err(error) = self.store.transaction(now_ms(), |s, _, _| {
-            if s.month_start == self.month {
-                s.used_ms = s.used_ms.saturating_sub(unused);
-            }
-            Ok(())
+        if let Err(error) = now_ms().and_then(|now| {
+            self.store.transaction(now, |s, _, _| {
+                if s.month_start == self.month {
+                    s.used_ms = s.used_ms.saturating_sub(unused);
+                }
+                Ok(())
+            })
         }) {
             eprintln!("usage reservation refund failed (prepaid usage retained): {error:#}");
         }

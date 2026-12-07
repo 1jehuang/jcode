@@ -86,7 +86,7 @@ async fn exhausted_meter_never_polls_executor() {
         transport: crate::CredentialTransport::Direct,
     };
     store(&ctx.store.root().join("serverless-usage"))
-        .transaction(now_ms(), |s, limit, _| {
+        .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit;
             Ok(())
         })
@@ -166,7 +166,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
     .unwrap();
     let ledger = store(&ctx.store.root().join("serverless-usage"));
     ledger
-        .transaction(now_ms(), |s, limit, _| {
+        .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit - 25;
             Ok(())
         })
@@ -186,7 +186,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
     assert!(result.unwrap_err().downcast_ref::<Exhausted>().is_some());
     assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     ledger
-        .transaction(now_ms(), |s, _, _| {
+        .transaction(now_ms().unwrap(), |s, _, _| {
             s.used_ms = 0;
             Ok(())
         })
@@ -205,7 +205,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     ledger
-        .transaction(now_ms(), |s, _, _| {
+        .transaction(now_ms().unwrap(), |s, _, _| {
             assert!(s.used_ms >= 10 && s.used_ms < 500, "{}", s.used_ms);
             Ok(())
         })

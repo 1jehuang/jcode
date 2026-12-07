@@ -159,7 +159,7 @@ impl TenantSecretVault {
             let response = request.send().await.map_err(|_| false)?;
             let status = response.status();
             if !status.is_success() {
-                let body: serde_json::Value = response.json().await.unwrap_or_default();
+                let body: serde_json::Value = response.json().await.map_err(|_| false)?;
                 let code = body["error"]
                     .as_str()
                     .or_else(|| body["error"]["code"].as_str());
