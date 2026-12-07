@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'scripts/install.ps1'
+      - '.github/scripts/windows_first_command.ps1'
       - '.github/workflows/windows-onboarding.yml'
 permissions:
   contents: read
