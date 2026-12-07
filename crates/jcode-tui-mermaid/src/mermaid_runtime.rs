@@ -245,6 +245,37 @@ pub(super) fn picker_init_mode_from_probe_env(raw: Option<&str>) -> PickerInitMo
     }
 }
 
+/// True when env vars that survive a multiplexer show Ghostty as the outer
+/// terminal. tmux-like multiplexers overwrite TERM and TERM_PROGRAM, but
+/// Ghostty's own variables and the macOS bundle id stay in the environment.
+pub(super) fn outer_terminal_is_ghostty(
+    ghostty_resources_dir: Option<&str>,
+    ghostty_bin_dir: Option<&str>,
+    bundle_id: Option<&str>,
+) -> bool {
+    env_is_set(ghostty_resources_dir)
+        || env_is_set(ghostty_bin_dir)
+        || bundle_id.is_some_and(|id| id.to_ascii_lowercase().contains("ghostty"))
+}
+
+fn detect_env_protocol() -> Option<ProtocolType> {
+    let from_env = infer_protocol_from_env(
+        jcode_env::var("TERM").ok().as_deref(),
+        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+        jcode_env::var("LC_TERMINAL").ok().as_deref(),
+        jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
+    );
+    if from_env.is_some() {
+        return from_env;
+    }
+    outer_terminal_is_ghostty(
+        jcode_env::var("GHOSTTY_RESOURCES_DIR").ok().as_deref(),
+        jcode_env::var("GHOSTTY_BIN_DIR").ok().as_deref(),
+        jcode_env::var("__CFBundleIdentifier").ok().as_deref(),
+    )
+    .then_some(ProtocolType::Kitty)
+}
+
 pub(super) fn infer_protocol_from_env(
     term: Option<&str>,
     term_program: Option<&str>,
@@ -367,12 +398,7 @@ fn fast_picker() -> Picker {
     #[allow(deprecated)]
     let mut picker = Picker::from_fontsize(font_size);
     picker.set_protocol_type(ProtocolType::Halfblocks);
-    if let Some(protocol) = infer_protocol_from_env(
-        jcode_env::var("TERM").ok().as_deref(),
-        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
-        jcode_env::var("LC_TERMINAL").ok().as_deref(),
-        jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
-    ) {
+    if let Some(protocol) = detect_env_protocol() {
         picker.set_protocol_type(protocol);
     }
     picker
@@ -444,12 +470,7 @@ pub(crate) fn prewarm_svg_font_db_async() {
 /// in-memory cache registration.
 pub fn init_picker() {
     PICKER.get_or_init(|| {
-        let env_protocol = infer_protocol_from_env(
-            jcode_env::var("TERM").ok().as_deref(),
-            jcode_env::var("TERM_PROGRAM").ok().as_deref(),
-            jcode_env::var("LC_TERMINAL").ok().as_deref(),
-            jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
-        );
+        let env_protocol = detect_env_protocol();
         let multiplexer = detect_multiplexer_from_env();
         let probe_override = jcode_env::var("JCODE_MERMAID_PICKER_PROBE")
             .ok()

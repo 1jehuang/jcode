@@ -60,6 +60,16 @@ impl ImageProtocol {
             }
         }
 
+        // Multiplexers overwrite TERM and TERM_PROGRAM. Ghostty variables and
+        // the macOS bundle id still reach the child process.
+        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
+            || jcode_env::var("__CFBundleIdentifier")
+                .is_ok_and(|id| id.to_ascii_lowercase().contains("ghostty"))
+        {
+            return Self::Kitty;
+        }
+
         // Check LC_TERMINAL for iTerm2
         if let Ok(lc_terminal) = jcode_env::var("LC_TERMINAL")
             && lc_terminal == "iTerm2"

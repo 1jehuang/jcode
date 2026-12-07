@@ -402,3 +402,19 @@ fn native_image_capability_respects_scoped_test_override() {
         assert!(native_image_protocol_available());
     });
 }
+
+#[test]
+fn outer_ghostty_is_detected_through_multiplexer_env() {
+    assert!(outer_terminal_is_ghostty(
+        None,
+        None,
+        Some("com.mitchellh.ghostty")
+    ));
+    assert!(outer_terminal_is_ghostty(Some("/x"), None, None));
+    assert!(!outer_terminal_is_ghostty(
+        None,
+        None,
+        Some("com.apple.Terminal")
+    ));
+    assert!(!outer_terminal_is_ghostty(Some(" "), None, None));
+}
