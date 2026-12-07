@@ -123,17 +123,19 @@ impl DaemonSessions {
         if self.member_state(session_id).await != Some(true) {
             anyhow::bail!("that session cannot take a message right now; try again in a moment");
         }
-        if queue_soft_interrupt_with_images_for_session(
-            session_id,
-            text.to_string(),
-            images,
-            false,
-            SoftInterruptSource::User,
-            &self.soft_interrupt_queues,
-            &self.sessions,
-        )
-        .await
-        {
+        if matches!(
+            queue_soft_interrupt_with_images_for_session(
+                session_id,
+                text.to_string(),
+                images,
+                false,
+                SoftInterruptSource::User,
+                &self.soft_interrupt_queues,
+                &self.sessions,
+            )
+            .await,
+            super::state::QueueOutcome::Delivered | super::state::QueueOutcome::PersistedOnly
+        ) {
             Ok(())
         } else {
             anyhow::bail!("that session is busy and could not queue the message")
