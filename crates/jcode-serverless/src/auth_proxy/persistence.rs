@@ -18,7 +18,9 @@ impl Drop for VaultFile {
     fn drop(&mut self) {
         // Explicitly release the lifetime lock even if a concurrently spawned
         // child briefly inherited the open file description before exec.
-        let _ = self._lock.unlock();
+        if let Err(err) = self._lock.unlock() {
+            eprintln!("auth proxy vault unlock failed: {err}");
+        }
     }
 }
 
@@ -143,11 +145,11 @@ impl TenantSecretVault {
     }
 
     pub(super) fn flush_pending(&self) -> Result<()> {
-        if let Some(file) = &self.persistence {
-            if file.dirty.load(Ordering::Acquire) {
-                let state = self.state.write().unwrap_or_else(|e| e.into_inner());
-                self.persist_state(&state)?;
-            }
+        if let Some(file) = &self.persistence
+            && file.dirty.load(Ordering::Acquire)
+        {
+            let state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            self.persist_state(&state)?;
         }
         Ok(())
     }

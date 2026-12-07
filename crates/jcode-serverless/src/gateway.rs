@@ -271,6 +271,14 @@ pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnChec
     found
 }
 
+fn operator_setting(name: &str) -> Result<Option<String>> {
+    match jcode_env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be Unicode"),
+    }
+}
+
 fn recovery_enabled(value: Option<&str>) -> bool {
     !value.is_some_and(|value| {
         matches!(
@@ -325,14 +333,14 @@ impl ServerlessGateway {
         // generation still owns live turns. Recovery must then be explicitly
         // disabled to avoid replaying those turns and their tool side effects.
         // Only the operator's process environment controls this startup policy.
-        let recover = std::env::var("JCODE_SERVERLESS_RECOVER_INFLIGHT").ok();
+        let recover = operator_setting("JCODE_SERVERLESS_RECOVER_INFLIGHT")?;
         let recovered = if recovery_enabled(recover.as_deref()) {
             scan_inflight_checkpoints(&storage_root)
         } else {
             Vec::new()
         };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
-        let idle = idle::Policy::parse(std::env::var("JCODE_SERVERLESS_IDLE_CLOSE_SECS").ok())?;
+        let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
         initial_metrics.idle = idle.clone();
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
@@ -816,14 +824,15 @@ async fn handle_request(
             .insert(tenant_id.as_key().to_string());
         // Persist cosmetic account metadata (email) so the operator dashboard can
         // display it instead of the opaque tenant ID key.
-        if let Some(ref email) = req.account_email {
-            if let TenantId::Remote(ref id) = tenant_id {
-                let meta_path = storage_root.join("tenants").join(id).join("account.json");
-                if let Some(parent) = meta_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let meta = serde_json::json!({ "email": email });
-                let _ = std::fs::write(&meta_path, meta.to_string());
+        if let Some(ref email) = req.account_email
+            && let TenantId::Remote(ref id) = tenant_id
+        {
+            let dir = storage_root.join("tenants").join(id);
+            let meta = serde_json::json!({ "email": email });
+            if let Err(err) = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
+            {
+                eprintln!("gateway could not persist account metadata: {err}");
             }
         }
         let out = serde_json::json!({

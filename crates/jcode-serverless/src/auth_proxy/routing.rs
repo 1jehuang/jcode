@@ -60,13 +60,13 @@ impl TenantSecretVault {
                     .is_some_and(|(new, old)| {
                         new.account_key == old.account_key && new.provider == old.provider
                     });
-            if same_identity && state.import_origins.get(&key) == Some(&origin) {
-                if let (Some(current), Some(secret)) =
+            if same_identity
+                && state.import_origins.get(&key) == Some(&origin)
+                && let (Some(current), Some(secret)) =
                     (state.oauth.get(&key), state.secrets.get(&key))
-                {
-                    *incoming = current.clone();
-                    credentials.insert(slot.clone(), secret.expose().to_string());
-                }
+            {
+                *incoming = current.clone();
+                credentials.insert(slot.clone(), secret.expose().to_string());
             }
             origins.push((key, origin));
         }
@@ -120,7 +120,10 @@ impl TenantSecretVault {
         tenant: &str,
         slot: &str,
     ) -> Option<serde_json::Value> {
-        self.flush_pending().ok()?;
+        if let Err(err) = self.flush_pending() {
+            eprintln!("auth proxy vault flush failed: {err}");
+            return None;
+        }
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         if !self.persistence_ready() {
             return None;

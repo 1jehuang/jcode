@@ -237,7 +237,7 @@ impl MultiProvider {
                     format!(
                         "{} ({})",
                         Self::provider_label(target_provider),
-                        crate::auth::account_store::account_display_name(&label)
+                        crate::auth::account_store::account_display_name(label)
                     )
                 })
                 .unwrap_or_else(|| {

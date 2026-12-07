@@ -94,11 +94,13 @@ impl TenantGrantSigner {
     }
 }
 
+type RefreshLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 /// Secret vault held exclusively inside the Auth Proxy process.
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
-    refresh_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>>,
+    refresh_locks: Arc<std::sync::Mutex<RefreshLocks>>,
     persistence: Option<Arc<persistence::VaultFile>>,
 }
 
@@ -132,7 +134,10 @@ impl TenantSecretVault {
     }
 
     pub fn get(&self, tenant_key: &str, provider: &str) -> Option<SecretString> {
-        self.flush_pending().ok()?;
+        if let Err(err) = self.flush_pending() {
+            eprintln!("auth proxy vault flush failed: {err}");
+            return None;
+        }
         let map = self.state.read().unwrap_or_else(|e| e.into_inner());
         if !self.persistence_ready() {
             return None;
@@ -358,7 +363,17 @@ async fn handle_connection(
     {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
         let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
-            serde_json::from_slice(&body).ok()
+            match serde_json::from_slice(&body) {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    return write_error(
+                        &mut client,
+                        "400 Bad Request",
+                        "invalid refresh request JSON",
+                    )
+                    .await;
+                }
+            }
         } else {
             None
         };
