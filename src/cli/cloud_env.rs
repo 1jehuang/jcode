@@ -154,7 +154,7 @@ fn exchange_bounded(
     }
     #[cfg(unix)]
     {
-        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        use std::os::unix::process::CommandExt;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

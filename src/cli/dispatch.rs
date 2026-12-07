@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::io::IsTerminal;
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::args::{
@@ -1256,7 +1256,7 @@ pub(crate) use server_lifecycle::{
     maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
 };
 use server_lifecycle::{
-    register_on_demand_server_spawner_for_run, run_server_keepalive, spawn_owned_server,
+    register_on_demand_server_spawner_for_run, run_server_keepalive,
     spawn_owned_server_with_announce, spawn_server_with_executable,
     wait_for_existing_reload_server,
 };
