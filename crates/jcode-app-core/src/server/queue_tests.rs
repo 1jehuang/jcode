@@ -1,10 +1,13 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
+use super::client_actions::{NotifySessionContext, handle_notify_session};
 use super::{
-    SessionInterruptQueues, queue_soft_interrupt_for_session, register_session_interrupt_queue,
+    ClientConnectionInfo, SessionInterruptQueues, SwarmMember, queue_soft_interrupt_for_session,
+    register_session_interrupt_queue,
 };
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
+use crate::protocol::ServerEvent;
 use crate::provider::{EventStream, Provider};
 use crate::tool::Registry;
 use anyhow::Result;
@@ -12,7 +15,30 @@ use async_trait::async_trait;
 use jcode_agent_runtime::SoftInterruptSource;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
+
+fn unwrap_test_turn_event(mut event: ServerEvent) -> ServerEvent {
+    while let ServerEvent::TurnEvent { event: inner, .. } = event {
+        event = *inner;
+    }
+    event
+}
+
+#[allow(clippy::type_complexity)]
+fn empty_swarm_status_state() -> (
+    Arc<RwLock<HashMap<String, std::collections::HashSet<String>>>>,
+    Arc<RwLock<std::collections::VecDeque<crate::server::SwarmEvent>>>,
+    Arc<std::sync::atomic::AtomicU64>,
+    tokio::sync::broadcast::Sender<crate::server::SwarmEvent>,
+) {
+    let (swarm_event_tx, _) = tokio::sync::broadcast::channel(16);
+    (
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(std::collections::VecDeque::new())),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        swarm_event_tx,
+    )
+}
 
 struct TestProvider;
 
@@ -260,4 +286,77 @@ async fn file_activity_notices_fold_into_the_pending_one_until_delivered() {
     )
     .await;
     assert!(pending.is_empty(), "stale pending notices are pruned");
+}
+
+#[tokio::test]
+async fn notify_session_persists_but_reports_error_for_dead_session() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    // A session that exists on disk but has no live agent, client, or swarm
+    // attachment: exactly what a dead coordinator session looks like.
+    let session_id = "dead-session-notify-test".to_string();
+    crate::session::Session::create_with_id(
+        session_id.clone(),
+        None,
+        Some("Dead session".to_string()),
+    )
+    .save_prepared()
+    .expect("save session snapshot");
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::<String, Arc<Mutex<Agent>>>::new(),
+    ));
+    let soft_interrupt_queues = Arc::new(RwLock::new(HashMap::new()));
+    let client_connections = Arc::new(RwLock::new(HashMap::<String, ClientConnectionInfo>::new()));
+    let swarm_members = Arc::new(RwLock::new(HashMap::<String, SwarmMember>::new()));
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
+
+    let (swarms_by_id, event_history, event_counter, swarm_event_tx) = empty_swarm_status_state();
+    handle_notify_session(
+        89,
+        session_id.clone(),
+        "[Scheduled task]\nTask: Recover dropped watch".to_string(),
+        NotifySessionContext {
+            sessions: &sessions,
+            soft_interrupt_queues: &soft_interrupt_queues,
+            client_connections: &client_connections,
+            swarm_members: &swarm_members,
+            swarms_by_id: &swarms_by_id,
+            event_history: &event_history,
+            event_counter: &event_counter,
+            swarm_event_tx: &swarm_event_tx,
+            client_event_tx: &client_event_tx,
+        },
+    )
+    .await;
+
+    // Not delivered: the runner needs the Error so it falls back to a
+    // headless resume instead of believing the task reached a live session.
+    let client_events: Vec<_> = std::iter::from_fn(|| client_event_rx.try_recv().ok())
+        .map(unwrap_test_turn_event)
+        .collect();
+    let error = client_events
+        .iter()
+        .find_map(|event| match event {
+            ServerEvent::Error { id, message, .. } if *id == 89 => Some(message.clone()),
+            _ => None,
+        })
+        .expect("dead session should answer Error so the runner resumes headlessly");
+    assert!(error.contains("is not currently live"));
+
+    // The persisted copy remains on disk as the reconnect backstop.
+    let persisted =
+        crate::soft_interrupt_store::load(&session_id).expect("load persisted interrupts");
+    assert_eq!(persisted.len(), 1);
+    assert!(persisted[0].content.contains("Task: Recover dropped watch"));
+    assert_eq!(persisted[0].source, SoftInterruptSource::System);
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
 }
