@@ -29,7 +29,7 @@ The installer:
 1. Detects x64 or ARM64.
 2. Downloads the matching asset from the official GitHub release.
 3. Verifies it against the release's `SHA256SUMS` file.
-4. Installs immutable, stable, and launcher copies under `%LOCALAPPDATA%\jcode`.
+4. Installs immutable, stable, current, and launcher copies under `%LOCALAPPDATA%\jcode`.
 5. Adds `%LOCALAPPDATA%\jcode\bin` to the user `PATH`.
 
 Alacritty installation and the global launch hotkey are optional and are no longer installed automatically. To request both explicitly:
@@ -59,6 +59,12 @@ Source builds require Git, Rust, and Visual Studio 2022 Build Tools with the
 - Stable binary: `%LOCALAPPDATA%\jcode\builds\stable\jcode.exe`
 - Versioned binary: `%LOCALAPPDATA%\jcode\builds\versions\<version>\jcode.exe`
 - User data and configuration: `%USERPROFILE%\.jcode`
+
+If sessions keep offering the same update after a PowerShell install, close Jcode
+and rerun the installer above to refresh the `current` copy used by session
+resume and reload. Open a new PowerShell window and run `Get-Command jcode -All`
+to check that an older standalone executable is not taking precedence over the
+launcher on `PATH`.
 
 ### Verify an installation
 

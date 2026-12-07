@@ -560,6 +560,17 @@ function Install-JcodeLauncher {
     return $LauncherPath
 }
 
+# Client reload and session resume prefer current over the PATH launcher. Publish
+# both channels, even on reinstall, so they cannot revive an older release.
+function Publish-JcodeReleaseChannels([string]$BuildsDir, [string]$VersionNum, [string]$DestBin, [string]$LauncherPath) {
+    foreach ($channel in @('stable', 'current')) {
+        $channelBin = Join-Path (Join-Path $BuildsDir $channel) 'jcode.exe'
+        Install-JcodeLauncher -SourcePath $DestBin -LauncherPath $channelBin | Out-Null
+        Set-Content -LiteralPath (Join-Path $BuildsDir "$channel-version") -Value $VersionNum -Encoding ASCII
+    }
+    Install-JcodeLauncher -SourcePath $DestBin -LauncherPath $LauncherPath | Out-Null
+}
+
 function Resolve-OptionalPath([string]$PathValue) {
     if (-not $PathValue) {
         return $null
@@ -1020,7 +1031,6 @@ $VersionNum = $Version.TrimStart('v')
 $DownloadBases = Get-JcodeReleaseDownloadBases $Version
 
 $BuildsDir = Join-Path (Get-JcodeLocalAppDataDir) "jcode\builds"
-$StableDir = Join-Path $BuildsDir "stable"
 $VersionDir = Join-Path $BuildsDir "versions\$VersionNum"
 $LauncherPath = Join-Path $InstallDir "jcode.exe"
 
@@ -1040,7 +1050,7 @@ if ($Existing) {
 }
 Write-Info "  launcher: $LauncherPath"
 
-foreach ($d in @($InstallDir, $StableDir, $VersionDir)) {
+foreach ($d in @($InstallDir, $VersionDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
@@ -1151,10 +1161,7 @@ if ($DownloadMode -eq "tar") {
 
 Assert-JcodeBinaryCandidate -BinaryPath $DestBin -ExpectedVersion $Version | Out-Null
 
-$StableBin = Join-Path $StableDir "jcode.exe"
-Copy-Item -Path $DestBin -Destination $StableBin -Force
-Set-Content -Path (Join-Path $BuildsDir "stable-version") -Value $VersionNum
-Install-JcodeLauncher -SourcePath $StableBin -LauncherPath $LauncherPath | Out-Null
+Publish-JcodeReleaseChannels $BuildsDir $VersionNum $DestBin $LauncherPath
 } finally {
     Get-Item -LiteralPath $TempDir -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
