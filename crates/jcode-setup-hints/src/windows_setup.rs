@@ -522,193 +522,6 @@ fn install_alacritty() -> Result<()> {
     }
 }
 
-fn nudge_hotkey(state: &mut SetupHintsState) -> bool {
-    let terminal = detect_terminal();
-    let using_alacritty = terminal == "alacritty" || is_alacritty_installed();
-
-    let terminal_name = if using_alacritty {
-        "Alacritty"
-    } else {
-        "Windows Terminal"
-    };
-
-    eprintln!("\x1b[36m┌─────────────────────────────────────────────────────────────┐\x1b[0m");
-    eprintln!(
-        "\x1b[36m│\x1b[0m \x1b[1m💡 Set up global keys to launch jcode?\x1b[0m                  \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m                                                             \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    Creates a global hotkey - no extra software needed.       \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    Opens jcode in {:<39}    \x1b[36m│\x1b[0m",
-        format!("{}.", terminal_name)
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m                                                             \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    \x1b[32m[y]\x1b[0m Set up   \x1b[90m[n]\x1b[0m Not now   \x1b[90m[d]\x1b[0m Don't ask again        \x1b[36m│\x1b[0m"
-    );
-    eprintln!("\x1b[36m└─────────────────────────────────────────────────────────────┘\x1b[0m");
-    eprint!("\x1b[36m  >\x1b[0m ");
-    let _ = io::stderr().flush();
-
-    let choice = read_choice();
-
-    match choice.as_str() {
-        "y" | "yes" => {
-            eprint!("\n");
-            match create_hotkey_shortcut(using_alacritty) {
-                Ok(()) => {
-                    state.hotkey_configured = true;
-                    state.launch_hotkey_tracking_version = super::LAUNCH_HOTKEY_TRACKING_VERSION;
-                    let _ = state.save();
-                    eprintln!(
-                        "  \x1b[32m✓\x1b[0m Created hotkeys (\x1b[1mAlt+;\x1b[0m and \x1b[1mCopilot\x1b[0m) → {} + jcode",
-                        terminal_name
-                    );
-                    eprintln!();
-                    true
-                }
-                Err(e) => {
-                    eprintln!("  \x1b[31m✗\x1b[0m Failed to create hotkey: {}", e);
-                    eprintln!(
-                        "    You can set it up manually later with: \x1b[1mjcode setup-hotkey\x1b[0m"
-                    );
-                    eprintln!();
-                    false
-                }
-            }
-        }
-        "d" | "dont" => {
-            state.hotkey_dismissed = true;
-            let _ = state.save();
-            false
-        }
-        _ => false,
-    }
-}
-
-fn nudge_alacritty(state: &mut SetupHintsState) -> bool {
-    let terminal = detect_terminal();
-
-    let current_terminal = match terminal {
-        "windows-terminal" => "Windows Terminal",
-        "wezterm" => "WezTerm",
-        _ => "your current terminal",
-    };
-
-    eprintln!("\x1b[36m┌─────────────────────────────────────────────────────────────┐\x1b[0m");
-    eprintln!(
-        "\x1b[36m│\x1b[0m \x1b[1m💡 Alacritty: the fastest terminal for jcode\x1b[0m               \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m                                                             \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    {:<55} \x1b[36m│\x1b[0m",
-        format!("You're using {}.", current_terminal)
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    Alacritty is GPU-accelerated with the lowest latency.    \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m                                                             \x1b[36m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[36m│\x1b[0m    \x1b[32m[y]\x1b[0m Install   \x1b[90m[n]\x1b[0m Not now   \x1b[90m[d]\x1b[0m Don't ask again       \x1b[36m│\x1b[0m"
-    );
-    eprintln!("\x1b[36m└─────────────────────────────────────────────────────────────┘\x1b[0m");
-    eprint!("\x1b[36m  >\x1b[0m ");
-    let _ = io::stderr().flush();
-
-    let choice = read_choice();
-
-    match choice.as_str() {
-        "y" | "yes" => {
-            eprint!("\n");
-            if !is_winget_available() {
-                eprintln!("  \x1b[33m⚠\x1b[0m  winget not found. Install Alacritty manually:");
-                eprintln!("     https://alacritty.org/");
-                eprintln!();
-                eprintln!("     Or install winget first: https://aka.ms/getwinget");
-                eprintln!();
-                return false;
-            }
-
-            match install_alacritty() {
-                Ok(()) => {
-                    state.alacritty_configured = true;
-                    let _ = state.save();
-                    eprintln!("  \x1b[32m✓\x1b[0m Alacritty installed!");
-
-                    if state.hotkey_configured {
-                        eprintln!("  Updating hotkey to use Alacritty...");
-                        match create_hotkey_shortcut(true) {
-                            Ok(()) => {
-                                eprintln!(
-                                    "  \x1b[32m✓\x1b[0m Hotkeys updated: \x1b[1mAlt+;\x1b[0m and \x1b[1mCopilot\x1b[0m → Alacritty + jcode"
-                                );
-                            }
-                            Err(e) => {
-                                eprintln!("  \x1b[33m⚠\x1b[0m  Could not update hotkey: {}", e);
-                            }
-                        }
-                    }
-                    eprintln!();
-                    true
-                }
-                Err(e) => {
-                    eprintln!("  \x1b[31m✗\x1b[0m Failed to install Alacritty: {}", e);
-                    eprintln!("    Install manually: https://alacritty.org/");
-                    eprintln!();
-                    false
-                }
-            }
-        }
-        "d" | "dont" => {
-            state.alacritty_dismissed = true;
-            let _ = state.save();
-            false
-        }
-        _ => false,
-    }
-}
-
-fn prompt_try_it_out(installed_alacritty: bool) {
-    eprintln!("\x1b[32m┌─────────────────────────────────────────────────────────────┐\x1b[0m");
-    eprintln!(
-        "\x1b[32m│\x1b[0m \x1b[1m✨ All set! Try it out:\x1b[0m                                     \x1b[32m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[32m│\x1b[0m                                                             \x1b[32m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[32m│\x1b[0m    Press \x1b[1mAlt+;\x1b[0m or the \x1b[1mCopilot key\x1b[0m to launch jcode.       \x1b[32m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[32m│\x1b[0m    The listener is native Jcode, no AutoHotkey required.          \x1b[32m│\x1b[0m"
-    );
-    if installed_alacritty {
-        eprintln!(
-            "\x1b[32m│\x1b[0m    It will open in \x1b[1mAlacritty\x1b[0m for maximum performance.    \x1b[32m│\x1b[0m"
-        );
-    }
-    eprintln!(
-        "\x1b[32m│\x1b[0m                                                             \x1b[32m│\x1b[0m"
-    );
-    eprintln!(
-        "\x1b[32m│\x1b[0m    \x1b[90m(Starting jcode normally in 3 seconds...)\x1b[0m                 \x1b[32m│\x1b[0m"
-    );
-    eprintln!("\x1b[32m└─────────────────────────────────────────────────────────────┘\x1b[0m");
-    eprintln!();
-
-    std::thread::sleep(std::time::Duration::from_secs(3));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,53 +593,6 @@ mod tests {
     }
 }
 
-pub(super) fn maybe_show_windows_setup_hints(
-    state: &mut SetupHintsState,
-    startup_hints: Option<StartupHints>,
-) -> Option<StartupHints> {
-    if state.launch_count % 3 != 0 {
-        return startup_hints;
-    }
-
-    let terminal = detect_terminal();
-    let already_using_alacritty = terminal == "alacritty";
-
-    if already_using_alacritty {
-        state.alacritty_configured = true;
-        state.alacritty_dismissed = true;
-        let _ = state.save();
-    }
-
-    let wants_hotkey_nudge = !state.hotkey_configured && !state.hotkey_dismissed;
-    let wants_alacritty_nudge =
-        !state.alacritty_configured && !state.alacritty_dismissed && !already_using_alacritty;
-
-    // Stop pestering the user once we have shown the nudge prompt enough times,
-    // even if they never explicitly chose "Don't ask again".
-    if (wants_hotkey_nudge || wants_alacritty_nudge) && !state.nudge_budget_remaining() {
-        return startup_hints;
-    }
-
-    let mut did_setup_hotkey = false;
-    let mut did_install_alacritty = false;
-
-    if wants_hotkey_nudge {
-        state.record_nudge_shown();
-        did_setup_hotkey = nudge_hotkey(state);
-    }
-
-    if wants_alacritty_nudge {
-        state.record_nudge_shown();
-        did_install_alacritty = nudge_alacritty(state);
-    }
-
-    if did_setup_hotkey || (did_install_alacritty && state.hotkey_configured) {
-        prompt_try_it_out(did_install_alacritty);
-    }
-
-    startup_hints
-}
-
 pub(super) fn run_setup_hotkey_windows() -> Result<()> {
     let mut state = SetupHintsState::load();
     let terminal = detect_terminal();
@@ -854,11 +620,8 @@ pub(super) fn run_setup_hotkey_windows() -> Result<()> {
     }
     eprintln!();
 
-    let mut installed_alacritty = false;
     if !already_using_alacritty && !is_alacritty_installed() {
-        eprintln!(
-            "  Alacritty is the fastest terminal emulator (GPU-accelerated, lowest latency)."
-        );
+        eprintln!("  Alacritty is optional. Choose n to use the hotkeys without installing it.");
         eprint!("  Install Alacritty? \x1b[32m[y]\x1b[0m/\x1b[90m[n]\x1b[0m: ");
         let _ = io::stderr().flush();
         let choice = read_choice();
@@ -870,7 +633,6 @@ pub(super) fn run_setup_hotkey_windows() -> Result<()> {
                 match install_alacritty() {
                     Ok(()) => {
                         state.alacritty_configured = true;
-                        installed_alacritty = true;
                         eprintln!("  \x1b[32m✓\x1b[0m Alacritty installed!\n");
                     }
                     Err(e) => {
@@ -915,7 +677,6 @@ pub(super) fn run_setup_hotkey_windows() -> Result<()> {
             }
             eprintln!();
             super::install_cli_launch_hints_notice();
-            prompt_try_it_out(installed_alacritty);
         }
         Err(e) => {
             eprintln!("  \x1b[31m✗\x1b[0m Failed: {}", e);

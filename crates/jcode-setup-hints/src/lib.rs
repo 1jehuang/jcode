@@ -58,8 +58,8 @@ use macos_terminal::save_preferred_macos_terminal;
 use macos_terminal::{MacTerminalKind, effective_macos_terminal};
 #[cfg(windows)]
 use windows_setup::{
-    create_windows_desktop_shortcut, maybe_show_windows_setup_hints, run_setup_hotkey_windows,
-    run_windows_hotkey_listener, uninstall_windows_hotkey_listener,
+    create_windows_desktop_shortcut, run_setup_hotkey_windows, run_windows_hotkey_listener,
+    uninstall_windows_hotkey_listener,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +224,23 @@ impl StartupHints {
             display_message: Some((title.into(), display_message)),
         }
     }
+}
+
+/// Leave stdin exclusively to onboarding. Optional Windows setup is discoverable
+/// after the first launches without running installers or interrupting login.
+#[cfg(any(test, windows))]
+fn windows_optional_setup_notice(state: &SetupHintsState) -> Option<StartupHints> {
+    (state.launch_count == 3
+        && !state.hotkey_configured
+        && !state.hotkey_dismissed
+        && state.nudge_budget_remaining())
+    .then(|| {
+        StartupHints::with_status_and_display(
+            "Optional: jcode setup-hotkey".into(),
+            "Launch hotkeys",
+            "To set up a global launch shortcut, run `jcode setup-hotkey`.".into(),
+        )
+    })
 }
 
 impl SetupHintsState {
@@ -1197,7 +1214,7 @@ fn mac_hotkey_action_for_state(
 /// Called early in startup, before the TUI is initialized.
 /// Returns optional structured startup hints for the TUI.
 ///
-/// - Windows: On every 3rd launch, can show hotkey + Alacritty nudges.
+/// - Windows: Optional hotkey setup is a passive notice, never a startup prompt.
 /// - macOS: On every 3rd launch, can suggest Ghostty and optionally hand off
 ///   to AI-guided setup by returning a prebuilt prompt.
 pub fn maybe_show_setup_hints() -> Option<StartupHints> {
@@ -1348,7 +1365,7 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
     {
         let startup_hints =
             startup_hints.or_else(|| windows_setup::windows_launch_hotkeys_notice(&state));
-        return maybe_show_windows_setup_hints(&mut state, startup_hints);
+        return startup_hints.or_else(|| windows_optional_setup_notice(&state));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

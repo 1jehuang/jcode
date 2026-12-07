@@ -609,3 +609,29 @@ fn onboarding_start_choice_shown_defaults_false_and_round_trips() {
     let back: SetupHintsState = serde_json::from_str(&json).unwrap();
     assert!(back.onboarding_start_choice_shown);
 }
+
+#[test]
+fn optional_windows_setup_is_passive_once_and_respects_prior_choices() {
+    let mut state = SetupHintsState::default();
+    for launch in 1..=9 {
+        state.launch_count = launch;
+        let notice = windows_optional_setup_notice(&state);
+        assert_eq!(notice.is_some(), launch == 3);
+        if let Some(notice) = notice {
+            assert!(notice.auto_send_message.is_none());
+            assert!(
+                notice
+                    .display_message
+                    .unwrap()
+                    .1
+                    .contains("jcode setup-hotkey")
+            );
+        }
+    }
+    state.launch_count = 3;
+    state.hotkey_dismissed = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
+    state.hotkey_dismissed = false;
+    state.hotkey_configured = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
+}
