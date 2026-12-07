@@ -207,7 +207,10 @@ pub fn tui_policy_for(
     let mut enable_decorative_animations = !matches!(profile.tier, PerformanceTier::Minimal);
     let mut enable_focus_change = true;
     let enable_mouse_capture = display.mouse_capture;
-    let mut enable_keyboard_enhancement = true;
+    // The native Windows input backend reads console key records, not Kitty
+    // CSI-u reports. Asking the terminal to encode keys can insert literal
+    // sequences such as `[115:83;2:3u` into the prompt on key release.
+    let mut enable_keyboard_enhancement = !cfg!(windows);
     let mut simplified_model_picker = false;
     let mut linked_side_panel_refresh_interval = std::time::Duration::from_millis(250);
 
@@ -778,7 +781,7 @@ mod tests {
         assert_eq!(policy.animation_fps, 50);
         assert!(policy.enable_decorative_animations);
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
         assert!(!policy.simplified_model_picker);
         assert!(policy.enable_mouse_capture);
         assert_eq!(
@@ -799,7 +802,7 @@ mod tests {
         assert_eq!(policy.animation_fps, 1);
         assert!(!policy.enable_decorative_animations);
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
         assert!(!policy.simplified_model_picker);
         assert!(!policy.enable_mouse_capture);
         assert_eq!(
@@ -866,7 +869,7 @@ mod tests {
         assert_eq!(policy.redraw_fps, 30);
         // Interactive features stay on; this is purely a rendering mitigation.
         assert!(policy.enable_focus_change);
-        assert!(policy.enable_keyboard_enhancement);
+        assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
     }
 
     #[test]
