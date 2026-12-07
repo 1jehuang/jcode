@@ -225,7 +225,11 @@ pub(super) fn stop_hosts_running(host: &std::path::Path) {
             };
             if std::path::Path::new(old) == host {
                 // SAFETY: plain signal to a process we matched by executable.
-                let _ = jcode_sys::kill(pid, libc::SIGTERM);
+                if let Err(error) = jcode_sys::kill(pid, libc::SIGTERM)
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn(&format!("Cannot stop outdated browser host: {error}"));
+                }
             }
         }
     }

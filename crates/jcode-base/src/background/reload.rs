@@ -199,9 +199,16 @@ impl BackgroundTaskManager {
                 continue;
             }
             let output_file = self.output_dir.join(format!("{task_id}.output"));
-            let output = tokio::fs::read_to_string(&output_file)
-                .await
-                .unwrap_or_default();
+            let output = match tokio::fs::read_to_string(&output_file).await {
+                Ok(output) => output,
+                Err(error) => {
+                    crate::logging::debug(&format!(
+                        "Reloaded task output unavailable: {}",
+                        error.kind()
+                    ));
+                    String::new()
+                }
+            };
             let output_preview = if output.len() > 500 {
                 format!("{}...", crate::util::truncate_str(&output, 500))
             } else {

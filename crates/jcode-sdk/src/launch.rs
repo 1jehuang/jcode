@@ -590,8 +590,11 @@ fn stop_instance_daemon(_home: &Path, _runtime_dir: &Path) {}
 
 #[cfg(unix)]
 fn signal_process_group(pid: i32, signal: i32) {
-    if jcode_sys::kill_group(pid, signal).is_err() {
-        let _ = jcode_sys::kill(pid, signal);
+    if jcode_sys::kill_group(pid, signal).is_err()
+        && let Err(error) = jcode_sys::kill(pid, signal)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not signal the daemon: {error}");
     }
 }
 
@@ -607,7 +610,11 @@ fn terminate_child(child: &mut Child) {
         return;
     }
     // The child id came from `std::process::Child` and is live here.
-    let _ = jcode_sys::kill(child.id() as i32, libc::SIGTERM);
+    if let Err(error) = jcode_sys::kill(child.id() as i32, libc::SIGTERM)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not terminate the bridge gracefully: {error}");
+    }
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {

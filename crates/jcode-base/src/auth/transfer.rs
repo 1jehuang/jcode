@@ -560,7 +560,11 @@ fn publish_in(
     }
     impl Drop for Staged<'_> {
         fn drop(&mut self) {
-            let _ = jcode_sys::unlinkat(self.directory, &self.name, 0);
+            if let Err(error) = jcode_sys::unlinkat(self.directory, &self.name, 0)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::warn("Could not remove staged credential transfer");
+            }
         }
     }
     let temporary = CString::new(format!(".oauth-transfer-{}", uuid::Uuid::new_v4()))
@@ -596,7 +600,9 @@ fn publish_in(
     drop(staged);
     // Publication has already committed. A directory sync failure must not imply
     // the credential was not installed, encouraging a retry or exposing a token.
-    let _ = directory.sync_all();
+    if directory.sync_all().is_err() {
+        crate::logging::warn("Credential installed but directory sync failed");
+    }
     Ok(())
 }
 

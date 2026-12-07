@@ -215,30 +215,35 @@ pub fn mask_email(email: &str) -> String {
 /// User-facing identity for a saved OAuth account: its masked email when
 /// known, otherwise the internal label.
 pub fn account_display_name(label: &str) -> String {
-    let claude = crate::auth::claude::list_accounts()
-        .ok()
-        .and_then(|accounts| {
+    fn lookup<T>(accounts: anyhow::Result<T>) -> Option<T> {
+        match accounts {
+            Ok(accounts) => Some(accounts),
+            Err(_) => {
+                crate::logging::debug("Account display name lookup unavailable");
+                None
+            }
+        }
+    }
+    let claude = lookup(crate::auth::claude::list_accounts()).and_then(|accounts| {
+        accounts
+            .into_iter()
+            .find(|account| account.label == label)
+            .and_then(|account| account.email)
+    });
+    let email = claude.or_else(|| {
+        lookup(crate::auth::codex::list_accounts()).and_then(|accounts| {
             accounts
                 .into_iter()
                 .find(|account| account.label == label)
-                .and_then(|account| account.email)
-        });
-    let email = claude.or_else(|| {
-        crate::auth::codex::list_accounts()
-            .ok()
-            .and_then(|accounts| {
-                accounts
-                    .into_iter()
-                    .find(|account| account.label == label)
-                    .and_then(|account| {
-                        account.email.or_else(|| {
-                            account
-                                .id_token
-                                .as_deref()
-                                .and_then(crate::auth::codex::extract_email)
-                        })
+                .and_then(|account| {
+                    account.email.or_else(|| {
+                        account
+                            .id_token
+                            .as_deref()
+                            .and_then(crate::auth::codex::extract_email)
                     })
-            })
+                })
+        })
     });
     email
         .filter(|email| !email.trim().is_empty())

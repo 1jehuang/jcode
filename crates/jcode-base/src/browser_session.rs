@@ -126,7 +126,12 @@ pub fn reset_browser_session_for(session_id: &str, browser: Option<&str>) {
     {
         #[cfg(unix)]
         // SAFETY: plain signal to the pid this session's daemon recorded.
-        let _ = jcode_sys::kill(pid as i32, libc::SIGTERM);
+        if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGTERM)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate browser session: {error}"));
+            return;
+        }
     }
     let _ = std::fs::remove_file(session_socket_path(&name));
     let _ = std::fs::remove_file(session_pid_path(&name));

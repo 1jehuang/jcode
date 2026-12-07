@@ -675,7 +675,11 @@ fn kill_process_group(child: &Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child leads its own process group (process_group(0)).
-        let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate MCP process group: {error}"));
+        }
     }
     #[cfg(not(unix))]
     let _ = child;

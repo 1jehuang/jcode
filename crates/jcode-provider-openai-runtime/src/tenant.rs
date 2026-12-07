@@ -149,6 +149,8 @@ impl Provider for TenantOpenAIProvider {
                         anyhow::anyhow!("opaque tenant OpenAI response rejection")
                     }
                 };
+                // A failed final send means the caller dropped its stream. There is
+                // no remaining consumer, and logging the provider error here may leak credentials.
                 let _ = tx.send(Err(error)).await;
             }
         });

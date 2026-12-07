@@ -8,6 +8,8 @@ pub(super) fn parse_gpt_frontier_version(model: &str) -> Option<Vec<u64>> {
     let remainder = model.strip_prefix("gpt-")?;
     let mut parts = remainder.split('-');
     let release = parts.next()?;
+    // Non-numeric or overflowing versions are not frontier candidates. A catalogue
+    // may freely contain such model IDs: failing this predicate is not an error.
     let mut version = release
         .split('.')
         .map(str::parse::<u64>)

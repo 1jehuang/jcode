@@ -567,7 +567,11 @@ impl SshProcess {
         {
             // A dedicated process group also closes ProxyCommand helpers.
             #[cfg(unix)]
-            let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL);
+            if let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                eprintln!("jcode SDK could not terminate the SSH process group: {error}");
+            }
             let _ = child.kill();
             if let Ok(status) = child.wait()
                 && let Ok(mut saved) = self.status.lock()

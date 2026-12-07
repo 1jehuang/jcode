@@ -289,7 +289,14 @@ fn is_zero_u64(value: &u64) -> bool {
 
 /// Runtime label for new sessions, from the environment `--serverless` sets.
 fn current_runtime_label() -> Option<String> {
-    let value = jcode_env::var("JCODE_SERVERLESS_RUNTIME").ok()?;
+    let value = match jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug("Ignoring non-Unicode JCODE_SERVERLESS_RUNTIME label");
+            return None;
+        }
+    };
     let value = value.trim();
     (!value.is_empty()).then(|| {
         if value.to_ascii_lowercase().contains("serverless") {

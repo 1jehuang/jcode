@@ -393,6 +393,13 @@ fn frontier_version_parsing_and_compare() {
             flagship_token: None,
         },
     ];
+    for malformed in [
+        "gpt-invalid",
+        "gpt-18446744073709551616",
+        "gpt-5-18446744073709551616",
+    ] {
+        assert!(model_routing_policy::parse_gpt_frontier_version(malformed).is_none());
+    }
     // Clean flagship ids parse with a version vector.
     let opus = parse_frontier_model("claude-opus-4-8", fams).expect("opus parses");
     assert_eq!(opus.family, "claude-opus");

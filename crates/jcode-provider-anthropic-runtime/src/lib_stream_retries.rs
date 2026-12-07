@@ -397,12 +397,16 @@ pub(super) async fn run_stream_with_retries(
                             "Transient error after partial output; rolling back partial attempt and retrying: {}",
                             e
                         ));
-                        let _ = tx
+                        if tx
                             .send(Ok(StreamEvent::RetryRollback {
                                 attempt: attempt + 2,
                                 max: retry_max,
                             }))
-                            .await;
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
                     } else {
                         jcode_base::logging::info(&format!("Transient error, will retry: {}", e));
                     }

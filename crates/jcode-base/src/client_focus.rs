@@ -175,14 +175,31 @@ pub fn registered_client_session(pid: u32) -> Option<String> {
 /// Socket of a live local client displaying this session, when registered.
 /// Never route an unknown session to an arbitrary dedicated daemon.
 pub fn socket_for_session(session_id: &str) -> Option<std::path::PathBuf> {
-    let dir = crate::storage::jcode_dir().ok()?.join("client_sockets");
+    let dir = match crate::storage::jcode_dir() {
+        Ok(dir) => dir.join("client_sockets"),
+        Err(_) => {
+            crate::logging::debug("Cannot locate client socket directory");
+            return None;
+        }
+    };
     clients_showing_session(session_id)
         .into_iter()
         .find_map(|pid| read_client_socket(&dir, pid))
 }
 
 fn read_client_socket(dir: &std::path::Path, pid: u32) -> Option<std::path::PathBuf> {
-    let bytes = std::fs::read(dir.join(pid.to_string())).ok()?;
+    let bytes = match std::fs::read(dir.join(pid.to_string())) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::debug(&format!(
+                    "Cannot read client socket registration: {}",
+                    error.kind()
+                ));
+            }
+            return None;
+        }
+    };
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -190,10 +207,13 @@ fn read_client_socket(dir: &std::path::Path, pid: u32) -> Option<std::path::Path
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8(bytes)
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
+        match String::from_utf8(bytes) {
+            Ok(path) => (!path.is_empty()).then(|| path.into()),
+            Err(_) => {
+                crate::logging::debug("Client socket registration contains invalid UTF-8");
+                None
+            }
+        }
     }
 }
 

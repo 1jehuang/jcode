@@ -78,9 +78,18 @@ mod imp {
                 // MCP children run in their own process group (see mcp client),
                 // so this also stops `npx` wrappers' node grandchildren.
                 // SAFETY: signalling a process group we created.
-                let _ = jcode_sys::kill(-pid, libc::SIGKILL);
-                let _ = jcode_sys::kill(pid, libc::SIGKILL);
-                killed += 1;
+                let group = jcode_sys::kill(-pid, libc::SIGKILL);
+                let child = jcode_sys::kill(pid, libc::SIGKILL);
+                if group.is_ok() || child.is_ok() {
+                    killed += 1;
+                }
+                for error in [group, child].into_iter().filter_map(Result::err) {
+                    if error.raw_os_error() != Some(libc::ESRCH) {
+                        crate::logging::warn(&format!(
+                            "Could not signal inherited MCP process: {error}"
+                        ));
+                    }
+                }
             }
         }
         let before = inherited.len();
