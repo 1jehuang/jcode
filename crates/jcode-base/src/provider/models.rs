@@ -945,6 +945,29 @@ mod catalog_ownership_tests {
     }
 
     #[test]
+    fn anthropic_snapshot_records_model_specific_reasoning_efforts() {
+        let _home = CatalogTestHome::new();
+        let catalog = AnthropicModelCatalog {
+            available_models: ["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        };
+        persist_anthropic_model_catalog_for_scope("oauth::test", &catalog);
+        let store = load_persisted_model_catalog_store(ANTHROPIC_MODEL_CATALOG_CACHE_FILE).unwrap();
+        let efforts = &store.scopes["oauth::test"].reasoning_efforts;
+        assert_eq!(
+            efforts["claude-sonnet-4-6"],
+            ["none", "low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            efforts["claude-opus-4-7"],
+            ["none", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(!efforts.contains_key("claude-haiku-4-5"));
+    }
+
+    #[test]
     fn owned_capability_reads_preserve_missing_empty_and_account_scopes() {
         let _home = CatalogTestHome::new();
         assert_eq!(cached_openai_reasoning_efforts_for_scope("missing"), None);
