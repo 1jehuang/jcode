@@ -332,6 +332,11 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             disk_used_gb: 2.4,
             disk_total_gb: 7.7,
             load_1m: 0.08,
+            disk_profile: Some(jcode_serverless::gateway::DiskProfile {
+                storage_kib: Some(384),
+                logs_kib: Some(32 * 1024),
+                runtime_kib: Some(96 * 1024),
+            }),
             memory_profile: Some(MemoryProfile {
                 gateway_rss_mb: 48,
                 auth_proxy_rss_mb: 12,
@@ -991,6 +996,27 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     w,
                 ));
             }
+            let mut row = vec![s("Disk Profile: ", MUTED)];
+            if let Some(profile) = &res.disk_profile {
+                for (label, size) in [
+                    ("storage ", profile.storage_kib),
+                    (" · logs ", profile.logs_kib),
+                    (" · runtime ", profile.runtime_kib),
+                ] {
+                    row.push(s(label, FAINT));
+                    row.push(bold(
+                        match size {
+                            Some(kib) if kib < 1024 => format!("{kib}KiB"),
+                            Some(kib) => format!("{:.1}MiB", kib as f64 / 1024.0),
+                            None => "n/a".into(),
+                        },
+                        INK,
+                    ));
+                }
+            } else {
+                row.push(s("Unavailable", MUTED));
+            }
+            lines.push(fit_line(row, w));
         }
     } else if tab == 1 {
         if let Some(snap) = &state.snapshot {
@@ -1292,11 +1318,26 @@ mod tests {
         assert!(wide.contains("Workers"));
         assert!(wide.contains("Turns"));
         assert!(wide.contains("AWS Host"));
+        assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
         assert!(wide.contains("jeremy@example.com"));
         assert_eq!(wide.lines().count(), 34);
 
         // Narrow terminal: must still render exact line count with zero wrapping panics.
         let narrow = dump(&view, &state, 60, 24).unwrap();
         assert_eq!(narrow.lines().count(), 24);
+
+        let mut state = state;
+        let snap = state.snapshot.as_mut().unwrap();
+        let mut legacy = serde_json::to_value(&*snap).unwrap();
+        legacy["host"]
+            .as_object_mut()
+            .unwrap()
+            .remove("disk_profile");
+        *snap = serde_json::from_value(legacy).unwrap();
+        assert!(
+            dump(&view, &state, 120, 34)
+                .unwrap()
+                .contains("Disk Profile: Unavailable")
+        );
     }
 }

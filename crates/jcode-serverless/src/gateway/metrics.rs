@@ -48,6 +48,8 @@ pub struct HostResources {
     pub load_1m: f64,
     #[serde(default)]
     pub memory_profile: Option<MemoryProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_profile: Option<DiskProfile>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -295,6 +297,7 @@ pub(super) struct GatewayMetrics {
     pub(super) total_worker_connections: u64,
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
+    disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
@@ -316,6 +319,7 @@ impl GatewayMetrics {
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
+            disk_cache: Default::default(),
             active_workers: Vec::new(),
             closed_sessions: Self::load_closed(&storage_root),
             recent_turns: VecDeque::with_capacity(64),
@@ -425,8 +429,9 @@ impl GatewayMetrics {
     }
 
     pub(super) fn snapshot(&mut self) -> GatewayStatusSnapshot {
-        let host =
+        let mut host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
+        host.disk_profile = self.disk_cache.get(std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
         for (id, w) in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {

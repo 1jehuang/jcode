@@ -18,10 +18,12 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 mod cancellation;
+mod disk;
 mod inventory;
 mod metrics;
 mod turns;
 mod usage;
+pub use disk::DiskProfile;
 pub use metrics::{
     ClosedSessionSnapshot, ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources,
     MemoryProfile, ReloadHandler, ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary,
