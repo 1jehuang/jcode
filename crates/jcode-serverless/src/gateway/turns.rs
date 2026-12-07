@@ -307,6 +307,11 @@ pub(super) async fn handle_live_turn(
 /// over, instead of a generic 502 that only restores the prompt.
 fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     let detail = format!("{error:#}").to_ascii_lowercase();
+    if detail.ends_with("selected serverless account is not in the uploaded vault")
+        || detail.ends_with("selected serverless account is cooling down")
+    {
+        return "409 Conflict";
+    }
     let has_code = |code: &str| {
         detail.match_indices(code).any(|(start, _)| {
             let bytes = detail.as_bytes();
@@ -424,6 +429,22 @@ mod client_error_body_tests {
             "Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit"
         );
         assert_eq!(upstream_failure_status(&err), "429 Too Many Requests");
+        for (reason, status) in [
+            (
+                "selected serverless account has exhausted its usage quota",
+                "429 Too Many Requests",
+            ),
+            (
+                "selected serverless account is not in the uploaded vault",
+                "409 Conflict",
+            ),
+            (
+                "selected serverless account is cooling down",
+                "409 Conflict",
+            ),
+        ] {
+            assert_eq!(upstream_failure_status(&anyhow::anyhow!(reason)), status);
+        }
         let err = anyhow::anyhow!("connection reset by peer at 14290ms");
         assert_eq!(upstream_failure_status(&err), "502 Bad Gateway");
     }

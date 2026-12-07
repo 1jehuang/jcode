@@ -25,29 +25,29 @@ pub(super) fn collect(
         crate::config::config()
             .provider
             .same_provider_account_failover,
-        |key| {
-            let cooldown =
-                crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key);
-            let Some((provider, label)) = key.split_once(':') else {
-                return (false, false, cooldown);
-            };
-            let kind = match provider {
-                "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
-                "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
-                _ => return (false, false, cooldown),
-            };
-            let exhausted = crate::usage::account_known_exhausted(kind, label);
-            let available =
-                crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
-                    !usage.exhausted
-                        && [usage.five_hour_ratio, usage.seven_day_ratio]
-                            .into_iter()
-                            .flatten()
-                            .any(|ratio| ratio.is_finite() && ratio < 0.99)
-                });
-            (exhausted, available, cooldown)
-        },
+        account_status,
     )
+}
+
+pub(super) fn account_status(key: &str) -> (bool, bool, Option<u64>) {
+    let cooldown = crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key);
+    let Some((provider, label)) = key.split_once(':') else {
+        return (false, false, cooldown);
+    };
+    let kind = match provider {
+        "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
+        "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
+        _ => return (false, false, cooldown),
+    };
+    let exhausted = crate::usage::account_known_exhausted(kind, label);
+    let available = crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
+        !usage.exhausted
+            && [usage.five_hour_ratio, usage.seven_day_ratio]
+                .into_iter()
+                .flatten()
+                .any(|ratio| ratio.is_finite() && ratio < 0.99)
+    });
+    (exhausted, available, cooldown)
 }
 
 fn build(

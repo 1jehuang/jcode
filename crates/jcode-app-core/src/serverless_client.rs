@@ -437,12 +437,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             Some(context),
         )
         .await?;
-        if served_account.is_some() {
-            *self
-                .served_account
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = served_account;
-        }
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = served_account;
         let events: Vec<Result<StreamEvent>> = vec![
             Ok(StreamEvent::TextDelta(reply)),
             Ok(StreamEvent::MessageEnd {
@@ -484,7 +482,17 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
         let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
-        *selection = selection.select(model, &self.gateway_url)?;
+        let next = selection.select(model, &self.gateway_url)?;
+        if selection.provider != next.provider
+            || selection.route != next.route
+            || selection.allow_account_failover != next.allow_account_failover
+        {
+            *self
+                .served_account
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        *selection = next;
         Ok(())
     }
 
@@ -561,9 +569,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        // Only an explicit session pin is authoritative here. An unqualified
-        // gateway default must not be resolved from credentials on this client.
-        self.active_explicit_credential()
+        use jcode_provider_core::ResolvedCredential;
+        match self.serving_account_key().as_deref() {
+            Some("anthropic-api" | "openai-api") => Some(ResolvedCredential::ApiKey),
+            Some(key) if matches!(key.split(':').next(), Some("claude" | "openai")) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(_) => None,
+            None => self.active_explicit_credential(),
+        }
     }
 
     fn available_models_display(&self) -> Vec<String> {
@@ -1209,6 +1223,11 @@ async fn send_turn_detailed(
             .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
+        }
+        if body.trim() == "turn execution or persistence failed: exact route account unavailable" {
+            anyhow::bail!(
+                "The selected serverless account is unavailable. Check its quota and vault connection in /account, or select another uploaded account in /model."
+            );
         }
         let status = effective_turn_failure_status(status, &body);
         if let Some(notice) = usage_notice::from_response(status, &body) {

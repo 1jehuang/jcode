@@ -226,6 +226,25 @@ mod tests {
     }
 
     #[test]
+    fn serverless_served_credential_supersedes_pin_until_route_switch() {
+        use jcode_provider_core::ResolvedCredential;
+        let provider = gateway();
+        provider.set_model("claude-oauth@work:opus").unwrap();
+        *provider.served_account.lock().unwrap() = Some("anthropic-api".into());
+        assert_eq!(
+            provider.active_resolved_credential(),
+            Some(ResolvedCredential::ApiKey)
+        );
+        assert_eq!(provider.serving_oauth_account_label(), None);
+        provider.set_model("claude-oauth@other:opus").unwrap();
+        assert_eq!(provider.serving_account_key(), None);
+        assert_eq!(
+            provider.serving_oauth_account_label().as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
     fn saved_account_identity_and_exact_model_survive_restore() {
         let selected = Selection::new("anthropic".into())
             .select(

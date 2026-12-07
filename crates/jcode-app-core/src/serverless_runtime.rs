@@ -424,7 +424,7 @@ impl Provider for ByokTenantProvider {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .ready(&health_route, request_started_at),
-                "exact route account unavailable"
+                "selected serverless account is cooling down"
             );
             let secret = self
                 .fetch_secret_slot_with(
@@ -1629,7 +1629,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("exact route account unavailable")
+                .contains("selected serverless account is cooling down")
         );
         server.await.unwrap();
     }

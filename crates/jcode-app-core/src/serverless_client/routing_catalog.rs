@@ -4,14 +4,18 @@ use super::ServerlessGatewayProvider;
 use crate::provider::{self, ModelRoute};
 
 pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
-    build(keys, models_for_key)
+    build_with_health(keys, models_for_key, |key| {
+        let (exhausted, _, cooldown) = super::routing_manifest::account_status(key);
+        !exhausted
+            && cooldown.is_none_or(|until| until <= chrono::Utc::now().timestamp_millis() as u64)
+    })
 }
 
 /// Bootstrap from the uploaded slot ordering, never from the current global
 /// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
 /// that route unbound rather than silently choosing a different saved login.
 pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
-    initial_selection_with(provider, keys, routes)
+    initial_selection_with(provider, keys, |keys| build(keys, models_for_key))
 }
 
 fn initial_selection_with(
@@ -239,16 +243,25 @@ fn models_for_key(key: &str) -> Vec<String> {
 }
 
 fn build(keys: &[String], models: impl Fn(&str) -> Vec<String>) -> Vec<ModelRoute> {
+    build_with_health(keys, models, |_| true)
+}
+
+fn build_with_health(
+    keys: &[String],
+    models: impl Fn(&str) -> Vec<String>,
+    ready: impl Fn(&str) -> bool,
+) -> Vec<ModelRoute> {
     let mut seen = std::collections::HashSet::new();
     keys.iter()
         .flat_map(|key| {
+            let available = ready(key);
             let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
             let display = ServerlessGatewayProvider::pool_key_display(key);
             models(key).into_iter().map(move |model| ModelRoute {
                 model,
                 provider: display.clone(),
                 api_method: method.clone(),
-                available: true,
+                available,
                 detail: format!("serverless: {display}"),
                 cheapness: None,
                 usage: None,
@@ -365,6 +378,19 @@ mod tests {
                 .any(|route| route.model == "claude-future-2099"
                     && route.api_method == "claude-oauth@router-test-work")
         );
+    }
+
+    #[test]
+    fn exhausted_uploaded_accounts_are_visible_but_not_fallback_candidates() {
+        let keys = ["claude:empty", "claude:ready"].map(str::to_owned);
+        let routes = build_with_health(
+            &keys,
+            |_| vec!["claude-future".into()],
+            |key| key == "claude:ready",
+        );
+        assert_eq!(routes.len(), 2);
+        assert!(!routes[0].available);
+        assert!(routes[1].available);
     }
 
     #[test]
