@@ -67,9 +67,6 @@ impl ImageProtocol {
             return iterm2_protocol();
         }
 
-        // Multiplexers overwrite TERM and TERM_PROGRAM, but Ghostty's variables
-        // and the macOS bundle id still reach the child. Checked after the
-        // explicit iTerm2 branches so an inherited variable cannot override them.
         if outer_terminal_is_ghostty(
             jcode_env::var("GHOSTTY_RESOURCES_DIR").ok().as_deref(),
             jcode_env::var("GHOSTTY_BIN_DIR").ok().as_deref(),

@@ -245,9 +245,6 @@ pub(super) fn picker_init_mode_from_probe_env(raw: Option<&str>) -> PickerInitMo
     }
 }
 
-/// True when env vars that survive a multiplexer show Ghostty as the outer
-/// terminal. tmux-like multiplexers overwrite TERM and TERM_PROGRAM, but
-/// Ghostty's own variables and the macOS bundle id stay in the environment.
 pub(super) fn outer_terminal_is_ghostty(
     ghostty_resources_dir: Option<&str>,
     ghostty_bin_dir: Option<&str>,
