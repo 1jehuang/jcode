@@ -15,11 +15,13 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::net::{UnixListener, UnixStream};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+mod owned_child;
 mod timing;
+use owned_child::OwnedChild;
 
 const PROTOCOL: u32 = 1;
 const HANDSHAKE_LIMIT: usize = 8192;
@@ -301,28 +303,6 @@ fn configure_transport(command: &mut Command, managed_config: bool) {
     // Compression on a borrowed master is determined when it was created.
     if !managed_config {
         command.args(["-S", "none"]);
-    }
-}
-
-struct OwnedChild(Child);
-impl OwnedChild {
-    fn kill(&mut self) {
-        if let Some(pid) = self.0.id() {
-            // Only the dedicated group we created, including ProxyCommand helpers.
-            if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
-                && error.raw_os_error() != Some(libc::ESRCH)
-            {
-                crate::logging::warn(&format!(
-                    "Failed to stop SSH transport process group: {error}"
-                ));
-            }
-            let _ = self.0.start_kill();
-        }
-    }
-}
-impl Drop for OwnedChild {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
