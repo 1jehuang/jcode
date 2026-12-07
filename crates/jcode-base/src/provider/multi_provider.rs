@@ -255,12 +255,8 @@ impl MultiProvider {
                 keys.push((key.clone(), true));
             }
         }
-        let pool = crate::auth::account_pool::AccountPool::load();
-        let mut order = pool.partition(&keys).0;
-        if let Some(position) = order.iter().position(|key| *key == source_key) {
-            order.rotate_left(position + 1);
-        }
-        order.sort_by_cached_key(|key| pool.priority(key));
+        // Reconsider recovered accounts ahead of the failed source before metered routes.
+        let order = pool.partition(&keys).0;
         let configured_model = crate::config::Config::load().provider.default_model;
         let target = order
             .into_iter()

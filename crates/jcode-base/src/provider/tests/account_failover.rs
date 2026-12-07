@@ -933,6 +933,37 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
 }
 
 #[test]
+fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
+            bind_fixture_account(
+                &provider,
+                &attempts,
+                "openai-fox",
+                &[("openai-fox", "429 quota exhausted")],
+            );
+            let mut pool = crate::auth::account_pool::AccountPool::load();
+            pool.members.insert(2, "openai-api".into());
+            for key in pool.members.clone() {
+                pool.set_priority(&key, 0);
+            }
+            pool.save().unwrap();
+            let error = provider
+                .complete(&[], &[], "system", None)
+                .await
+                .err()
+                .unwrap();
+            let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
+            assert_eq!(
+                prompt.target_route.as_deref(),
+                Some("openai-oauth@openai-otter:gpt-5.4")
+            );
+        });
+    });
+}
+
+#[test]
 fn pool_order_can_choose_explicit_api_before_same_vendor_oauth() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
