@@ -4637,6 +4637,7 @@ name = "jcode-serverless-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "crossterm 0.28.1",
  "jcode-env",
  "jcode-serverless",

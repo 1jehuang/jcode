@@ -38,6 +38,7 @@ pub(super) fn run() -> Result<()> {
         gateway_url: gateway_url.clone(),
         demo,
         snapshot,
+        billing: Default::default(),
         aws_host: None,
         last_error,
         last_fetch_unix_s: now_unix_s(),
@@ -70,6 +71,9 @@ pub(super) fn run() -> Result<()> {
     let mut view = view;
 
     let shared = Arc::new(Mutex::new(state));
+    if !demo {
+        billing::start(Arc::clone(&shared));
+    }
     let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
 
     // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
@@ -149,7 +153,7 @@ pub(super) fn run() -> Result<()> {
     Ok(())
 }
 
-fn dashboard_lock(shared: &Mutex<DashboardState>) -> std::sync::MutexGuard<'_, DashboardState> {
+pub(super) fn dashboard_lock(shared: &Mutex<DashboardState>) -> std::sync::MutexGuard<'_, DashboardState> {
     shared.lock().unwrap_or_else(|poisoned| {
         eprintln!("dashboard state lock poisoned, recovering last available snapshot");
         shared.clear_poison();
@@ -201,6 +205,7 @@ mod tests {
             gateway_url: "http://unused".into(),
             demo: true,
             snapshot: Some(demo_snapshot()),
+            billing: Default::default(),
             aws_host: None,
             last_error: None,
             last_fetch_unix_s: 0,

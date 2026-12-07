@@ -4,6 +4,7 @@
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
 #![deny(unsafe_code)]
 
+mod billing;
 mod cost;
 mod idle;
 mod runtime;
@@ -249,6 +250,7 @@ pub struct DashboardState {
     pub gateway_url: String,
     pub demo: bool,
     pub snapshot: Option<GatewayStatusSnapshot>,
+    billing: billing::Report,
     pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
     pub last_fetch_unix_s: u64,
@@ -1017,6 +1019,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
     } else if tab == 4 {
+        lines.extend(state.billing.lines(w));
         lines.extend(cost::lines(state.aws_host.as_ref(), w));
     } else {
         lines.push(fit_line(
@@ -1163,6 +1166,7 @@ mod tests {
             snapshot: Some(snapshot),
             gateway_url: "demo".into(),
             demo: true,
+            billing: Default::default(),
             aws_host: None,
             last_error: None,
             last_fetch_unix_s: 0,
@@ -1238,6 +1242,7 @@ mod tests {
             gateway_url: "http://ec2-serverless.internal:8788".to_string(),
             demo: true,
             snapshot: Some(demo_snapshot()),
+            billing: Default::default(),
             aws_host: Some(AwsHostStatus {
                 region: "us-east-1".to_string(),
                 state: "not_provisioned".to_string(),
