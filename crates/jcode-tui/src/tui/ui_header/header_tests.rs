@@ -74,7 +74,11 @@ fn changelog_override_is_cleared_after_a_render_test_panics() {
     );
 }
 
-struct MockProvider;
+#[derive(Clone, Default)]
+struct MockProvider {
+    serverless: bool,
+    served_label: Option<&'static str>,
+}
 
 #[async_trait]
 impl Provider for MockProvider {
@@ -91,11 +95,32 @@ impl Provider for MockProvider {
     }
 
     fn name(&self) -> &str {
-        "mock"
+        if self.serverless {
+            "serverless"
+        } else {
+            "mock"
+        }
+    }
+
+    fn model(&self) -> String {
+        if self.serverless {
+            "claude-opus-5-5".into()
+        } else {
+            "unknown".into()
+        }
+    }
+
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        self.served_label.map(str::to_owned)
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.served_label
+            .map(|_| jcode_provider_core::ResolvedCredential::Oauth)
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(MockProvider)
+        Arc::new(self.clone())
     }
 }
 
@@ -117,10 +142,35 @@ fn ensure_test_jcode_home_if_unset() {
 fn create_test_app() -> crate::tui::app::App {
     ensure_test_jcode_home_if_unset();
 
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider::default());
     let rt = tokio::runtime::Runtime::new().expect("test runtime");
     let registry = rt.block_on(Registry::new(provider.clone()));
     crate::tui::app::App::new_for_test_harness(provider, registry)
+}
+
+#[test]
+fn serverless_header_only_marks_an_identified_gateway_account() {
+    ensure_test_jcode_home_if_unset();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for served_label in [None, Some("failover")] {
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+            serverless: true,
+            served_label,
+        });
+        let registry = rt.block_on(Registry::new(provider.clone()));
+        let app = crate::tui::app::App::new_for_test_harness(provider, registry);
+        assert_eq!(app.startup_oauth_account_label().as_deref(), served_label);
+        assert_eq!(
+            router_provider_name(&app) != "serverless",
+            served_label.is_some()
+        );
+        let header = rendered_header_lines(&app, 120).join("\n");
+        assert_eq!(
+            header.contains("oauth:"),
+            served_label.is_some(),
+            "{header}"
+        );
+    }
 }
 
 #[test]

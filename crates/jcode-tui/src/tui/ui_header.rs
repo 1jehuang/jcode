@@ -839,7 +839,17 @@ fn build_persistent_header_with_auth(
     let provider_label = if model_is_placeholder {
         String::new()
     } else {
-        header_provider_label(&app.provider_name(), auth, active)
+        let name = app.provider_name();
+        if name.eq_ignore_ascii_case("serverless") {
+            let family = crate::provider::provider_for_model(&model).unwrap_or("serverless");
+            match jcode_provider_core::parse_provider_hint(family).and_then(|p| active.get(p)) {
+                Some(crate::auth::ActiveCredential::OAuth) => format!("oauth:{family}"),
+                Some(crate::auth::ActiveCredential::ApiKey) => format!("api-key:{family}"),
+                None => family.to_owned(),
+            }
+        } else {
+            header_provider_label(&name, auth, active)
+        }
     };
     let upstream = if model_is_placeholder {
         None
@@ -881,6 +891,20 @@ fn router_provider_name(app: &dyn TuiState) -> String {
     let name = app.provider_name();
     if jcode_provider_core::parse_provider_hint(&name).is_some() {
         return name;
+    }
+    if name.eq_ignore_ascii_case("serverless") {
+        let family = crate::provider::provider_for_model(&app.provider_model());
+        let credential = family
+            .and_then(jcode_provider_core::parse_provider_hint)
+            .and_then(|p| app.active_dual_credential(p));
+        if credential.is_none()
+            || (credential == Some(crate::auth::ActiveCredential::OAuth)
+                && app.startup_oauth_account_label().is_none())
+        {
+            // Keep inventory visible, but never guess the gateway's active row
+            // from a local default login or from the model name alone.
+            return name;
+        }
     }
     crate::provider::provider_for_model(&app.provider_model())
         .map(str::to_string)

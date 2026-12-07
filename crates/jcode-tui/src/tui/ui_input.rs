@@ -1050,6 +1050,13 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let provider = if provider.eq_ignore_ascii_case("serverless") {
+        crate::provider::provider_for_model(&model)
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        provider
+    };
     let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
         machine,
@@ -1570,7 +1577,7 @@ fn overscroll_is_placeholder(model: &str) -> bool {
 fn overscroll_is_runtime_placeholder(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),
-        "remote" | "replay" | "test-harness"
+        "remote" | "serverless" | "replay" | "test-harness"
     )
 }
 

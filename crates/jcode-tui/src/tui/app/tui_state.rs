@@ -111,9 +111,11 @@ fn remote_oauth_widget_usage(
             .map(crate::tui::app::helpers::mask_email),
         primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
         five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
-        // The wire snapshot has one reset timestamp, belonging to the primary
-        // window (or secondary when primary is absent), not both windows.
-        five_hour_resets_at: snapshot.five_hour_ratio.and(snapshot.resets_at.clone()),
+        // The cache stores the first available reset, not which window it belongs to.
+        five_hour_resets_at: snapshot
+            .five_hour_ratio
+            .filter(|_| snapshot.seven_day_ratio.is_none())
+            .and(snapshot.resets_at.clone()),
         secondary_limit_label: snapshot
             .seven_day_ratio
             .and(snapshot.secondary_label.clone()),
@@ -436,6 +438,11 @@ impl App {
         // pin maps onto the right dual-auth provider. Explicit reads do no disk
         // I/O, so the common per-frame path stays cheap; auto mode returns `None`
         // here and falls through to the cached heuristic below.
+        if self.provider.name() == "serverless" {
+            // The gateway may fail over. Its resolved credential supersedes the
+            // requested pin, and an unknown credential stays unknown.
+            return self.provider.active_resolved_credential().map(Into::into);
+        }
         if let Some(resolved) = self.provider.active_explicit_credential() {
             return Some(resolved.into());
         }
@@ -1902,7 +1909,7 @@ impl crate::tui::TuiState for App {
             if crate::tui::is_ssh_remote() {
                 return None;
             }
-            return self.provider.oauth_account_label();
+            return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
         remote_oauth_account_label(
