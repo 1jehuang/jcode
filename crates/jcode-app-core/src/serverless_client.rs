@@ -1100,14 +1100,13 @@ async fn send_turn_detailed(
         if let Some(notice) = usage_notice::from_response(status, &body) {
             // The next launch must reverify account entitlements after an
             // upgrade instead of reusing a still-fresh free-tier grant.
-            if let Some(path) = grant_cache_path() {
-                if let Err(error) = std::fs::remove_file(path) {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        crate::logging::warn(&format!(
-                            "could not invalidate serverless grant cache: {error}"
-                        ));
-                    }
-                }
+            if let Some(path) = grant_cache_path()
+                && let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::logging::warn(&format!(
+                    "could not invalidate serverless grant cache: {error}"
+                ));
             }
             anyhow::bail!("{notice}");
         }

@@ -805,14 +805,9 @@ pub fn byok_provider_factory() -> ProviderFactory {
     let client = reqwest::Client::new();
     // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
     // alone as a cross-request key, and never store credentials in this map.
-    let routing_states: Arc<
-        std::sync::Mutex<
-            std::collections::BTreeMap<
-                (String, String),
-                Arc<std::sync::Mutex<routing::RoutingState>>,
-            >,
-        >,
-    > = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    type TenantRoutingStates =
+        std::collections::BTreeMap<(String, String), Arc<std::sync::Mutex<routing::RoutingState>>>;
+    let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
