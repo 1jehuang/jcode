@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 mod cost;
+mod idle;
 mod runtime;
 mod widgets;
 
@@ -284,18 +285,21 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 session_id: "sess_jcode_main".to_string(),
                 workdir: Some("/home/jeremy/jcode".to_string()),
                 connected_at_unix_s: now.saturating_sub(4120),
+                idle_since_unix_s: None,
             },
             WorkerSnapshot {
                 tenant_id: "jeremy".to_string(),
                 session_id: "sess_justrust".to_string(),
                 workdir: Some("/home/jeremy/justrust".to_string()),
                 connected_at_unix_s: now.saturating_sub(910),
+                idle_since_unix_s: Some(now.saturating_sub(48)),
             },
             WorkerSnapshot {
                 tenant_id: "team-ci".to_string(),
                 session_id: "sess_pr_2441".to_string(),
                 workdir: Some("/home/runner/work/jcode".to_string()),
                 connected_at_unix_s: now.saturating_sub(145),
+                idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
         recent_turns: vec![
@@ -647,7 +651,7 @@ fn session_lines(
                 (format!("{} Working", frames[frame as usize]), GOOD)
             }
             "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                ("● Idle".into(), INK)
+                (idle::label(snap, tenant, session, now), INK)
             }
             "live" => ("● Connected".into(), INK),
             "closed" => (format!("Closed {age} ago"), MUTED),
