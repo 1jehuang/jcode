@@ -179,11 +179,15 @@ impl DaemonSession {
     /// mapper (map_event mutates dedup and tool bookkeeping, so calling it
     /// twice for one event would corrupt that state).
     ///
-    /// Notifications become conversation text only for clients without the
-    /// notices capability; a notices-capable client receives a notice, which
-    /// is legal outside a turn and must not wait for the next prompt.
+    /// Notifications and KV-cache misses become conversation text only for
+    /// clients without the notices capability; a notices-capable client
+    /// receives a notice, which is legal outside a turn and must not wait for
+    /// the next prompt.
     pub(super) fn event_carries_history(&self, event: &ServerEvent) -> bool {
-        if matches!(event, ServerEvent::Notification { .. }) {
+        if matches!(
+            event,
+            ServerEvent::Notification { .. } | ServerEvent::KvCacheMiss { .. }
+        ) {
             return !self
                 .mapper
                 .lock()
