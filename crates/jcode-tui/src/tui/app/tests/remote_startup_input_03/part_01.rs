@@ -1,4 +1,20 @@
 #[test]
+fn test_build_turn_footer_prices_subscription_without_recording_spend() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+    app.streaming.streaming_output_tokens = 1_000;
+    assert!(
+        app.build_turn_footer(None)
+            .unwrap()
+            .ends_with("≈$0.0150 at API rates")
+    );
+    assert_eq!(app.cost.total_cost, 0.0);
+}
+
+#[test]
 fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
     let mut app = create_test_app();
     app.streaming.streaming_input_tokens = 210_000;
@@ -17,10 +33,7 @@ fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
         "unexpected footer: {footer}"
     );
     assert!(footer.contains(" tps"), "unexpected footer: {footer}");
-    assert!(
-        footer.ends_with("↑210k ↓440"),
-        "unexpected footer: {footer}"
-    );
+    assert!(footer.contains("↑210k ↓440"), "unexpected footer: {footer}");
 }
 
 #[test]
