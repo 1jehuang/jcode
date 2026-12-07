@@ -1,3 +1,4 @@
+use super::registry::ProviderRegistry;
 use super::*;
 use jcode_provider_core::{FailoverDecision, ProviderFailoverPrompt};
 
@@ -65,8 +66,58 @@ impl MultiProvider {
             .collect()
     }
 
+    /// The label of the direct OpenAI-compatible profile currently behind the
+    /// OpenRouter slot, or `None` when the active provider is anything other
+    /// than that slot or the slot is backed by the public aggregator.
+    ///
+    /// The slot multiplexes real OpenRouter, the jcode subscription runtime and
+    /// every direct OpenAI-compatible profile, so the public `OpenRouter` label
+    /// alone cannot say which of them actually served the request.
+    ///
+    /// Resolved from the registry slot rather than from
+    /// `active_openrouter_execution_provider().runtime_display_name()` (the
+    /// approach used for provider-activity keys) for two reasons: the notes are
+    /// also produced on the "slot not configured" path, where no runtime is
+    /// installed to ask, and the subscription runtime shares this slot but is not
+    /// a profile, so naming it as one would repeat the mistake being fixed. The
+    /// registry slot is set when a profile is selected and cleared whenever the
+    /// slot is handed back to the aggregator or the subscription runtime.
+    fn direct_compat_profile_label(&self) -> Option<String> {
+        if self.active_provider() != ActiveProvider::OpenRouter {
+            return None;
+        }
+        let profile_id = ProviderRegistry::new(self).active_compatible_profile_id()?;
+        Some(
+            crate::provider_catalog::openai_compatible_profile_by_id(&profile_id)
+                .map(|profile| profile.display_name.to_string())
+                .unwrap_or(profile_id),
+        )
+    }
+
+    /// Label to show the user for a failover note about `provider`.
+    ///
+    /// Reports the profile that really served the request instead of the slot it
+    /// came through. A dead profile described as "OpenRouter" sends users looking
+    /// for an aggregator problem they do not have.
+    pub(super) fn failover_note_label(&self, provider: ActiveProvider) -> String {
+        if provider != ActiveProvider::OpenRouter {
+            return Self::provider_label(provider).to_string();
+        }
+        self.direct_compat_profile_label()
+            .unwrap_or_else(|| Self::provider_label(provider).to_string())
+    }
+
     pub(super) fn no_provider_available_error(&self, notes: &[String]) -> anyhow::Error {
-        let mut msg = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string();
+        let compat_profile = self.direct_compat_profile_label();
+        let mut msg = match &compat_profile {
+            // A profile failure is not an Anthropic/OpenAI/Copilot story: the
+            // failover order never visits another OpenAI-compatible profile, so
+            // name the profile that failed and say how to move off it.
+            Some(label) => format!(
+                "No usable provider right now: {label} failed. OpenAI-compatible profiles are not part of the cross-provider failover order, so no other provider was tried."
+            ),
+            None => "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string(),
+        };
         if !notes.is_empty() {
             msg.push_str(" Details: ");
             msg.push_str(&notes.join(" | "));
@@ -75,6 +126,9 @@ impl MultiProvider {
         if !extra_guidance.is_empty() {
             msg.push(' ');
             msg.push_str(&extra_guidance.join(" "));
+        }
+        if compat_profile.is_some() {
+            msg.push_str(" Switch to another provider or model with `/model`.");
         }
         msg.push_str(" Use `/usage` to check limits and `/login <provider>` to re-authenticate.");
         anyhow::anyhow!(msg)
