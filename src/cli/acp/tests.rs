@@ -2507,6 +2507,60 @@ async fn notification_no_notices_client_defers_with_history() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn kv_cache_miss_no_notices_client_defers_with_history() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(false);
+    let (_, mut peer_writer) = peer.into_split();
+
+    let miss = ServerEvent::KvCacheMiss {
+        reason: "turn_boundary".to_string(),
+        harness_caused: false,
+        missed_tokens: 1200,
+        expected_tokens: 400,
+        read_tokens: 200,
+        documented_cause: None,
+        message: "KV cache miss".to_string(),
+    };
+    let mut json = serde_json::to_string(&turn_envelope(miss)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    // Split the pumped event the way drain_idle_sessions does: without the
+    // notices capability the mapper would render this as conversation text,
+    // so it must queue behind the next prompt instead of escaping the turn.
+    let mut deferred_seen = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event()
+            && session.event_carries_history(&event)
+        {
+            session
+                .deferred_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event);
+        }
+        if session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+            == 1
+        {
+            deferred_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        deferred_seen,
+        "clients without the notices capability receive cache misses as text, so they defer"
+    );
+}
+
 #[test]
 fn initialize_advertises_compaction_and_notices_capabilities_parsed_together() {
     let capabilities = ClientCapabilities::from_params(&json!({
