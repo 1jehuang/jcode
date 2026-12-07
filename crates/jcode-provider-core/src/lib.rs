@@ -935,7 +935,7 @@ pub enum RuntimeKey {
 }
 
 impl RuntimeKey {
-    pub fn from_api_method(api_method: &ModelRouteApiMethod, _provider_label: &str) -> Self {
+    pub fn from_api_method(api_method: &ModelRouteApiMethod, provider_label: &str) -> Self {
         match api_method {
             ModelRouteApiMethod::JcodeSubscription => Self::JcodeSubscription,
             ModelRouteApiMethod::ClaudeOAuth => Self::ClaudeOAuth,
@@ -954,6 +954,12 @@ impl RuntimeKey {
             ModelRouteApiMethod::RemoteCatalog => Self::RemoteCatalog,
             ModelRouteApiMethod::Current => Self::Current,
             ModelRouteApiMethod::GrokBuild => Self::GrokBuild,
+            ModelRouteApiMethod::Other(method)
+                if matches!(method.as_str(), "acp" | "cli")
+                    && provider_label.eq_ignore_ascii_case("Antigravity") =>
+            {
+                Self::Antigravity
+            }
             ModelRouteApiMethod::Other(method) => Self::Other {
                 method: method.clone(),
             },

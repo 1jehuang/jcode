@@ -192,7 +192,8 @@ impl MultiProvider {
             ModelRouteApiMethod::Bedrock => Some("bedrock".to_string()),
             ModelRouteApiMethod::AntigravityHttps => Some("antigravity".to_string()),
             ModelRouteApiMethod::Other(method)
-                if method == "cli" && provider_display == "Antigravity" =>
+                if matches!(method.as_str(), "cli" | "acp")
+                    && provider_display == "Antigravity" =>
             {
                 Some("antigravity".to_string())
             }
