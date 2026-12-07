@@ -1067,6 +1067,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         branch: overscroll_git_branch(&data),
         git: overscroll_git_info(&data).cloned(),
         context: overscroll_context_usage(&data),
+        cost: overscroll_cost(&data),
         account_remaining: overscroll_account_remaining(&data),
         auth: overscroll_auth_label(data.auth_method),
         provider: (!provider.is_empty() && !overscroll_is_runtime_placeholder(&provider))
@@ -1125,6 +1126,7 @@ pub(crate) fn preview_overscroll_line_for_host(
         branch: overscroll_git_branch(data),
         git: overscroll_git_info(data).cloned(),
         context: overscroll_context_usage(data),
+        cost: overscroll_cost(data),
         account_remaining: overscroll_account_remaining(data),
         auth: overscroll_auth_label(data.auth_method),
         provider: data
@@ -1167,6 +1169,7 @@ struct OverscrollFacts {
     branch: Option<String>,
     git: Option<crate::tui::info_widget::GitInfo>,
     context: Option<(usize, usize)>,
+    cost: Option<f32>,
     account_remaining: Option<u8>,
     auth: Option<(&'static str, Color)>,
     provider: Option<String>,
@@ -1312,6 +1315,10 @@ fn overscroll_fact_spans(
             spans.push(overscroll_context_percentage(used, limit));
         }
         out.push(spans);
+    }
+
+    if let Some(cost) = facts.cost {
+        out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
     }
 
     if levels.auth == 0
@@ -1655,6 +1662,17 @@ fn overscroll_context_usage(
         .unwrap_or(crate::provider::DEFAULT_CONTEXT_LIMIT)
         .max(1);
     Some((used_tokens, limit))
+}
+
+fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<f32> {
+    let info = data.usage_info.as_ref()?;
+    (matches!(
+        info.provider,
+        crate::tui::info_widget::UsageProvider::CostBased
+    ) && info.available
+        && info.total_cost.is_finite()
+        && info.total_cost >= 0.0)
+        .then_some(info.total_cost)
 }
 
 /// The tightest subscription window determines the remaining account allowance.

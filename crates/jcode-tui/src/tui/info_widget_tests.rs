@@ -216,7 +216,7 @@ fn assert_usage_limit_warning(usage: UsageInfo) {
 }
 
 #[test]
-fn cost_based_usage_widgets_show_price_and_tokens() {
+fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
     let usage = UsageInfo {
         provider: UsageProvider::CostBased,
         total_cost: 0.01234,
@@ -233,11 +233,16 @@ fn cost_based_usage_widgets_show_price_and_tokens() {
     assert!(data.has_data_for(WidgetKind::UsageLimits));
 
     let expanded_text = lines_text(&render_usage_widget(&data, Rect::new(0, 0, 40, 4)).all_lines());
-    assert!(expanded_text.contains("$0.0123"));
+    assert!(!expanded_text.contains('$'));
+    assert!(
+        crate::tui::ui::input_ui::preview_overscroll_line(&data, 100)
+            .to_string()
+            .contains("$0.0123")
+    );
     assert!(expanded_text.contains("12.3K in + 678 out"));
 
     let compact_text = lines_text(&render_usage_compact(&usage, 40, false));
-    assert!(compact_text.contains("$0.0123"));
+    assert!(!compact_text.contains('$'));
     assert!(compact_text.contains("12.3K in + 678 out"));
 }
 
@@ -723,13 +728,13 @@ fn overview_requires_multiple_sections() {
     assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
 
     let one_section = InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         ..Default::default()
     };
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -749,7 +754,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1389,7 +1394,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
