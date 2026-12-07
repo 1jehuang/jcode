@@ -6,6 +6,7 @@ pub use await_members_state::set_dependency_delivery as set_await_dependency_del
 pub(crate) use await_members_state::subscribe_dependency as subscribe_await_dependency;
 mod background_tasks;
 mod client_actions;
+mod notify;
 pub use self::client_actions::fork_session;
 mod client_api;
 mod client_comm;
@@ -501,7 +502,6 @@ use self::file_activity::{
     file_activity_display_path, file_activity_scope_label, format_file_activity_notice,
     parse_file_activity_line_range,
 };
-
 mod file_touch_service;
 pub(crate) use self::file_touch_service::FileTouchService;
 

@@ -7,7 +7,6 @@
     "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": 2019,
     "crates/jcode-app-core/src/overnight.rs": 1270,
     "crates/jcode-app-core/src/server.rs": 2231,
-    "crates/jcode-app-core/src/server/client_actions.rs": 1231,
     "crates/jcode-app-core/src/server/client_lifecycle.rs": 3554,
     "crates/jcode-app-core/src/server/client_session.rs": 2061,
     "crates/jcode-app-core/src/server/client_state.rs": 1367,
