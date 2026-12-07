@@ -177,6 +177,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_retrying_worker_does_not_offer_idle_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move {
+            crate::tool::remote_exec::connect_worker_to_gateway(&addr, "session", "grant", None)
+                .await
+        });
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let request = headers(&mut socket).await;
+        assert!(request.contains(jcode_serverless::gateway::CAP_EXEC_WORKER_V1));
+        assert!(!request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
+        drop(socket);
+        assert!(task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
     async fn renewed_grant_reconnects_even_while_old_worker_is_live() {
         assert_reattaches(["old-grant", "renewed-grant"], false).await;
     }
@@ -304,6 +321,7 @@ mod tests {
                     jcode_serverless::gateway::WORKDIR_HEADER,
                     expected_dir.display()
                 )));
+                assert!(request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
                 // Coalescing a frame with upgrade headers must not lose it.
                 stream.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n{\"type\":\"probe_env\",\"id\":42,\"working_dir\":\"/wrong-directory\"}\n").await.unwrap();
                 let mut line = String::new();

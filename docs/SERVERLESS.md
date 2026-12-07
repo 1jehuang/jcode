@@ -196,3 +196,7 @@ session state written to durable storage so it can stop between turns.
 4. Run the worker in one microVM on an AWS pool host behind the runtime, and measure
    cold start, per-call latency and workspace restore time.
 5. Decide workspace persistence from those measurements.
+
+### Optional idle worker auto-close
+
+Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.

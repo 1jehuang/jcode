@@ -527,7 +527,7 @@ where
     let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
 
     // The writer task owns the optional child, so closing the channel ends the worker.
-    tokio::spawn(async move {
+    let writer_task = tokio::spawn(async move {
         let _child = child;
         while let Some(frame) = outgoing.recv().await {
             let Ok(mut line) = serde_json::to_string(&frame) else {
@@ -615,6 +615,9 @@ where
                 _ => {}
             }
         }
+        // Offline environment metadata may retain the sender. Do not retain its socket.
+        writer_task.abort();
+        let _ = writer_task.await;
         reader_alive.store(false, Ordering::Relaxed);
         ENV_CHANGED.notify_waiters();
         fail_all(

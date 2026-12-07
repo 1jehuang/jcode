@@ -183,6 +183,11 @@ pub(super) async fn handle_live_turn(
     if turn_id.is_some_and(|id| !valid_session_id(id)) {
         return respond(stream, "400 Bad Request", "text/plain", b"invalid turn id").await;
     }
+    let _idle_turn = metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .idle
+        .track(ctx.tenant_id.as_key(), session_id, true);
     let cancellations = Arc::clone(
         &metrics
             .lock()

@@ -434,8 +434,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let addr = host_header;
+    // Only the on-demand application worker signals readiness. The standalone
+    // CLI retries on EOF, so it must never advertise idle-close support.
+    let idle = if ready.is_some() {
+        format!(",{}", jcode_serverless::gateway::CAP_IDLE_CLOSE_V1)
+    } else {
+        String::new()
+    };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,

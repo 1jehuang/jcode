@@ -19,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 mod cancellation;
 mod disk;
+mod idle;
 mod inventory;
 mod metrics;
 mod turns;
@@ -65,6 +66,7 @@ pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
 pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
+pub const CAP_IDLE_CLOSE_V1: &str = "worker.idle_close.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
@@ -330,6 +332,8 @@ impl ServerlessGateway {
             Vec::new()
         };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
+        let idle = idle::Policy::parse(std::env::var("JCODE_SERVERLESS_IDLE_CLOSE_SECS").ok())?;
+        initial_metrics.idle = idle.clone();
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
@@ -363,6 +367,7 @@ impl ServerlessGateway {
                             continue;
                         }
                     };
+                    let _turn = idle.track(ctx.tenant_id.as_key(), &cp.session_id, true);
                     if let Err(error) = turns::resume_checkpoint(ctx, cp, &executor).await {
                         eprintln!("gateway checkpoint recovery failed: {error:#}");
                     }
@@ -956,6 +961,26 @@ async fn handle_request(
                 )
                 .await;
             };
+            // Only on-demand clients promise not to reconnect automatically on EOF.
+            let idle = capabilities_header
+                .as_deref()
+                .is_some_and(|caps| caps.split(',').any(|cap| cap.trim() == CAP_IDLE_CLOSE_V1))
+                .then(|| {
+                    metrics
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .idle
+                        .track(ctx.tenant_id.as_key(), session_id, false)
+                })
+                .flatten();
+            let shutdown = if idle.is_some() {
+                let socket = stream.into_std()?;
+                let control = socket.try_clone()?;
+                stream = TcpStream::from_std(socket)?;
+                Some(control)
+            } else {
+                None
+            };
             let switch_resp = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
             );
@@ -970,14 +995,25 @@ async fn handle_request(
                     connected_at_unix_s: now_unix_s(),
                 })
             };
-            attach(
+            let attached = attach(
                 ctx,
                 session_id.to_string(),
                 stream,
                 workdir_header,
                 env_name_header,
-            )
-            .await;
+            );
+            tokio::pin!(attached);
+            if let (Some(idle), Some(socket)) = (idle, shutdown) {
+                tokio::select! {
+                    () = &mut attached => {},
+                    result = idle.close_when_idle(socket) => {
+                        if let Err(error) = result { eprintln!("gateway idle shutdown: {error}"); }
+                        attached.await;
+                    }
+                }
+            } else {
+                attached.await;
+            }
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

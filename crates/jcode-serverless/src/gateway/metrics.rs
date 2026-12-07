@@ -287,6 +287,7 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
     pub(super) proxy_endpoint: String,
     pub(super) storage_root: String,
@@ -309,6 +310,7 @@ pub(super) struct GatewayMetrics {
 impl GatewayMetrics {
     pub(super) fn new(proxy_endpoint: String, storage_root: PathBuf) -> Self {
         Self {
+            idle: Default::default(),
             started_at: Instant::now(),
             proxy_endpoint,
             storage_root: storage_root.display().to_string(),
