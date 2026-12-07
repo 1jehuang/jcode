@@ -132,6 +132,9 @@ pub fn error_looks_like_credential_failure(error: &str) -> bool {
         "run `/login",
         "api key not found",
         "login expired",
+        "selected serverless account is unavailable",
+        "selected serverless account is not in the uploaded vault",
+        "selected serverless account is cooling down",
     ];
     markers.iter().any(|marker| lower.contains(marker))
 }
@@ -535,6 +538,15 @@ pub fn rank_fallback_routes(
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
+            // The relay is named `serverless`, while catalog rows have names
+            // like `Claude (work)`. Compare the qualified credential itself.
+            if current_provider.eq_ignore_ascii_case("serverless")
+                && same_method
+                && route_pool_key(current_api_method).is_some()
+                && (same_model || options.credential_failure)
+            {
+                return None;
+            }
             if same_model && same_provider && (same_method || unknown_method) {
                 return None;
             }
@@ -588,6 +600,31 @@ mod unified_rank_tests {
             usage: None,
             cheapness: None,
         }
+    }
+
+    #[test]
+    fn serverless_fallback_skips_failed_vault_identity_not_other_login() {
+        let routes = [
+            route("claude-opus", "claude-oauth@work"),
+            route("claude-other", "claude-oauth@work"),
+            route("claude-opus", "claude-oauth@home"),
+        ];
+        let options = FallbackPickOptions {
+            credential_failure: error_looks_like_credential_failure(
+                "selected serverless account is cooling down",
+            ),
+        };
+        assert_eq!(
+            rank_fallback_routes(
+                &routes,
+                "claude-opus",
+                "serverless",
+                "claude-oauth@work",
+                options,
+                &[]
+            ),
+            vec![2]
+        );
     }
 
     #[test]
