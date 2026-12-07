@@ -491,6 +491,21 @@ async fn handle_connection(
         .await;
     }
 
+    // Authenticate before reading or allocating the request body. The summary
+    // endpoint is intentionally local/unauthenticated; every other route must
+    // present a valid signed tenant grant before the proxy consumes body bytes.
+    let verified_grant = if request_line.starts_with("GET /v1/vault/summary ") {
+        None
+    } else {
+        let Some(token) = grant_token.as_deref() else {
+            return write_error(&mut client, "403 Forbidden", "missing tenant grant").await;
+        };
+        let Ok(grant) = signer.verify(token) else {
+            return write_error(&mut client, "403 Forbidden", "invalid tenant grant").await;
+        };
+        Some(grant)
+    };
+
     let content_length = content_length.unwrap_or(0);
     if content_length > MAX_REQUEST_BODY_BYTES {
         return write_error(
@@ -528,11 +543,8 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let Some(token) = grant_token else {
+    let Some((tenant_key, provider)) = verified_grant else {
         return write_error(&mut client, "403 Forbidden", "missing tenant grant").await;
-    };
-    let Ok((tenant_key, provider)) = signer.verify(&token) else {
-        return write_error(&mut client, "403 Forbidden", "invalid tenant grant").await;
     };
 
     if request_line.starts_with("POST /v1/vault/import ") {
@@ -880,6 +892,54 @@ mod tests {
         assert_eq!(
             response_json(&alternate)["secret"],
             "OPENAI_ALTERNATE_SCOPE_CANARY"
+        );
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_request_is_rejected_before_reading_body_or_connecting_upstream() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-early-auth-test-key"));
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer,
+            TenantSecretVault::new(),
+        )
+        .await
+        .unwrap();
+
+        let mut client = TcpStream::connect(proxy.addr()).await.unwrap();
+        client
+            .write_all(
+                b"POST /v1/messages HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Length: 1024\\r\\nConnection: close\\r\\n\\r\\n",
+            )
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut response),
+        )
+        .await
+        .expect("proxy must reject before waiting for the declared body")
+        .unwrap();
+        let response = String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        assert!(
+            response.contains("missing tenant grant"),
+            "unexpected unauthenticated response: {response}"
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                upstream.accept()
+            )
+            .await
+            .is_err(),
+            "an unauthenticated request must never connect to the upstream"
         );
     }
 
