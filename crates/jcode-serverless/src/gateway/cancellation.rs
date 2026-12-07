@@ -101,10 +101,17 @@ mod tests {
         let registry = Arc::new(TurnCancellations::default());
         let mut first = registry.register("a", "s", "one").unwrap();
         let other = registry.register("b", "s", "one").unwrap();
+        let mut working = registry.working_sessions();
+        working.sort();
+        assert_eq!(
+            working,
+            [("a".into(), "s".into()), ("b".into(), "s".into())]
+        );
         registry.cancel("a", "s", "one").unwrap();
         first.signal.wait_for(|cancelled| *cancelled).await.unwrap();
         assert!(!*other.signal.borrow());
         drop(first);
+        assert_eq!(registry.working_sessions(), [("b".into(), "s".into())]);
         let next = registry.register("a", "s", "two").unwrap();
         registry.cancel("a", "s", "one").unwrap();
         assert!(
