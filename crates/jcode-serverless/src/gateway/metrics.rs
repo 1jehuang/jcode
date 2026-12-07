@@ -15,7 +15,7 @@ pub struct WorkerSnapshot {
 pub struct ClosedSessionSnapshot {
     pub session_id: String,
     pub tenant_id: String,
-    pub closed_at_unix_s: u64,
+    pub closed_at_unix_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -324,18 +324,34 @@ impl GatewayMetrics {
     }
 
     fn load_closed(root: &std::path::Path) -> Vec<ClosedSessionSnapshot> {
-        match std::fs::File::open(root.join("closed_sessions.json")) {
-            Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
-                eprintln!("gateway closed session history unavailable: {error}");
-                Vec::new()
-            }),
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
+        let mut rows: Vec<ClosedSessionSnapshot> =
+            match std::fs::File::open(root.join("closed_sessions.json")) {
+                Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
                     eprintln!("gateway closed session history unavailable: {error}");
+                    Vec::new()
+                }),
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("gateway closed session history unavailable: {error}");
+                    }
+                    Vec::new()
                 }
-                Vec::new()
-            }
-        }
+            };
+        let known: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|c| (c.tenant_id.clone(), c.session_id.clone()))
+            .collect();
+        rows.extend(
+            super::inventory::stored_sessions(root)
+                .into_iter()
+                .filter(|key| !known.contains(key))
+                .map(|(tenant_id, session_id)| ClosedSessionSnapshot {
+                    tenant_id,
+                    session_id,
+                    closed_at_unix_s: None,
+                }),
+        );
+        rows
     }
 
     fn persist_closed(&self) -> Result<()> {
@@ -380,10 +396,9 @@ impl GatewayMetrics {
             ClosedSessionSnapshot {
                 session_id: worker.session_id,
                 tenant_id: worker.tenant_id,
-                closed_at_unix_s: now_unix_s(),
+                closed_at_unix_s: Some(now_unix_s()),
             },
         );
-        self.closed_sessions.truncate(256);
         if let Err(error) = self.persist_closed() {
             eprintln!("gateway closed session history write failed: {error:#}");
         }
@@ -512,7 +527,11 @@ mod closure_tests {
         assert_eq!(metrics.closed_sessions, restored.closed_sessions);
         assert_eq!(restored.closed_sessions.len(), 2);
         assert_eq!(restored.closed_sessions[0].tenant_id, "a");
-        assert!(restored.closed_sessions[0].closed_at_unix_s > 0);
+        assert!(
+            restored.closed_sessions[0]
+                .closed_at_unix_s
+                .is_some_and(|s| s > 0)
+        );
         restored.worker_opened(worker("a"));
         let snapshot = new().snapshot();
         assert_eq!(snapshot.closed_sessions.len(), 1);

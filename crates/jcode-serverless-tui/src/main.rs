@@ -49,7 +49,7 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Clients", "Workers", "Tenants"],
+            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
             Self::Turns => &["Turns", "Latency"],
             Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints"],
         }
@@ -339,6 +339,11 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 other_rss_mb: 318,
             }),
         }),
+        closed_sessions: vec![jcode_serverless::gateway::ClosedSessionSnapshot {
+            tenant_id: "jeremy".into(),
+            session_id: "sess_previous".into(),
+            closed_at_unix_s: Some(now.saturating_sub(300)),
+        }],
         connected_clients: vec![
             ConnectedClientSnapshot {
                 id: "client-1".to_string(),
@@ -520,7 +525,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         } else {
             (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
         };
-        let active_sessions = snap.connected_clients.len().max(snap.active_workers.len());
+        let active_sessions = live_sessions(snap).len();
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
         row2.push(s("  ·  sessions ", MUTED));
@@ -548,6 +553,85 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Socket peers in the Clients tab do not identify an actual runtime session.
+fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&str, &str)> {
+    snap.active_workers
+        .iter()
+        .map(|c| (c.tenant_id.as_str(), c.session_id.as_str()))
+        .chain(
+            snap.connected_clients
+                .iter()
+                .filter(|c| !c.session_id.starts_with("sock:"))
+                .map(|c| (c.tenant_id.as_str(), c.session_id.as_str())),
+        )
+        .collect()
+}
+
+fn session_lines(
+    snap: &GatewayStatusSnapshot,
+    width: usize,
+    height: usize,
+    cursor: usize,
+    focused: bool,
+    now: u64,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![fit_line(
+        vec![bold("STATE   CLOSED AGO  SESSION", HEADER)],
+        width,
+    )];
+    let live = live_sessions(snap);
+    // Old gateways only report recent turns. They establish session identity, not time of closure.
+    let mut offline = std::collections::BTreeMap::new();
+    for t in &snap.recent_turns {
+        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
+    }
+    for c in &snap.closed_sessions {
+        offline.insert(
+            (c.tenant_id.as_str(), c.session_id.as_str()),
+            c.closed_at_unix_s,
+        );
+    }
+    offline.retain(|key, _| !live.contains(key));
+    let mut offline: Vec<_> = offline.into_iter().collect();
+    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
+    let count = live.len() + offline.len();
+    if count == 0 {
+        lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
+        return lines;
+    }
+    let selected = cursor.min(count - 1);
+    let first = (selected + 1).saturating_sub(height);
+    for (idx, ((tenant, session), status, age)) in live
+        .into_iter()
+        .map(|key| (key, "live", "-".into()))
+        .chain(offline.into_iter().map(|(key, ended)| match ended {
+            Some(ts) => (key, "closed", fmt_uptime(now.saturating_sub(ts))),
+            None => (key, "offline", "unknown".into()),
+        }))
+        .enumerate()
+        .skip(first)
+        .take(height)
+    {
+        let mut line = fit_line(
+            vec![
+                s(
+                    format!("{status:<8}"),
+                    if status == "live" { GOOD } else { MUTED },
+                ),
+                s(format!("{age:<12}"), MUTED),
+                s(session.to_owned(), INK),
+                s(format!("  {}", tenant_email(snap, tenant)), MUTED),
+            ],
+            width,
+        );
+        if focused && idx == selected {
+            line = line.style(Style::default().bg(SELECTION));
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
     let block = panel_block(Panel::Workers, view);
     let inner = block.inner(area);
@@ -565,6 +649,15 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     };
 
     if tab == 0 {
+        lines = session_lines(
+            snap,
+            w,
+            inner.height.saturating_sub(1) as usize,
+            cursor,
+            focused,
+            now_unix_s(),
+        );
+    } else if tab == 1 {
         lines.push(fit_line(
             vec![bold(
                 "STATUS  KIND         TENANT EMAIL             SESSION          TARGET",
@@ -597,7 +690,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 lines.push(line);
             }
         }
-    } else if tab == 1 {
+    } else if tab == 2 {
         lines.push(fit_line(
             vec![bold(
                 "STATUS  TENANT EMAIL             SESSION          WORKDIR",
@@ -1107,6 +1200,7 @@ mod tests {
         for (panel, tab) in [
             (Panel::Workers, 0),
             (Panel::Workers, 1),
+            (Panel::Workers, 2),
             (Panel::Turns, 0),
             (Panel::Runtime, 1),
         ] {
@@ -1124,6 +1218,33 @@ mod tests {
         let output = dump(&View::default(), &state, 120, 34).unwrap();
         assert!(output.contains("Email unavailable"));
         assert!(!output.contains("opaque-private-id"));
+    }
+
+    #[test]
+    fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
+        let mut snap = demo_snapshot();
+        snap.closed_sessions[0].closed_at_unix_s = Some(100);
+        snap.recent_turns[0].session_id = "legacy_session".into();
+        let rows: Vec<_> = session_lines(&snap, 90, 40, 0, true, 225)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .filter(|line| line.contains("sess_jcode_main"))
+                .count(),
+            1
+        );
+        assert!(rows.iter().any(|line| line.contains("closed")
+            && line.contains("2m 5s")
+            && line.contains("sess_previous")));
+        let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
+        assert_eq!(scrolled.len(), 2);
+        let last = scrolled[1].to_string();
+        assert!(
+            last.contains("unknown") && last.contains("legacy_session"),
+            "{last}"
+        );
     }
 
     #[test]
