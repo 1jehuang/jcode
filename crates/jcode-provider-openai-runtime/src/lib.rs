@@ -390,9 +390,10 @@ impl PersistentWsState {
 mod ws_input;
 use ws_input::*;
 
-#[path = "ws_idle_policy.rs"]
 mod ws_idle_policy;
-use ws_idle_policy::{persistent_ws_idle_needs_healthcheck, idle_requires_reconnect_with, persistent_ws_idle_requires_reconnect};
+#[cfg(test)]
+use ws_idle_policy::idle_requires_reconnect_with;
+use ws_idle_policy::{persistent_ws_idle_needs_healthcheck, persistent_ws_idle_requires_reconnect};
 
 async fn emit_connection_phase(
     tx: &mpsc::Sender<Result<StreamEvent>>,

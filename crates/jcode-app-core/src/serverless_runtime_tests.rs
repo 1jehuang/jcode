@@ -156,10 +156,7 @@ async fn byok_mock(
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
                                     .unwrap();
-                            assert_eq!(
-                                body["reasoning"]["effort"].as_str(),
-                                Some(expected_effort)
-                            );
+                            assert_eq!(body["reasoning"]["effort"].as_str(), Some(expected_effort));
                         }
                         if let Some(rejected_secret) = rejected_secret {
                             let body: serde_json::Value =
@@ -169,9 +166,7 @@ async fn byok_mock(
                         }
                         if let Some(expected_slot) = expected_slot {
                             assert!(
-                                headers.contains(&format!(
-                                    "x-jcode-provider: {expected_slot}\r\n"
-                                ))
+                                headers.contains(&format!("x-jcode-provider: {expected_slot}\r\n"))
                             );
                         }
                         if headers.starts_with("get ")
@@ -201,7 +196,10 @@ async fn byok_mock(
                 let mut sse = String::new();
                 for item in response["content"].as_array().into_iter().flatten() {
                     if let Some(text) = item["text"].as_str() {
-                        sse.push_str(&format!("event: content_block_delta\ndata: {}\n\n", serde_json::json!({"index":0,"delta":{"type":"text_delta","text":text}})));
+                        sse.push_str(&format!(
+                            "event: content_block_delta\ndata: {}\n\n",
+                            serde_json::json!({"index":0,"delta":{"type":"text_delta","text":text}})
+                        ));
                     }
                 }
                 sse.push_str(&format!("event: message_delta\ndata: {}\n\nevent: message_stop\ndata: {{}}\n\n", serde_json::json!({"delta":{"stop_reason":response["stop_reason"].as_str().unwrap_or("end_turn")}})));
@@ -419,8 +417,7 @@ async fn byok_openai_exact_legacy_oauth_refreshes_same_slot_once_on_initial_401(
 
 #[tokio::test]
 async fn byok_openai_explicit_api_identity_does_not_refresh_401() {
-    let mut routing: serde_json::Value =
-        serde_json::from_str(&openai_routing_response()).unwrap();
+    let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
     routing["routing"]["failover_enabled"] = false.into();
     routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
     let (provider, server) = openai_mock(vec![
@@ -449,11 +446,24 @@ async fn byok_openai_explicit_api_identity_does_not_refresh_401() {
 async fn byok_openai_second_401_does_not_refresh_again_or_leak_either_snapshot() {
     let (provider, server) = openai_mock(vec![
         ("get /v1/vault/routing ", 200, openai_routing_response()),
-        ("x-jcode-provider: openai\r\n", 200, credential(PRIMARY_SECRET)),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
         (PRIMARY_SECRET, 401, "token expired".into()),
-        ("post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|openai", 200, credential(ALTERNATE_SECRET)),
-        (ALTERNATE_SECRET, 401, format!("invalid {PRIMARY_SECRET} {ALTERNATE_SECRET} {TEST_GRANT}")),
-    ]).await;
+        (
+            "post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|openai",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            ALTERNATE_SECRET,
+            401,
+            format!("invalid {PRIMARY_SECRET} {ALTERNATE_SECRET} {TEST_GRANT}"),
+        ),
+    ])
+    .await;
     provider
         .set_model("openai-oauth@a:gpt-future-native-2077")
         .unwrap();
@@ -505,8 +515,7 @@ async fn byok_openai_late_auth_error_never_replays_after_text() {
 
 #[tokio::test]
 async fn byok_openai_native_retry_hint_survives_error_redaction() {
-    let mut routing: serde_json::Value =
-        serde_json::from_str(&openai_routing_response()).unwrap();
+    let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
     routing["routing"]["failover_enabled"] = false.into();
     routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
     let (provider, server) = openai_mock(vec![
@@ -542,10 +551,9 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
     ])
     .await;
     let stream = provider.complete(&[], &[], "", None).await.unwrap();
-    let events: Vec<_> =
-        tokio::time::timeout(std::time::Duration::from_secs(2), stream.collect())
-            .await
-            .expect("tenant stream must never replay partial output");
+    let events: Vec<_> = tokio::time::timeout(std::time::Duration::from_secs(2), stream.collect())
+        .await
+        .expect("tenant stream must never replay partial output");
     assert_eq!(
         events
             .iter()
@@ -804,8 +812,7 @@ async fn byok_legacy_manual_disabled_and_unknown_versions_never_guess_alternates
         "disabled",
         "version",
     ] {
-        let mut snapshot: serde_json::Value =
-            serde_json::from_str(&routing_response()).unwrap();
+        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
         match policy {
             "manual-source" => snapshot["routing"]["routes"][0]["auto_switch"] = false.into(),
             "manual-target" => snapshot["routing"]["routes"][1]["auto_switch"] = false.into(),

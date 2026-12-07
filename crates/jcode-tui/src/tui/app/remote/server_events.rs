@@ -57,7 +57,9 @@ fn auto_reload_loop_guard_tripped() -> bool {
 
 #[path = "release_comparison.rs"]
 mod release_comparison;
-use release_comparison::{parse_release_semver, server_release_is_older_than_client, client_release_version};
+#[cfg(test)]
+use release_comparison::parse_release_semver;
+use release_comparison::{client_release_version, server_release_is_older_than_client};
 
 fn should_defer_history_for_runtime_identity(
     server_has_update: Option<bool>,

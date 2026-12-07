@@ -2609,7 +2609,7 @@ pub(super) fn handle_visible_copy_shortcut(
 
 #[path = "image_shortcuts.rs"]
 mod image_shortcuts;
-use image_shortcuts::{visible_copy_shortcut_key, handle_inline_image_toggle_shortcut};
+use image_shortcuts::{handle_inline_image_toggle_shortcut, visible_copy_shortcut_key};
 
 pub(super) fn handle_expand_edit_badge_shortcut(app: &mut App, key: char) -> bool {
     if !key.eq_ignore_ascii_case(&'e') {

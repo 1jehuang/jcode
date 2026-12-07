@@ -1,5 +1,3 @@
-use super::*;
-
 /// Upper bound on worker threads used to parse/stat session files in parallel.
 /// The session picker load is dominated by per-file IO + JSON parsing across
 /// hundreds of snapshots; fanning that work out across cores turns the cold

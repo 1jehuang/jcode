@@ -1462,7 +1462,9 @@ impl ResolvedCredential {
 
 #[path = "route_pricing.rs"]
 mod route_pricing;
-pub use route_pricing::{RouteBillingKind, RouteCostSource, RouteCostConfidence, RouteCheapnessEstimate};
+pub use route_pricing::{
+    RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
+};
 
 #[cfg(test)]
 #[path = "saved_account_route_tests.rs"]

@@ -2529,7 +2529,7 @@ fn spawn_swarm_agent_window(
 
 #[path = "swarm_terminal_command.rs"]
 mod swarm_terminal_command;
-use swarm_terminal_command::{swarm_agent_terminal_command};
+use swarm_terminal_command::swarm_agent_terminal_command;
 
 fn spawn_swarm_agent_window_with_launchers(
     exe: &std::path::Path,

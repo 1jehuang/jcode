@@ -360,7 +360,8 @@ impl AuthStatus {
             .name("auth-prewarm".into())
             .spawn(|| {
                 Self::check_fast();
-            }) {
+            })
+        {
             crate::logging::debug(&format!("Could not start auth prewarm: {error}"));
         }
     }
@@ -1532,7 +1533,7 @@ fn google_source() -> Option<(AuthCredentialSource, String)> {
 
 #[path = "editor_auth_sources.rs"]
 mod editor_auth_sources;
-use editor_auth_sources::{cursor_source, copilot_source};
+use editor_auth_sources::{copilot_source, cursor_source};
 
 fn env_var_nonempty(key: &str) -> bool {
     jcode_env::var(key)

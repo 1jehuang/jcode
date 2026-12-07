@@ -570,8 +570,7 @@ pub fn parse_login_provider_selection_input(
 
 #[path = "login_provider_menu.rs"]
 mod login_provider_menu;
-use login_provider_menu::{login_provider_state_badge, login_provider_detection_detail};
-pub use login_provider_menu::{render_login_provider_selection_menu};
+pub use login_provider_menu::render_login_provider_selection_menu;
 
 struct AutoProviderAvailability {
     auth_status: auth::AuthStatus,
@@ -1391,7 +1390,13 @@ pub async fn init_provider_for_serve(
 fn gateway_provider_if_requested(
     model: Option<&str>,
 ) -> Result<Option<Arc<dyn provider::Provider>>> {
-    let grant = jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV).ok();
+    let grant = match jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV) {
+        Ok(grant) => Some(grant),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("Serverless grant is not valid Unicode")
+        }
+    };
     let requested = jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
         .map(|runtime| runtime.trim().eq_ignore_ascii_case("serverless"))
         .unwrap_or(false)

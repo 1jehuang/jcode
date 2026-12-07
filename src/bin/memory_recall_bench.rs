@@ -2122,7 +2122,7 @@ fn recall_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
 /// not unfairly penalized for empty slots.
 #[path = "memory_recall_bench/ranking_metrics.rs"]
 mod ranking_metrics;
-use ranking_metrics::{precision_at, reciprocal_rank, ndcg_at};
+use ranking_metrics::{ndcg_at, precision_at, reciprocal_rank};
 
 fn cmd_probe(args: &[String]) -> Result<()> {
     let opts = parse_kv(args);

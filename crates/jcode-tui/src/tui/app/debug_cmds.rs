@@ -1319,4 +1319,4 @@ impl App {
 
 #[path = "redraw_schedule_debug.rs"]
 mod redraw_schedule_debug;
-use redraw_schedule_debug::{attach_redraw_schedule_debug};
+use redraw_schedule_debug::attach_redraw_schedule_debug;

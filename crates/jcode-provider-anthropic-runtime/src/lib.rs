@@ -2346,7 +2346,7 @@ struct SseStreamState {
 
 #[path = "sse_event_processing.rs"]
 mod sse_event_processing;
-use sse_event_processing::{process_sse_event};
+use sse_event_processing::process_sse_event;
 
 // ============================================================================
 // API Types

@@ -8,17 +8,22 @@ pub(super) fn apply_cycle_model(
 ) {
     let models = agent.available_models_for_switching();
     if models.is_empty() {
-        let _ = client_event_tx.send(ServerEvent::ModelChanged {
-            id,
-            model: agent.provider_model(),
-            provider_name: None,
-            context_window: Some(agent.provider_context_window() as u64),
-            error: Some("Model switching is not available for this provider.".to_string()),
-            resolved_credential: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            reasoning_effort: None,
-        });
+        if client_event_tx
+            .send(ServerEvent::ModelChanged {
+                id,
+                model: agent.provider_model(),
+                provider_name: None,
+                context_window: Some(agent.provider_context_window() as u64),
+                error: Some("Model switching is not available for this provider.".to_string()),
+                resolved_credential: None,
+                provider_oauth_email: None,
+                provider_oauth_account_label: None,
+                reasoning_effort: None,
+            })
+            .is_err()
+        {
+            crate::logging::debug("Client disconnected before model-cycle reply");
+        }
         return;
     }
 

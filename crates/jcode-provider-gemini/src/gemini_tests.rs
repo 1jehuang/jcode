@@ -40,8 +40,7 @@ fn resolved_model_only_uses_returned_model_version() {
         serde_json::json!({"response": {"modelVersion": null}}),
         serde_json::json!({"response": {"modelVersion": " "}}),
     ] {
-        let response: super::CodeAssistGenerateResponse =
-            serde_json::from_value(value).unwrap();
+        let response: super::CodeAssistGenerateResponse = serde_json::from_value(value).unwrap();
         assert!(response.resolved_model_event().is_none());
     }
 }

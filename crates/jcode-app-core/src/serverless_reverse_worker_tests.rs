@@ -233,21 +233,17 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
         let gw_addr = gw_addr.clone();
         async move {
             let _ =
-                remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa))
-                    .await;
+                remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &ga, Some(&pa)).await;
         }
     });
     let wb = tokio::spawn(async move {
-        let _ =
-            remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &gb, Some(&pb)).await;
+        let _ = remote_exec::connect_worker_to_gateway(&gw_addr, "s-shared", &gb, Some(&pb)).await;
     });
 
     let scoped_a = scoped_session_id(&tenant_a, "s-shared");
     let scoped_b = scoped_session_id(&tenant_b, "s-shared");
     for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped_a)
-            && remote_exec::has_remote_worker(&scoped_b)
-        {
+        if remote_exec::has_remote_worker(&scoped_a) && remote_exec::has_remote_worker(&scoped_b) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;

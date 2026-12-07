@@ -2281,6 +2281,8 @@ fn test_remote_fork_without_prompt_splits_immediately() {
 #[path = "credential_failure_tests.rs"]
 mod credential_failure_tests;
 
+/// An OAuth -> API-key route switch must update the auth badge immediately,
+/// instead of keeping the previous route's server-resolved credential.
 #[test]
 fn test_remote_model_changed_updates_resolved_credential() {
     let mut app = create_test_app();

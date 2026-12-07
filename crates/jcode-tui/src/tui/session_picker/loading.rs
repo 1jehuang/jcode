@@ -75,7 +75,7 @@ const MESSAGE_SEARCH_EXCERPT_BYTES: usize = 8 * 1024;
 
 #[path = "session_load_threads.rs"]
 mod session_load_threads;
-use session_load_threads::{SESSION_LOAD_MAX_THREADS, session_load_thread_count};
+use session_load_threads::session_load_thread_count;
 
 /// Map `f` over `items` across a bounded scoped thread pool, preserving input
 /// order in the returned vector. Falls back to a plain serial map when only one

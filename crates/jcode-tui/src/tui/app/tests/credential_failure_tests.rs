@@ -205,6 +205,3 @@ fn test_credential_failure_breaker_resets_on_turn_success() {
         "a successful turn must reset the credential-failure streak"
     );
 }
-
-/// An OAuth -> API-key route switch must update the auth badge immediately,
-/// instead of keeping the previous route's server-resolved credential.

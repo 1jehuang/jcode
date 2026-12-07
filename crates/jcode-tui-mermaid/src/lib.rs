@@ -1598,7 +1598,9 @@ pub fn clear_image_state() {
 
 #[path = "kitty_cleanup.rs"]
 mod kitty_cleanup;
-pub use kitty_cleanup::{take_terminal_image_cleanup_payload, render_pending_terminal_image_cleanup};
+pub use kitty_cleanup::{
+    render_pending_terminal_image_cleanup, take_terminal_image_cleanup_payload,
+};
 
 #[cfg(test)]
 static IMAGE_TEST_LOCK: Mutex<()> = Mutex::new(());

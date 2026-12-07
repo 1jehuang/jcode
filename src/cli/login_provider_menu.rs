@@ -5,11 +5,9 @@ pub fn render_login_provider_selection_menu(
     providers: &[LoginProviderDescriptor],
     status: &auth::AuthStatus,
 ) -> String {
-    use std::fmt::Write as _;
-
     let mut out = String::new();
-    let _ = writeln!(out, "{heading}");
-    let _ = writeln!(out);
+    out.push_str(&format!("{heading}\n"));
+    out.push('\n');
 
     let detected = providers
         .iter()
@@ -27,25 +25,24 @@ pub fn render_login_provider_selection_menu(
         .collect::<Vec<_>>();
 
     if detected.is_empty() {
-        let _ = writeln!(out, "Autodetected auth: none found yet.");
+        out.push_str("Autodetected auth: none found yet.\n");
     } else {
-        let _ = writeln!(out, "Autodetected auth:");
+        out.push_str("Autodetected auth:\n");
         for line in detected {
-            let _ = writeln!(out, "{line}");
+            out.push_str(&format!("{line}\n"));
         }
     }
 
-    let _ = writeln!(out);
+    out.push('\n');
     for (index, provider) in providers.iter().copied().enumerate() {
         let assessment = status.assessment_for_provider(provider);
-        let _ = writeln!(
-            out,
-            "  {}. {:<22} [{:<15}] - {}",
+        out.push_str(&format!(
+            "  {}. {:<22} [{:<15}] - {}\n",
             index + 1,
             provider.display_name,
             login_provider_state_badge(provider, assessment.state),
             provider.menu_detail
-        );
+        ));
     }
 
     let recommended = providers
@@ -54,16 +51,15 @@ pub fn render_login_provider_selection_menu(
         .map(|provider| provider.display_name)
         .collect::<Vec<_>>();
     if !recommended.is_empty() {
-        let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "  Recommended if you have a subscription: {}.",
+        out.push('\n');
+        out.push_str(&format!(
+            "  Recommended if you have a subscription: {}.\n",
             recommended.join(", ")
-        );
+        ));
     }
 
-    let _ = writeln!(out);
-    let _ = writeln!(out, "  Skip: press Enter, or type `skip`.");
+    out.push('\n');
+    out.push_str("  Skip: press Enter, or type `skip`.\n");
     out
 }
 

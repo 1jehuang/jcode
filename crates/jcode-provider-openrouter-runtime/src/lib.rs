@@ -577,7 +577,9 @@ fn finish_profile_catalog_refresh(profile_id: &str) {
 
 #[path = "catalog_retry.rs"]
 mod catalog_retry;
-use catalog_retry::{profile_catalog_retry_delay_secs, finish_profile_catalog_refresh_with_outcome};
+use catalog_retry::{
+    finish_profile_catalog_refresh_with_outcome, profile_catalog_retry_delay_secs,
+};
 
 pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
     profile: jcode_base::provider_catalog::OpenAiCompatibleProfile,

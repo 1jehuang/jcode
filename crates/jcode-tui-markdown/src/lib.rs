@@ -1075,7 +1075,7 @@ pub const LATEX_INSTALL_HINT_TEXT: &str = "LaTeX is not installed, so math is sh
 
 #[path = "latex_fallback.rs"]
 mod latex_fallback;
-use latex_fallback::{latex_install_hint_line, push_latex_install_hint_if_needed, latex_image_lines};
+use latex_fallback::{latex_image_lines, push_latex_install_hint_if_needed};
 
 fn table_color() -> Color {
     rgb(150, 150, 150)

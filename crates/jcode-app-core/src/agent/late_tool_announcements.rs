@@ -1,5 +1,3 @@
-use super::*;
-
 /// Cap on tools listed in one late-MCP transcript announcement.
 pub(super) const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
 /// Per-tool description budget in the late MCP announcement.

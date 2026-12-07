@@ -88,7 +88,7 @@ mod cache_monitor;
 
 #[path = "agent/stream_lifecycle.rs"]
 mod stream_lifecycle;
-use stream_lifecycle::{log_agent_provider_stream_lifecycle};
+use stream_lifecycle::log_agent_provider_stream_lifecycle;
 
 /// Token usage from the last API request
 #[derive(Debug, Clone, Default, serde::Serialize)]

@@ -2158,7 +2158,7 @@ use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 
 #[path = "send_mode_indicator.rs"]
 mod send_mode_indicator;
-use send_mode_indicator::{send_mode_indicator, draw_send_mode_indicator};
+use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 
 /// The usable text width of one composer row, i.e. the width used by
 /// `wrap_input_segments` when the composer is rendered into `area_width`.

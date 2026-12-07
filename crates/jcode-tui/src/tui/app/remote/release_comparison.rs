@@ -1,5 +1,3 @@
-use super::*;
-
 /// Parse a jcode version string into an orderable `(major, minor, patch)`, but
 /// only for *clean release* builds.
 ///
@@ -22,10 +20,14 @@ pub(super) fn parse_release_semver(version: &str) -> Option<(u32, u32, u32)> {
         .trim();
     let token = token.strip_prefix('v').unwrap_or(token);
     let mut parts = token.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+    match (
+        parts.next()?.parse(),
+        parts.next()?.parse(),
+        parts.next().unwrap_or("0").parse(),
+    ) {
+        (Ok(major), Ok(minor), Ok(patch)) => Some((major, minor, patch)),
+        _ => None,
+    }
 }
 
 /// True when the connected server reports a clean release version strictly older
@@ -39,7 +41,10 @@ pub(super) fn parse_release_semver(version: &str) -> Option<(u32, u32, u32)> {
 ///
 /// Gated on clean release semvers on BOTH sides, so dev/dirty/self-dev daemons
 /// (which cannot be ordered) are never affected.
-pub(super) fn server_release_is_older_than_client(server_version: Option<&str>, client_version: &str) -> bool {
+pub(super) fn server_release_is_older_than_client(
+    server_version: Option<&str>,
+    client_version: &str,
+) -> bool {
     let Some(server) = server_version.and_then(parse_release_semver) else {
         return false;
     };

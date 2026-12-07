@@ -28,7 +28,7 @@ type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
 #[path = "spawn_admission.rs"]
 mod spawn_admission;
-use spawn_admission::{spawn_admission_lock};
+use spawn_admission::spawn_admission_lock;
 
 /// Look up the most recent terminal env snapshot for the live client connection
 /// driving `session_id`, so spawn hooks target that client's terminal instead

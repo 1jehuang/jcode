@@ -162,7 +162,7 @@ fn send_model_changed_result(
 
 #[path = "cycle_model.rs"]
 mod cycle_model;
-use cycle_model::{apply_cycle_model};
+use cycle_model::apply_cycle_model;
 
 pub(super) async fn handle_cycle_model(
     id: u64,
