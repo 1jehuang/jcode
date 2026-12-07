@@ -775,8 +775,9 @@ fn enqueue_soft_interrupt(
     }
 }
 
-/// Enqueue by reference so a poisoned live-queue lock does not consume the
-/// message before the caller can persist it for later delivery.
+/// Try to enqueue without consuming the message: clones only when the lock
+/// is healthy, so a poisoned lock leaves the caller holding the original and
+/// free to persist it to disk instead of silently dropping it.
 fn enqueue_soft_interrupt_ref(
     session_id: &str,
     queue: &SoftInterruptQueue,
