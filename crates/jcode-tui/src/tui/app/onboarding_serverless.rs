@@ -38,9 +38,29 @@ pub(crate) enum ServerlessAsync {
 
 /// Result slot a background task fills and the tick drains.
 #[derive(Clone, Default)]
-pub(crate) struct AsyncSlot(Arc<Mutex<Option<ServerlessAsync>>>);
+pub(crate) struct AsyncSlot(
+    Arc<Mutex<Option<ServerlessAsync>>>,
+    Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+);
 
 impl AsyncSlot {
+    fn cancel(&mut self) {
+        if let Some(task) = self.1.lock().unwrap().take() {
+            task.abort();
+        }
+        *self = Self::default();
+    }
+
+    fn spawn<F>(&self, handle: &tokio::runtime::Handle, fut: F)
+    where
+        F: std::future::Future<Output = ServerlessAsync> + Send + 'static,
+    {
+        let slot = self.clone();
+        let task = handle.spawn(async move {
+            slot.put(fut.await);
+        });
+        *self.1.lock().unwrap() = Some(task.abort_handle());
+    }
     fn put(&self, value: ServerlessAsync) {
         if let Ok(mut slot) = self.0.lock() {
             *slot = Some(value);
@@ -261,7 +281,9 @@ impl App {
             // Only Esc works while a request is in flight.
             if code == KeyCode::Esc {
                 page.busy = false;
-                page.slot = AsyncSlot::default();
+                page.slot.cancel();
+                page.login = None;
+                page.input.clear();
                 page.step = ServerlessStep::Choose;
                 page.error = None;
             }
@@ -326,7 +348,7 @@ impl App {
                 KeyCode::Backspace => {
                     page.input.pop();
                 }
-                KeyCode::Char(c) if c.is_ascii_digit() && page.input.len() < 12 => {
+                KeyCode::Char(c) if c.is_ascii_digit() && page.input.len() < 6 => {
                     page.input.push(c);
                     if page.input.len() == 6 {
                         self.serverless_verify_code(sim);
@@ -356,19 +378,18 @@ impl App {
             return;
         };
         page.busy = true;
-        let slot = page.slot.clone();
-        handle.spawn(async move {
-            slot.put(fut.await);
-        });
+        page.error = None;
+        page.slot.spawn(&handle, fut);
     }
 
     fn serverless_send_code(&mut self, email: String, sim: bool) {
         if let Some(page) = self.serverless_page_mut() {
-            page.input.clear();
-            page.step = ServerlessStep::EnterCode {
-                email: email.clone(),
-            };
+            // Keep the email and its retry action until delivery is confirmed.
             if sim {
+                page.input.clear();
+                page.step = ServerlessStep::EnterCode {
+                    email: email.clone(),
+                };
                 page.error = Some("Rehearsal: no email sent. Type any 6 digits.".to_string());
                 return;
             }
@@ -478,7 +499,12 @@ impl App {
                 Ok(flow) => flow,
                 Err(err) => return ServerlessAsync::Failed(err.to_string()),
             };
-            App::open_auth_browser(flow.auth_url());
+            if !App::open_auth_browser(flow.auth_url()) {
+                return ServerlessAsync::Failed(
+                    "Could not open the sign-in page. Choose email sign-in or keep sessions local."
+                        .into(),
+                );
+            }
             loop {
                 if flow.is_expired() {
                     return ServerlessAsync::Failed("Browser sign-in timed out.".to_string());
@@ -559,6 +585,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::SERVERLESS_FREE_HOURS_PER_MONTH;
+
+    #[test]
+    fn failed_email_start_preserves_address_and_retry_screen() {
+        use super::{OnboardingPhase, ServerlessPage, ServerlessStep};
+        use crate::tui::app::onboarding_flow::OnboardingFlow;
+        let mut app = crate::tui::app::tests::create_test_app();
+        let mut page = ServerlessPage::new(None, vec![]);
+        page.step = ServerlessStep::EnterEmail;
+        page.input = "me@example.test".into();
+        let mut flow = OnboardingFlow::begin();
+        flow.phase = OnboardingPhase::Serverless { page };
+        app.onboarding_flow = Some(flow);
+        // No runtime on this thread: the request cannot start, no email is sent.
+        app.serverless_send_code("me@example.test".into(), false);
+        let page = app.serverless_page_mut().unwrap();
+        assert!(page.error.is_some());
+        assert_eq!(page.step, ServerlessStep::EnterEmail);
+        assert_eq!(page.input, "me@example.test");
+        assert!(!page.busy);
+    }
+
+    #[tokio::test]
+    async fn cancelled_signup_drops_pending_request_before_it_can_finish() {
+        let mut slot = super::AsyncSlot::default();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        slot.spawn(&tokio::runtime::Handle::current(), async move {
+            rx.await.unwrap();
+            super::ServerlessAsync::SignedIn {
+                email: "unexpected".into(),
+            }
+        });
+        tokio::task::yield_now().await;
+        slot.cancel();
+        tokio::task::yield_now().await;
+        assert!(tx.send(()).is_err());
+        assert!(slot.take().is_none());
+    }
 
     #[test]
     fn serverless_free_allowance_is_fifty_session_hours_per_month() {
