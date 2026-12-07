@@ -1398,6 +1398,15 @@ impl AcpRuntime {
                     // Mapped updates before Done need the real id, not the
                     // empty placeholder the session was constructed with.
                     session.session_id = session_id.clone();
+                    // map_swarm_status matches members against the mapper's
+                    // root id; leaving it empty until finalize would claim
+                    // root members of unrelated swarms for a SwarmStatus
+                    // that arrives before Done.
+                    session
+                        .mapper
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .set_session_id(session_id.clone());
                     ui_state = SessionUiState::from_history_fields(
                         provider_name,
                         provider_model,
