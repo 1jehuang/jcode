@@ -41,17 +41,15 @@ Keys: tab panel · left/right tab · up/down row · z zoom · r refresh · q qui
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     Workers,
-    Turns,
     Runtime,
 }
 
 impl Panel {
-    pub const ALL: [Self; 3] = [Self::Workers, Self::Turns, Self::Runtime];
+    pub const ALL: [Self; 2] = [Self::Workers, Self::Runtime];
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
             Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
-            Self::Turns => &["Turns", "Latency"],
             Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
         }
     }
@@ -59,8 +57,8 @@ impl Panel {
 
 pub struct View {
     pub focus: Panel,
-    pub tabs: [usize; 3],
-    pub cursor: [usize; 3],
+    pub tabs: [usize; Panel::ALL.len()],
+    pub cursor: [usize; Panel::ALL.len()],
     pub zoom: bool,
 }
 
@@ -68,8 +66,8 @@ impl Default for View {
     fn default() -> Self {
         Self {
             focus: Panel::Workers,
-            tabs: [0; 3],
-            cursor: [0; 3],
+            tabs: [0; Panel::ALL.len()],
+            cursor: [0; Panel::ALL.len()],
             zoom: false,
         }
     }
@@ -795,97 +793,6 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_turns(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
-    let block = panel_block(Panel::Turns, view);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let w = inner.width as usize;
-    let tab = view.tabs[Panel::Turns as usize];
-    let focused = view.focus == Panel::Turns;
-    let cursor = view.cursor[Panel::Turns as usize];
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let Some(snap) = &state.snapshot else {
-        lines.push(fit_line(vec![s("No turn history yet.", MUTED)], w));
-        frame.render_widget(Paragraph::new(lines), inner);
-        return;
-    };
-
-    if tab == 0 {
-        lines.push(fit_line(
-            vec![bold(
-                "STATE   TENANT EMAIL             SESSION          PROVIDER    LATENCY",
-                HEADER,
-            )],
-            w,
-        ));
-        if snap.recent_turns.is_empty() {
-            lines.push(fit_line(vec![s("No turns executed yet.", MUTED)], w));
-        } else {
-            let turns: Vec<&TurnSnapshot> = snap.recent_turns.iter().rev().collect();
-            let selected = cursor.min(turns.len().saturating_sub(1));
-            for (idx, t) in turns.iter().enumerate() {
-                let mut row: Spans = Vec::new();
-                row.extend(pill(
-                    if t.ok { "ok   " } else { "err  " },
-                    if t.ok { Tone::Ok } else { Tone::Bad },
-                ));
-                let tenant_label = tenant_email(snap, &t.tenant_id);
-                row.push(s(
-                    format!(
-                        " {:<24} {:<16} {:<11} {}ms",
-                        clip_str(tenant_label, 24),
-                        clip_str(&t.session_id, 16),
-                        clip_str(&t.provider, 11),
-                        t.latency_ms
-                    ),
-                    INK,
-                ));
-                let mut line = fit_line(row, w);
-                if focused && idx == selected {
-                    line = line.style(Style::default().bg(SELECTION));
-                }
-                lines.push(line);
-            }
-        }
-    } else {
-        let avg_ms = if snap.recent_turns.is_empty() {
-            0
-        } else {
-            snap.recent_turns.iter().map(|t| t.latency_ms).sum::<u64>()
-                / snap.recent_turns.len() as u64
-        };
-        let max_ms = snap
-            .recent_turns
-            .iter()
-            .map(|t| t.latency_ms)
-            .max()
-            .unwrap_or(0);
-        lines.push(fit_line(
-            vec![
-                s("Total turns: ", MUTED),
-                bold(snap.total_turns.to_string(), INK),
-                s("   Failed: ", MUTED),
-                bold(
-                    snap.failed_turns.to_string(),
-                    if snap.failed_turns > 0 { BAD } else { GOOD },
-                ),
-            ],
-            w,
-        ));
-        lines.push(fit_line(
-            vec![
-                s("Avg latency: ", MUTED),
-                bold(format!("{avg_ms}ms"), ACCENT),
-                s("   Max latency: ", MUTED),
-                bold(format!("{max_ms}ms"), WARN),
-            ],
-            w,
-        ));
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
 fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
     let block = panel_block(Panel::Runtime, view);
     let inner = block.inner(area);
@@ -1184,16 +1091,12 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
     if view.zoom {
         match view.focus {
             Panel::Workers => render_workers(frame, root[1], view, state),
-            Panel::Turns => render_turns(frame, root[1], view, state),
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
         let body = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
             .split(root[1]);
-        let top = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(body[0]);
-        render_workers(frame, top[0], view, state);
-        render_turns(frame, top[1], view, state);
+        render_workers(frame, body[0], view, state);
         render_runtime(frame, body[1], view, state);
     }
 
@@ -1265,7 +1168,6 @@ mod tests {
             (Panel::Workers, 0),
             (Panel::Workers, 1),
             (Panel::Workers, 2),
-            (Panel::Turns, 0),
             (Panel::Runtime, 1),
         ] {
             let mut view = View {
@@ -1310,6 +1212,23 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_focus_cycles_between_sessions_and_runtime() {
+        let mut view = View::default();
+        let mut refresh = false;
+        for (key, panel, tab) in [
+            (KeyCode::Left, Panel::Workers, "Tenants"),
+            (KeyCode::Tab, Panel::Runtime, "AWS Host"),
+            (KeyCode::Right, Panel::Runtime, "Vault"),
+            (KeyCode::Tab, Panel::Workers, "Tenants"),
+            (KeyCode::BackTab, Panel::Runtime, "Vault"),
+        ] {
+            assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
+            assert_eq!(view.focus, panel);
+            assert_eq!(panel.tabs()[view.tabs[panel as usize]], tab);
+        }
+    }
+
+    #[test]
     fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         let state = DashboardState {
             gateway_url: "http://ec2-serverless.internal:8788".to_string(),
@@ -1334,7 +1253,13 @@ mod tests {
         let wide = dump(&view, &state, 120, 34).unwrap();
         assert!(wide.contains("Jcode Serverless Runtime"));
         assert!(wide.contains("Workers"));
-        assert!(wide.contains("Turns"));
+        assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
+        assert!(!wide.contains("Turns · Latency"));
+        let sessions_border = wide
+            .lines()
+            .find(|line| line.contains("Sessions ·"))
+            .unwrap();
+        assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
         assert!(wide.contains("AWS Host"));
         assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
         assert!(wide.contains("jeremy@example.com"));
