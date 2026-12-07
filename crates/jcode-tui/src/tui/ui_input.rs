@@ -383,6 +383,12 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
 }
 
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
+    #[derive(Clone, Copy)]
+    enum QueuedMsgType {
+        Pending,
+        Interleave,
+        Queued,
+    }
     let mut items: Vec<(QueuedMsgType, &str)> = Vec::new();
     if app.is_processing() {
         for msg in app.pending_soft_interrupts() {

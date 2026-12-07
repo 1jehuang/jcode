@@ -40,10 +40,3 @@ pub(super) fn draw_send_mode_indicator(frame: &mut Frame, app: &dyn TuiState, ar
         frame.render_widget(paragraph, indicator_area);
     }
 }
-
-#[derive(Clone, Copy)]
-enum QueuedMsgType {
-    Pending,
-    Interleave,
-    Queued,
-}
