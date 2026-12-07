@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "replacement.rs"]
+mod replacement;
+
 pub(super) fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -40,7 +44,7 @@ pub(super) fn run() -> Result<()> {
         poll_count: 1,
     };
 
-    let mut view = View::default();
+    let view = View::default();
 
     if dump_mode {
         let mut dump_state = state;
@@ -59,6 +63,11 @@ pub(super) fn run() -> Result<()> {
         );
         std::process::exit(2);
     }
+
+    #[cfg(target_os = "linux")]
+    let (mut watcher, mut view) = (replacement::Watch::start(), replacement::saved_view());
+    #[cfg(not(target_os = "linux"))]
+    let mut view = view;
 
     let shared = Arc::new(Mutex::new(state));
     let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
@@ -109,6 +118,18 @@ pub(super) fn run() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     loop {
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &mut watcher
+            && watch.changed()
+        {
+            terminal_mode.restore()?;
+            let error = watch.exec(&view);
+            enable_raw_mode()?;
+            terminal_mode.0 = true;
+            execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+            terminal.clear()?;
+            dashboard_lock(&shared).last_error = Some(format!("Dashboard reload failed: {error}"));
+        }
         let snap = dashboard_lock(&shared).clone();
         terminal.draw(|f| draw(f, &view, &snap))?;
         let mut do_refresh = false;
