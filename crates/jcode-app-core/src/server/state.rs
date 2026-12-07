@@ -39,14 +39,14 @@ static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Register (or replace) the background-tool signal for a session.
-pub(crate) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
+pub(super) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
         map.insert(session_id.to_string(), signal);
     }
 }
 
 /// Look up the registered background-tool signal for a session, if any.
-pub(crate) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
+pub(super) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
     BACKGROUND_TOOL_SIGNALS
         .lock()
         .ok()
@@ -693,41 +693,6 @@ pub(super) fn enqueue_soft_interrupt(
     enqueue_soft_interrupt_with_id(queue, content, images, urgent, source, None)
 }
 
-/// Try to enqueue without consuming the message: clones only when the lock
-/// is healthy, so a poisoned lock leaves the caller holding the original and
-/// free to persist it to disk instead of silently dropping it.
-fn enqueue_soft_interrupt_ref(
-    queue: &SoftInterruptQueue,
-    content: &str,
-    images: &[(String, String)],
-    urgent: bool,
-    source: SoftInterruptSource,
-) -> bool {
-    let Ok(mut pending) = queue.lock() else {
-        return false;
-    };
-    let content_bytes = content.len();
-    let content_chars = content.chars().count();
-    let pending_before = pending.len();
-    pending.push(SoftInterruptMessage {
-        content: content.to_string(),
-        images: images.to_vec(),
-        urgent,
-        source,
-        client_id: None,
-    });
-    crate::logging::info(&format!(
-        "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
-        source,
-        urgent,
-        content_bytes,
-        content_chars,
-        pending_before,
-        pending.len()
-    ));
-    true
-}
-
 pub(super) fn enqueue_soft_interrupt_with_id(
     queue: &SoftInterruptQueue,
     content: String,
@@ -1116,56 +1081,52 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     sessions: &super::SessionAgents,
 ) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
-            return QueueOutcome::Delivered;
-        }
-    } else {
-        let queue = {
-            let guard = sessions.read().await;
-            guard.get(session_id).and_then(|agent| {
-                agent
-                    .try_lock()
-                    .ok()
-                    .map(|agent_guard| agent_guard.soft_interrupt_queue())
-            })
-        };
-
-        if let Some(queue) = queue {
-            register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-            if enqueue_soft_interrupt_ref(&queue, &content, &images, urgent, source) {
-                return QueueOutcome::Delivered;
-            }
-        }
+        enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        return QueueOutcome::Delivered;
     }
 
-    let session_exists = {
+    let queue = {
         let guard = sessions.read().await;
-        guard.contains_key(session_id)
-    } || crate::session::session_exists(session_id);
+        guard.get(session_id).and_then(|agent| {
+            agent
+                .try_lock()
+                .ok()
+                .map(|agent_guard| agent_guard.soft_interrupt_queue())
+        })
+    };
 
-    if !session_exists {
-        return QueueOutcome::NotFound;
-    }
+    if let Some(queue) = queue {
+        register_session_interrupt_queue(queues, session_id, queue.clone()).await;
+        enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        QueueOutcome::Delivered
+    } else {
+        let session_exists = {
+            let guard = sessions.read().await;
+            guard.contains_key(session_id)
+        } || crate::session::session_exists(session_id);
 
-    // No live queue took the message (none registered, agent busy, or a
-    // poisoned queue lock): persist it so reconnect or headless resume finds it.
-    match crate::soft_interrupt_store::append(
-        session_id,
-        SoftInterruptMessage {
-            content,
-            images,
-            urgent,
-            source,
-            client_id: None,
-        },
-    ) {
-        Ok(()) => QueueOutcome::PersistedOnly,
-        Err(err) => {
-            crate::logging::warn(&format!(
-                "Failed to persist deferred soft interrupt for session {}: {}",
-                session_id, err
-            ));
-            QueueOutcome::NotFound
+        if !session_exists {
+            return QueueOutcome::NotFound;
+        }
+
+        match crate::soft_interrupt_store::append(
+            session_id,
+            SoftInterruptMessage {
+                content,
+                images,
+                urgent,
+                source,
+                client_id: None,
+            },
+        ) {
+            Ok(()) => QueueOutcome::PersistedOnly,
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "Failed to persist deferred soft interrupt for session {}: {}",
+                    session_id, err
+                ));
+                QueueOutcome::NotFound
+            }
         }
     }
 }

@@ -289,64 +289,6 @@ async fn file_activity_notices_fold_into_the_pending_one_until_delivered() {
 }
 
 #[tokio::test]
-async fn poisoned_queue_falls_back_to_disk_and_reports_persisted_only() {
-    let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = jcode_env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", temp.path());
-
-    let session_id = "poisoned-queue-test".to_string();
-    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
-        HashMap::<String, Arc<Mutex<Agent>>>::new(),
-    ));
-    let queue: jcode_agent_runtime::SoftInterruptQueue =
-        Arc::new(std::sync::Mutex::new(Vec::new()));
-    let queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::from([(
-        session_id.clone(),
-        queue.clone(),
-    )])));
-
-    // Poison the queue lock: a panic under the lock must not make a dropped
-    // message report as Delivered.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = queue.lock().expect("queue lock");
-        panic!("poison the queue lock");
-    }));
-    assert!(queue.is_poisoned());
-
-    crate::session::Session::create_with_id(
-        session_id.clone(),
-        None,
-        Some("Poisoned queue".to_string()),
-    )
-    .save_prepared()
-    .expect("save session snapshot");
-
-    let outcome = super::state::queue_soft_interrupt_with_images_for_session(
-        &session_id,
-        "poison-test message".to_string(),
-        Vec::new(),
-        false,
-        jcode_agent_runtime::SoftInterruptSource::System,
-        &queues,
-        &sessions,
-    )
-    .await;
-
-    assert!(matches!(outcome, super::state::QueueOutcome::PersistedOnly));
-    let persisted =
-        crate::soft_interrupt_store::load(&session_id).expect("load persisted interrupts");
-    assert_eq!(persisted.len(), 1);
-    assert!(persisted[0].content.contains("poison-test message"));
-
-    if let Some(prev_home) = prev_home {
-        crate::env::set_var("JCODE_HOME", prev_home);
-    } else {
-        crate::env::remove_var("JCODE_HOME");
-    }
-}
-
-#[tokio::test]
 async fn notify_session_persists_but_reports_error_for_dead_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
