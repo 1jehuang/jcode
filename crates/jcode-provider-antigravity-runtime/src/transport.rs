@@ -381,6 +381,18 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                     && message["params"]["sessionId"].as_str() == session
                 {
                     let update = &message["params"]["update"];
+                    // ACP reports occupied context, not billable input/output tokens.
+                    // Keep it separate from TokenUsage and account quota.
+                    if update["sessionUpdate"] == "usage_update"
+                        && let (Some(tx), Some(used), Some(size)) =
+                            (tx, update["used"].as_u64(), update["size"].as_u64())
+                    {
+                        tx.send(Ok(StreamEvent::StatusDetail {
+                            detail: format!("Antigravity context: {used}/{size} tokens"),
+                        }))
+                        .await
+                        .context("ACP stream closed")?;
+                    }
                     if matches!(
                         update["sessionUpdate"].as_str(),
                         Some("tool_call" | "tool_call_update")
