@@ -659,7 +659,10 @@ mod email_usage_tests {
             .current(7)
             .data
             .display_snapshot();
-        assert!(full.exhausted());
+        assert!(
+            !full.exhausted(),
+            "a rounded 100% window alone must not mark this account unavailable"
+        );
         let unknown = entries
             .entry("unknown@example.test".into())
             .or_default()
@@ -675,7 +678,10 @@ mod email_usage_tests {
             data: usage(1.0),
             refreshing: true,
         };
-        assert!(entry.current(7).data.exhausted());
+        assert!(
+            !entry.current(7).data.exhausted(),
+            "the cached 100% estimate is not a provider-enforced stop"
+        );
         let invalidated = entry.current(8);
         assert!(!invalidated.data.has_limits());
         assert!(invalidated.data.is_stale());
