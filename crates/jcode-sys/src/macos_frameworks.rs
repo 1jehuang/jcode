@@ -36,8 +36,8 @@ unsafe extern "C" {
 struct CfString(CFStringRef);
 
 impl CfString {
-    fn new(value: &str) -> Option<Self> {
-        let c_string = CString::new(value).ok()?;
+    fn new(value: &str) -> Result<Self, i32> {
+        let c_string = CString::new(value).map_err(|_| -1)?;
         // SAFETY: c_string is NUL-terminated UTF-8 and outlives the call; a
         // null allocator selects the default allocator.
         let cf = unsafe {
@@ -47,7 +47,7 @@ impl CfString {
                 K_CF_STRING_ENCODING_UTF8,
             )
         };
-        (!cf.is_null()).then_some(Self(cf))
+        (!cf.is_null()).then_some(Self(cf)).ok_or(-1)
     }
 }
 
@@ -69,8 +69,8 @@ impl IopmAssertion {
     /// `"PreventUserIdleSystemSleep"`) named `reason`. Errors carry the raw
     /// IOReturn, or -1 if a string could not be converted.
     pub fn create(assertion_type: &str, reason: &str) -> Result<Self, i32> {
-        let kind = CfString::new(assertion_type).ok_or(-1)?;
-        let name = CfString::new(reason).ok_or(-1)?;
+        let kind = CfString::new(assertion_type)?;
+        let name = CfString::new(reason)?;
         let mut id = 0;
         // SAFETY: both CFStrings are alive for the call; id is a valid out pointer.
         let result = unsafe {
@@ -107,6 +107,7 @@ fn release_assertion(id: IOPMAssertionID) -> Result<(), i32> {
 
 impl Drop for IopmAssertion {
     fn drop(&mut self) {
+        // Drop cannot return an IOReturn. Call release() to observe it.
         let _ = release_assertion(self.id);
     }
 }

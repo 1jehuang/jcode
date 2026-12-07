@@ -212,13 +212,24 @@ impl Drop for KillOnDrop {
     }
 }
 
+#[cfg(unix)]
+fn signal_recorder_group(child: &Child, signal: i32) {
+    if let Err(error) = jcode_sys::kill_group(child.id() as i32, signal)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        jcode_base::logging::warn(&format!(
+            "Voice recorder group signal {signal} failed: {error}"
+        ));
+    }
+}
+
 fn terminate(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     // Signal our own child's process group.
     #[cfg(unix)]
-    let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGTERM);
+    signal_recorder_group(child, libc::SIGTERM);
     let deadline = Instant::now() + Duration::from_millis(300);
     while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -227,7 +238,7 @@ fn terminate(child: &mut Child) {
         thread::sleep(Duration::from_millis(10));
     }
     #[cfg(unix)]
-    let _ = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL);
+    signal_recorder_group(child, libc::SIGKILL);
     if let Err(error) = child.kill()
         && error.kind() != std::io::ErrorKind::InvalidInput
     {

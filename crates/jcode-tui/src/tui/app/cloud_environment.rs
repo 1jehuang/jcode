@@ -222,7 +222,13 @@ impl Drop for FulfillProcessGroup {
     fn drop(&mut self) {
         // The CLI and its SSH transport are isolated in this group. Cancel all
         // descendants too, including when this future is aborted on a switch.
-        let _ = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!(
+                "Failed to stop resource callback process group: {error}"
+            ));
+        }
     }
 }
 

@@ -198,10 +198,7 @@ pub fn ensure_menubar_helper_running() {
     // Detach from the parent's process group so the helper outlives this session.
     // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
-        command.pre_exec(|| {
-            let _ = jcode_sys::setsid();
-            Ok(())
-        });
+        command.pre_exec(jcode_sys::setsid);
     }
 
     if let Ok(child) = command.spawn() {

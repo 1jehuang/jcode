@@ -309,7 +309,13 @@ impl OwnedChild {
     fn kill(&mut self) {
         if let Some(pid) = self.0.id() {
             // Only the dedicated group we created, including ProxyCommand helpers.
-            let _ = jcode_sys::kill(-(pid as i32), libc::SIGKILL);
+            if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn(&format!(
+                    "Failed to stop SSH transport process group: {error}"
+                ));
+            }
             let _ = self.0.start_kill();
         }
     }

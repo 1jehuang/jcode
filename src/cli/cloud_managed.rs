@@ -440,7 +440,11 @@ fn ssh_parent_watch() -> impl Fn() -> bool {
         // SAFETY: getppid has no preconditions and cannot fail.
         let parent = jcode_sys::getppid();
         #[cfg(target_os = "linux")]
-        let _ = jcode_sys::set_parent_death_signal(libc::SIGTERM);
+        if let Err(error) = jcode_sys::set_parent_death_signal(libc::SIGTERM) {
+            crate::logging::warn(&format!(
+                "Cannot watch for SSH parent termination during relay: {error}"
+            ));
+        }
         // Also catches a parent that died before the prctl.
         move || jcode_sys::getppid() != parent
     }

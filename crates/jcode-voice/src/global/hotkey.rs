@@ -138,7 +138,9 @@ impl Lock {
 impl Drop for Lock {
     fn drop(&mut self) {
         // The persistent lock inode must never be unlinked.
-        let _ = jcode_sys::flock(&self.0, libc::LOCK_UN);
+        if let Err(error) = jcode_sys::flock(&self.0, libc::LOCK_UN) {
+            jcode_base::logging::warn(&format!("Could not unlock voice hotkey file: {error}"));
+        }
     }
 }
 

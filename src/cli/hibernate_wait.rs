@@ -99,7 +99,11 @@ fn wait_for_input() {
         }
         // Drop the rest of an escape sequence so it is not typed into the draft.
         std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = jcode_sys::tcflush_input(std::io::stdin());
+        if let Err(error) = jcode_sys::tcflush_input(std::io::stdin()) {
+            crate::logging::debug(&format!(
+                "Could not drain terminal input after wake: {error}"
+            ));
+        }
     }
     #[cfg(not(unix))]
     {
