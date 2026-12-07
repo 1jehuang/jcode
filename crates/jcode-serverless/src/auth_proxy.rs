@@ -9,11 +9,11 @@
 use crate::{SecretString, TenantId};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 mod oauth;
@@ -25,6 +25,14 @@ use routing::{VaultImport, VaultState};
 
 pub const GRANT_HEADER: &str = "x-jcode-tenant-grant";
 pub const PROVIDER_HEADER: &str = "x-jcode-provider";
+
+// This proxy handles one HTTP/1.x request per connection and does not
+// implement chunked transfer decoding.
+const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HEADER_COUNT: usize = 100;
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 fn now_unix_s() -> u64 {
     SystemTime::now()
@@ -230,6 +238,88 @@ async fn write_error(stream: &mut TcpStream, status: &str, body: &str) -> Result
     Ok(())
 }
 
+fn is_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, 33 | 35..=39 | 42..=43 | 45..=46 | 94..=96 | 124 | 126)
+        })
+}
+
+fn is_valid_http_field_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
+}
+
+fn is_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+fn provider_slot_matches_grant(slot: &str, granted_provider: &str) -> bool {
+    // BYOK account pools use slots such as "openai#2". The signed grant binds
+    // the provider family; a caller may choose a slot only within that family.
+    slot.split('#').next() == Some(granted_provider)
+}
+
+async fn read_bounded_http_line<R>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let (chunk, has_newline) = {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                if line.is_empty() {
+                    return Ok(None);
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "truncated HTTP line",
+                ));
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let take = newline.map_or(available.len(), |index| index + 1);
+            (available[..take].to_vec(), newline.is_some())
+        };
+        if line.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP line exceeds configured limit",
+            ));
+        }
+        reader.consume(chunk.len());
+        line.extend_from_slice(&chunk);
+        if has_newline {
+            break;
+        }
+    }
+
+    if !line.ends_with(b"\r\n") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "HTTP lines must end in CRLF",
+        ));
+    }
+    line.truncate(line.len() - 2);
+    Ok(Some(line))
+}
+
 async fn handle_connection(
     mut client: TcpStream,
     upstream_addr: SocketAddr,
@@ -237,47 +327,182 @@ async fn handle_connection(
     vault: TenantSecretVault,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut client);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
-        return Ok(());
+    let request_line = match read_bounded_http_line(&mut reader, MAX_REQUEST_LINE_BYTES).await {
+        Ok(Some(line)) if !line.is_empty() && line.is_ascii() => {
+            String::from_utf8(line).expect("ASCII request line is valid UTF-8")
+        }
+        Ok(None) => return Ok(()),
+        _ => {
+            return write_error(&mut client, "400 Bad Request", "invalid HTTP request line")
+                .await;
+        }
+    };
+    let request_parts: Vec<_> = request_line.split_whitespace().collect();
+    if request_parts.len() != 3
+        || !matches!(request_parts[2], "HTTP/1.0" | "HTTP/1.1")
+        || !is_http_token(request_parts[0])
+    {
+        return write_error(&mut client, "400 Bad Request", "invalid HTTP request line").await;
     }
 
     let mut headers = Vec::new();
     let mut grant_token: Option<String> = None;
     let mut requested_provider: Option<String> = None;
-    let mut content_length: usize = 0;
+    let mut content_length: Option<usize> = None;
+    let mut connection_headers = HashSet::new();
+    let mut header_bytes = 0usize;
+    let mut header_count = 0usize;
+    let mut ended_headers = false;
 
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        let line = match read_bounded_http_line(&mut reader, MAX_HEADER_LINE_BYTES).await {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(_) => {
+                return write_error(&mut client, "400 Bad Request", "malformed HTTP headers").await;
+            }
+        };
+        if line.is_empty() {
+            ended_headers = true;
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
-            let key_lower = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key_lower == GRANT_HEADER {
-                grant_token = Some(val);
-                continue;
-            }
-            if key_lower == PROVIDER_HEADER {
-                requested_provider = Some(val);
-                continue;
-            }
-            if key_lower == "authorization" {
-                // Never trust caller-supplied Authorization headers; always inject from vault.
-                continue;
-            }
-            if key_lower == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.push((k.trim().to_string(), val));
+
+        header_count += 1;
+        header_bytes = header_bytes.saturating_add(line.len().saturating_add(2));
+        if header_count > MAX_HEADER_COUNT || header_bytes > MAX_HEADER_BYTES {
+            return write_error(
+                &mut client,
+                "431 Request Header Fields Too Large",
+                "request headers exceed the proxy limit",
+            )
+            .await;
         }
+        if !line.is_ascii() {
+            return write_error(&mut client, "400 Bad Request", "invalid HTTP header").await;
+        }
+        let line = String::from_utf8(line).expect("ASCII header is valid UTF-8");
+        let Some((key, raw_value)) = line.split_once(':') else {
+            return write_error(&mut client, "400 Bad Request", "invalid HTTP header").await;
+        };
+        if key != key.trim() || !is_http_token(key) {
+            return write_error(&mut client, "400 Bad Request", "invalid HTTP header name").await;
+        }
+        let value = raw_value
+            .trim_matches(|ch| ch == ' ' || ch == '\t')
+            .to_string();
+        if !is_valid_http_field_value(&value) {
+            return write_error(&mut client, "400 Bad Request", "invalid HTTP header value").await;
+        }
+
+        let key_lower = key.to_ascii_lowercase();
+        if key_lower == GRANT_HEADER {
+            if grant_token.replace(value).is_some() {
+                return write_error(&mut client, "400 Bad Request", "duplicate tenant grant").await;
+            }
+            continue;
+        }
+        if key_lower == PROVIDER_HEADER {
+            if requested_provider.replace(value).is_some() {
+                return write_error(&mut client, "400 Bad Request", "duplicate provider header").await;
+            }
+            continue;
+        }
+        if key_lower == "authorization" || key_lower == "proxy-authorization" {
+            // Never trust caller-supplied credentials; inject only from the vault.
+            continue;
+        }
+        if key_lower == "content-length" {
+            if content_length.is_some()
+                || value.is_empty()
+                || !value.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return write_error(&mut client, "400 Bad Request", "invalid content length").await;
+            }
+            let parsed = match value.parse::<usize>() {
+                Ok(length) => length,
+                Err(_) => {
+                    return write_error(&mut client, "400 Bad Request", "invalid content length")
+                        .await;
+                }
+            };
+            content_length = Some(parsed);
+            headers.push((key.to_string(), value));
+            continue;
+        }
+        if key_lower == "transfer-encoding" {
+            return write_error(
+                &mut client,
+                "400 Bad Request",
+                "transfer encoding is not supported by the auth proxy",
+            )
+            .await;
+        }
+        if key_lower == "connection" {
+            for nominated in value.split(',') {
+                let nominated = nominated.trim();
+                if !is_http_token(nominated) {
+                    return write_error(
+                        &mut client,
+                        "400 Bad Request",
+                        "invalid connection header",
+                    )
+                    .await;
+                }
+                let nominated = nominated.to_ascii_lowercase();
+                // The proxy owns request framing. A Connection option cannot
+                // turn the framing fields into hop-by-hop metadata.
+                if matches!(nominated.as_str(), "content-length" | "transfer-encoding") {
+                    return write_error(
+                        &mut client,
+                        "400 Bad Request",
+                        "connection header cannot nominate request framing",
+                    )
+                    .await;
+                }
+                connection_headers.insert(nominated);
+            }
+            continue;
+        }
+        if key_lower == "expect" {
+            return write_error(
+                &mut client,
+                "417 Expectation Failed",
+                "expectation handling is not supported by the auth proxy",
+            )
+            .await;
+        }
+        if key_lower == "upgrade" {
+            return write_error(
+                &mut client,
+                "501 Not Implemented",
+                "protocol upgrades are not supported by the auth proxy",
+            )
+            .await;
+        }
+
+        headers.push((key.to_string(), value));
     }
 
+    if !ended_headers {
+        return write_error(
+            &mut client,
+            "431 Request Header Fields Too Large",
+            "too many request headers",
+        )
+        .await;
+    }
+
+    let content_length = content_length.unwrap_or(0);
+    if content_length > MAX_REQUEST_BODY_BYTES {
+        return write_error(
+            &mut client,
+            "413 Payload Too Large",
+            "request body exceeds the auth proxy limit",
+        )
+        .await;
+    }
     let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader.read_exact(&mut body).await?;
+    if !body.is_empty() && reader.read_exact(&mut body).await.is_err() {
+        return write_error(&mut client, "400 Bad Request", "truncated request body").await;
     }
     drop(reader);
 
@@ -362,6 +587,9 @@ async fn handle_connection(
         || request_line.starts_with("POST /v1/vault/credential/refresh ")
     {
         let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
+        if !provider_slot_matches_grant(lookup_provider, &provider) {
+            return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
+        }
         let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
             match serde_json::from_slice(&body) {
                 Ok(value) => Some(value),
@@ -444,8 +672,10 @@ async fn handle_connection(
     let mut upstream = TcpStream::connect(upstream_addr).await?;
     let mut out = String::new();
     out.push_str(&request_line);
+    out.push_str("\r\n");
     for (k, v) in headers {
-        if !k.eq_ignore_ascii_case("connection") {
+        let normalized = k.to_ascii_lowercase();
+        if !connection_headers.contains(&normalized) && !is_hop_by_hop_header(&normalized) {
             out.push_str(&format!("{k}: {v}\r\n"));
         }
     }
@@ -524,6 +754,208 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).await.unwrap();
         resp
+    }
+
+    async fn send_raw_proxy_request(proxy: SocketAddr, request: &str) -> String {
+        let mut sock = TcpStream::connect(proxy).await.unwrap();
+        sock.write_all(request.as_bytes()).await.unwrap();
+        sock.flush().await.unwrap();
+        let mut response = String::new();
+        sock.read_to_string(&mut response).await.unwrap();
+        response
+    }
+
+    async fn send_vault_credential_request(
+        proxy: SocketAddr,
+        grant: &str,
+        method: &str,
+        path: &str,
+        provider: Option<&str>,
+        body: &str,
+    ) -> String {
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {grant}\r\n"
+        );
+        if let Some(provider) = provider {
+            request.push_str(&format!("{PROVIDER_HEADER}: {provider}\r\n"));
+        }
+        request.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        send_raw_proxy_request(proxy, &request).await
+    }
+
+    fn response_json(response: &str) -> serde_json::Value {
+        let (_, body) = response.split_once("\r\n\r\n").expect("HTTP response body");
+        serde_json::from_str(body).expect("valid JSON response")
+    }
+
+    #[tokio::test]
+    async fn vault_credential_and_refresh_routes_cannot_cross_provider_grant_scope() {
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-provider-scope-key"));
+        let vault = TenantSecretVault::new();
+        let tenant = TenantId::remote("provider-scope-tenant").unwrap();
+        vault.insert(
+            &tenant,
+            "anthropic",
+            SecretString::new("ANTHROPIC_SCOPE_CANARY"),
+        );
+        vault.insert(&tenant, "openai", SecretString::new("OPENAI_SCOPE_CANARY"));
+        vault.insert(
+            &tenant,
+            "openai#2",
+            SecretString::new("OPENAI_ALTERNATE_SCOPE_CANARY"),
+        );
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:1".parse().unwrap(),
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+        let anthropic_grant = signer.issue(&tenant, "anthropic", 60);
+
+        let cross_provider_get = send_vault_credential_request(
+            proxy.addr(),
+            anthropic_grant.expose(),
+            "GET",
+            "/v1/vault/credential",
+            Some("openai"),
+            "",
+        )
+        .await;
+        assert!(cross_provider_get.starts_with("HTTP/1.1 403"), "{cross_provider_get}");
+        assert!(!cross_provider_get.contains("OPENAI_SCOPE_CANARY"));
+
+        let refresh_body = serde_json::json!({"rejected_secret":"OPENAI_SCOPE_CANARY"}).to_string();
+        let cross_provider_refresh = send_vault_credential_request(
+            proxy.addr(),
+            anthropic_grant.expose(),
+            "POST",
+            "/v1/vault/credential/refresh",
+            Some("openai"),
+            &refresh_body,
+        )
+        .await;
+        assert!(
+            cross_provider_refresh.starts_with("HTTP/1.1 403"),
+            "{cross_provider_refresh}"
+        );
+        assert!(!cross_provider_refresh.contains("OPENAI_SCOPE_CANARY"));
+
+        // A matching provider header and an omitted header both resolve only
+        // the provider bound into the signed grant.
+        for requested_provider in [Some("anthropic"), None] {
+            let response = send_vault_credential_request(
+                proxy.addr(),
+                anthropic_grant.expose(),
+                "GET",
+                "/v1/vault/credential",
+                requested_provider,
+                "",
+            )
+            .await;
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert_eq!(
+                response_json(&response)["secret"],
+                "ANTHROPIC_SCOPE_CANARY"
+            );
+        }
+
+        // Legitimate alternate account slots remain usable within one signed
+        // provider family; the grant is not narrowed to only the primary slot.
+        let openai_grant = signer.issue(&tenant, "openai", 60);
+        let alternate = send_vault_credential_request(
+            proxy.addr(),
+            openai_grant.expose(),
+            "GET",
+            "/v1/vault/credential",
+            Some("openai#2"),
+            "",
+        )
+        .await;
+        assert!(alternate.starts_with("HTTP/1.1 200"), "{alternate}");
+        assert_eq!(
+            response_json(&alternate)["secret"],
+            "OPENAI_ALTERNATE_SCOPE_CANARY"
+        );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_or_oversized_http_framing_is_rejected_before_upstream_connect() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-framing-test-key"));
+        let tenant = TenantId::remote("framing-tenant").unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer,
+            TenantSecretVault::new(),
+        )
+        .await
+        .unwrap();
+
+        let requests = [
+            (
+                "HTTP/1.1 400",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+                    grant.expose()
+                ),
+            ),
+            (
+                "HTTP/1.1 400",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nContent-Length: nope\r\nConnection: close\r\n\r\n",
+                    grant.expose()
+                ),
+            ),
+            (
+                "HTTP/1.1 400",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nContent-Length: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    grant.expose()
+                ),
+            ),
+            (
+                "HTTP/1.1 400",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    grant.expose()
+                ),
+            ),
+            (
+                "HTTP/1.1 400",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nContent-Length: 0\r\nConnection: Content-Length\r\n\r\n",
+                    grant.expose()
+                ),
+            ),
+            (
+                "HTTP/1.1 413",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    grant.expose(),
+                    MAX_REQUEST_BODY_BYTES + 1
+                ),
+            ),
+        ];
+
+        for (expected_status, request) in requests {
+            let response = send_raw_proxy_request(proxy.addr(), &request).await;
+            assert!(response.starts_with(expected_status), "{response}");
+        }
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), upstream.accept())
+                .await
+                .is_err(),
+            "malformed requests must not reach the upstream"
+        );
     }
 
     #[tokio::test]
