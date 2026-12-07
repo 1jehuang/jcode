@@ -2120,40 +2120,9 @@ fn recall_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
 /// Precision@k = fraction of the top-k SURFACED items that are relevant.
 /// Denominator is min(k, results) so a config that returns fewer than k items is
 /// not unfairly penalized for empty slots.
-fn precision_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
-    let denom = ranked.len().min(k);
-    if denom == 0 {
-        return 0.0;
-    }
-    let hit = ranked.iter().take(k).filter(|id| rel.contains(id)).count();
-    hit as f32 / denom as f32
-}
-
-fn reciprocal_rank(ranked: &[String], rel: &HashSet<&String>) -> f32 {
-    for (i, id) in ranked.iter().enumerate() {
-        if rel.contains(id) {
-            return 1.0 / (i as f32 + 1.0);
-        }
-    }
-    0.0
-}
-
-fn ndcg_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
-    let mut dcg = 0.0;
-    for (i, id) in ranked.iter().take(k).enumerate() {
-        if rel.contains(id) {
-            dcg += 1.0 / ((i as f32 + 2.0).ln() / 2f32.ln());
-        }
-    }
-    let ideal_hits = rel.len().min(k);
-    let mut idcg = 0.0;
-    for i in 0..ideal_hits {
-        idcg += 1.0 / ((i as f32 + 2.0).ln() / 2f32.ln());
-    }
-    if idcg == 0.0 { 0.0 } else { dcg / idcg }
-}
-
-// ---------------- helpers ----------------
+#[path = "memory_recall_bench/ranking_metrics.rs"]
+mod ranking_metrics;
+use ranking_metrics::{precision_at, reciprocal_rank, ndcg_at};
 
 fn cmd_probe(args: &[String]) -> Result<()> {
     let opts = parse_kv(args);

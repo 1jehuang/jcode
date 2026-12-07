@@ -160,63 +160,9 @@ fn send_model_changed_result(
     }
 }
 
-fn apply_cycle_model(
-    id: u64,
-    direction: i8,
-    agent: &mut Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    let models = agent.available_models_for_switching();
-    if models.is_empty() {
-        let _ = client_event_tx.send(ServerEvent::ModelChanged {
-            id,
-            model: agent.provider_model(),
-            provider_name: None,
-            context_window: Some(agent.provider_context_window() as u64),
-            error: Some("Model switching is not available for this provider.".to_string()),
-            resolved_credential: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            reasoning_effort: None,
-        });
-        return;
-    }
-
-    let current = agent.provider_model();
-    let current_index = models.iter().position(|m| *m == current).unwrap_or(0);
-    let len = models.len();
-    let next_index = if direction >= 0 {
-        (current_index + 1) % len
-    } else {
-        (current_index + len - 1) % len
-    };
-    let next_model = models[next_index].clone();
-    crate::logging::event_info(
-        "server_cycle_model_request",
-        vec![
-            ("id", id.to_string()),
-            ("direction", (direction as i64).to_string()),
-            ("current_model", current.clone()),
-            ("next_model", next_model.clone()),
-            ("available_models", len.to_string()),
-        ],
-    );
-    let result = {
-        let result = agent.set_model(&next_model);
-        if result.is_ok() {
-            agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
-        })
-    };
-    send_model_changed_result(id, result, current, agent, client_event_tx);
-}
+#[path = "cycle_model.rs"]
+mod cycle_model;
+use cycle_model::{apply_cycle_model};
 
 pub(super) async fn handle_cycle_model(
     id: u64,
@@ -1292,72 +1238,5 @@ use account_switch::{account_switch_selection, apply_account_switch};
 mod tests;
 
 #[cfg(test)]
-mod gateway_consent_tests {
-    use super::*;
-    use crate::provider::{EventStream, Provider};
-
-    struct GatewayApi;
-
-    #[async_trait::async_trait]
-    impl Provider for GatewayApi {
-        async fn complete(
-            &self,
-            _: &[crate::message::Message],
-            _: &[crate::message::ToolDefinition],
-            _: &str,
-            _: Option<&str>,
-        ) -> anyhow::Result<EventStream> {
-            unreachable!("consent tests never send inference requests")
-        }
-
-        fn name(&self) -> &str {
-            "serverless"
-        }
-
-        fn model(&self) -> String {
-            "gpt-future".into()
-        }
-
-        fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-            Some(jcode_provider_core::ResolvedCredential::ApiKey)
-        }
-
-        fn set_model(&self, _: &str) -> anyhow::Result<()> {
-            Ok(())
-        }
-
-        fn fork(&self) -> Arc<dyn Provider> {
-            Arc::new(Self)
-        }
-    }
-
-    #[test]
-    fn gateway_api_source_requires_exact_route_and_explicit_pool_membership() {
-        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-        let mut session = crate::session::Session::create(None, None);
-        session.model = Some("gpt-future".into());
-        session.route_api_method = Some("openai-api".into());
-        let agent = Agent::new_with_session(
-            Arc::new(GatewayApi),
-            crate::tool::Registry::empty(),
-            session.clone(),
-            None,
-        );
-        assert!(!automatic_failover_source_is_pool_member(&agent));
-        let mut pool = crate::auth::account_pool::AccountPool::default();
-        pool.members.push("openai-api".into());
-        pool.save().unwrap();
-        assert!(automatic_failover_source_is_pool_member(&agent));
-        pool.excluded.push("openai-api".into());
-        pool.save().unwrap();
-        assert!(!automatic_failover_source_is_pool_member(&agent));
-        session.route_api_method = None;
-        let unqualified = Agent::new_with_session(
-            Arc::new(GatewayApi),
-            crate::tool::Registry::empty(),
-            session,
-            None,
-        );
-        assert!(!automatic_failover_source_is_pool_member(&unqualified));
-    }
-}
+#[path = "gateway_consent_tests.rs"]
+mod gateway_consent_tests;

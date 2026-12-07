@@ -13,12 +13,7 @@ use tool_handoff::{
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
 
-pub(super) enum NetworkRecoveryAction {
-    Retry,
-    Cancelled,
-    GiveUp,
-}
-
+pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
 #[path = "turn_network_recovery_mpsc.rs"]
 mod turn_network_recovery_mpsc;
 

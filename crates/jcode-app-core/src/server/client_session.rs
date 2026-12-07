@@ -965,25 +965,9 @@ pub(super) async fn handle_subscribe(
     prewarm_idle_agent(agent);
 }
 
-fn prewarm_idle_agent(agent: &Arc<Mutex<Agent>>) -> bool {
-    // Poll local preparation once, without holding the agent across a yield.
-    // If a registry/provider lock would wait, abandon this optional attempt.
-    // Only the provider's network task can outlive this call.
-    let Ok(guard) = agent.try_lock() else {
-        return false;
-    };
-    guard.prewarm_provider().now_or_never().is_some()
-}
-
-async fn subscribe_should_mark_ready(
-    client_session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-) -> bool {
-    let members = swarm_members.read().await;
-    members
-        .get(client_session_id)
-        .is_none_or(|member| member.status != "running")
-}
+#[path = "subscription_readiness.rs"]
+mod subscription_readiness;
+use subscription_readiness::{prewarm_idle_agent, subscribe_should_mark_ready};
 
 /// Outcome of moving a temporary connection member onto a resumed session id.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
