@@ -159,7 +159,7 @@ pub(super) fn build_spawn_command(
         }
         #[cfg(any(not(unix), test))]
         "wt" => {
-            cmd.args(["new-tab", "--title", title]);
+            cmd.args(["new-tab", "--title", title, "-d"]).arg(cwd);
             cmd.arg(&command.program).args(&command.args);
             apply_runtime_env(&mut cmd, &command.runtime_env);
         }

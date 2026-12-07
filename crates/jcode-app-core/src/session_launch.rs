@@ -714,7 +714,8 @@ pub fn spawn_resume_in_new_terminal_with_context(
                     continue;
                 }
                 let mut cmd = jcode_env::command("wt.exe");
-                cmd.args(["-p", "Command Prompt"])
+                cmd.args(["new-tab", "-d"])
+                    .arg(cwd)
                     .arg(exe)
                     .args(&jcode_args)
                     .current_dir(cwd)
@@ -841,7 +842,8 @@ pub fn spawn_selfdev_in_new_terminal_with_context(
                     continue;
                 }
                 let mut cmd = jcode_env::command("wt.exe");
-                cmd.args(["-p", "Command Prompt"])
+                cmd.args(["new-tab", "-d"])
+                    .arg(cwd)
                     .arg(exe)
                     .args(&jcode_args)
                     .current_dir(cwd)
