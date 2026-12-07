@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 mod catalog;
+#[cfg(feature = "aws-sdk")]
+mod history;
 
 #[cfg(feature = "aws-sdk")]
 use anyhow::Context;
@@ -20,6 +22,8 @@ use aws_sdk_bedrockruntime::types::{
     ReasoningContentBlockDelta, SystemContentBlock, Tool, ToolConfiguration, ToolInputSchema,
     ToolSpecification,
 };
+#[cfg(feature = "aws-sdk")]
+use aws_smithy_runtime_api::client::auth::http::HTTP_BEARER_AUTH_SCHEME_ID;
 #[cfg(feature = "aws-sdk")]
 use aws_smithy_types::Blob;
 #[cfg(feature = "aws-sdk")]
@@ -217,7 +221,12 @@ impl BedrockProvider {
             // Configure bearer authentication on this client only. Mutating the
             // process environment races with concurrent provider construction
             // and can leak one account's credential choice into another route.
-            config = config.bearer_token(Token::new(token, None));
+            // The SDK only prefers bearer auth automatically when the token comes
+            // from the process env, so pin the preference explicitly. Without it
+            // a token loaded from bedrock.env is ignored in favour of SigV4.
+            config = config
+                .bearer_token(Token::new(token, None))
+                .auth_scheme_preference([HTTP_BEARER_AUTH_SCHEME_ID]);
         }
         BedrockRuntimeClient::from_conf(config.build())
     }
@@ -227,7 +236,9 @@ impl BedrockProvider {
         let sdk_config = Self::sdk_config().await;
         let mut config = aws_sdk_bedrock::config::Builder::from(&sdk_config);
         if let Some(token) = Self::configured_bearer_token_for_runtime() {
-            config = config.bearer_token(Token::new(token, None));
+            config = config
+                .bearer_token(Token::new(token, None))
+                .auth_scheme_preference([HTTP_BEARER_AUTH_SCHEME_ID]);
         }
         BedrockControlClient::from_conf(config.build())
     }
@@ -287,6 +298,12 @@ impl BedrockProvider {
     #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
     fn classify_error_message(raw: &str) -> String {
         let lower = raw.to_ascii_lowercase();
+        if lower.contains("toolresult") || lower.contains("tool_use_id") {
+            return format!(
+                "Bedrock rejected the conversation's tool-call/result pairing. This is a message-history error, not an AWS login failure. Original error: {}",
+                raw.trim()
+            );
+        }
         let is_legacy_model_error = lower.contains("marked by provider as legacy")
             || lower.contains("model is marked") && lower.contains("legacy")
             || lower.contains("have not been actively using the model in the last 30 days");
@@ -478,6 +495,7 @@ impl BedrockProvider {
 
     #[cfg(feature = "aws-sdk")]
     fn to_bedrock_messages(messages: &[JMessage], allow_images: bool) -> Result<Vec<Message>> {
+        let messages = history::normalize(messages);
         messages
             .iter()
             .filter_map(|msg| {
@@ -489,7 +507,9 @@ impl BedrockProvider {
                 for block in &msg.content {
                     match block {
                         JContentBlock::Text { text, .. } => {
-                            content.push(ContentBlock::Text(text.clone()))
+                            if !text.trim().is_empty() {
+                                content.push(ContentBlock::Text(text.clone()));
+                            }
                         }
                         JContentBlock::Image { media_type, data } => {
                             if !allow_images {
@@ -889,6 +909,17 @@ impl BedrockProvider {
                 supports_reasoning: false,
                 pricing: Some((800_000, 4_000_000)),
             }
+        } else if id.contains("amazon.ergo") {
+            // Text-only, inference-profile-only model that returns reasoning
+            // content and supports Converse tool use (verified live).
+            BedrockModelInfo {
+                context_tokens: DEFAULT_CONTEXT_LIMIT,
+                max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
+                supports_tools: true,
+                supports_vision: false,
+                supports_reasoning: true,
+                pricing: None,
+            }
         } else if id.contains("amazon.nova-pro") {
             BedrockModelInfo {
                 context_tokens: 300_000,
@@ -997,6 +1028,7 @@ impl BedrockProvider {
             "anthropic.claude-3-7-sonnet-20250219-v1:0",
             "anthropic.claude-sonnet-4-20250514-v1:0",
             "anthropic.claude-opus-4-20250514-v1:0",
+            "global.amazon.ergo-1.0",
             "amazon.nova-pro-v1:0",
             "amazon.nova-lite-v1:0",
             "amazon.nova-micro-v1:0",

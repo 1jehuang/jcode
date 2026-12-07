@@ -111,11 +111,11 @@ impl ActiveCharEstimate {
 
     /// Extend a trusted count by a newly appended message's characters.
     ///
-    /// Mirrors the append-only fast path: the prior value is assumed accurate,
-    /// so the running sum stays trusted (dirty cleared).
+    /// Preserves any existing dirty flag: adding a known message cannot make
+    /// an unmeasured or invalidated prior suffix exact.
     fn append_exact(&mut self, chars: usize) {
         self.chars = self.chars.saturating_add(chars);
-        self.dirty = false;
+        // Appending cannot repair an unmeasured restored or invalidated tail.
     }
 
     /// Reset to zero after a restore/clamp. Stays dirty when there may be active
@@ -207,6 +207,12 @@ pub struct CompactionManager {
     /// Used as a cooldown anti-signal.
     turns_since_last_compact: usize,
 
+    /// After an ineffective soft compaction, require meaningful growth before
+    /// retrying. Emergency hard compaction bypasses this soft-trigger guard.
+    /// Valid only for the current budget and compacted history, not across
+    /// restores, emergency reductions, or summary replacement.
+    ineffective_compaction_tokens: Option<usize>,
+
     // ── Semantic mode state ────────────────────────────────────────────────
     /// Per-turn embedding snapshots for topic-shift detection.
     /// Each entry is the L2-normalized embedding of the last assistant message
@@ -246,6 +252,7 @@ impl CompactionManager {
             active_provider: None,
             token_history: VecDeque::with_capacity(TOKEN_HISTORY_WINDOW + 1),
             turns_since_last_compact: 0,
+            ineffective_compaction_tokens: None,
             embedding_history: VecDeque::with_capacity(EMBEDDING_HISTORY_WINDOW + 1),
             semantic_embed_cache: HashMap::with_capacity(SEMANTIC_EMBED_CACHE_CAPACITY),
             semantic_embed_cache_counter: 0,
@@ -317,11 +324,15 @@ impl CompactionManager {
             self.compaction_config
                 .effective_max_context_tokens(self.active_provider.as_deref())
         });
-        self.token_budget = if cap > 0 {
+        let budget = if cap > 0 {
             self.model_token_budget.min(cap)
         } else {
             self.model_token_budget
         };
+        if self.token_budget != budget {
+            self.ineffective_compaction_tokens = None;
+        }
+        self.token_budget = budget;
     }
 
     /// Apply `[compaction] max_context_tokens` so a large-window model cannot
@@ -396,6 +407,7 @@ impl CompactionManager {
     /// genuinely new message is added after the restore. Restoring history must
     /// not itself trigger compaction.
     pub fn seed_restored_messages(&mut self, count: usize) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = count;
         self.suppress_compaction_until_new_message = count > 0;
         self.active_chars.reset_pending(count > 0);
@@ -404,6 +416,7 @@ impl CompactionManager {
     /// Seed the manager from already-existing history with an exact rolling char
     /// estimate for the active suffix.
     pub fn seed_restored_messages_with(&mut self, all_messages: &[Message]) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = all_messages.len();
         self.suppress_compaction_until_new_message = !all_messages.is_empty();
         self.active_chars
@@ -414,6 +427,7 @@ impl CompactionManager {
         &mut self,
         all_messages: &[crate::session::StoredMessage],
     ) {
+        self.ineffective_compaction_tokens = None;
         self.total_turns = all_messages.len();
         self.suppress_compaction_until_new_message = !all_messages.is_empty();
         self.active_chars.set_exact(
@@ -437,6 +451,7 @@ impl CompactionManager {
         self.last_compaction = None;
         self.token_history.clear();
         self.turns_since_last_compact = 0;
+        self.ineffective_compaction_tokens = None;
         self.embedding_history.clear();
         self.semantic_embed_cache.clear();
         self.semantic_embed_cache_counter = 0;
@@ -548,6 +563,7 @@ impl CompactionManager {
             summary.text.push_str(&fallback);
         }
         self.observed_input_tokens = None;
+        self.ineffective_compaction_tokens = None;
         true
     }
 
@@ -842,6 +858,7 @@ impl CompactionManager {
         ));
         self.compacted_count = all_messages.len();
         self.active_chars.set_exact(0);
+        self.ineffective_compaction_tokens = None;
         true
     }
 
@@ -1002,12 +1019,21 @@ impl CompactionManager {
         if self.suppress_compaction_until_new_message {
             return false;
         }
+        if let Some(tokens) = self.ineffective_compaction_tokens
+            && self.token_estimate_with(all_messages)
+                < tokens.saturating_add((self.token_budget / 20).max(1))
+        {
+            return false;
+        }
         let active = self.active_messages(all_messages);
         match self.mode {
             CompactionMode::Reactive => {
                 let reactive_threshold = self.effective_reactive_threshold();
                 let reactive_threshold_tokens = self.effective_reactive_threshold_tokens();
                 self.pending_task.is_none()
+                    && (self.active_summary.is_none()
+                        || self.turns_since_last_compact
+                            >= self.compaction_config.min_turns_between_compactions)
                     && (self.context_usage_with(all_messages) >= reactive_threshold
                         || (reactive_threshold_tokens > 0
                             && self.effective_token_count_with(all_messages)
@@ -1362,12 +1388,20 @@ impl CompactionManager {
                 }
 
                 let pre_tokens = self.effective_token_count_with(all_messages) as u64;
+                // Compare like-for-like local estimates when measuring progress.
+                // Observed input includes fixed instructions/tools and is cleared
+                // below, so comparing it with the post-compaction estimate would
+                // incorrectly credit compaction for removing that fixed overhead.
+                let pre_estimate = self.token_estimate_with(all_messages);
                 let compacted_chars: usize = self
                     .active_messages(all_messages)
                     .iter()
                     .take(self.pending_cutoff)
                     .map(message_char_count)
                     .sum();
+                let remaining_chars = self
+                    .active_message_chars_with(all_messages)
+                    .saturating_sub(compacted_chars);
                 let summary = Summary {
                     text: result.summary_text,
                     openai_encrypted_content: result.openai_encrypted_content.map(Into::into),
@@ -1380,16 +1414,17 @@ impl CompactionManager {
                 if !all_messages.is_empty() {
                     self.compacted_count = self.compacted_count.min(all_messages.len());
                 }
-                self.active_chars.set_exact(
-                    self.active_message_chars_with(all_messages)
-                        .saturating_sub(compacted_chars),
-                );
+                self.active_chars.set_exact(remaining_chars);
 
                 // Store summary
                 self.active_summary = Some(summary);
                 self.discard_oversized_openai_native_compaction();
                 self.observed_input_tokens = None;
                 let post_tokens = self.effective_token_count_with(all_messages) as u64;
+                self.ineffective_compaction_tokens = (pre_estimate
+                    .saturating_sub(post_tokens as usize)
+                    < (pre_estimate / 20).max(1))
+                .then_some(post_tokens as usize);
                 self.last_compaction = Some(CompactionEvent {
                     trigger: trigger.clone(),
                     pre_tokens: Some(pre_tokens),
@@ -1434,6 +1469,7 @@ impl CompactionManager {
                 // Reset cooldown counter so proactive/semantic modes don't
                 // fire again immediately after a successful compaction.
                 self.turns_since_last_compact = 0;
+                self.token_history.clear();
 
                 self.pending_cutoff = 0;
                 self.pending_trigger = None;
@@ -1707,6 +1743,7 @@ impl CompactionManager {
         self.active_chars.set_exact(remaining_suffix_chars[cutoff]);
         self.active_summary = Some(summary);
         self.observed_input_tokens = None;
+        self.ineffective_compaction_tokens = None;
         let post_tokens = self.effective_token_count_with(all_messages) as u64;
         self.last_compaction = Some(CompactionEvent {
             trigger: "hard_compact".to_string(),
@@ -1754,6 +1791,7 @@ impl CompactionManager {
         if truncated > 0 {
             self.observed_input_tokens = None;
             self.active_chars.invalidate();
+            self.ineffective_compaction_tokens = None;
         }
         truncated
     }
