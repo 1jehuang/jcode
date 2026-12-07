@@ -993,6 +993,7 @@ async fn handle_request(
                     session_id: session_id.to_string(),
                     workdir: workdir_header.clone(),
                     connected_at_unix_s: now_unix_s(),
+                    idle_since_unix_s: None,
                 })
             };
             let attached = attach(

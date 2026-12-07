@@ -9,6 +9,8 @@ pub struct WorkerSnapshot {
     pub session_id: String,
     pub workdir: Option<String>,
     pub connected_at_unix_s: u64,
+    #[serde(default)]
+    pub idle_since_unix_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -372,7 +374,13 @@ impl GatewayMetrics {
         Ok(())
     }
 
-    pub(super) fn worker_opened(&mut self, worker: WorkerSnapshot) -> u64 {
+    pub(super) fn worker_opened(&mut self, mut worker: WorkerSnapshot) -> u64 {
+        worker.idle_since_unix_s = self
+            .active_workers
+            .iter()
+            .find(|(_, w)| w.tenant_id == worker.tenant_id && w.session_id == worker.session_id)
+            .and_then(|(_, w)| w.idle_since_unix_s)
+            .or(Some(worker.connected_at_unix_s));
         let before = self.closed_sessions.len();
         self.closed_sessions
             .retain(|c| c.session_id != worker.session_id || c.tenant_id != worker.tenant_id);
@@ -385,6 +393,14 @@ impl GatewayMetrics {
         self.active_workers
             .push((self.total_worker_connections, worker));
         self.total_worker_connections
+    }
+
+    pub(super) fn turn_finished(&mut self, tenant: &str, session: &str, at: u64) {
+        for (_, worker) in &mut self.active_workers {
+            if worker.tenant_id == tenant && worker.session_id == session {
+                worker.idle_since_unix_s = Some(at);
+            }
+        }
     }
 
     pub(super) fn worker_closed(&mut self, id: u64) {
@@ -433,7 +449,9 @@ impl GatewayMetrics {
     pub(super) fn snapshot(&mut self) -> GatewayStatusSnapshot {
         let mut host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
-        host.disk_profile = self.disk_cache.get(std::path::Path::new(&self.storage_root));
+        host.disk_profile = self
+            .disk_cache
+            .get(std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
         for (id, w) in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
@@ -524,6 +542,7 @@ mod closure_tests {
             session_id: "same".into(),
             workdir: None,
             connected_at_unix_s: 1,
+            idle_since_unix_s: None,
         };
         let mut metrics = new();
         let a = metrics.worker_opened(worker("a"));

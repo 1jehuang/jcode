@@ -267,6 +267,8 @@ pub(super) async fn handle_live_turn(
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
         m.active_turns = m.active_turns.saturating_sub(1);
+        let finished_at = now_unix_s();
+        m.turn_finished(ctx.tenant_id.as_key(), session_id, finished_at);
         if outcome.is_err() {
             m.failed_turns += 1;
         }
@@ -280,7 +282,7 @@ pub(super) async fn handle_live_turn(
             latency_ms: started.elapsed().as_millis() as u64,
             ok: outcome.is_ok(),
             status: status.to_string(),
-            at_unix_s: now_unix_s(),
+            at_unix_s: finished_at,
         });
     }
     match outcome {
