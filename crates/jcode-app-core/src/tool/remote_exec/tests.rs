@@ -32,7 +32,7 @@ async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
         ))
     };
     let target = start(
-        "(echo ready > target; while ! test -f release; do sleep .01; done; touch leaked) & wait",
+        "echo $$ > leader; (echo ready > target; while ! test -f release; do sleep .01; done; touch leaked) & wait",
     );
     let peer =
         start("echo ready > peer; while ! test -f release; do sleep .01; done; echo survived");
@@ -45,6 +45,21 @@ async fn hook_abort_stops_descendant_but_preserves_concurrent_peer() {
     .expect("both hook groups started");
     target.abort();
     assert!(target.await.unwrap_err().is_cancelled());
+    let leader = std::fs::read_to_string(dir.path().join("leader")).unwrap();
+    let pid: i32 = leader.trim().parse().unwrap();
+    assert!(pid > 1);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        // SAFETY: signal zero only tests existence of this positive hook PID.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    })
+    .await
+    .expect("cancelled shell reaped before peer release");
     std::fs::write(dir.path().join("release"), "").unwrap();
     let result = peer.await.unwrap();
     assert_eq!(result.exit_code, 0);

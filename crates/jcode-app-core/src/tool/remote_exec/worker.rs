@@ -278,15 +278,22 @@ pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEn
 // The caller keeps the leader unreaped until output is drained, so its PID
 // cannot be recycled while this guard can still signal the group.
 #[cfg(unix)]
-struct HookGroup(Option<i32>);
+struct HookGroup(Option<tokio::process::Child>);
 
 #[cfg(unix)]
 impl Drop for HookGroup {
     fn drop(&mut self) {
-        if let Some(id) = self.0 {
+        if let Some(mut child) = self.0.take()
+            && let Some(id) = child.id()
+        {
             // SAFETY: process_group(0) created a new group led by this child.
             // A fresh child PID is positive and is not PID 1.
-            unsafe { libc::kill(-id, libc::SIGKILL) };
+            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+            // Aborting the request drops its future. Keep an explicit waiter:
+            // Tokio orphan cleanup need not run while a peer hook stays live.
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
         }
     }
 }
@@ -309,7 +316,7 @@ pub(super) async fn execute_worker_hook(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(child) = cmd.spawn() else {
         return RemoteHookOutcome {
             exit_code: -1,
             stdout: String::new(),
@@ -318,7 +325,11 @@ pub(super) async fn execute_worker_hook(
         };
     };
     #[cfg(unix)]
-    let mut group = HookGroup(child.id().map(|id| id as i32));
+    let mut group = HookGroup(Some(child));
+    #[cfg(unix)]
+    let child = group.0.as_mut().expect("new hook group");
+    #[cfg(not(unix))]
+    let mut child = child;
     let timeout = std::time::Duration::from_millis(timeout_ms.max(100));
     let complete = async {
         use tokio::io::AsyncReadExt;
@@ -348,10 +359,6 @@ pub(super) async fn execute_worker_hook(
             },
         )?;
         let status = child.wait().await?;
-        #[cfg(unix)]
-        {
-            group.0 = None;
-        }
         Ok::<_, anyhow::Error>(RemoteHookOutcome {
             exit_code: status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
