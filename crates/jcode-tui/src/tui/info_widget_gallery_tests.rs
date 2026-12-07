@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn widget_gallery() {
     use super::super::{
-        AmbientWidgetData, CompactionInfo, DirtyFile, GitInfo, Side, WidgetPlacement,
+        AmbientWidgetData, CompactionInfo, DirtyFile, GitInfo, RecentCommit, Side, WidgetPlacement,
         render_single_widget,
     };
     let now = Instant::now();
@@ -238,7 +238,7 @@ fn widget_gallery() {
                     ("e34070a", "Revert diagram pane cycle", 12000, false, 30, 44),
                 ]
                 .into_iter()
-                .map(|(hash, subject, ago, unpushed, a, r)| super::super::RecentCommit {
+                .map(|(hash, subject, ago, unpushed, a, r)| RecentCommit {
                     hash: hash.into(),
                     subject: subject.into(),
                     timestamp: now - ago,
