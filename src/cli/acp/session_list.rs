@@ -90,8 +90,11 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         }
         // Spawned children (subagents, forks-in-progress) are announced via
         // subagent updates, not listed as top-level sessions the client can
-        // load; the internal-session marker is the authoritative flag.
-        if crate::storage::session_is_internal(session_id) {
+        // load; the internal-session marker is the authoritative flag for
+        // those live workers. Debug/test sessions carry is_debug in the
+        // index and must never list, even after close removes the runtime
+        // internal marker.
+        if crate::storage::session_is_internal(session_id) || entry.is_debug {
             continue;
         }
         let updated_at_ms = last_active_at_ms
