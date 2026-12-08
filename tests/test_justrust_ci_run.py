@@ -122,7 +122,7 @@ class JustrustCiRunTest(unittest.TestCase):
                     env['CARGO_BUILD_JOBS'] = override
                 output = subprocess.check_output(['bash', str(SCRIPT), 'build', '--locked'],
                                                  env=env, text=True)
-                self.assertEqual(output, f'{override or "1"}:1')
+                self.assertEqual(output, f'{override or "4"}:1')
 
     def test_hosted_failure_is_fatal_without_local_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:

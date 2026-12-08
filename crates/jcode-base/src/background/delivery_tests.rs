@@ -1,6 +1,38 @@
 use super::*;
 use anyhow::anyhow;
 
+#[tokio::test]
+async fn foreground_delivery_during_reload_grace_does_not_wake_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
+    let mut events = Bus::global().subscribe();
+    let (info, finish) = started(&manager, false, true).await;
+    assert!(manager.hold_delivery(&info.task_id, "wait-owner").await);
+    let reload = manager.abort_live_tasks_for_reload_with_grace(Duration::from_secs(5));
+    tokio::pin!(reload);
+    assert!(futures::poll!(&mut reload).is_pending());
+    finish.send(()).unwrap();
+    let event = completion(&mut events, &info.task_id).await;
+    assert!(!event.wake);
+    assert!(!manager.is_live_task(&info.task_id));
+    let returned = manager
+        .release_delivery(&info.task_id, false)
+        .await
+        .unwrap();
+    assert_eq!(returned.status, BackgroundTaskStatus::Completed);
+    assert_eq!(reload.await, 0);
+    let pending = manager.take_reload_pending_completions("wait-owner").await;
+    assert!(
+        pending.iter().all(|event| !event.wake),
+        "reload grace redelivered a result already returned by the foreground wait"
+    );
+    assert!(
+        returned.notify && returned.wake,
+        "persisted preferences stay intact"
+    );
+    Ok(())
+}
+
 async fn started(
     manager: &BackgroundTaskManager,
     adopted: bool,
@@ -505,7 +537,7 @@ fn reload_and_abandoned_hold_share_one_completion_delivery() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn foreground_delivery_before_output_read_prevents_reload_redelivery() -> Result<()> {
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt};
+    use std::io::Write;
     let dir = tempfile::tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
     let (finish, ready) = tokio::sync::oneshot::channel();
@@ -518,10 +550,12 @@ async fn foreground_delivery_before_output_read_prevents_reload_redelivery() -> 
             true,
             |path| async move {
                 ready.await?;
-                let path = CString::new(path.as_os_str().as_bytes())?;
-                if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
+                let status = jcode_env::tokio_command("mkfifo")
+                    .args(["-m", "600"])
+                    .arg(&path)
+                    .status()
+                    .await?;
+                anyhow::ensure!(status.success(), "mkfifo failed: {status}");
                 Ok(TaskResult::completed(Some(0)))
             },
         )

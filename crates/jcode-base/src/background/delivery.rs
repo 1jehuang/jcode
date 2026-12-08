@@ -5,14 +5,18 @@ use super::*;
 mod tests;
 
 // Holds disappear with the process; persisted delivery preferences remain intact.
-pub(super) type HeldDeliveries = Arc<std::sync::Mutex<HashMap<String, Option<TaskStatusFile>>>>;
+pub(super) type HeldDeliveries = Arc<
+    std::sync::Mutex<
+        HashMap<String, (Option<TaskStatusFile>, Option<watch::Sender<(bool, bool)>>)>,
+    >,
+>;
 
 pub(super) fn held_wake(held: &HeldDeliveries, status: &TaskStatusFile, wake: bool) -> bool {
     let mut held = held
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match held.get_mut(&status.task_id) {
-        Some(completion) => {
+        Some((completion, _)) => {
             *completion = Some(status.clone());
             false
         }
@@ -26,7 +30,7 @@ pub(super) fn held_stop_wake(held: &HeldDeliveries, task_id: &str, wake: bool) -
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match held.get_mut(task_id) {
-        Some(suppressed) => {
+        Some((suppressed, _)) => {
             *suppressed = None;
             false
         }
@@ -91,6 +95,12 @@ impl BackgroundTaskManager {
         {
             return false;
         }
+        let delivery_flags = self
+            .tasks
+            .read()
+            .await
+            .get(task_id)
+            .map(|task| task.delivery_flags.clone());
         let mut held = self
             .held_deliveries
             .lock()
@@ -98,7 +108,7 @@ impl BackgroundTaskManager {
         if held.contains_key(task_id) {
             return false;
         }
-        held.insert(task_id.to_string(), None);
+        held.insert(task_id.to_string(), (None, delivery_flags));
         true
     }
 
@@ -108,8 +118,7 @@ impl BackgroundTaskManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(task_id)
-            .cloned()
-            .flatten()
+            .and_then(|(completion, _)| completion.clone())
     }
 
     /// End a [`Self::hold_delivery`]. A completion that would have woken the
@@ -121,13 +130,13 @@ impl BackgroundTaskManager {
         let _status_guard = self.progress_updates.lock().await;
         let tasks = self.tasks.read().await;
         let status = self.read_status_file(&self.status_path_for(task_id)).await;
-        let suppressed = self
+        let held = self
             .held_deliveries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(task_id)
-            .cloned()
-            .flatten();
+            .cloned();
+        let suppressed = held.as_ref().and_then(|(completion, _)| completion.clone());
         let status = match status {
             Some(status) if status.status != BackgroundTaskStatus::Running => Some(status),
             status => suppressed.clone().or(status),
@@ -160,11 +169,17 @@ impl BackgroundTaskManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(task_id)
             .is_some();
+        // Reload grace can retain the flags after the live task has been pruned.
+        let held_delivery_flags = held.as_ref().and_then(|(_, flags)| flags.as_ref());
+        let delivery_flags = tasks
+            .get(task_id)
+            .map(|task| &task.delivery_flags)
+            .or(held_delivery_flags.filter(|_| !deliver));
         if ((released && !deliver && status.status != BackgroundTaskStatus::Running)
             || output.is_some())
-            && let Some(task) = tasks.get(task_id)
+            && let Some(delivery_flags) = delivery_flags
         {
-            task.delivery_flags.send_replace((false, false));
+            delivery_flags.send_replace((false, false));
         }
         if let Some(output) = output {
             self.publish_completion(&status, true, output);

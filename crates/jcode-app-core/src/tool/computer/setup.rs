@@ -5,7 +5,6 @@ use super::osa;
 use anyhow::Result;
 use jcode_tool_types::ToolOutput;
 use serde_json::json;
-use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -18,7 +17,7 @@ fn accessibility_ok() -> bool {
 
 fn screen_recording_ok() -> bool {
     let tmp = std::env::temp_dir().join(format!("jcode_setup_{}.png", std::process::id()));
-    let ok = Command::new("/usr/sbin/screencapture")
+    let ok = jcode_env::command("/usr/sbin/screencapture")
         .arg("-x")
         .arg(&tmp)
         .status()
@@ -40,7 +39,7 @@ pub fn check_permissions() -> Result<ToolOutput> {
     let ax = accessibility_ok();
     let screen = screen_recording_ok();
     let swift = std::path::Path::new("/usr/bin/swift").exists()
-        || Command::new("/usr/bin/which")
+        || jcode_env::command("/usr/bin/which")
             .arg("swift")
             .status()
             .map(|s| s.success())
@@ -79,7 +78,7 @@ pub fn setup() -> Result<ToolOutput> {
     // first time it calls an AX API.
     if !ax0 {
         // Deep-link to the exact Accessibility pane.
-        let _ = Command::new("/usr/bin/open")
+        let _ = jcode_env::command("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             .status();
         log.push(
@@ -88,7 +87,7 @@ pub fn setup() -> Result<ToolOutput> {
         );
     }
     if !screen0 {
-        let _ = Command::new("/usr/bin/open")
+        let _ = jcode_env::command("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
             .status();
         log.push(

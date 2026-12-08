@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn compute_page_layout_falls_back_to_compact_page() {
         let data = InfoWidgetData {
-            tokens_per_second: Some(42.0),
+            upstream_provider: Some("upstream".into()),
             queue_mode: Some(true),
             ..Default::default()
         };

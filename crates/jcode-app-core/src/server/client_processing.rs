@@ -276,7 +276,7 @@ pub(super) async fn start_processing_message(
         system_reminder = None;
     }
     if !agent_guard.set_remote_active_skill(active_skill.clone()) {
-        let skill_name = active_skill.as_deref().unwrap_or_default();
+        let skill_name = active_skill.as_deref().unwrap_or("");
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Skill '{skill_name}' is not installed on the server"),
@@ -879,4 +879,25 @@ pub(super) fn move_tool_to_background(
         "SERVER_BACKGROUND_TOOL_RESULT id={} session={} signalled={} ack_queued={}",
         id, session_control.session_id, signalled, ack_queued
     ));
+}
+
+/// Execute only with this runtime's non-cloneable turn reservation.
+pub(in crate::server) async fn process_reserved_message_streaming_mpsc(
+    agent: &mut Agent,
+    lease: &crate::agent::TurnLease,
+    content: &str,
+    images: Vec<(String, String)>,
+    system_reminder: Option<String>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+) -> Result<()> {
+    process_reserved_message_with_role(
+        agent,
+        lease,
+        content,
+        images,
+        system_reminder,
+        event_tx,
+        None,
+    )
+    .await
 }

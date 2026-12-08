@@ -229,6 +229,11 @@ impl Agent {
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
+        // This is only for newly created sessions. Saved route/account pins
+        // remain untouched and must pass the inference capability guard.
+        if self.provider.name() == "serverless" {
+            return Some("serverless".to_string());
+        }
         if let Some(label) = self.provider.oauth_account_label() {
             let method = if self.provider.name().eq_ignore_ascii_case("openai") {
                 "openai-oauth"
