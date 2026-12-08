@@ -19,13 +19,11 @@ mod failover;
 mod fingerprint;
 pub mod gemini;
 mod image_clamp;
+// Test-only facade re-export: `provider/tests.rs` drives the modality
+// recovery paths through `super::image_capability`, the same facade the
+// production failover path uses.
 #[cfg(test)]
-mod image_capability {
-    //! Test-facing re-exports: `provider/tests.rs` drives the modality
-    //! recovery paths through `super::image_capability` so the tests exercise
-    //! the same facade the production failover path goes through.
-    pub use jcode_provider_core::image_capability::*;
-}
+pub use jcode_provider_core::image_capability;
 pub mod jcode;
 pub mod models;
 mod multi_provider;
