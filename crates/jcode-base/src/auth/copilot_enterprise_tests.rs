@@ -646,3 +646,155 @@ fn unsafe_config_links_fail_without_replacing_the_link_or_credentials() {
     }
     assert!(!path.parent().unwrap().join("missing-target").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_home_config_writes_preserve_links_and_serialize_with_resolved_home() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let home = std::fs::canonicalize(crate::storage::jcode_dir().unwrap()).unwrap();
+    let before = std::fs::metadata(&home).unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("home");
+    symlink(&home, &alias).unwrap();
+    crate::env::set_var("JCODE_HOME", &alias);
+
+    crate::config::Config::default().save().unwrap();
+    let target = linked_config();
+    crate::config::Config::set_display_centered(true).unwrap();
+    CopilotLogin::begin(Some("tenant.ghe.com"))
+        .unwrap()
+        .finish("gho_linked_home_fixture", "fixture")
+        .unwrap();
+    let held = crate::config::Config::lock_for_update().unwrap();
+    let mut worker = ConfigWorker(
+        jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "auth::copilot::enterprise_tests::copilot_config_writer_process",
+                "--test-threads=1",
+            ])
+            .env("JCODE_HOME", &home)
+            .env("JCODE_TEST_COPILOT_WRITER", "premium")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for_marker(&home.join("writer-ready"));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let blocked = !home.join("writer-done").exists();
+    drop(held);
+    wait_for_marker(&home.join("writer-done"));
+    assert!(worker.0.wait().unwrap().success());
+    assert!(
+        blocked,
+        "linked and resolved homes must share the config lock"
+    );
+    let saved = crate::config::Config::load_strict().unwrap();
+    assert!(saved.display.centered);
+    assert_eq!(saved.provider.copilot_premium.as_deref(), Some("zero"));
+    assert_eq!(
+        saved.provider.copilot_enterprise_url.as_deref(),
+        Some("tenant.ghe.com")
+    );
+    assert_eq!(std::fs::read_link(&alias).unwrap(), home);
+    assert_eq!(
+        std::fs::canonicalize(crate::config::Config::path().unwrap()).unwrap(),
+        std::fs::canonicalize(&target).unwrap()
+    );
+    let after = std::fs::metadata(&home).unwrap();
+    assert_eq!((after.uid(), after.mode()), (before.uid(), before.mode()));
+    let lock = std::fs::metadata(home.join(".config.toml.lock")).unwrap();
+    assert_eq!(lock.uid(), jcode_sys::geteuid());
+    assert_eq!(lock.mode() & 0o777, 0o600);
+    assert_eq!(lock.nlink(), 1);
+    assert_eq!(
+        std::fs::metadata(alias.join(".config.toml.lock"))
+            .unwrap()
+            .ino(),
+        lock.ino()
+    );
+    crate::config::Config::create_default_config_file().unwrap();
+    assert!(
+        std::fs::symlink_metadata(crate::config::Config::path().unwrap())
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(target).unwrap(),
+        crate::config::Config::default_config_file_contents()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_home_config_writes_reject_unsafe_resolved_directories_and_sidecars() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    crate::config::Config::default().save().unwrap();
+    let home = std::fs::canonicalize(crate::storage::jcode_dir().unwrap()).unwrap();
+    let config = home.join("config.toml");
+    let before = std::fs::read(&config).unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("home");
+    symlink(&home, &alias).unwrap();
+    crate::env::set_var("JCODE_HOME", &alias);
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let error = crate::config::Config::default().save().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("directory ownership or permissions"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+    assert_eq!(std::fs::metadata(&home).unwrap().mode() & 0o777, 0o777);
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sidecar = home.join(".config.toml.lock");
+    std::fs::remove_file(&sidecar).unwrap();
+    let sentinel = links.path().join("unchanged");
+    std::fs::write(&sentinel, "unchanged").unwrap();
+    symlink(&sentinel, &sidecar).unwrap();
+    assert!(crate::config::Config::set_display_centered(true).is_err());
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "unchanged");
+    assert_eq!(std::fs::read_link(&sidecar).unwrap(), sentinel);
+    assert_eq!(std::fs::read_link(&alias).unwrap(), home);
+
+    let foreign = std::path::Path::new("/");
+    if std::fs::metadata(foreign).unwrap().uid() != jcode_sys::geteuid() {
+        let alias = links.path().join("foreign-home");
+        symlink(foreign, &alias).unwrap();
+        crate::env::set_var("JCODE_HOME", &alias);
+        let error = crate::config::Config::default().save().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("directory ownership or permissions"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read_link(alias).unwrap(), foreign);
+    }
+}
+
+#[test]
+fn config_writes_create_a_missing_home_before_resolving_its_lock() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let home = crate::storage::jcode_dir().unwrap().join("missing/home");
+    crate::env::set_var("JCODE_HOME", &home);
+    crate::config::Config::set_display_centered(true).unwrap();
+    assert!(
+        crate::config::Config::load_strict()
+            .unwrap()
+            .display
+            .centered
+    );
+    assert!(home.join(".config.toml.lock").is_file());
+}

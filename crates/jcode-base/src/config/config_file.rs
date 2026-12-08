@@ -46,7 +46,9 @@ impl Config {
 
     /// One lock for local config writers, including captured login commits.
     pub(crate) fn lock_for_update() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
-        crate::auth::account_store::lock_store(&jcode_dir()?, "config.toml")
+        let home = jcode_dir()?;
+        std::fs::create_dir_all(&home)?;
+        crate::auth::account_store::lock_store(&std::fs::canonicalize(home)?, "config.toml")
     }
 
     /// Resolve file links before atomic replacement; a dangling link must survive a failed save.
