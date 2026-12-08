@@ -47,7 +47,7 @@ struct HomeGuard(Option<std::ffi::OsString>);
 
 impl HomeGuard {
     fn install(home: &Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home);
         Self(previous)
     }
@@ -100,7 +100,7 @@ fn signed_in_fresh_client_can_discover_without_existing_ssh_config() {
     let _environment = Environment(
         names
             .iter()
-            .map(|&name| (name, std::env::var_os(name)))
+            .map(|&name| (name, jcode_env::var_os(name)))
             .collect(),
     );
     for name in names {
@@ -398,7 +398,7 @@ fn verification_script_reads_authoritative_metadata_and_skips_moved_sessions() {
     session.migration_epoch = 6;
     session.save().unwrap();
     let run = || {
-        let output = std::process::Command::new("sh")
+        let output = jcode_env::command("sh")
             .args([
                 "-c",
                 &super::super::super::cloud_preview::projection_script("inventory"),

@@ -6,6 +6,20 @@ impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
     pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+        if self.provider.name() == "serverless" {
+            // Unlike ACP, the stateless HTTP relay must send the full native
+            // transcript. The gateway reconciles this view with its own tool
+            // rounds, which the relay did not receive in the text reply.
+            let messages = self.session.messages_for_provider_uncached();
+            return if messages
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+            {
+                messages
+            } else {
+                Vec::new()
+            };
+        }
         let latest = self
             .session
             .visible_conversation_messages()
@@ -15,6 +29,23 @@ impl Agent {
         match latest {
             Some(message) => vec![message.to_message()],
             None => Vec::new(),
+        }
+    }
+
+    pub(in crate::agent) fn native_agent_system_prompt(&self) -> crate::prompt::SplitSystemPrompt {
+        crate::prompt::SplitSystemPrompt {
+            // The gateway builds its own default tool/runtime instructions.
+            // Only an explicit saved override should replace those defaults.
+            static_part: if self.provider.name() == "serverless" {
+                self.session
+                    .system_prompt
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                String::new()
+            },
+            dynamic_part: String::new(),
         }
     }
 
@@ -38,10 +69,7 @@ impl Agent {
         if self.provider.owns_agent_loop() {
             return (
                 Vec::new(),
-                crate::prompt::SplitSystemPrompt {
-                    static_part: String::new(),
-                    dynamic_part: String::new(),
-                },
+                self.native_agent_system_prompt(),
                 self.native_agent_messages(),
             );
         }
