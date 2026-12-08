@@ -135,7 +135,6 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     // SAFETY: openpty initializes both descriptors, with no name or termios.
     assert_eq!(
         unsafe {
-            #[allow(clippy::multiple_unsafe_ops_per_block)]
             libc::openpty(
                 &mut master,
                 &mut slave,
@@ -147,9 +146,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         0
     );
     // SAFETY: these descriptors are newly allocated and exclusively owned.
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
@@ -290,7 +287,6 @@ fn split_csi_reports_never_reach_the_composer_through_crossterm() {
     // SAFETY: openpty initializes both descriptors, with no name or termios.
     assert_eq!(
         unsafe {
-            #[allow(clippy::multiple_unsafe_ops_per_block)]
             libc::openpty(
                 &mut master,
                 &mut slave,
@@ -302,9 +298,7 @@ fn split_csi_reports_never_reach_the_composer_through_crossterm() {
         0
     );
     // SAFETY: these descriptors are newly allocated and exclusively owned.
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-    #[allow(clippy::multiple_unsafe_ops_per_block)]
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = Command::new(std::env::current_exe().unwrap());
     command

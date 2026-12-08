@@ -1,4 +1,18 @@
 mod replay {
+    #[test]
+    fn second_split_escape_tap_after_expiry_still_presses() {
+        let _lock = guard_test_lock();
+        // A release-only tap never arms the latch, so a second tap must
+        // press again. (4837006853)
+        let mut guard = CsiTailGuard::default();
+        let now = Instant::now();
+        let tap = |g: &mut CsiTailGuard| feed_guard_split_tail(g, escape(), b"[27;1:3u", now);
+        assert_eq!(tap(&mut guard), vec![escape()]);
+        assert!(!guard.esc_press_out, "release-only taps never arm the latch");
+        let second = tap(&mut guard);
+        assert_eq!(second, vec![escape()], "second tap must not be swallowed");
+    }
+
     use super::super::super::KITTY_KEYBOARD_PUSH_ACTIVE;
     use super::*;
 
