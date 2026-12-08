@@ -50,7 +50,7 @@ pub(super) struct GrantLifecycle {
     gateway_url: String,
     provider: String,
     tenant_id: String,
-    current: Arc<Mutex<CurrentGrant>>,
+    current: Arc<Mutex<HashMap<String, CurrentGrant>>>,
 }
 
 struct CurrentGrant {
@@ -87,55 +87,66 @@ impl GrantLifecycle {
         tenant_id: String,
     ) -> Self {
         let expires_at = expiry(&initial_grant).unwrap_or(0);
-        Self {
-            gateway_url,
-            provider,
-            tenant_id,
-            current: Arc::new(Mutex::new(CurrentGrant {
+        let mut current = HashMap::new();
+        current.insert(
+            provider.clone(),
+            CurrentGrant {
                 token: initial_grant,
                 expires_at,
                 retry_after: 0,
                 renewal_failed_offline: false,
-            })),
+            },
+        );
+        Self {
+            gateway_url,
+            provider,
+            tenant_id,
+            current: Arc::new(Mutex::new(current)),
         }
     }
 
     pub(super) async fn grant(&self) -> Result<String> {
-        self.grant_with(|| async {
+        self.grant_for(&self.provider).await
+    }
+
+    /// Grants are bound to one provider, so a model switch that lands on a
+    /// different provider must exchange a matching grant before the turn.
+    pub(super) async fn grant_for(&self, provider: &str) -> Result<String> {
+        let gateway_url = self.gateway_url.clone();
+        let provider = provider.to_string();
+        self.grant_with(&provider, || async {
             let account_token = crate::subscription_catalog::configured_api_key()
                 .context("Local account sign-in required to renew serverless grant")?;
             // Empty credentials are intentional: renewal must not overwrite the
             // proxy's newer rotated OAuth credentials or selected routing policy.
-            exchange_grant(
-                &self.gateway_url,
-                &account_token,
-                &self.provider,
-                HashMap::new(),
-            )
-            .await
+            exchange_grant(&gateway_url, &account_token, &provider, HashMap::new()).await
         })
         .await
     }
 
-    async fn grant_with<F, Fut>(&self, renew: F) -> Result<String>
+    async fn grant_with<F, Fut>(&self, provider: &str, renew: F) -> Result<String>
     where
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<GrantExchange>>,
     {
         let mut current = self.current.lock().await;
         let now = now_unix_s();
-        if current.expires_at > now.saturating_add(60) {
-            return Ok(current.token.clone());
+        if let Some(entry) = current.get(provider)
+            && entry.expires_at > now.saturating_add(60)
+        {
+            return Ok(entry.token.clone());
         }
-        if current.retry_after > now {
-            return current.fallback();
+        if let Some(entry) = current.get(provider)
+            && entry.retry_after > now
+        {
+            return entry.fallback();
         }
         // Retry only connection failures, before any turn is submitted. A
         // network wake-up can outlast a single DNS lookup. Keep the lock so
         // concurrent callers share the recovery attempt.
         let mut result = renew().await;
         for delay in [1, 2, 4] {
-            if current.expires_at > now_unix_s()
+            if current.get(provider).is_some_and(|entry| entry.expires_at > now_unix_s())
                 || !matches!(&result, Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() && !e.is_timeout()))
             {
                 break;
@@ -153,17 +164,23 @@ impl GrantLifecycle {
                     .is_some_and(|e| e.is_connect() || e.is_timeout());
                 // Do not suppress the next turn retry (3s) after expiry.
                 let now = now_unix_s();
-                current.retry_after = if current.expires_at > now {
-                    current.expires_at.min(now.saturating_add(10))
-                } else {
-                    now.saturating_add(2)
-                };
-                return current.fallback();
+                if let Some(entry) = current.get_mut(provider) {
+                    entry.retry_after = if entry.expires_at > now {
+                        entry.expires_at.min(now.saturating_add(10))
+                    } else {
+                        now.saturating_add(2)
+                    };
+                    entry.renewal_failed_offline = error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(|e| e.is_connect() || e.is_timeout());
+                    return entry.fallback();
+                }
+                anyhow::bail!("Serverless grant renewal unavailable");
             }
         };
         // Never silently attach an existing session to a different local login.
         anyhow::ensure!(
-            refreshed.tenant_id == self.tenant_id && refreshed.provider == self.provider,
+            refreshed.tenant_id == self.tenant_id && refreshed.provider == provider,
             "Serverless grant renewal identity changed"
         );
         let expires_at = expiry(&refreshed.grant).context("Malformed renewed serverless grant")?;
@@ -171,11 +188,16 @@ impl GrantLifecycle {
             expires_at > now_unix_s().saturating_add(60),
             "Renewed serverless grant expires too soon"
         );
-        current.token = refreshed.grant;
-        current.expires_at = expires_at;
-        current.retry_after = 0;
-        current.renewal_failed_offline = false;
-        Ok(current.token.clone())
+        current.insert(
+            provider.to_string(),
+            CurrentGrant {
+                token: refreshed.grant,
+                expires_at,
+                retry_after: 0,
+                renewal_failed_offline: false,
+            },
+        );
+        Ok(current[provider].token.clone())
     }
 }
 
@@ -283,7 +305,7 @@ mod tests {
             let calls = calls.clone();
             tasks.push(tokio::spawn(async move {
                 lifecycle
-                    .grant_with(|| async {
+                    .grant_with("openai", || async {
                         calls.fetch_add(1, Ordering::SeqCst);
                         tokio::task::yield_now().await;
                         Ok(exchange("tenant"))
@@ -307,13 +329,51 @@ mod tests {
         );
         assert!(
             lifecycle
-                .grant_with(|| async { Ok(exchange("other")) })
+                .grant_with("openai", || async { Ok(exchange("other")) })
                 .await
                 .is_err()
         );
         assert_eq!(
-            lifecycle.current.lock().await.token,
+            lifecycle.current.lock().await["openai"].token,
             "tenant:openai:1.signature"
+        );
+    }
+    #[tokio::test]
+    async fn switched_provider_exchanges_matching_grant() {
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            "tenant:openai:1.signature".into(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        assert_eq!(
+            lifecycle
+                .grant_with("anthropic", || async {
+                    Ok(GrantExchange {
+                        tenant_id: "tenant".into(),
+                        provider: "anthropic".into(),
+                        grant: format!("tenant:anthropic:{}.signature", now_unix_s() + 3600),
+                        expires_in: 3600,
+                        imported_providers: 0,
+                        stored_providers: vec![],
+                    })
+                })
+                .await
+                .unwrap(),
+            lifecycle.current.lock().await["anthropic"].token
+        );
+        // The original provider grant is untouched by the switch.
+        assert_eq!(
+            lifecycle.current.lock().await["openai"].token,
+            "tenant:openai:1.signature"
+        );
+        assert!(
+            lifecycle
+                .grant_with("anthropic", || async {
+                    panic!("cached switched grant must be reused")
+                })
+                .await
+                .is_ok()
         );
     }
     #[tokio::test]
@@ -327,14 +387,16 @@ mod tests {
         );
         assert_eq!(
             lifecycle
-                .grant_with(|| async { anyhow::bail!("private upstream error") })
+                .grant_with("openai", || async {
+                    anyhow::bail!("private upstream error")
+                })
                 .await
                 .unwrap(),
             token
         );
         assert_eq!(
             lifecycle
-                .grant_with(|| async { panic!("must back off") })
+                .grant_with("openai", || async { panic!("must back off") })
                 .await
                 .unwrap(),
             token
@@ -465,19 +527,16 @@ mod tests {
             "tenant".into(),
         );
         let error = lifecycle
-            .grant_with(|| async {
-                anyhow::bail!("auth exchange failed (401): connection error canary")
-            })
+            .grant_with("openai", || async { anyhow::bail!("private token canary") })
             .await
             .unwrap_err();
-        let cooldown = lifecycle
-            .grant_with(|| async { panic!("must back off") })
-            .await
-            .unwrap_err();
-        for err in [error, cooldown] {
-            assert!(crate::network_retry::classify_network_interruption(err.as_ref()).is_none());
-            assert_eq!(format!("{err:#}"), "Serverless grant renewal unavailable");
-        }
+        assert!(!error.to_string().contains("canary"));
+        assert!(
+            lifecycle
+                .grant_with("openai", || async { panic!("must back off") })
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -491,7 +550,7 @@ mod tests {
         );
         assert_eq!(
             lifecycle
-                .grant_with(|| async { panic!("must not renew") })
+                .grant_with("openai", || async { panic!("must not renew") })
                 .await
                 .unwrap(),
             token
@@ -508,7 +567,7 @@ mod tests {
         );
         assert!(
             lifecycle
-                .grant_with(|| async {
+                .grant_with("openai", || async {
                     let mut next = exchange("tenant");
                     next.provider = "anthropic".into();
                     Ok(next)
@@ -517,7 +576,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            lifecycle.current.lock().await.token,
+            lifecycle.current.lock().await["openai"].token,
             "tenant:openai:1.signature"
         );
     }

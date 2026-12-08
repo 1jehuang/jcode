@@ -475,7 +475,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .anthropic_retry_recoverable_rate_limits);
         context.reasoning_effort = selection.reasoning_effort;
         let grant = match &self.grant_lifecycle {
-            Some(lifecycle) => lifecycle.grant().await?,
+            // The grant is provider-bound; a set_model switch to another
+            // provider must exchange a matching grant for that turn.
+            Some(lifecycle) => lifecycle.grant_for(&selection.provider).await?,
             None => self.grant.clone(),
         };
         // Application affinity is bound by set_session_id. A provider resume token
