@@ -1,3 +1,4 @@
+use super::session::DaemonSession;
 use super::*;
 use crate::protocol::{MemoryActivitySnapshot, MemoryInjectionEntry};
 use std::ffi::OsString;
@@ -1053,7 +1054,7 @@ fn subagent_member(session_id: &str, status: &str) -> crate::protocol::SwarmMemb
 fn event_mapper_emits_subagent_update_only_when_client_advertises_subagents() {
     let members = vec![subagent_member("child-1", "running")];
 
-    let mut supported = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut supported = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     let updates = supported.map_event(ServerEvent::SwarmStatus {
         members: members.clone(),
     });
@@ -1251,7 +1252,7 @@ fn event_mapper_tolerates_malformed_todo_payloads() {
 
 #[test]
 fn event_mapper_maps_subagent_lifecycle_states() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     // Broadcasts are full snapshots, so keep every announced member present.
     let mut members = Vec::new();
     for (status, state, stop_reason) in [
@@ -1333,7 +1334,7 @@ fn event_mapper_clears_the_plan_when_all_todos_are_cancelled() {
 
 #[test]
 fn event_mapper_emits_terminal_update_once_for_a_vanished_member() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     let updates = mapper.map_event(ServerEvent::SwarmStatus {
         members: vec![
             subagent_member("child-1", "running"),
@@ -1369,7 +1370,7 @@ fn event_mapper_emits_terminal_update_once_for_a_vanished_member() {
 
 #[test]
 fn event_mapper_shows_nested_workers_through_the_report_back_chain() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     let mut grandchild = subagent_member("grandchild", "running");
     grandchild.report_back_to_session_id = Some("child-1".to_string());
     let mut unrelated = subagent_member("other-swarm-member", "running");
@@ -1387,7 +1388,7 @@ fn event_mapper_shows_nested_workers_through_the_report_back_chain() {
 
 #[test]
 fn event_mapper_keeps_grandchildren_reachable_after_parent_leaves_broadcasts() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     let mut grandchild = subagent_member("grandchild", "running");
     grandchild.report_back_to_session_id = Some("child-1".to_string());
     mapper.map_event(ServerEvent::SwarmStatus {
@@ -1412,7 +1413,7 @@ fn event_mapper_keeps_grandchildren_reachable_after_parent_leaves_broadcasts() {
 
 #[test]
 fn event_mapper_emits_updates_for_terminal_transitions_sharing_a_coarse_state() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, true);
     mapper.map_event(ServerEvent::SwarmStatus {
         members: vec![subagent_member("child-1", "ready")],
     });
@@ -1894,8 +1895,8 @@ fn mapper_preserves_explicit_wrapped_text_and_tool_events() {
 async fn reader_unwraps_terminal_events_before_request_waiters() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new("session".into(), reader, writer, 1)
-        .configure_mapper_for_tests(false);
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(false);
     let (_, mut peer_writer) = peer.into_split();
     let event = turn_envelope(turn_envelope(ServerEvent::Done { id: 42 }));
     let mut json = serde_json::to_string(&event).unwrap();
@@ -1920,8 +1921,8 @@ static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 async fn wait_loops_reemit_notice_after_unrelated_event() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new("session".into(), reader, writer, 1)
-        .configure_mapper_for_tests(true);
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
     let (_, mut peer_writer) = peer.into_split();
 
     let feed = |event: ServerEvent| {
@@ -1994,8 +1995,8 @@ async fn wait_loops_reemit_notice_after_unrelated_event() {
 async fn wait_loops_forward_notifications_instead_of_dropping() {
     let (client, peer) = crate::transport::stream_pair().unwrap();
     let (reader, writer) = client.into_split();
-    let session = DaemonSession::new("session".into(), reader, writer, 1)
-        .configure_mapper_for_tests(true);
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
     let (_, mut peer_writer) = peer.into_split();
 
     let feed = |event: ServerEvent| {
@@ -2042,13 +2043,10 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
         outcome.unwrap();
     }
 
-    // The notification went through the session mapper, and the trailing
-    // Done event reset its dedupe memory: a later identical message still
-    // notifies.
+    // The mapper's dedupe memory was reset by the trailing Done event.
     let mapper = session.mapper.lock().expect("notice mapper poisoned");
     assert!(mapper.last_notification.is_none());
 
-    // Clients can only read notices inside the session/update envelope.
     drop(stdout_writer);
     let mut emitted = String::new();
     std::fs::File::from(stdout_reader)
