@@ -457,4 +457,28 @@ async fn server_login_supersedes_legacy_refresh_response() {
         "must preserve new login"
     );
     assert_eq!(fixture.state.lock().unwrap().refresh_count, 1);
+    let other = Target::server("site-b", &resource);
+    let shared = stored_for(other).unwrap();
+    assert!(
+        shared.refresh_token.as_deref() == Some("refresh-1"),
+        "must persist rotated shared credentials for other legacy consumers"
+    );
+    assert!(
+        access_token_for(other).await.unwrap() == shared.access_token,
+        "other consumers must reuse the refreshed shared account"
+    );
+    let (token, _) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            token_after_unauthorized_for(other, shared.access_token.as_deref()),
+            async {
+                barrier.wait().await;
+                barrier.wait().await;
+            }
+        )
+    })
+    .await
+    .unwrap();
+    assert!(token.unwrap().as_deref() == Some("access-2"));
+    assert_eq!(fixture.state.lock().unwrap().refresh_count, 2);
+    assert!(stored_for(target).unwrap() == current);
 }

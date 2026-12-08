@@ -668,33 +668,31 @@ async fn refresh(target: Target<'_>, reason: RefreshReason) -> Result<Option<Str
         .keys()
         .into_iter()
         .find(|key| store.servers.contains_key(key));
-    if current_key.as_deref() != Some(key.as_str())
-        || generation(&store, &key) != revision
-        || store.servers.get(&key) != Some(&snapshot)
-    {
-        // Logout or a newer login won while the grant was in flight.
-        return Ok(current_key
-            .and_then(|key| store.servers.get(&key))
-            .filter(|current| is_fresh(current))
-            .and_then(|current| current.access_token.clone())
-            .filter(|current| match &reason {
+    if generation(&store, &key) == revision && store.servers.get(&key) == Some(&snapshot) {
+        let access_token = entry
+            .access_token
+            .clone()
+            .filter(|_| entry.expires_at.is_none_or(|expiry| expiry > now_secs()));
+        store.servers.insert(key.clone(), entry);
+        advance_generation(&mut store, &key)?;
+        save_store_at(&path, &store)?;
+        if current_key.as_deref() == Some(key.as_str()) {
+            return Ok(access_token.filter(|current| match &reason {
                 RefreshReason::Rejected(failed) => Some(current) != failed.as_ref(),
                 RefreshReason::Expired => true,
             }));
+        }
     }
-    let access_token = entry
-        .access_token
-        .clone()
-        .filter(|_| entry.expires_at.is_none_or(|expiry| expiry > now_secs()));
-    store.servers.insert(key.clone(), entry);
-    advance_generation(&mut store, &key)?;
-    save_store_at(&path, &store)?;
-    if let RefreshReason::Rejected(failed) = reason
-        && access_token == failed
-    {
-        return Ok(None);
-    }
-    Ok(access_token)
+    // A server login can change the selected account without superseding the
+    // shared entry's valid rotation. Logout/new shared login still fence writes.
+    Ok(current_key
+        .and_then(|key| store.servers.get(&key))
+        .filter(|current| is_fresh(current))
+        .and_then(|current| current.access_token.clone())
+        .filter(|current| match &reason {
+            RefreshReason::Rejected(failed) => Some(current) != failed.as_ref(),
+            RefreshReason::Expired => true,
+        }))
 }
 
 fn http_for(endpoint: &url::Url) -> Result<reqwest::Client> {
