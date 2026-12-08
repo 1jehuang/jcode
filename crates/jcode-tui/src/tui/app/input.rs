@@ -1789,7 +1789,8 @@ impl App {
                 self.push_display_message(swarm);
                 return;
             }
-            self.record_prompt_history(text);
+            self.capture_visible_prompt_history();
+            self.store_prompt_history(text);
             self.push_display_message(DisplayMessage::user(text.to_string()));
             return;
         }
