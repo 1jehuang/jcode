@@ -155,7 +155,7 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
     swarm_state: super::SwarmState,
     socket_path: PathBuf,
     debug_socket_path: PathBuf,
-    server_name: String,
+    server_id: String,
     policy: TemporaryServerPolicy,
 ) {
     tokio::spawn(async move {
@@ -173,7 +173,7 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
                     "Temporary server owner pid {} is gone. Shutting down.",
                     owner_pid
                 ));
-                shutdown_temporary_server(&server_name, &socket_path, &debug_socket_path).await;
+                shutdown_temporary_server(&server_id, &socket_path, &debug_socket_path).await;
             }
 
             let count = *client_count.read().await;
@@ -195,7 +195,7 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
                         "Temporary server idle for {} seconds. Shutting down.",
                         since.elapsed().as_secs()
                     ));
-                    shutdown_temporary_server(&server_name, &socket_path, &debug_socket_path).await;
+                    shutdown_temporary_server(&server_id, &socket_path, &debug_socket_path).await;
                 }
             } else {
                 if idle_since.is_some() {
@@ -210,11 +210,11 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
 }
 
 async fn shutdown_temporary_server(
-    server_name: &str,
+    server_id: &str,
     socket_path: &Path,
     debug_socket_path: &Path,
 ) -> ! {
-    let _ = crate::registry::unregister_server(server_name).await;
+    let _ = crate::registry::unregister_server(server_id).await;
     crate::transport::remove_socket(socket_path);
     crate::transport::remove_socket(debug_socket_path);
     cleanup_temporary_metadata(socket_path);
@@ -364,5 +364,55 @@ mod tests {
     #[test]
     fn platform_process_running_detects_this_process() {
         assert!(crate::platform::is_process_running(std::process::id()));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn temporary_shutdown_unregisters_only_its_immutable_id() {
+        const CHILD: &str = "JCODE_TEST_TEMP_SHUTDOWN";
+        const TEST: &str =
+            "server::lifecycle::tests::temporary_shutdown_unregisters_only_its_immutable_id";
+        if jcode_env::var(CHILD).is_ok() {
+            let server = super::super::Server::new_with_name(
+                Arc::new(super::super::tests::StreamingMockProvider::default()),
+                Some("shared".into()),
+            );
+            let primary = server.build_registry_info();
+            let mut secondary = primary.clone();
+            secondary.id = "server_secondary".into();
+            secondary.socket = primary.socket.with_file_name("secondary.sock");
+            crate::registry::register_server(primary.clone())
+                .await
+                .unwrap();
+            crate::registry::register_server(secondary).await.unwrap();
+            shutdown_temporary_server(&primary.id, &primary.socket, &primary.debug_socket).await;
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("tmp")).unwrap();
+        let output = jcode_env::tokio_command(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("JCODE_HOME", root.path().join("home"))
+            .env("JCODE_RUNTIME_DIR", root.path())
+            .env("JCODE_SOCKET", root.path().join("jcode.sock"))
+            .env("TMPDIR", root.path().join("tmp"))
+            .env("JCODE_TEST_SESSION", "1")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(TEMP_SERVER_EXIT_CODE),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let registry: crate::registry::ServerRegistry =
+            serde_json::from_slice(&std::fs::read(root.path().join("home/servers.json")).unwrap())
+                .unwrap();
+        assert_eq!(registry.servers.len(), 1);
+        assert_eq!(
+            registry.find_by_name("shared").unwrap().id,
+            "server_secondary"
+        );
     }
 }

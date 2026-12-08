@@ -253,7 +253,7 @@ fn configure_test_env(root: &tempfile::TempDir) -> EnvGuard {
 }
 
 #[derive(Default, Clone)]
-struct StreamingMockProvider {
+pub(super) struct StreamingMockProvider {
     responses: Arc<StdMutex<Vec<Vec<StreamEvent>>>>,
 }
 
