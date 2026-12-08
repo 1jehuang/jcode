@@ -180,7 +180,7 @@ pub fn load_theme(name: &str, themes_dir: Option<&Path>) -> anyhow::Result<Theme
     let name = name.trim();
     match name.to_ascii_lowercase().as_str() {
         "" | "auto" | "system" => Ok(system_theme()),
-        "light" => Ok(system_palette_named("light")),
+        "light" => Ok(light_theme()),
         "dark" => Ok(dark_theme()),
         _ => load_custom_theme(name, themes_dir),
     }
@@ -524,6 +524,17 @@ fn system_palette_named(name: &str) -> Theme {
     )
 }
 
+/// Forced light theme: the system palette's dark-ink colors on an explicit
+/// light background. `Color::Reset` would keep the terminal's own background,
+/// which is dark on a dark terminal, hiding the light theme's dark text.
+fn light_theme() -> Theme {
+    let mut theme = system_palette_named("light");
+    theme
+        .colors
+        .insert(ThemeColor::Background, rgb(252, 252, 252));
+    theme
+}
+
 fn dark_theme() -> Theme {
     let mut theme = system_palette_named("dark");
     // Force an explicit dark background so the app is readable even on
@@ -591,6 +602,11 @@ pub fn input_text() -> Color {
 /// `input_text()` in a fresh `Style`.
 pub fn input_text_style() -> Style {
     Style::default().fg(input_text())
+}
+/// Style for composer text cells: applies the theme's `input_bg` so a
+/// theme that requests a distinct input background gets it rendered.
+pub fn input_cell_style() -> Style {
+    Style::default().fg(input_text()).bg(input_bg())
 }
 pub fn input_bg() -> Color {
     themed_color(ThemeColor::InputBg)
