@@ -134,6 +134,22 @@ mod tests {
 
     #[test]
     fn ensure_started_is_a_noop_without_a_runtime() {
+        // Earlier route tests may have started the process-global sweeper.
+        const CHILD: &str = "JCODE_TEST_CATALOG_SYNC_CHILD";
+        if jcode_env::var_os(CHILD).is_none() {
+            let module = module_path!().strip_prefix("jcode_base::").unwrap();
+            let output = jcode_env::command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{module}::ensure_started_is_a_noop_without_a_runtime"),
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+            return;
+        }
         // Must not panic when called from a synchronous context.
         ensure_started();
         assert!(SCHEDULER_STARTED.get().is_none());

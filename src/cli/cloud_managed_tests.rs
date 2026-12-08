@@ -859,7 +859,7 @@ fn managed_capability_probe_rejects_credentials_help_without_pin_check() {
         };
         std::fs::write(&binary, format!("#!/bin/sh\ncase \"$*\" in *'cloud credentials --help') printf '%s\\n' '{help}'; exit {help_exit} ;; *) exit 0 ;; esac\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let result = Command::new("sh")
+        let result = jcode_env::command("sh")
             .arg("-c")
             .arg(format!(
                 "warm=0; cli=; backend=;\n{}\ncapable \"$1\"",
