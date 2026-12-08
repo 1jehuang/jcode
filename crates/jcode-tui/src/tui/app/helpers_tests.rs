@@ -279,11 +279,12 @@ fn fork_of_local_session_stays_local() {
 /// `launch_client_executable()` resolves deterministically, independent of
 /// whether the developer machine has a published local build channel and of
 /// other tests mutating JCODE_HOME in parallel. Returns the guards that keep
-/// the environment pinned for the duration of the test.
+/// the environment pinned for the duration of the test. Restore the environment
+/// before releasing the lock (tuple fields drop in declaration order).
 fn pinned_resume_test_home() -> (
-    std::sync::MutexGuard<'static, ()>,
-    tempfile::TempDir,
     EnvVarGuard,
+    tempfile::TempDir,
+    std::sync::MutexGuard<'static, ()>,
 ) {
     let env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
@@ -291,12 +292,13 @@ fn pinned_resume_test_home() -> (
     std::fs::create_dir_all(&current).expect("create builds/current");
     std::fs::write(current.join("jcode"), b"#!/bin/sh\n").expect("write fake jcode binary");
     let home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    (env_lock, temp, home)
+    (home, temp, env_lock)
 }
 
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::ClaudeCodeSession {
             session_id: "claude-session-123".to_string(),
@@ -314,7 +316,8 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_claude_code_session_id("claude-session-123")
+            crate::import::imported_claude_code_session_id("claude-session-123"),
+            "--no-serverless".to_string()
         ]
     );
     assert!(title.contains("Claude Code"));
@@ -324,6 +327,7 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_codex() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "1");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::CodexSession {
             session_id: "codex-session-123".to_string(),
@@ -341,7 +345,8 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_codex_session_id("codex-session-123")
+            crate::import::imported_codex_session_id("codex-session-123"),
+            "--serverless".to_string()
         ]
     );
     assert!(title.contains("Codex"));
