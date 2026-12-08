@@ -18,22 +18,8 @@ pub(super) async fn awaited_member_statuses(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
 ) -> Vec<AwaitedMemberStatus> {
-    let watch_ids: Vec<String> = if requested_ids.is_empty() {
-        let mut watch_ids: Vec<String> = {
-            let swarms = swarms_by_id.read().await;
-            swarms
-                .get(swarm_id)
-                .map(|sessions| {
-                    sessions
-                        .iter()
-                        .filter(|session_id| session_id.as_str() != req_session_id)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        watch_ids.sort();
-        watch_ids
+    let watch_ids = if requested_ids.is_empty() {
+        current_peer_ids(req_session_id, swarm_id, swarms_by_id).await
     } else {
         requested_ids.to_vec()
     };
@@ -51,7 +37,11 @@ pub(super) async fn awaited_member_statuses(
                         member.latest_completion_report.clone(),
                     )
                 })
-                .unwrap_or((None, "unknown".to_string(), None));
+                .or_else(|| {
+                    super::swarm_mutation_state::explicit_stop(swarm_id, session_id)
+                        .map(|name| (name, "stopped".to_string(), None))
+                })
+                .unwrap_or_else(|| (None, "unknown".to_string(), None));
             // A missing runtime member is not evidence of completion. In
             // particular, the registry can be empty while a daemon restarts.
             let done = status != "unknown" && target_status.contains(&status);
@@ -64,6 +54,23 @@ pub(super) async fn awaited_member_statuses(
             }
         })
         .collect()
+}
+
+async fn current_peer_ids(
+    requester: &str,
+    swarm: &str,
+    swarms: &RwLock<HashMap<String, HashSet<String>>>,
+) -> Vec<String> {
+    let swarms = swarms.read().await;
+    let mut peers: Vec<_> = swarms
+        .get(swarm)
+        .into_iter()
+        .flatten()
+        .filter(|id| id.as_str() != requester)
+        .cloned()
+        .collect();
+    peers.sort();
+    peers
 }
 
 fn short_member_name(member: &AwaitedMemberStatus) -> String {
@@ -262,6 +269,7 @@ async fn finish_await(
 pub(super) async fn spawn_or_resume_await_members(
     state: PersistedAwaitMembersState,
     req_session_id: String,
+    initial_members: &[AwaitedMemberStatus],
     swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: Arc<RwLock<HashMap<String, HashSet<String>>>>,
     swarm_event_tx: broadcast::Sender<SwarmEvent>,
@@ -269,7 +277,15 @@ pub(super) async fn spawn_or_resume_await_members(
 ) {
     let key = state.dependency_id();
     let swarm_id = state.swarm_id.clone();
-    let requested_ids = state.requested_ids.clone();
+    let dynamic_roster = state.requested_ids.is_empty();
+    let mut requested_ids = if dynamic_roster {
+        initial_members
+            .iter()
+            .map(|m| m.session_id.clone())
+            .collect()
+    } else {
+        state.requested_ids.clone()
+    };
     let target_status = state.target_status.clone();
     let mode = state.mode.clone();
 
@@ -278,6 +294,14 @@ pub(super) async fn spawn_or_resume_await_members(
         let deadline = deadline_to_instant(state.deadline_unix_ms);
 
         loop {
+            // Keep members already under watch when they leave the registry,
+            // without freezing out late joiners in a whole-swarm await.
+            if dynamic_roster {
+                requested_ids
+                    .extend(current_peer_ids(&req_session_id, &swarm_id, &swarms_by_id).await);
+                requested_ids.sort();
+                requested_ids.dedup();
+            }
             let member_statuses = awaited_member_statuses(
                 &req_session_id,
                 &swarm_id,
@@ -405,8 +429,14 @@ pub(super) async fn handle_comm_await_members(
             .as_ref()
             .and_then(|state| state.final_response.clone())
         {
-            let current_still_satisfies =
-                initial_statuses.is_empty() || mode_satisfied(&initial_statuses, mode.as_deref());
+            let current_still_satisfies = initial_statuses.is_empty()
+                || (mode_satisfied(&initial_statuses, mode.as_deref())
+                    && initial_statuses.len() == final_response.members.len()
+                    && initial_statuses.iter().zip(&final_response.members).all(
+                        |(current, prior)| {
+                            current.session_id == prior.session_id && current.status == prior.status
+                        },
+                    ));
             if current_still_satisfies {
                 let _ = ctx
                     .client_event_tx
@@ -533,6 +563,7 @@ pub(super) async fn handle_comm_await_members(
                 spawn_or_resume_await_members(
                     state,
                     req_session_id,
+                    &initial_statuses,
                     ctx.swarm_members.clone(),
                     ctx.swarms_by_id.clone(),
                     ctx.swarm_event_tx.clone(),
@@ -585,6 +616,7 @@ pub(super) async fn handle_comm_await_members(
             spawn_or_resume_await_members(
                 state,
                 req_session_id,
+                &initial_statuses,
                 ctx.swarm_members.clone(),
                 ctx.swarms_by_id.clone(),
                 ctx.swarm_event_tx.clone(),
@@ -741,6 +773,7 @@ pub(super) async fn resume_background_awaits(
             spawn_or_resume_await_members(
                 state,
                 req_session_id,
+                &[],
                 swarm_members.clone(),
                 swarms_by_id.clone(),
                 swarm_event_tx.clone(),

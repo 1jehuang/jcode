@@ -636,7 +636,7 @@ mod tests {
         let diff = "--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n anchor\n-old\n+new\n suffix\n";
         // Reproduce the incident: git accepts the context at an offset, but
         // this applier must not interpret that as a valid absolute coordinate.
-        let mut git = std::process::Command::new("git")
+        let mut git = jcode_env::command("git")
             .args(["apply", "--check", "-"])
             .current_dir(dir.path())
             .stdin(std::process::Stdio::piped())

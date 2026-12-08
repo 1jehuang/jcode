@@ -2409,10 +2409,8 @@ pub(super) async fn handle_client(
                             crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
                         }
                         if let Some(content) = next_prompt {
-                            // The execute closure has returned and dropped its
-                            // Agent guard. Reuse the actual message lifecycle:
-                            // processing state, task ownership, fanout, cancel,
-                            // failover, completion and disconnected continuation.
+                            // The execute closure dropped the Agent guard. Reuse normal turn handling,
+                            // including ownership, fanout, cancel/failover and disconnected completion.
                             if provisional_session {
                                 agent.lock().await.activate_concurrency_tracking();
                                 provisional_session = false;
