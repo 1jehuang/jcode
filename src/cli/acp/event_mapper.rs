@@ -78,6 +78,13 @@ impl EventMapper {
         self.notices_enabled
     }
 
+    /// Whether a Compaction event becomes conversation text: true only for
+    /// extended-profile clients without the compaction capability, which
+    /// receive a plain agent message instead of compaction updates.
+    pub(super) fn compaction_becomes_text(&self) -> bool {
+        !self.compaction_enabled && self.profile.is_extended()
+    }
+
     /// Adopt the daemon-assigned session id on a mapper constructed for a
     /// probe session before subscribe/attach completed.
     pub(super) fn set_session_id(&mut self, session_id: String) {
