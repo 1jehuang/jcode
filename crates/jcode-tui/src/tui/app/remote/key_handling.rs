@@ -7,6 +7,10 @@ mod runtime_commands;
 use runtime_commands::apply_remote_effort_direction;
 use runtime_commands::ssh_runtime_command;
 
+#[cfg(test)]
+#[path = "key_handling/skills_reload_tests.rs"]
+mod skills_reload_tests;
+
 use super::*;
 use crate::tui::app as app_mod;
 use crate::tui::app::PendingRemoteRewindNotice;
@@ -327,8 +331,12 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         if super::ssh_sessions::handle_command(app, remote, trimmed).await? {
             return Ok(());
         }
+        // `/skills` also goes to the daemon outside SSH: the daemon owns the
+        // shared registry the agent builds its system prompt from, and its
+        // `skills` runtime command reloads that registry. The laptop-side
+        // `/skills` report only reloads the registry inside the TUI process.
         if let Some((command, args)) = ssh_runtime_command(trimmed)
-            && (crate::tui::is_ssh_remote() || command == "poke")
+            && (crate::tui::is_ssh_remote() || command == "poke" || command == "skills")
         {
             remote.runtime_command(command, args).await?;
             app.set_status_notice(format!("Requested remote {command}"));
