@@ -76,6 +76,15 @@ pub fn record_provider_rejection_for_account_label(
     record_provider_failure(provider_runtime_scope_key(provider, label), reason, true)
 }
 
+/// A real provider reply creates a fresh denial and fences earlier usage probes.
+pub fn record_provider_response_failure_for_account_label(
+    provider: &str,
+    label: Option<&str>,
+    reason: &str,
+) -> Option<jcode_protocol::UsageRecoveryCursor> {
+    record_provider_failure(provider_runtime_scope_key(provider, label), reason, false)
+}
+
 pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
     drop(record_provider_failure(key, reason, false));
 }

@@ -292,4 +292,74 @@ mod tests {
                 }
             });
     }
+
+    #[test]
+    fn usage_recovery_new_provider_denials_fence_older_live_probes() {
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for provider in ["claude", "openai"] {
+                    let label = "concurrent-provider-denials";
+                    let record = || {
+                        crate::provider::models::record_provider_response_failure_for_account_label(
+                            provider,
+                            Some(label),
+                            "usage_limit_reached",
+                        )
+                        .unwrap()
+                    };
+                    let find = || {
+                        confirmed_available_accounts()
+                            .into_iter()
+                            .find(|item| item.provider == provider && item.account_label == label)
+                    };
+                    let first = record();
+                    let older_probe = start_live_probe(provider, label, false).await;
+                    let newer = record();
+                    assert!(newer.sequence > first.sequence);
+                    let pool_key = format!("{provider}:{label}");
+                    let deadline =
+                        crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(
+                            &pool_key,
+                        );
+                    assert!(deadline.is_some());
+                    assert_eq!(
+                        crate::provider::models::record_provider_rejection_for_account_label(
+                            provider,
+                            Some(label),
+                            "usage_limit_reached",
+                        ),
+                        Some(newer.clone())
+                    );
+                    assert_eq!(
+                        crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(
+                            &pool_key
+                        ),
+                        deadline
+                    );
+                    finish_probe(older_probe).await;
+                    assert!(
+                        find().is_none(),
+                        "an older probe must not release the new denial"
+                    );
+                    assert!(
+                        crate::provider::models::provider_unavailability_detail_for_account_label(
+                            provider,
+                            Some(label),
+                        )
+                        .is_some()
+                    );
+                    finish_probe(start_live_probe(provider, label, false).await).await;
+                    assert!(find().unwrap().cursor.unwrap().sequence > newer.sequence);
+                    assert!(record().sequence > newer.sequence);
+                    assert!(
+                        find().is_none(),
+                        "a new denial must invalidate published availability"
+                    );
+                }
+            });
+    }
 }

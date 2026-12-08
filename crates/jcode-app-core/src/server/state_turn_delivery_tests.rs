@@ -444,7 +444,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             other => panic!("unexpected live event {other:?}"),
         }
 
-        agent.record_failed_account_route("usage_limit_reached");
+        agent.record_failed_account_route("usage_limit_reached", true);
         let live_fence = lease.publication_pin().usage_recovery_cursor().unwrap();
         crate::provider::record_provider_unavailable_for_account_label(
             "claude",
@@ -487,7 +487,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             pointers.push(text.as_ptr());
             sender.send(ServerEvent::TextDelta { text }).unwrap();
         }
-        agent.record_failed_account_route("usage_limit_reached");
+        agent.record_failed_account_route("usage_limit_reached", true);
         let fence = lease.publication_pin().usage_recovery_cursor().unwrap();
         crate::provider::record_provider_unavailable_for_account_label(
             "claude",

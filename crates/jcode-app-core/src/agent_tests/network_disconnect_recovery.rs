@@ -390,6 +390,12 @@ impl Provider for LateQuotaProvider {
 async fn late_quota_stream_error_records_recovery_for_both_loops() {
     let _guard = crate::storage::lock_test_env();
     for streaming in [true, false] {
+        let previous = crate::provider::record_provider_rejection_for_account_label(
+            "openai",
+            Some("late-stream-quota-test"),
+            "usage_limit_reached",
+        )
+        .unwrap();
         let provider: Arc<dyn Provider> = Arc::new(LateQuotaProvider);
         let registry = Registry::new(provider.clone()).await;
         let mut agent = Agent::new(provider, registry);
@@ -422,6 +428,10 @@ async fn late_quota_stream_error_records_recovery_for_both_loops() {
         let cursor = pin
             .usage_recovery_cursor()
             .expect("late quota denial must reach the turn envelope");
+        assert!(
+            cursor.sequence > previous.sequence,
+            "a real provider reply must advance the previous account denial"
+        );
         assert_eq!(
             crate::provider::record_provider_rejection_for_account_label(
                 "openai",
