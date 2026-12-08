@@ -333,7 +333,6 @@ pub(super) async fn request_model_catalog(session: &DaemonSession) -> Result<Ser
     }
 }
 
-#[expect(dead_code)]
 pub(super) async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -363,7 +362,6 @@ pub(super) async fn wait_for_model_changed(session: &DaemonSession, request_id: 
     }
 }
 
-#[expect(dead_code)]
 pub(super) async fn wait_for_effort_changed(
     session: &DaemonSession,
     request_id: u64,

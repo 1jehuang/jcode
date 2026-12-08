@@ -89,8 +89,8 @@ impl JsonRpcMessage {
 mod session;
 
 use session::{
-    DaemonSession, cleanup_prompt_state, read_stdin_lines, request_history, request_model_catalog,
-    wait_for_done, wait_for_effort_changed, wait_for_model_changed,
+    DaemonSession, cleanup_prompt_state, read_stdin_lines, wait_for_effort_changed,
+    wait_for_model_changed,
 };
 
 impl DaemonSession {
@@ -678,16 +678,12 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        // The daemon's target-aware subscribe silently starts a fresh session
-        // for an unknown id, which the ACP spec forbids: report the unknown
-        // session instead of attaching a different conversation.
-        let known_here_or_on_disk = self.sessions.lock().await.contains_key(&session_id)
-            || crate::session::session_exists(&session_id);
-        if !known_here_or_on_disk {
-            self.write_unknown_session_error(id, &session_id).await?;
-            return Ok(());
-        }
-
+        // The daemon's target-aware subscribe is authoritative: it rejects a
+        // truly unknown id itself, while accepting live sessions another
+        // client created that have no snapshot on disk yet. No adapter-side
+        // pre-check here (it would break attaching those live sessions);
+        // attach_existing_session_connected instead bails when the daemon
+        // attaches a different id than requested.
         match self
             .attach_existing_session(session_id.clone(), cwd, replay_history)
             .await
@@ -1375,7 +1371,7 @@ impl AcpRuntime {
             })
             .await?;
 
-        let mut attached_id = target_session_id;
+        let mut attached_id = target_session_id.clone();
         let mut ui_state = SessionUiState::default();
         // Events can arrive before the History event that reveals the real
         // session id (e.g. the saved todo snapshot). Buffer them so they are
@@ -1398,6 +1394,16 @@ impl AcpRuntime {
                     // Mapped updates before Done need the real id, not the
                     // empty placeholder the session was constructed with.
                     session.session_id = session_id.clone();
+                    if attached_id != target_session_id {
+                        // The daemon silently starts a fresh session for an
+                        // unknown id; a load/resume must never bind a
+                        // different conversation than the one requested.
+                        anyhow::bail!(
+                            "Attached '{}', expected '{}'",
+                            attached_id,
+                            target_session_id
+                        );
+                    }
                     // map_swarm_status matches members against the mapper's
                     // root id; leaving it empty until finalize would claim
                     // root members of unrelated swarms for a SwarmStatus
