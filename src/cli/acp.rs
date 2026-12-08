@@ -1782,57 +1782,6 @@ fn compatibility_option_value(
         })
 }
 
-fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
-    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
-    // version regardless of the `protocolVersion` the client requested.
-    let _ = params;
-    let protocol_version = ACP_PROTOCOL_VERSION;
-    let mut agent_capabilities = json!({
-        "loadSession": true,
-        "promptCapabilities": {
-            "image": true,
-            "audio": false,
-            "embeddedContext": true,
-        },
-        // Stdio is mandatory in ACP. HTTP runs on jcode's Streamable HTTP
-        // client; legacy SSE is not accepted.
-        "mcpCapabilities": {
-            "http": true,
-            "sse": false,
-        },
-        "sessionCapabilities": {
-            "close": {},
-            "fork": {},
-            "resume": {},
-        }
-    });
-
-    if profile.is_extended()
-        && let Some(object) = agent_capabilities.as_object_mut()
-    {
-        object.insert(
-            "_meta".to_string(),
-            json!({
-                "jcode": {
-                    "profile": profile.as_str(),
-                    "extensions": ["raw_server_event"]
-                }
-            }),
-        );
-    }
-
-    json!({
-        "protocolVersion": protocol_version,
-        "agentCapabilities": agent_capabilities,
-        "agentInfo": {
-            "name": "jcode",
-            "title": "Jcode",
-            "version": jcode_build_meta::pkg_version(),
-        },
-        "authMethods": [],
-    })
-}
-
 #[path = "acp_parameter_validation.rs"]
 mod parameter_validation;
 use parameter_validation::*;

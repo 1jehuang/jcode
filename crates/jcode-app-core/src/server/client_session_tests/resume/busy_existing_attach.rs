@@ -264,7 +264,20 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         other => panic!("expected history event, got {other:?}"),
     }
 
+    let mut next_turn = Box::pin(existing_agent.lock());
+    assert!(futures::poll!(&mut next_turn).is_pending());
     drop(_busy_guard);
+    let next_guard = next_turn.await;
+    #[cfg(unix)]
+    assert!(
+        !next_guard
+            .registry()
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name.starts_with("mcp__server_a__"))
+    );
+    drop(next_guard);
     #[cfg(unix)]
     {
         session_mcp::Fixture::call(&existing_registry, target_session_id, "server_b").await;

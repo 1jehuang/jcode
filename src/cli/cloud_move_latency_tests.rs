@@ -150,14 +150,14 @@ esac
             "#!/bin/sh\ncase \"$JCODE_CLOUD_LATENCY_TEST_MODE\" in history*) exec \"$JCODE_CLOUD_REAL_GIT\" \"$@\";; esac\ntouch \"$JCODE_CLOUD_LATENCY_TEST_ROOT/local-started\"\nexit 1\n",
         );
         let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
+            &jcode_env::var_os("PATH").unwrap_or_default(),
         )))
         .unwrap();
-        let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        let real_git = std::env::split_paths(&jcode_env::var_os("PATH").unwrap_or_default())
             .map(|directory| directory.join("git"))
             .find(|candidate| candidate.is_file())
             .expect("git available for tests");
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "cli::cloud_move::latency_tests::isolated_latency_child",
@@ -186,10 +186,10 @@ esac
 
 #[test]
 fn isolated_latency_child() {
-    let Ok(mode) = std::env::var(CHILD_MODE) else {
+    let Ok(mode) = jcode_env::var(CHILD_MODE) else {
         return;
     };
-    let root = PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
+    let root = PathBuf::from(jcode_env::var_os(CHILD_ROOT).unwrap());
     std::fs::write(root.join("child-ran"), "").unwrap();
     let target = Target {
         host: Some("latency-test.invalid".into()),

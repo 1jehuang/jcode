@@ -1560,8 +1560,7 @@ pub(super) async fn handle_client(
                     });
                     continue;
                 }
-                // Overrides are creation-only. In particular, never apply one to
-                // a target attachment or a repeated Subscribe on this connection.
+                // System prompt overrides apply only at creation.
                 if let Some(prompt) = new_session_system_prompt(
                     provisional_session,
                     target_session_id.as_deref(),
@@ -1569,9 +1568,7 @@ pub(super) async fn handle_client(
                 ) {
                     agent.lock().await.set_system_prompt(prompt);
                 }
-                // Every Subscribe carries an authoritative snapshot. An empty
-                // snapshot must clear terminal vars inherited by the daemon
-                // rather than retaining a prior pane's values.
+                // Empty Subscribe snapshots clear values inherited by the daemon.
                 continue_on_disconnect = requested_continuation;
                 supports_pdf_panels = requested_pdf_panels;
                 recent_history_messages = history_base.and_then(|base| base.recent_messages);
@@ -1594,13 +1591,8 @@ pub(super) async fn handle_client(
                     }
                 }
                 if let Some(target_session_id) = target_session_id {
-                    // A brand-new desktop panel has no transcript on disk until
-                    // its first prompt. Its creator connection can detach before
-                    // the panel connection arrives, while the live agent is
-                    // already registered in memory. Treat that as an existing
-                    // session or the target-aware subscribe silently creates a
-                    // different session and every subsequent command reports a
-                    // wrong-session attachment.
+                    // A new panel may have no disk transcript yet. Reattach to its
+                    // in-memory agent rather than silently creating a new session.
                     if crate::session::session_exists(&target_session_id)
                         || sessions.read().await.contains_key(&target_session_id)
                     {

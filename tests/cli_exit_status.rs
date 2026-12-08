@@ -1,9 +1,9 @@
 //! Process-level regressions for clap's CLI exit status and output streams.
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn invoke(args: &[&str]) -> Output {
     let root = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_jcode"))
+    let output = jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
         .current_dir(root.path())
         .env_clear()
         .env("HOME", root.path())

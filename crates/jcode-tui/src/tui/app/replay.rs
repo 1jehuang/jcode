@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn swarm_replay_composes_classic_images_into_distinct_panes() {
         const CHILD: &str = "JCODE_TEST_SWARM_REPLAY_CLASSIC_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             // The renderer dependency is not cfg(test), so exercise its actual
             // Zellij detection in a child process rather than changing this
             // test runner's process-wide environment or global picker.
@@ -530,7 +530,7 @@ mod tests {
                 .name()
                 .expect("named test thread")
                 .to_owned();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = jcode_env::command(std::env::current_exe().unwrap())
                 .args(["--exact", &test_name, "--nocapture"])
                 .env(CHILD, "1")
                 .env("JCODE_HOME", home.path())
