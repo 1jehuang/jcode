@@ -87,7 +87,14 @@ pub(crate) fn load_from_path(path: &Path) -> Vec<String> {
 }
 
 fn read_history(path: &Path) -> std::io::Result<Vec<String>> {
-    let content = std::fs::read_to_string(path)?;
+    // A stopped Windows replacement may leave only the previous .bak journal.
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_to_string(path.with_extension("bak"))?
+        }
+        Err(error) => return Err(error),
+    };
     let entries = content
         .lines()
         .filter_map(|line| serde_json::from_str::<String>(line).ok())
@@ -112,6 +119,14 @@ fn lock_history(path: &Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .open(path.with_extension("lock"))?;
     file.lock()?;
+    // Recover before create/append can hide a staged-away journal.
+    if !path.try_exists()? {
+        match std::fs::rename(path.with_extension("bak"), path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(file)
 }
 
