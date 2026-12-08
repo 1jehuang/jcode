@@ -24,7 +24,7 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
             for label in ["claude-otter", "claude-fox"] {
                 let saved = auth::claude::upsert_account(auth::claude::AnthropicAccount {
                     label: label.into(),
-                    access: "fixture-access".into(),
+                    access: format!("fixture-access-{label}"),
                     refresh: "fixture-refresh".into(),
                     expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
                     email: None,
@@ -32,7 +32,22 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
                     scopes: vec![],
                 })
                 .unwrap();
-                assert_eq!(saved, label);
+                let mut auth = auth::claude::load_auth_file().unwrap();
+                auth.anthropic_accounts
+                    .iter_mut()
+                    .find(|account| account.label == saved)
+                    .unwrap()
+                    .label = label.into();
+                if auth.active_anthropic_account.as_deref() == Some(&saved) {
+                    auth.active_anthropic_account = Some(label.into());
+                }
+                auth::claude::save_auth_file(&auth).unwrap();
+                assert!(
+                    auth::claude::list_accounts()
+                        .unwrap()
+                        .iter()
+                        .any(|account| account.label == label)
+                );
             }
             auth::claude::set_active_account_override(Some("claude-fox".into()));
             crate::config::Config::set_default_model(None, None).unwrap();
@@ -43,7 +58,8 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
             pool.save().unwrap();
             // The old sample is past the polling deadline, but its weekly
             // reset is still in the future. No usage endpoint may be needed.
-            let persisted = serde_json::json!({"label:claude-fox": {
+            let key = crate::usage::anthropic_usage_cache_key_for_test("fixture-access-claude-fox");
+            let persisted = serde_json::json!({(key): {
                 "last_good": {
                     "fetched_unix_ms": chrono::Utc::now().timestamp_millis() - 3_600_000,
                     "five_hour": 0.1, "five_hour_resets_at": null,
@@ -283,7 +299,19 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
 fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
     crate::env::set_var("OPENAI_API_KEY", "sk-openai-panda");
     for label in ["openai-otter", "openai-fox", "openai-panda"] {
-        auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None).unwrap();
+        let assigned =
+            auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None)
+                .unwrap();
+        let mut auth = auth::codex::load_auth_file().unwrap();
+        auth.openai_accounts
+            .iter_mut()
+            .find(|account| account.label == assigned)
+            .unwrap()
+            .label = label.into();
+        if auth.active_openai_account.as_deref() == Some(&assigned) {
+            auth.active_openai_account = Some(label.into());
+        }
+        auth::codex::save_auth_file(&auth).unwrap();
         models::clear_openai_provider_unavailability_for_account_label(Some(label));
     }
     auth::codex::set_active_account("openai-fox").unwrap();

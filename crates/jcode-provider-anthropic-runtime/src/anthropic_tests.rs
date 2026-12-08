@@ -1434,7 +1434,7 @@ async fn rejected_refresh_preserves_access_until_real_expiry() {
         .unwrap();
     for expired in [false, true] {
         jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
-            label: "claude-otter".into(),
+            label: auth::claude::primary_account_label(),
             access: "test-live-access".into(),
             refresh: refresh.into(),
             expires: chrono::Utc::now().timestamp_millis()
