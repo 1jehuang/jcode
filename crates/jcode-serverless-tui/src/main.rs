@@ -8,6 +8,8 @@ mod billing;
 mod cost;
 mod idle;
 mod runtime;
+mod session_columns;
+use session_columns::session_lines;
 mod widgets;
 
 use anyhow::{Context, Result};
@@ -311,6 +313,14 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
+        session_usage: vec![jcode_serverless::gateway::SessionUsageSnapshot {
+            tenant_id: "jeremy".into(),
+            session_id: "sess_jcode_main".into(),
+            provider: Some("anthropic".into()),
+            model: Some("sonnet".into()),
+            tokens: Some(12840),
+            api_cost_usd: Some(0.083),
+        }],
         recent_turns: vec![
             TurnSnapshot {
                 tenant_id: "jeremy".to_string(),
@@ -601,102 +611,6 @@ fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&s
                 .map(|(t, s)| (t.as_str(), s.as_str())),
         )
         .collect()
-}
-
-fn session_lines(
-    snap: &GatewayStatusSnapshot,
-    width: usize,
-    height: usize,
-    cursor: usize,
-    focused: bool,
-    now: u64,
-) -> Vec<Line<'static>> {
-    let mut lines = vec![fit_line(
-        vec![bold(
-            format!("{:<30} {:<25} DIR / REPO", "SESSION STATUS", "TENANT EMAIL"),
-            HEADER,
-        )],
-        width,
-    )];
-    let live = live_sessions(snap);
-    // Old gateways only report recent turns. They establish session identity, not time of closure.
-    let mut offline = std::collections::BTreeMap::new();
-    for t in &snap.recent_turns {
-        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
-    }
-    for c in &snap.closed_sessions {
-        offline.insert(
-            (c.tenant_id.as_str(), c.session_id.as_str()),
-            c.closed_at_unix_s,
-        );
-    }
-    offline.retain(|key, _| !live.contains(key));
-    let mut offline: Vec<_> = offline.into_iter().collect();
-    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
-    let count = live.len() + offline.len();
-    if count == 0 {
-        lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
-        return lines;
-    }
-    let selected = cursor.min(count - 1);
-    let first = (selected + 1).saturating_sub(height);
-    for (idx, ((tenant, session), status, age)) in live
-        .into_iter()
-        .map(|key| (key, "live", "-".into()))
-        .chain(offline.into_iter().map(|(key, ended)| match ended {
-            Some(ts) => (key, "closed", fmt_uptime(now.saturating_sub(ts))),
-            None => (key, "offline", "unknown".into()),
-        }))
-        .enumerate()
-        .skip(first)
-        .take(height)
-    {
-        let (label, color) = match status {
-            "live"
-                if snap
-                    .working_sessions
-                    .iter()
-                    .flatten()
-                    .any(|(t, s)| t == tenant && s == session) =>
-            {
-                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / 150)
-                    % frames.len() as u128;
-                (format!("{} Working", frames[frame as usize]), GOOD)
-            }
-            "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (idle::label(snap, tenant, session, now), INK)
-            }
-            "live" => ("● Connected".into(), INK),
-            "closed" => (format!("Closed {age} ago"), MUTED),
-            _ => ("Offline · close time unknown".into(), MUTED),
-        };
-        let mut line = fit_line(
-            vec![
-                s(format!("{label:<30} "), color),
-                s(
-                    format!("{:<25} ", clip_str(tenant_email(snap, tenant), 25)),
-                    MUTED,
-                ),
-                s(
-                    snap.active_workers
-                        .iter()
-                        .filter(|w| w.tenant_id == tenant && w.session_id == session)
-                        .max_by_key(|w| w.connected_at_unix_s)
-                        .and_then(|w| w.workdir.clone())
-                        .unwrap_or_else(|| "-".into()),
-                    INK,
-                ),
-            ],
-            width,
-        );
-        if focused && idx == selected {
-            line = line.style(Style::default().bg(SELECTION));
-        }
-        lines.push(line);
-    }
-    lines
 }
 
 fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {

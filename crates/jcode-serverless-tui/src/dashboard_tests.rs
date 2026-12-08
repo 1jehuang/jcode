@@ -80,10 +80,7 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
     assert_eq!(scrolled.len(), 2);
     let last = scrolled[1].to_string();
-    assert!(
-        last.contains("Offline") && last.contains("unknown"),
-        "{last}"
-    );
+    assert!(last.contains("Offline") && last.contains("(?)"), "{last}");
 }
 
 #[test]
@@ -138,6 +135,16 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
     assert!(wide.contains("AWS Host"));
     assert!(wide.contains("DIR / REPO"));
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "PROVIDER/MODEL",
+        "12840",
+        "$0.083",
+        "anthropic/sonnet",
+    ] {
+        assert!(wide.contains(value), "{value}: {wide}");
+    }
     assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
     assert!(wide.contains("jeremy@example.com"));
     assert_eq!(wide.lines().count(), 34);
@@ -145,18 +152,43 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     // Narrow terminal: must still render exact line count with zero wrapping panics.
     let narrow = dump(&view, &state, 60, 24).unwrap();
     assert_eq!(narrow.lines().count(), 24);
+    for value in ["TOKENS", "API EST $", "12840", "$0.083"] {
+        assert!(narrow.contains(value), "{narrow}");
+    }
 
     let mut state = state;
     let snap = state.snapshot.as_mut().unwrap();
     let mut legacy = serde_json::to_value(&*snap).unwrap();
+    legacy.as_object_mut().unwrap().remove("session_usage");
     legacy["host"]
         .as_object_mut()
         .unwrap()
         .remove("disk_profile");
     *snap = serde_json::from_value(legacy).unwrap();
+    assert!(snap.session_usage.is_empty());
     assert!(
         dump(&view, &state, 120, 34)
             .unwrap()
             .contains("Disk Profile: Unavailable")
+    );
+}
+
+#[test]
+fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].tenant_id = "another-tenant".into();
+    let rows = session_lines(&snap, 80, 20, 0, false, now_unix_s());
+    let row = rows
+        .iter()
+        .map(ToString::to_string)
+        .find(|s| s.contains("Working"))
+        .unwrap();
+    assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
+    assert!(!row.contains("sonnet") && !row.contains("12840") && !row.contains('$'));
+    assert!(
+        row.split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(3)
+            .any(|v| v == ["-", "-", "anthropic"])
     );
 }
