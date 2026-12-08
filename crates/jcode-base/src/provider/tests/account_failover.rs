@@ -883,6 +883,11 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
             use futures::StreamExt;
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
+                // The fixture leaves the global override on openai-otter, which
+                // is the initial failover source; pinning the global to a
+                // different account keeps this test catching a set_model()
+                // that wrongly rewrites the global. (4837664692)
+                auth::codex::set_active_account_override(Some("openai-wolf".into()));
                 bind_fixture_account(
                     &provider,
                     &attempts,
@@ -933,7 +938,7 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-fox"));
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-wolf")
                 );
             }
         });
