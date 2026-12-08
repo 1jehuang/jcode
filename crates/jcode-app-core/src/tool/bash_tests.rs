@@ -178,7 +178,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir(repo.join("subdir")).unwrap();
-    let original_home = std::env::var_os("JCODE_HOME");
+    let original_home = jcode_env::var_os("JCODE_HOME");
     struct RestoreHome(Option<std::ffi::OsString>);
     impl Drop for RestoreHome {
         fn drop(&mut self) {
@@ -192,7 +192,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
     crate::env::set_var("JCODE_HOME", &state);
     let name = "CLOUD_TEST_RESOURCE_TOKEN";
     let secret = "opaque-sentinel-do-not-return";
-    let original_value = std::env::var_os(name);
+    let original_value = jcode_env::var_os(name);
     crate::cloud_environment::save_environment(&repo, name, secret).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -238,7 +238,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
         assert!(!output.contains(secret));
     });
     assert_eq!(
-        std::env::var_os(name),
+        jcode_env::var_os(name),
         original_value,
         "daemon environment must not change"
     );
@@ -999,9 +999,9 @@ async fn bash_refuses_to_delete_the_home_directory() {
     // The #604 incident, at the real tool boundary.
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
+    let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
+    jcode_env::set_var("HOME", &home);
 
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("write canary");
@@ -1014,8 +1014,8 @@ async fn bash_refuses_to_delete_the_home_directory() {
         .await;
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
+        Some(value) => jcode_env::set_var("HOME", value),
+        None => jcode_env::remove_var("HOME"),
     }
 
     let error = result.expect_err("deleting HOME must be refused");
@@ -1106,9 +1106,9 @@ async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
     // early) is still gated.
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    let previous = std::env::var("HOME").ok();
+    let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.
-    unsafe { std::env::set_var("HOME", &home) };
+    jcode_env::set_var("HOME", &home);
     let canary = temp.path().join("precious.txt");
     std::fs::write(&canary, "user data").expect("canary");
 
@@ -1123,8 +1123,8 @@ async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
         .await;
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("HOME", value) },
-        None => unsafe { std::env::remove_var("HOME") },
+        Some(value) => jcode_env::set_var("HOME", value),
+        None => jcode_env::remove_var("HOME"),
     }
 
     assert!(

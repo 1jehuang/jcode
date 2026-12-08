@@ -344,12 +344,12 @@ fn parse_pmset_sleep_disabled(output: &str) -> bool {
 mod macos {
     use super::{LidBackend, LidSnapshot};
     use std::io;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     pub(super) struct MacosPmset;
 
     fn set_disablesleep(on: bool) -> io::Result<()> {
-        let output = Command::new("sudo")
+        let output = jcode_env::command("sudo")
             .args(["-n", "/usr/bin/pmset", "-a", "disablesleep"])
             .arg(if on { "1" } else { "0" })
             .stdin(Stdio::null())
@@ -369,7 +369,7 @@ mod macos {
 
     impl LidBackend for MacosPmset {
         fn snapshot(&self) -> io::Result<LidSnapshot> {
-            let output = Command::new("/usr/bin/pmset")
+            let output = jcode_env::command("/usr/bin/pmset")
                 .arg("-g")
                 .stdin(Stdio::null())
                 .output()?;
@@ -440,50 +440,13 @@ fn parse_guid(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
 #[cfg(windows)]
 mod windows {
     use super::{LidBackend, LidSnapshot};
+    use jcode_sys::windows::power::{GUID, active_scheme, read_lid_action, write_lid_action};
     use std::io;
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-    use windows_sys::Win32::System::Power::{
-        PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerSetActiveScheme,
-        PowerWriteACValueIndex, PowerWriteDCValueIndex,
-    };
-    use windows_sys::Win32::System::SystemServices::GUID_SYSTEM_BUTTON_SUBGROUP;
-    use windows_sys::core::GUID;
 
-    /// Power setting "Lid close action" (`LIDACTION`).
-    const GUID_LIDACTION: GUID = GUID::from_u128(0x5ca83367_6e45_459f_a27b_476b1d01c936);
     /// `LIDACTION` value meaning "Do nothing".
     const LID_ACTION_DO_NOTHING: u32 = 0;
 
     pub(super) struct WindowsLidAction;
-
-    fn check(code: u32, what: &str) -> io::Result<()> {
-        if code == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!(
-                "{what} failed: {}",
-                io::Error::from_raw_os_error(code as i32)
-            )))
-        }
-    }
-
-    fn active_scheme() -> io::Result<GUID> {
-        let mut ptr: *mut GUID = std::ptr::null_mut();
-        // SAFETY: PowerGetActiveScheme allocates the GUID with LocalAlloc; we
-        // copy it out and free it exactly once.
-        unsafe {
-            check(
-                PowerGetActiveScheme(std::ptr::null_mut(), &mut ptr),
-                "PowerGetActiveScheme",
-            )?;
-            if ptr.is_null() {
-                return Err(io::Error::other("PowerGetActiveScheme returned null"));
-            }
-            let scheme = *ptr;
-            LocalFree(ptr.cast());
-            Ok(scheme)
-        }
-    }
 
     fn scheme_from_snapshot(scheme: &str) -> io::Result<GUID> {
         let (data1, data2, data3, data4) = super::parse_guid(scheme)
@@ -496,74 +459,10 @@ mod windows {
         })
     }
 
-    fn write_lid_action(scheme: &GUID, ac: u32, dc: u32) -> io::Result<()> {
-        // SAFETY: all pointers reference live stack/static GUIDs.
-        unsafe {
-            check(
-                PowerWriteACValueIndex(
-                    std::ptr::null_mut(),
-                    scheme,
-                    &GUID_SYSTEM_BUTTON_SUBGROUP,
-                    &GUID_LIDACTION,
-                    ac,
-                ),
-                "PowerWriteACValueIndex",
-            )?;
-            check(
-                PowerWriteDCValueIndex(
-                    std::ptr::null_mut(),
-                    scheme,
-                    &GUID_SYSTEM_BUTTON_SUBGROUP,
-                    &GUID_LIDACTION,
-                    dc,
-                ),
-                "PowerWriteDCValueIndex",
-            )?;
-            // Re-applying the scheme makes the new values take effect now. Only
-            // do that when it is still the active plan, so restoring never
-            // switches away from a plan the user picked in the meantime.
-            let is_active = active_scheme().is_ok_and(|active| {
-                (active.data1, active.data2, active.data3, active.data4)
-                    == (scheme.data1, scheme.data2, scheme.data3, scheme.data4)
-            });
-            if !is_active {
-                return Ok(());
-            }
-            check(
-                PowerSetActiveScheme(std::ptr::null_mut(), scheme),
-                "PowerSetActiveScheme",
-            )
-        }
-    }
-
     impl LidBackend for WindowsLidAction {
         fn snapshot(&self) -> io::Result<LidSnapshot> {
             let scheme = active_scheme()?;
-            let mut ac = 0u32;
-            let mut dc = 0u32;
-            // SAFETY: out-pointers reference live locals.
-            unsafe {
-                check(
-                    PowerReadACValueIndex(
-                        std::ptr::null_mut(),
-                        &scheme,
-                        &GUID_SYSTEM_BUTTON_SUBGROUP,
-                        &GUID_LIDACTION,
-                        &mut ac,
-                    ),
-                    "PowerReadACValueIndex",
-                )?;
-                check(
-                    PowerReadDCValueIndex(
-                        std::ptr::null_mut(),
-                        &scheme,
-                        &GUID_SYSTEM_BUTTON_SUBGROUP,
-                        &GUID_LIDACTION,
-                        &mut dc,
-                    ),
-                    "PowerReadDCValueIndex",
-                )?;
-            }
+            let (ac, dc) = read_lid_action(&scheme)?;
             Ok(LidSnapshot::Windows {
                 scheme: super::format_guid(scheme.data1, scheme.data2, scheme.data3, scheme.data4),
                 ac_lid_action: ac,

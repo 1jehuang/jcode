@@ -46,6 +46,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) autojudge_enabled: Option<bool>,
     pub(super) is_canary: bool,
     pub(super) testing_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) runtime: Option<String>,
     pub(super) working_dir: Option<String>,
     #[serde(default)]
     pub(super) original_working_dir: Option<String>,
@@ -116,6 +118,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.autojudge_enabled != current.autojudge_enabled
         || prev.is_canary != current.is_canary
         || prev.testing_build != current.testing_build
+        || prev.runtime != current.runtime
         || prev.working_dir != current.working_dir
         || prev.original_working_dir != current.original_working_dir
         || prev.short_name != current.short_name
