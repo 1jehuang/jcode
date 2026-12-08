@@ -149,6 +149,12 @@ fn scan_session_store(
         if indexed_ids.contains(stem) {
             continue;
         }
+        // is_debug snapshots miss spawned workers; the runtime
+        // internal_pids marker is the authoritative skip signal, matching
+        // the indexed path above.
+        if crate::storage::session_is_internal(stem) {
+            continue;
+        }
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
