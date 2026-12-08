@@ -1,10 +1,4 @@
-#[path = "server_events_reload_guard.rs"]
-mod reload_guard;
-pub(super) use reload_guard::record_auto_reload_attempt;
-use reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
-#[cfg(test)]
-use reload_guard::{auto_reload_loop_guard_tripped_at, format_next_auto_reload_loop_guard};
-
+use super::auto_reload_loop_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
