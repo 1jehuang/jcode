@@ -14,9 +14,9 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     // and per-test overrides can re-register a different stub.
     register_test_external_runtimes();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let prev_subscription =
-        std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
+        jcode_env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     let mut profile_env_keys = vec![
         "JCODE_ANTIGRAVITY_CLI",
         "OPENROUTER_API_KEY",
@@ -57,7 +57,7 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     }
     let saved_profile_env = profile_env_keys
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
     crate::env::set_var("JCODE_HOME", temp.path());
     for (key, _) in &saved_profile_env {
@@ -129,7 +129,7 @@ fn openai_compatible_profile_catalog_cache_is_stale_at_soft_refresh_boundary() {
 }
 
 fn with_env_var<T>(key: &str, value: &str, f: impl FnOnce() -> T) -> T {
-    let prev = std::env::var_os(key);
+    let prev = jcode_env::var_os(key);
     crate::env::set_var(key, value);
     let result = f();
     if let Some(prev) = prev {
@@ -163,7 +163,7 @@ fn save_test_openai_compatible_login_config(default_model: &str) {
 }
 
 fn save_test_openrouter_model_cache(namespace: &str, source_api_base: &str, model_ids: &[&str]) {
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
     let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
     std::fs::create_dir_all(&cache_dir).expect("create model cache dir");
     let cache = jcode_provider_openrouter::DiskCache {

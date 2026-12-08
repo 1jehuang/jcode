@@ -278,7 +278,7 @@ fn retention_dimension_scores(e: &RetentionJourneyEvidence) -> RetentionDimensio
 async fn retention_readiness_scorecard() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("retention readiness home");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let _home_restore = RetentionHomeRestore(previous_home);
 

@@ -21,7 +21,7 @@ async fn handle_get_model_catalog_preserves_live_service_tier() {
 async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: bool) {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_busy_model_catalog_fallback";

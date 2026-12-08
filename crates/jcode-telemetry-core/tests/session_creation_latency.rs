@@ -2,13 +2,12 @@
 //! The subprocess proxy accepts CONNECT and never answers. No telemetry leaves
 //! loopback, and process-global clients/environment cannot leak between tests.
 use std::net::TcpListener;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[test]
 fn session_creation_does_not_wait_for_unreachable_telemetry() {
     const CHILD: &str = "JCODE_TEST_SESSION_LATENCY_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         jcode_telemetry_core::begin_session("test-provider", "test-model");
         jcode_telemetry_core::record_turn();
         // record_turn queues session_start even when the endpoint is offline.
@@ -32,7 +31,7 @@ fn session_creation_does_not_wait_for_unreachable_telemetry() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "session_creation_does_not_wait_for_unreachable_telemetry",

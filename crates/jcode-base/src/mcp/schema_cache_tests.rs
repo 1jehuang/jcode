@@ -159,9 +159,7 @@ fn load_save_roundtrip_via_temp_home() {
     let _guard = crate::storage::lock_test_env();
     let tmp = tempfile::tempdir().unwrap();
     // Point the jcode dir at a temp location.
-    unsafe {
-        std::env::set_var("JCODE_HOME", tmp.path());
-    }
+    jcode_env::set_var("JCODE_HOME", tmp.path());
 
     let mut cache = McpSchemaCache::default();
     let config = cfg("node", &["s.js"]);
@@ -173,9 +171,7 @@ fn load_save_roundtrip_via_temp_home() {
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "alpha");
 
-    unsafe {
-        std::env::remove_var("JCODE_HOME");
-    }
+    jcode_env::remove_var("JCODE_HOME");
 }
 
 /// Every session reports each shared server's connection. Only the first
@@ -185,9 +181,7 @@ fn load_save_roundtrip_via_temp_home() {
 fn sync_server_writes_once_skips_repeats_and_notices_external_edits() {
     let _guard = crate::storage::lock_test_env();
     let tmp = tempfile::tempdir().unwrap();
-    unsafe {
-        std::env::set_var("JCODE_HOME", tmp.path());
-    }
+    jcode_env::set_var("JCODE_HOME", tmp.path());
     let config = cfg("node", &["sync.js"]);
     let tools = vec![tool("alpha"), tool("beta")];
 
@@ -222,7 +216,5 @@ fn sync_server_writes_once_skips_repeats_and_notices_external_edits() {
             .map(|t| t.len()),
         Some(1)
     );
-    unsafe {
-        std::env::remove_var("JCODE_HOME");
-    }
+    jcode_env::remove_var("JCODE_HOME");
 }

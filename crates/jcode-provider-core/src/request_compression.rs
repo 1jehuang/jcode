@@ -11,13 +11,10 @@
 //! (after the socket buffer fills) gives a passive estimate of upload
 //! bandwidth. No probe traffic is ever sent.
 //!
-//! The pull-rate estimate is an upper bound: the kernel send buffer absorbs
-//! some bytes at memory speed, and it autotunes larger on reused connections
-//! (a shaped 8 Mbit link read as 8.7 Mbit on a fresh connection, drifting
-//! toward ~20 Mbit). That bias only ever argues against compressing, and with
-//! gzip-1 the break-even uplink for a 2x body is ~400 Mbit
-//! (`saved_bits / bw == raw / CODEC_BYTES_PER_SEC`), so a 2-3x overestimate
-//! changes decisions only on links that are already near gigabit.
+//! Local buffer drains are not network acknowledgments. Discard bursts too
+//! short to establish backpressure, react immediately to slower transfers,
+//! and smooth recovery in seconds per bit so one fast writer cannot erase
+//! a congested upload observed by another session.
 //!
 //! Measured break-even (Anthropic, shaped uplink, gzip-1):
 //! - >= 50 Mbit/s: neutral within noise, even at 900 KB.
@@ -57,9 +54,10 @@ impl CompressionMode {
 
 /// Bodies smaller than this are never compressed: savings are below noise.
 pub const MIN_COMPRESS_BYTES: usize = 32 * 1024;
-/// Assumed uplink before any measurement exists. Typical fixed broadband;
-/// conservative enough that fast links only compress very large bodies.
-const DEFAULT_UPLINK_BPS: f64 = 50e6;
+/// With no recent evidence, favor compression for conversation-sized bodies.
+const DEFAULT_UPLINK_BPS: f64 = 10e6;
+const MIN_SAMPLE_DURATION: Duration = Duration::from_millis(10);
+const ESTIMATE_LIFETIME: Duration = Duration::from_secs(300);
 /// Combined client encode + provider decode throughput, in bytes per second.
 /// flate2 level 1 measured ~200 MB/s on session JSON; halved for decode and
 /// slower client CPUs.
@@ -77,37 +75,47 @@ const EWMA_ALPHA: f64 = 0.35;
 #[derive(Debug, Clone, Copy)]
 struct UplinkEstimate {
     bps: f64,
-    samples: u32,
+    measured: Instant,
 }
 
 static UPLINK: Mutex<Option<UplinkEstimate>> = Mutex::new(None);
 
 /// Current uplink estimate in bits per second, if any sample has been taken.
 pub fn uplink_estimate_bps() -> Option<f64> {
-    UPLINK.lock().ok().and_then(|g| g.map(|e| e.bps))
+    UPLINK
+        .lock()
+        .ok()?
+        .filter(|e| e.measured.elapsed() < ESTIMATE_LIFETIME)
+        .map(|e| e.bps)
 }
 
-fn record_uplink_sample(bps: f64) {
-    if !bps.is_finite() || bps <= 0.0 {
-        return;
+/// HTTP body pulls and WebSocket writes both measure userspace handoff. A
+/// near-instant handoff is possible on a saturated socket with buffer space.
+fn record_upload(bytes: usize, elapsed: Duration) -> Option<f64> {
+    if bytes < SAMPLE_CHUNK_BYTES * 2 || elapsed < MIN_SAMPLE_DURATION {
+        return None;
     }
-    // Clamp so one absurd sample (all bytes buffered) cannot dominate.
-    let bps = bps.clamp(0.25e6, 2e9);
-    if let Ok(mut guard) = UPLINK.lock() {
-        let next = match *guard {
-            None => UplinkEstimate { bps, samples: 1 },
-            Some(prev) => UplinkEstimate {
-                bps: prev.bps + EWMA_ALPHA * (bps - prev.bps),
-                samples: prev.samples.saturating_add(1),
-            },
-        };
-        *guard = Some(next);
-    }
+    let bps = (bytes as f64 * 8.0 / elapsed.as_secs_f64()).clamp(1e3, 2e9);
+    let mut guard = UPLINK.lock().ok()?;
+    let estimate = match *guard {
+        Some(prev) if prev.measured.elapsed() < ESTIMATE_LIFETIME && prev.bps < bps => {
+            1.0 / ((1.0 - EWMA_ALPHA) / prev.bps + EWMA_ALPHA / bps)
+        }
+        _ => bps,
+    };
+    *guard = Some(UplinkEstimate {
+        bps: estimate,
+        measured: Instant::now(),
+    });
+    Some(estimate)
 }
 
 fn reset_uplink_for_tests(value: Option<f64>) {
     if let Ok(mut guard) = UPLINK.lock() {
-        *guard = value.map(|bps| UplinkEstimate { bps, samples: 1 });
+        *guard = value.map(|bps| UplinkEstimate {
+            bps,
+            measured: Instant::now(),
+        });
     }
 }
 
@@ -143,7 +151,7 @@ const MAX_ZSTD_EXPANSION: usize = 50;
 /// proxied base URL are never assumed to support compressed bodies.
 pub fn endpoint_encoding(url: &str) -> Option<BodyEncoding> {
     let rest = url.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     let path = &rest[host.len()..];
     match host.to_ascii_lowercase().as_str() {
         "api.anthropic.com" if path.starts_with("/v1/messages") => Some(BodyEncoding::Gzip),
@@ -264,9 +272,7 @@ pub fn should_compress_stream_message(raw_len: usize, mode: CompressionMode) -> 
 /// Feed an externally measured upload (for example a WebSocket writer that
 /// timed `bytes` draining over `elapsed`) into the shared uplink estimate.
 pub fn record_external_uplink_sample(bytes: usize, elapsed: Duration) {
-    if bytes >= SAMPLE_CHUNK_BYTES * 2 && !elapsed.is_zero() {
-        record_uplink_sample(bytes as f64 * 8.0 / elapsed.as_secs_f64().max(0.001));
-    }
+    record_upload(bytes, elapsed);
 }
 
 /// Bytes a stream writer should skip before timing an upload sample: these
@@ -373,20 +379,15 @@ impl UploadSampler {
         if end == self.total
             && let Some((from, at)) = self.clock_start
         {
-            let elapsed = now.duration_since(at).as_secs_f64();
+            let elapsed = now.duration_since(at);
             let bytes = start.saturating_sub(from);
-            if bytes >= SAMPLE_CHUNK_BYTES * 2 {
-                // Sub-millisecond drains mean the buffer swallowed everything:
-                // the link is at least this fast, which still safely says
-                // "fast uplink" after clamping.
-                let bps = bytes as f64 * 8.0 / elapsed.max(0.001);
-                record_uplink_sample(bps);
+            if let Some(estimate) = record_upload(bytes, elapsed) {
                 jcode_logging::info(&format!(
-                    "request_compression: uplink sample {:.1}Mbit ({}B in {:.0}ms), estimate now {:.1}Mbit",
-                    bps / 1e6,
+                    "request_compression: uplink sample {:.2}Mbit ({}B in {}ms), estimate now {:.2}Mbit",
+                    bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1e6,
                     bytes,
-                    elapsed * 1000.0,
-                    uplink_estimate_bps().unwrap_or(bps) / 1e6
+                    elapsed.as_millis(),
+                    estimate / 1e6
                 ));
             }
         }

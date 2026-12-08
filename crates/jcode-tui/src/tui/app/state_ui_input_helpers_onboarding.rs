@@ -69,6 +69,9 @@ impl App {
                     seconds_left,
                 }
             }
+            Some(OnboardingPhase::Serverless { page }) => {
+                OnboardingWelcomeKind::Serverless(page.view())
+            }
             _ => OnboardingWelcomeKind::Suggestions,
         }
     }
