@@ -1,4 +1,28 @@
 use super::*;
+use jcode_provider_core::request_compression::CompressionMode;
+
+#[derive(Debug)]
+pub(super) struct AnthropicSendFailure;
+
+impl std::fmt::Display for AnthropicSendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Failed to send request to Anthropic API")
+    }
+}
+
+fn needs_http1_retry(error: &anyhow::Error) -> bool {
+    error.is::<AnthropicSendFailure>()
+        && format!("{error:#}").contains("http2 error: keep-alive timed out")
+}
+
+// A stalled upload is better evidence for this request than the shared uplink
+// estimate. Always still enforces the endpoint and minimum-size checks.
+fn attempt_compression(mode: CompressionMode, retry_http1: bool) -> CompressionMode {
+    match (mode, retry_http1) {
+        (CompressionMode::Auto, true) => CompressionMode::Always,
+        _ => mode,
+    }
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -18,7 +42,11 @@ pub(super) async fn run_stream_with_retries(
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
 ) {
-    let usage_label = usage_recording::credential_label(is_oauth, &initial_token);
+    let usage_label = if direct_transport.tenant {
+        None
+    } else {
+        usage_recording::credential_label(is_oauth, &initial_token)
+    };
     let mut token = initial_token;
     let mut last_error = None;
     let mut next_retry_delay = None;
@@ -33,6 +61,7 @@ pub(super) async fn run_stream_with_retries(
     let mut retry_max = MAX_RETRIES;
     let mut first_failure_at: Option<std::time::Instant> = None;
 
+    let mut retry_http1 = false;
     for attempt in 0..TRANSPORT_MAX_RETRIES {
         if attempt > 0 {
             // Exponential backoff with jitter: ~1s, ~2s, ~4s
@@ -70,6 +99,17 @@ pub(super) async fn run_stream_with_retries(
         // guarantees a brand-new TCP+TLS connection.
         let attempt_client = if attempt == 0 {
             client.clone()
+        } else if retry_http1 {
+            match jcode_provider_core::fresh_http1_transport_client() {
+                Ok(client) => client,
+                Err(error) => {
+                    let _ = tx
+                        .send(Err(anyhow::Error::new(error)
+                            .context("Building Anthropic HTTP/1.1 retry client")))
+                        .await;
+                    return;
+                }
+            }
         } else {
             jcode_provider_core::fresh_transport_client()
         };
@@ -84,25 +124,47 @@ pub(super) async fn run_stream_with_retries(
             &model_name,
             &oauth_session_id,
             &direct_transport,
+            attempt_compression(
+                if direct_transport.tenant {
+                    CompressionMode::Off
+                } else {
+                    jcode_base::provider::request_compression_mode()
+                },
+                retry_http1,
+            ),
             &mut response_accepted,
             usage_label.as_deref(),
         )
         .await
         {
             Ok(()) => {
-                let _ = attempt_guard.finish().await;
+                attempt_guard.finish().await;
                 return; // Success
             }
             Err(e) => {
                 let saw_output = attempt_guard.finish().await;
+                // Tenant inference is exactly one attempt. Never roll back or
+                // replay streamed tools/text, and never log an upstream body
+                // before the tenant facade can redact it.
+                if direct_transport.tenant {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
                 // Use the full anyhow source chain ({:#}) rather than just the top
                 // context. The underlying cause (e.g. the HTTP/2 "stream error" or
                 // a connection reset) lives deeper than "Failed to send request to
                 // Anthropic API", and the retry classifier needs to see it.
                 let error_str = format!("{e:#}").to_lowercase();
 
+                // The cloud router owns request-local account selection and
+                // refresh. Never retry against or consult the host's saved pool
+                // before exposing an initial tenant auth/quota failure.
                 // OAuth auth failures: force refresh and retry once immediately.
-                if is_oauth && is_oauth_auth_error(&error_str) && !attempted_forced_refresh {
+                if !direct_transport.tenant
+                    && is_oauth
+                    && is_oauth_auth_error(&error_str)
+                    && !attempted_forced_refresh
+                {
                     attempted_forced_refresh = true;
                     jcode_base::logging::info(
                         "Anthropic OAuth authentication failed, forcing token refresh...",
@@ -145,7 +207,8 @@ pub(super) async fn run_stream_with_retries(
                 // recommendation, then the curated flagship-first quality order,
                 // and never downgrades to a cheaper tier when a stronger model is
                 // available (see `anthropic_fallback_model`).
-                if is_model_not_found_error(&error_str)
+                if !direct_transport.tenant
+                    && is_model_not_found_error(&error_str)
                     && !saw_output
                     && let Some(fallback) = anthropic_fallback_model(&tried_models, &error_str)
                 {
@@ -177,7 +240,8 @@ pub(super) async fn run_stream_with_retries(
                 // Anthropic OAuth can reject Fable with a model-scoped weekly
                 // quota error before the usage cache observes the exhausted
                 // window. This is terminal for Fable, not a transient 429.
-                if is_oauth
+                if !direct_transport.tenant
+                    && is_oauth
                     && !saw_output
                     && is_fable_scoped_limit_error(&model_name, &error_str)
                     && let Some(fallback) =
@@ -315,6 +379,12 @@ pub(super) async fn run_stream_with_retries(
                 let is_transport_fault =
                     jcode_provider_core::is_transient_transport_error(&error_str);
                 if should_retry_transient(&error_str, attempt, since_first_failure) {
+                    if !retry_http1 && needs_http1_retry(&e) {
+                        retry_http1 = true;
+                        jcode_base::logging::info(
+                            "Anthropic HTTP/2 keepalive timed out before headers, retrying this request over HTTP/1.1",
+                        );
+                    }
                     if is_transport_fault {
                         retry_max = TRANSPORT_MAX_RETRIES;
                     }
@@ -327,12 +397,16 @@ pub(super) async fn run_stream_with_retries(
                             "Transient error after partial output; rolling back partial attempt and retrying: {}",
                             e
                         ));
-                        let _ = tx
+                        if tx
                             .send(Ok(StreamEvent::RetryRollback {
                                 attempt: attempt + 2,
                                 max: retry_max,
                             }))
-                            .await;
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
                     } else {
                         jcode_base::logging::info(&format!("Transient error, will retry: {}", e));
                     }
@@ -342,7 +416,7 @@ pub(super) async fn run_stream_with_retries(
                 }
 
                 // Non-retryable or final attempt
-                if is_oauth && is_oauth_auth_error(&error_str) {
+                if !direct_transport.tenant && is_oauth && is_oauth_auth_error(&error_str) {
                     let _ = tx
                         .send(Err(anyhow::anyhow!(
                             "{}\n\nClaude OAuth authentication failed. Run `jcode login --provider claude` (preferred) or `claude`, then retry.",
@@ -377,5 +451,44 @@ pub(super) async fn run_stream_with_retries(
                 e
             )))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod transport_retry_tests {
+    use super::*;
+
+    #[test]
+    fn http1_fallback_promotes_only_automatic_compression() {
+        use CompressionMode::*;
+        for (configured, normal, fallback) in [
+            (Off, Off, Off),
+            (Auto, Auto, Always),
+            (Always, Always, Always),
+        ] {
+            assert_eq!(attempt_compression(configured, false), normal);
+            assert_eq!(attempt_compression(configured, true), fallback);
+        }
+    }
+
+    #[test]
+    fn http1_retry_requires_pre_header_send_and_h2_keepalive_timeout() {
+        let h2_fault =
+            "client error (SendRequest): http2 error: keep-alive timed out: operation timed out";
+        assert!(needs_http1_retry(
+            &anyhow::anyhow!(h2_fault).context(AnthropicSendFailure)
+        ));
+        // A body read or server-supplied error with identical text is not a send failure.
+        assert!(!needs_http1_retry(&anyhow::anyhow!(h2_fault)));
+        for other in [
+            "connection reset",
+            "http2 error: GOAWAY",
+            "Initial response timeout",
+            "keep-alive timed out",
+        ] {
+            assert!(!needs_http1_retry(
+                &anyhow::anyhow!(other).context(AnthropicSendFailure)
+            ));
+        }
     }
 }

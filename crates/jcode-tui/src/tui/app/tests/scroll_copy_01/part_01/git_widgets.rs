@@ -68,7 +68,7 @@ fn changes_widget_end_to_end_on_real_git_repo() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().canonicalize().unwrap();
     let git = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = jcode_env::command("git")
             .args([
                 "-c",
                 "user.email=t@t",

@@ -4,7 +4,23 @@
 
 use super::*;
 use crate::protocol::SwarmMemberStatus;
-use crate::tui::{BackgroundTaskRow, BackgroundTaskRowStatus};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundTaskRowStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+/// Compact presentation state for one retained background task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundTaskRow {
+    pub task_id: String,
+    pub label: String,
+    pub percent: Option<f32>,
+    pub status: BackgroundTaskRowStatus,
+    /// When a successful task stopped being actionable, retained until session closure.
+    pub completed_at: Option<std::time::Instant>,
+}
 
 /// Finished shells and agents listed under `Completed`.
 const COMPLETED_CAP: usize = 10;

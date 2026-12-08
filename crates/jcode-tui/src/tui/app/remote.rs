@@ -1,5 +1,9 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "remote_disconnected_commands.rs"]
+mod disconnected_commands;
+use disconnected_commands::handle_disconnected_local_command;
+
 #[path = "remote_scroll_delta.rs"]
 pub(super) mod scroll_delta;
 use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
@@ -1858,27 +1862,6 @@ async fn parse_and_inject_key(
         .await
         .map_err(|e| e.to_string())?;
     Ok(format!("injected {:?} with {:?}", key_code, modifiers))
-}
-
-fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    if trimmed.split_whitespace().next() == Some("/tasks") && !app.pending_images.is_empty() {
-        app.set_status_notice("Send or stash attached images before opening tasks");
-        return true;
-    }
-    let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
-
-    if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
-        app.input.clear();
-        app.cursor_pos = 0;
-        app.reset_tab_completion();
-        app.sync_model_picker_preview_from_input();
-        app.clear_input_undo_history();
-    }
-
-    handled
 }
 
 fn queue_message_for_reconnect(app: &mut App) {

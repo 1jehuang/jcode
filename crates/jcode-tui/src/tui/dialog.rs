@@ -8,7 +8,10 @@ use ratatui::prelude::*;
 mod render;
 #[path = "dialog_tasks.rs"]
 mod tasks;
-pub use tasks::{ShellTask, TAIL_LINES, TaskTarget, TasksSnapshot, read_output_tail, task_pill};
+pub use tasks::{
+    BackgroundTaskRow, BackgroundTaskRowStatus, ShellTask, TAIL_LINES, TaskTarget, TasksSnapshot,
+    read_output_tail, task_pill,
+};
 pub(crate) use tasks::{open_task_file, single_line};
 
 #[derive(Debug, Clone, PartialEq)]
