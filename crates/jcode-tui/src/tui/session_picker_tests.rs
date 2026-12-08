@@ -669,8 +669,7 @@ fn test_active_highlight_tokens_strips_qualifiers_and_keeps_free_text() {
 fn test_loading_preview_refreshes_search_index_for_picker_filtering() {
     let _env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp dir");
-    let previous_home = jcode_env::var("JCODE_HOME").ok();
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let _home = crate::env::EnvVarGuard::set("JCODE_HOME", temp.path());
 
     let mut session = Session::create_with_id(
         "session_preview_search".to_string(),
@@ -705,12 +704,6 @@ fn test_loading_preview_refreshes_search_index_for_picker_filtering() {
     picker.search_query = "needle hidden".to_string();
     picker.rebuild_items();
     assert_eq!(picker.visible_sessions.len(), 1);
-
-    if let Some(previous_home) = previous_home {
-        crate::env::set_var("JCODE_HOME", previous_home);
-    } else {
-        crate::env::remove_var("JCODE_HOME");
-    }
 }
 
 #[test]
@@ -941,8 +934,7 @@ fn test_search_typing_and_word_delete_work_through_keyboard_path() {
 fn test_search_hint_line_lists_qualifier_keys_in_rendered_frame() {
     let _env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp dir");
-    let previous_home = std::env::var("JCODE_HOME").ok();
-    crate::env::set_var("JCODE_HOME", temp.path());
+    let _home = crate::env::EnvVarGuard::set("JCODE_HOME", temp.path());
     let mut picker = SessionPicker::new(vec![make_session(
         "hint_session",
         "hint",
@@ -961,17 +953,12 @@ fn test_search_hint_line_lists_qualifier_keys_in_rendered_frame() {
         picker.poll_transcript_search();
     }
 
-    if let Some(previous_home) = previous_home {
-        crate::env::set_var("JCODE_HOME", previous_home);
-    } else {
-        crate::env::remove_var("JCODE_HOME");
-    }
-
     // 120 cols is the default terminal width where the old title-bar hint
     // lost its tail (debug:/canary:/after:/before: never rendered). The
-    // resume card is bounded (30-52 cols), so the qualifier keys wrap onto
-    // the search row plus continuation rows inside the card; every key must
-    // be visible somewhere in the rendered frame.
+    // resume card is bounded (30-52 cols), so the qualifier keys share the
+    // single search row: the packed hint truncates with an ellipsis at the
+    // card edge instead of wrapping onto continuation rows that would steal
+    // session-list height.
     let lines = onboarding::render_onboarding_picker_lines(&mut picker, 120, 40);
     let hint_line = lines
         .iter()
@@ -981,21 +968,15 @@ fn test_search_hint_line_lists_qualifier_keys_in_rendered_frame() {
         hint_line.contains("model:"),
         "first hint row missing model:"
     );
-    let hint_text = lines.join("\n");
-    for key in [
-        "filters:",
-        "model:",
-        "provider:",
-        "source:",
-        "dir:",
-        "saved:",
-        "debug:",
-        "canary:",
-        "after:",
-        "before:",
-    ] {
-        assert!(hint_text.contains(key), "hint rows missing {key}");
-    }
+    // The full key list cannot fit inside the bounded card (30-52 cols),
+    // so the packed hint stops at a key boundary; the remaining keys are
+    // simply not shown, never wrapped onto a second row.
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("Esc to clear") && line.contains("after:")),
+        "hint must not spill onto continuation rows"
+    );
 
     // The active query is echoed in the card's search row, and the query row
     // keeps the state suffix; there is no full-width title bar under the

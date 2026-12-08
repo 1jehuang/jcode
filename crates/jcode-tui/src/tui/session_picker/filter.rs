@@ -1,4 +1,4 @@
-use super::loading::{parse_search_query, query_is_pure_free_text, session_matches_picker_query};
+use super::loading::{parse_search_query, query_is_pure_free_text};
 use super::*;
 
 #[derive(Default)]
@@ -200,11 +200,6 @@ impl SessionPicker {
         query.trim().to_lowercase()
     }
 
-    /// Check if a session matches the current search query.
-    fn session_matches_search(session: &SessionInfo, query: &str) -> bool {
-        session_matches_picker_query(session, query)
-    }
-
     fn all_session_refs(&self) -> Vec<SessionRef> {
         let mut refs = Vec::new();
         if !self.all_server_groups.is_empty() {
@@ -248,39 +243,42 @@ impl SessionPicker {
         // scheduled immediately on the worker alongside transcript search,
         // never on the UI thread. Reconsider all sessions for new worker results.
         //
-        // A qualifier token switches the match mode: the query is no longer
-        // plain free text, so it must go through the structured matcher
-        // (`debug:yes` matches sessions whose index never contains that raw
-        // text, and a bare half-typed `model:` imposes no constraint yet).
-        // Pure free-text queries consume worker evidence only, exactly like
-        // master: literal metadata and identity fields also match on the
-        // worker, regardless of history size, so the UI thread never re-runs
-        // token scans inline.
+        // Free text always worker-matches (the same fuzzy/transcript path as
+        // pure free-text queries), even when the query also carries qualifier
+        // tokens: the qualifiers are ANDed on top via `qualifiers_match`, not
+        // a switch away from typo-tolerant evidence. A qualifier-only query
+        // (`saved:yes`, bare `model:`) imposes no free-text constraint.
         let candidates = self.all_session_refs();
-        let qualifier_mode = !query_is_pure_free_text(&normalized);
-        if qualifier_mode {
-            // Structured matching runs synchronously and its results are final,
-            // so there is nothing to wait for: drop the hold immediately
-            // instead of keeping the previous query's rows on screen.
-            self.search_selection.held = None;
-        }
+        let qualifiers = if query_is_pure_free_text(&normalized) {
+            None
+        } else {
+            let parsed = parse_search_query(&normalized);
+            Some((parsed.free_tokens.is_empty(), parsed))
+        };
 
         let matches = candidates
             .into_iter()
             .filter(|session_ref| {
-                self.session_by_ref(*session_ref).is_some_and(|session| {
-                    (qualifier_mode && Self::session_matches_search(session, &normalized))
-                        || (!qualifier_mode && self.transcript_search.contains(&session.id))
-                })
+                self.session_by_ref(*session_ref)
+                    .is_some_and(|session| match &qualifiers {
+                        Some((true, parsed)) => parsed.qualifiers_match(session),
+                        Some((false, parsed)) => {
+                            self.transcript_search.contains(&session.id)
+                                && parsed.qualifiers_match(session)
+                        }
+                        None => self.transcript_search.contains(&session.id),
+                    })
             })
             .collect::<Vec<_>>();
 
-        // Until the worker reports for this query, keep the rows already on
-        // screen instead of blanking the list or showing a partial one.
+        // Worker evidence still settles for qualifier queries carrying free
+        // text, and qualifier-only matches are final once computed, so a hold
+        // would only delay them. Release any hold once the worker finished.
         let hold = self.search_selection.holding()
             && self.transcript_search.pending()
             && !self.transcript_search.has_results()
-            && (self.transcript_search.defers_metadata() || matches.is_empty());
+            && (self.transcript_search.defers_metadata() || matches.is_empty())
+            && qualifiers.is_none_or(|(qualifier_only, _)| !qualifier_only);
         let matches = match self.search_selection.held.take() {
             Some(held) if hold => {
                 let by_id: std::collections::HashMap<&str, SessionRef> = self
@@ -377,7 +375,11 @@ impl SessionPicker {
                 }))
             });
         }
-        if filter_mode != SessionFilterMode::Active && self.search_query.trim().is_empty() {
+        if !matches!(
+            filter_mode,
+            SessionFilterMode::Active | SessionFilterMode::Latest
+        ) && self.search_query.trim().is_empty()
+        {
             filtered.sort_by_key(|session_ref| {
                 std::cmp::Reverse(self.session_by_ref(*session_ref).and_then(|session| {
                     self.session_recently_closed(session)
@@ -645,6 +647,7 @@ impl SessionPicker {
             for session_ref in &filtered_refs {
                 if let Some(session) = self.session_by_ref(*session_ref)
                     && self.session_recently_closed(session)
+                    && !current_dir_ids.contains(&session.id)
                 {
                     saved_ids.insert(session.id.clone());
                     self.push_visible_session(*session_ref);
@@ -761,7 +764,10 @@ impl SessionPicker {
                         .get(*group_idx)
                         .filter(|group| group.icon == "☁" && !group.is_running)
                         .and_then(|group| group.sessions.get(*session_idx))
-                        .is_some_and(|session| !saved_ids.contains(&session.id)),
+                        .is_some_and(|session| {
+                            !saved_ids.contains(&session.id)
+                                && !current_dir_ids.contains(&session.id)
+                        }),
                     _ => false,
                 })
                 .collect();
