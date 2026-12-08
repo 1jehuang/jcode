@@ -7,9 +7,22 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
+
+mod channel;
+
+#[cfg(all(test, unix))]
+mod environment_tests;
+
+#[derive(Debug)]
+pub(super) struct ChannelConnectionFailure;
+impl std::fmt::Display for ChannelConnectionFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("session-scoped MCP channel connection failed")
+    }
+}
 
 /// Shared communication handle for an MCP server.
 /// Multiple sessions can hold clones of this and send concurrent requests.
@@ -27,6 +40,7 @@ pub struct McpHandle {
     tools: Arc<std::sync::RwLock<Vec<McpToolDef>>>,
     /// Reply timeout applied to every request on this server.
     request_timeout: std::time::Duration,
+    channel_route: Arc<std::sync::Mutex<channel::ChannelRoute>>,
 }
 
 /// Removes waiters on timeout, send failure and cancellation of the caller.
@@ -65,6 +79,23 @@ pub fn request_timeout_for(config: &McpServerConfig) -> std::time::Duration {
 }
 
 impl McpHandle {
+    pub fn is_channel_server(&self) -> bool {
+        self.capabilities
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_channel_server()
+    }
+
+    pub(super) fn activate_channel(&self) {
+        if self.is_closed() {
+            return;
+        }
+        self.channel_route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .activate();
+    }
+
     /// Send a request and wait for response
     pub async fn request(&self, method: &str, params: Option<Value>) -> Result<JsonRpcResponse> {
         let id = self.request_id.fetch_add(1, Ordering::SeqCst);
@@ -197,6 +228,15 @@ impl McpClient {
         config: &McpServerConfig,
         working_dir: Option<&std::path::Path>,
     ) -> Result<Self> {
+        Self::connect_for_session(name, config, working_dir, None).await
+    }
+
+    pub(super) async fn connect_for_session(
+        name: String,
+        config: &McpServerConfig,
+        working_dir: Option<&std::path::Path>,
+        owner: Option<&str>,
+    ) -> Result<Self> {
         if let Some(transport) = config.remote_transport() {
             return Self::connect_remote(name, config, transport).await;
         }
@@ -217,7 +257,8 @@ impl McpClient {
             suppress_browser_launch(&mut env, &config.env);
         }
 
-        let mut command = jcode_env::tokio_command(&config.command);
+        let mut command = jcode_env::command(&config.command);
+        command.env_clear();
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }
@@ -227,15 +268,51 @@ impl McpClient {
             .env(crate::inherited_children::MCP_CHILD_MARKER_ENV, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
+        if let Some(owner) = owner {
+            command
+                .env(
+                    "YARAN_SESSION_ID",
+                    config
+                        .env
+                        .get("YARAN_SESSION_ID")
+                        .map_or("", String::as_str),
+                )
+                .env("JCODE_MCP_CHANNEL_SESSION", owner);
+        }
+        crate::hooks::apply_current_client_terminal_env(&mut command);
+        // Client identity is authoritative; other explicit server settings win.
+        command.envs(config.env.iter().filter(|(key, _)| {
+            let key = key.strip_prefix("JCODE_CLIENT_").unwrap_or(key);
+            jcode_terminal_launch::CLIENT_TERMINAL_ENV_VARS.contains(&key)
+                && !matches!(
+                    key,
+                    "YARAN_SESSION_ID"
+                        | "YARAN_AMQ_HANDLE"
+                        | "DUX_SESSION_ID"
+                        | "DUX_AMQ_HANDLE"
+                        | "AM_ME"
+                )
+        }));
+        if !interactive {
+            for key in ["DISPLAY", "WAYLAND_DISPLAY"] {
+                if !config.env.contains_key(key) {
+                    command.env_remove(key);
+                }
+            }
+        }
         // Own process group so shutdown also stops `npx` wrapper descendants
         // (node), which otherwise outlive the wrapper and keep running.
         #[cfg(unix)]
-        command.process_group(0);
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         if let Some(dir) = working_dir {
             command.current_dir(dir);
         }
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
         let mut child = command
             .spawn()
             .with_context(|| format!("Failed to spawn MCP server: {}", config.command))?;
@@ -290,23 +367,44 @@ impl McpClient {
         let closed = Arc::new(AtomicBool::new(false));
         let closed_clone = Arc::clone(&closed);
         let reader_name = name.clone();
+        let channel_route = Arc::new(std::sync::Mutex::new(channel::ChannelRoute::for_session(
+            owner,
+        )));
+        let reader_route = Arc::clone(&channel_route);
         let mut reader = BufReader::new(stdout);
         tokio::spawn(async move {
             let mut line = String::new();
             loop {
                 line.clear();
-                match reader.read_line(&mut line).await {
+                match (&mut reader)
+                    .take((channel::MAX_FRAME_BYTES + 1) as u64)
+                    .read_line(&mut line)
+                    .await
+                {
                     Ok(0) => {
                         crate::logging::debug(&format!("MCP [{}]: stdout EOF", reader_name));
                         break;
                     }
-                    Ok(_) => {
+                    Ok(bytes) => {
+                        if bytes > channel::MAX_FRAME_BYTES {
+                            crate::logging::warn(&format!(
+                                "MCP [{reader_name}]: stdout frame exceeds 8 MiB"
+                            ));
+                            break;
+                        }
                         if let Ok(response) = serde_json::from_str::<JsonRpcResponse>(&line) {
                             if let Some(id) = response.id {
                                 let mut pending = pending_clone.lock().await;
                                 if let Some(tx) = pending.remove(&id) {
                                     let _ = tx.send(response);
                                 }
+                            } else if let Err(error) = reader_route
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .receive(&reader_name, &line)
+                            {
+                                crate::logging::warn(&format!("MCP [{reader_name}]: {error:#}"));
+                                break;
                             }
                         } else {
                             let trimmed = line.trim();
@@ -340,6 +438,7 @@ impl McpClient {
             capabilities: Arc::new(std::sync::RwLock::new(ServerCapabilities::default())),
             tools: Arc::new(std::sync::RwLock::new(Vec::new())),
             request_timeout: request_timeout_for(config),
+            channel_route,
         };
 
         let mut client = Self {
@@ -352,11 +451,14 @@ impl McpClient {
             .await
             .with_context(|| format!("MCP server '{}' failed to initialize", name))?;
 
-        client
-            .handle
-            .refresh_tools()
-            .await
-            .with_context(|| format!("MCP server '{}' failed to list tools", name))?;
+        if let Err(error) = client.handle.refresh_tools().await {
+            let error = error.context(format!("MCP server '{name}' failed to list tools"));
+            return Err(if client.handle.is_channel_server() {
+                error.context(ChannelConnectionFailure)
+            } else {
+                error
+            });
+        }
 
         crate::logging::info(&format!(
             "MCP: Connected to '{}' with {} tools",
@@ -384,6 +486,7 @@ impl McpClient {
             capabilities: Arc::new(std::sync::RwLock::new(ServerCapabilities::default())),
             tools: Arc::new(std::sync::RwLock::new(Vec::new())),
             request_timeout: request_timeout_for(config),
+            channel_route: Arc::new(std::sync::Mutex::new(channel::ChannelRoute::default())),
         }
     }
 
@@ -529,6 +632,31 @@ impl McpClient {
                 }
                 connection.set_protocol_version(&init_result.protocol_version);
             }
+            let channel_server = init_result.capabilities.is_channel_server();
+            if channel_server && !matches!(self.backend, Backend::Stdio(_)) {
+                return Err(anyhow::anyhow!(
+                    "Claude channel notifications currently require stdio transport"
+                )
+                .context(ChannelConnectionFailure));
+            }
+            if channel_server
+                && !self
+                    .handle
+                    .channel_route
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .has_owner()
+            {
+                return Err(anyhow::anyhow!(
+                    "Claude channel notifications require a session-scoped manager"
+                )
+                .context(ChannelConnectionFailure));
+            }
+            self.handle
+                .channel_route
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .negotiate(channel_server);
             *self
                 .handle
                 .server_info

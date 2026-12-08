@@ -84,3 +84,38 @@ fn append_take_and_clear_round_trip() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[test]
+fn peer_message_source_survives_pending_store_roundtrip() {
+    let _guard = crate::storage::lock_test_env();
+    let id = format!("peer-message-{}", std::process::id());
+    let message = SoftInterruptMessage {
+        content: "<channel source=\"peers\">ping</channel>".into(),
+        images: vec![],
+        urgent: false,
+        source: SoftInterruptSource::PeerMessage,
+        client_id: None,
+    };
+    overwrite(&id, std::slice::from_ref(&message)).unwrap();
+    let restored = take(&id).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].source, SoftInterruptSource::PeerMessage);
+    assert_eq!(restored[0].content, message.content);
+    assert!(load(&id).unwrap().is_empty());
+    for _ in 0..16 {
+        append(&id, message.clone()).unwrap();
+    }
+    assert!(append(&id, message.clone()).is_err());
+    assert_eq!(load(&id).unwrap().len(), 16);
+    clear(&id).unwrap();
+    let mut oversized = message.clone();
+    oversized.content = "x".repeat(1024 * 1024 + 1);
+    assert!(append(&id, oversized).is_err());
+    assert!(load(&id).unwrap().is_empty());
+    let mut user = message;
+    user.source = SoftInterruptSource::User;
+    for _ in 0..17 {
+        append(&id, user.clone()).unwrap();
+    }
+    assert_eq!(take(&id).unwrap().len(), 17);
+}
