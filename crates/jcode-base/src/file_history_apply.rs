@@ -93,15 +93,11 @@ pub(super) fn apply(dir: &Path, change: &Change, reverse: bool) -> Result<()> {
         }
         #[cfg(unix)]
         if let Some(metadata) = desired.metadata.as_ref().or(actual.metadata.as_ref()) {
-            use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+            use std::os::unix::fs::MetadataExt;
             let current = file.metadata()?;
             if current.uid() != metadata.uid || current.gid() != metadata.gid {
-                let c_path = std::ffi::CString::new(temporary.as_os_str().as_bytes())?;
-                let result = unsafe { libc::chown(c_path.as_ptr(), metadata.uid, metadata.gid) };
-                if result != 0 {
-                    return Err(std::io::Error::last_os_error())
-                        .context("Could not preserve file owner and group");
-                }
+                std::os::unix::fs::chown(&temporary, Some(metadata.uid), Some(metadata.gid))
+                    .context("Could not preserve file owner and group")?;
             }
         }
         // Set the original access ACL before chmod can enable an inherited
@@ -114,25 +110,13 @@ pub(super) fn apply(dir: &Path, change: &Change, reverse: bool) -> Result<()> {
             let path = std::ffi::CString::new(temporary.as_os_str().as_bytes())?;
             let acl = c"system.posix_acl_access";
             let result = if let Some(value) = metadata.xattrs.get("system.posix_acl_access") {
-                unsafe {
-                    libc::lsetxattr(
-                        path.as_ptr(),
-                        acl.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                    )
-                }
+                jcode_sys::set_xattr_nofollow(&path, &acl, &value)
             } else if read_xattrs(&temporary)?.contains_key("system.posix_acl_access") {
-                unsafe { libc::lremovexattr(path.as_ptr(), acl.as_ptr()) }
+                jcode_sys::remove_xattr_nofollow(&path, &acl)
             } else {
-                0
+                Ok(())
             };
-            ensure!(
-                result == 0,
-                "Could not restore file ACL: {}",
-                std::io::Error::last_os_error()
-            );
+            result.context("Could not restore file ACL")?;
         }
         #[cfg(unix)]
         if let Some(mode) = mode {

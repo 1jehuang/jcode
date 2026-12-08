@@ -113,7 +113,7 @@ fn legacy_history_without_metadata_remains_restorable() {
 async fn failed_checkpointed_delete_preserves_contents_and_rewind() {
     use std::os::unix::fs::PermissionsExt;
 
-    if unsafe { libc::geteuid() } == 0 {
+    if jcode_sys::geteuid() == 0 {
         return;
     }
     let _env = crate::storage::lock_test_env();
@@ -138,16 +138,9 @@ fn set_macos_test_xattr(path: &Path, name: &str, value: &[u8]) {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let name = std::ffi::CString::new(name).unwrap();
     assert_eq!(
-        unsafe {
-            libc::setxattr(
-                path.as_ptr(),
-                name.as_ptr(),
-                value.as_ptr().cast(),
-                value.len(),
-                0,
-                libc::XATTR_NOFOLLOW,
-            )
-        },
+        jcode_sys::set_xattr_nofollow(&path, &name, &value)
+            .map(|()| 0)
+            .unwrap(),
         0,
         "{}",
         std::io::Error::last_os_error()
@@ -159,16 +152,7 @@ fn get_macos_test_xattr(path: &Path, name: &str) -> Vec<u8> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let name = std::ffi::CString::new(name).unwrap();
     let mut value = vec![0u8; 256];
-    let size = unsafe {
-        libc::getxattr(
-            path.as_ptr(),
-            name.as_ptr(),
-            value.as_mut_ptr().cast(),
-            value.len(),
-            0,
-            libc::XATTR_NOFOLLOW,
-        )
-    };
+    let size = jcode_sys::get_xattr_nofollow(&path, &name, &mut value).unwrap() as isize;
     assert!(size >= 0, "{}", std::io::Error::last_os_error());
     value.truncate(size as usize);
     value
@@ -258,7 +242,7 @@ fn checkpointed_new_files_match_ordinary_creation_mode_group_and_default_acl() {
     let mut acl = 2u32.to_le_bytes().to_vec();
     for (tag, permissions, id) in [
         (1u16, 6u16, u32::MAX),
-        (2, 4, unsafe { libc::geteuid() }.wrapping_add(1)),
+        (2, 4, jcode_sys::geteuid().wrapping_add(1)),
         (4, 0, u32::MAX),
         (16, 4, u32::MAX),
         (32, 0, u32::MAX),
@@ -324,7 +308,7 @@ fn linux_edit_and_rewind_preserve_posix_access_acl() {
     let mut acl = 2u32.to_le_bytes().to_vec();
     for (tag, permissions, id) in [
         (1u16, 6u16, u32::MAX),
-        (2, 4, unsafe { libc::geteuid() }.wrapping_add(1)),
+        (2, 4, jcode_sys::geteuid().wrapping_add(1)),
         (4, 0, u32::MAX),
         (16, 4, u32::MAX),
         (32, 0, u32::MAX),
@@ -395,15 +379,9 @@ fn tracked_edit_and_rewind_preserve_unprivileged_xattrs_and_group() {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let value = b"preserved";
     assert_eq!(
-        unsafe {
-            libc::setxattr(
-                c_path.as_ptr(),
-                name.as_ptr(),
-                value.as_ptr().cast(),
-                value.len(),
-                0,
-            )
-        },
+        jcode_sys::set_xattr_nofollow(&c_path, &name, &value)
+            .map(|()| 0)
+            .unwrap(),
         0
     );
     let checkpoint = checkpoint("metadata", 0, "edit").unwrap();
@@ -417,26 +395,12 @@ fn tracked_edit_and_rewind_preserve_unprivileged_xattrs_and_group() {
     .unwrap();
     assert!(durable.expected[&path].metadata.is_some());
     let mut restored = [0u8; 32];
-    let size = unsafe {
-        libc::getxattr(
-            c_path.as_ptr(),
-            name.as_ptr(),
-            restored.as_mut_ptr().cast(),
-            restored.len(),
-        )
-    };
+    let size = jcode_sys::get_xattr_nofollow(&c_path, &name, &mut restored).unwrap() as isize;
     assert_eq!(&restored[..size as usize], value);
     restore("metadata", &checkpoint.id).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"before");
     assert_eq!(fs::metadata(&path).unwrap().gid(), group);
-    let size = unsafe {
-        libc::getxattr(
-            c_path.as_ptr(),
-            name.as_ptr(),
-            restored.as_mut_ptr().cast(),
-            restored.len(),
-        )
-    };
+    let size = jcode_sys::get_xattr_nofollow(&c_path, &name, &mut restored).unwrap() as isize;
     assert_eq!(&restored[..size as usize], value);
 }
 
@@ -451,43 +415,24 @@ fn external_user_xattr_change_blocks_rewind_even_when_bytes_are_unchanged() {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let initial = b"initial";
     assert_eq!(
-        unsafe {
-            libc::setxattr(
-                c_path.as_ptr(),
-                name.as_ptr(),
-                initial.as_ptr().cast(),
-                initial.len(),
-                0,
-            )
-        },
+        jcode_sys::set_xattr_nofollow(&c_path, &name, &initial)
+            .map(|()| 0)
+            .unwrap(),
         0
     );
     let cp = checkpoint("metadata-conflict", 0, "capture").unwrap();
     mutate("metadata-conflict", &path, Some(b"tracked edit")).unwrap();
     let changed = b"external";
     assert_eq!(
-        unsafe {
-            libc::setxattr(
-                c_path.as_ptr(),
-                name.as_ptr(),
-                changed.as_ptr().cast(),
-                changed.len(),
-                0,
-            )
-        },
+        jcode_sys::set_xattr_nofollow(&c_path, &name, &changed)
+            .map(|()| 0)
+            .unwrap(),
         0
     );
     assert!(restore("metadata-conflict", &cp.id).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"tracked edit");
     let mut current = [0u8; 32];
-    let size = unsafe {
-        libc::getxattr(
-            c_path.as_ptr(),
-            name.as_ptr(),
-            current.as_mut_ptr().cast(),
-            current.len(),
-        )
-    };
+    let size = jcode_sys::get_xattr_nofollow(&c_path, &name, &mut current).unwrap() as isize;
     assert_eq!(&current[..size as usize], changed);
 }
 

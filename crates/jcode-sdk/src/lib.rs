@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Rust SDK for the jcode harness.
 //!
 //! The API crate (`jcode-harness-api`) defines the wire protocol. This crate

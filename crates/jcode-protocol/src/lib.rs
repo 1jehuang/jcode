@@ -6,6 +6,7 @@
 //! Socket types:
 //! - Main socket: TUI/client communication with agent
 //! - Agent socket: Inter-agent communication (AI-to-AI)
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 

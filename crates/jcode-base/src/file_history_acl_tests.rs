@@ -27,7 +27,7 @@ fn linux_private_edit_and_rewind_settle_access_before_writing() {
         let mut acl = 2u32.to_le_bytes().to_vec();
         for (tag, permissions, id) in [
             (1u16, 7u16, u32::MAX),
-            (2, 4, unsafe { libc::geteuid() }.wrapping_add(1)),
+            (2, 4, jcode_sys::geteuid().wrapping_add(1)),
             (4, 0, u32::MAX),
             (16, 4, u32::MAX),
             (32, 0, u32::MAX),
@@ -80,7 +80,7 @@ fn linux_private_edit_and_rewind_settle_access_before_writing() {
 
 #[test]
 fn denied_owner_restore_retains_permission_error_without_replacing_original() {
-    if unsafe { libc::geteuid() } == 0 {
+    if jcode_sys::geteuid() == 0 {
         return;
     }
     let _env = crate::storage::lock_test_env();
@@ -123,7 +123,7 @@ fn denied_owner_restore_retains_permission_error_without_replacing_original() {
 
 #[test]
 fn denied_staging_edits_original_inode_and_blocks_rewind() {
-    if unsafe { libc::geteuid() } == 0 {
+    if jcode_sys::geteuid() == 0 {
         return;
     }
     let _env = crate::storage::lock_test_env();
@@ -152,7 +152,7 @@ fn denied_staging_edits_original_inode_and_blocks_rewind() {
 
 #[test]
 fn unreadable_writable_file_is_written_but_not_restorable() {
-    if unsafe { libc::geteuid() } == 0 {
+    if jcode_sys::geteuid() == 0 {
         return;
     }
     let _env = crate::storage::lock_test_env();

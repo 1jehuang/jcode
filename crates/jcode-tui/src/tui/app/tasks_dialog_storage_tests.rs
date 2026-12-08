@@ -219,7 +219,7 @@ fn tasks_dialog_artifact_pipes_never_block_the_ui_reader() {
         };
         let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
         // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        jcode_sys::mkfifo(&name, 0o600).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
             tx.send(shell_snapshot(&row(id), "owner", Some(&manager)).output)

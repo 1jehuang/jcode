@@ -315,11 +315,11 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
 /// tests never observe an SSH flag or another test's temporary home.
 #[cfg(test)]
 pub(super) fn ssh_test_runs_in_child(test_name: &str) -> bool {
-    if std::env::var("JCODE_SSH_UI_TEST").as_deref() == Ok(test_name) {
+    if jcode_env::var("JCODE_SSH_UI_TEST").as_deref() == Ok(test_name) {
         return false;
     }
     let home = tempfile::tempdir().expect("isolated SSH test home");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .arg(test_name)
         .arg("--test-threads=1")
         .arg("--nocapture")
@@ -471,14 +471,42 @@ mod tests {
     /// must not rebuild a chain of their own.
     #[test]
     fn both_entry_points_use_the_shared_dispatch_table() {
-        for (path, source) in [
-            ("input.rs", include_str!("input.rs")),
-            ("remote.rs", include_str!("remote.rs")),
+        let remote = include_str!("remote.rs");
+        let keys = include_str!("remote/key_handling.rs");
+        assert!(remote.contains("mod key_handling;"));
+        let queued = remote
+            .split_once("fn queue_message_for_reconnect(")
+            .unwrap()
+            .1;
+        let queued = queued.split_once("\n}\n").unwrap().0;
+        assert!(queued.contains("key_handling::handle_disconnected_local_command(app,"));
+        let disconnected = remote
+            .split_once("fn handle_disconnected_key_internal(")
+            .unwrap()
+            .1;
+        let disconnected = disconnected.split_once("\n}\n").unwrap().0;
+        assert!(disconnected.contains("queue_message_for_reconnect(app)"));
+        let helper = keys
+            .split_once("fn handle_disconnected_local_command(")
+            .unwrap()
+            .1;
+        let helper = helper.split_once("\n}\n").unwrap().0;
+        assert!(helper.contains("commands_dispatch::dispatch_local_command"));
+        for (path, source, dispatches) in [
+            ("input.rs", include_str!("input.rs"), true),
+            (
+                "remote/key_handling.rs::handle_disconnected_local_command",
+                helper,
+                true,
+            ),
+            ("remote.rs", remote, false),
         ] {
-            assert!(
-                source.contains("commands_dispatch::dispatch_local_command"),
-                "{path} should dispatch slash commands through the shared table"
-            );
+            if dispatches {
+                assert!(
+                    source.contains("commands_dispatch::dispatch_local_command"),
+                    "{path} should dispatch slash commands through the shared table"
+                );
+            }
             // A local `||`-chain of `handle_*_command` calls is how the two
             // copies drifted before; catching it here keeps the table single.
             let chained = source

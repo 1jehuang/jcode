@@ -1038,116 +1038,8 @@ fn test_recover_within_budget_summary_line_variants() {
     assert!(!line.contains("dropped"));
 }
 
-#[test]
-fn max_context_tokens_caps_budget_from_large_window_models() {
-    // A 1M-window model with the default 0.80 trigger lets a session reach
-    // ~800k tokens per request before anything folds. The operator cap bounds
-    // that regardless of what the provider advertises.
-    let cfg = crate::config::CompactionConfig {
-        max_context_tokens: 200_000,
-        ..Default::default()
-    };
-    assert_eq!(CompactionManager::capped_budget(&cfg, 1_000_000), 200_000);
-    // A model smaller than the cap keeps its own window.
-    assert_eq!(CompactionManager::capped_budget(&cfg, 128_000), 128_000);
-}
-
-#[test]
-fn max_context_tokens_zero_means_no_cap() {
-    let cfg = crate::config::CompactionConfig::default();
-    assert_eq!(CompactionManager::capped_budget(&cfg, 1_000_000), 1_000_000);
-}
-
-#[test]
-fn proactive_floor_accepts_tokens_or_percentage() {
-    let _lock = crate::storage::lock_test_env();
-    let mut manager = CompactionManager::new().with_budget(1_000_000);
-    manager.compaction_config = crate::config::CompactionConfig::default();
-    manager.turns_since_last_compact = 10;
-    manager.token_history = [100_000, 120_000, 149_999].into_iter().collect();
-    manager.update_observed_input_tokens(149_999);
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(150_000);
-    assert!(!manager.anti_signals_block(&[]));
-
-    manager.compaction_config.proactive_floor_tokens = 0;
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(400_000);
-    assert!(!manager.anti_signals_block(&[]));
-
-    manager.compaction_config.proactive_floor_tokens = 150_000;
-    manager.set_budget(200_000);
-    manager.update_observed_input_tokens(79_999);
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(80_000);
-    assert!(!manager.anti_signals_block(&[]));
-}
-
-#[test]
-fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
-    let _lock = crate::storage::lock_test_env();
-    struct RestoreHome(Option<std::ffi::OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            if let Some(home) = &self.0 {
-                crate::env::set_var("JCODE_HOME", home);
-            } else {
-                crate::env::remove_var("JCODE_HOME");
-            }
-            crate::config::Config::invalidate_cache();
-        }
-    }
-    let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
-    crate::env::set_var("JCODE_HOME", home.path());
-    let mut cfg = crate::config::Config::default();
-    cfg.compaction.max_context_tokens = 50_000;
-    cfg.save().unwrap();
-    let mut manager = CompactionManager::new();
-    assert_eq!(manager.token_budget(), 50_000);
-    manager.set_budget(1_000_000);
-    assert_eq!(manager.token_budget(), 50_000);
-
-    cfg.compaction.max_context_tokens = 10_000;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 10_000);
-
-    cfg.compaction.max_context_tokens = 80_000;
-    cfg.save().unwrap();
-    manager.set_budget(128_000);
-    assert_eq!(manager.token_budget(), 80_000);
-
-    cfg.compaction.max_context_tokens = 0;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 128_000);
-
-    // An override replaces the global ceiling, but never exceeds the model.
-    cfg.compaction.max_context_tokens = 10_000;
-    cfg.save().unwrap();
-    manager.set_context_cap_override(Some(200_000));
-    assert_eq!(manager.context_cap_override(), Some(200_000));
-    assert_eq!(manager.token_budget(), 128_000);
-    manager.set_budget(1_000_000);
-    assert_eq!(manager.token_budget(), 200_000);
-    cfg.compaction.max_context_tokens = 5_000;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 200_000);
-    manager.set_context_cap_override(Some(2_000));
-    assert_eq!(manager.token_budget(), 2_000);
-    manager.set_budget(1_000);
-    assert_eq!(manager.token_budget(), 1_000);
-    assert_eq!(manager.context_cap_override(), Some(2_000));
-    manager.set_budget(128_000);
-    manager.set_context_cap_override(Some(0));
-    assert_eq!(manager.context_cap_override(), None);
-    assert_eq!(manager.token_budget(), 5_000);
-    manager.set_context_cap_override(Some(30_000));
-    manager.set_context_cap_override(None);
-    assert_eq!(manager.token_budget(), 5_000);
-}
+#[path = "compaction_budget_tests.rs"]
+mod compaction_budget_tests;
 
 #[path = "compaction_native_usage_tests.rs"]
 mod native_usage;
@@ -1236,3 +1128,61 @@ async fn refused_compaction_keeps_original_messages_issue_2089() {
 
 #[path = "compaction_tests_additional_tests.rs"]
 mod additional_test_new_manager;
+
+#[tokio::test]
+async fn context_cap_is_soft_and_hard_compact_waits_for_model_window() {
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    assert_eq!(manager.token_budget(), 1_000);
+    let mut messages = Vec::new();
+    for i in 0..20 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("message {} with padding {}", i, "x".repeat(50)),
+        ));
+        manager.notify_message_added();
+    }
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+
+    // Past the 1K cap but far below the 10K model window: background only.
+    manager.update_observed_input_tokens(990);
+    let action = manager.ensure_context_fits(&messages, provider.clone());
+    assert!(
+        !matches!(action, CompactionAction::HardCompacted(_)),
+        "a soft cap must not trigger emergency compaction"
+    );
+    assert_eq!(
+        manager.compacted_count, 0,
+        "no history dropped below the model window"
+    );
+
+    // Near the real model window: synchronous hard compact. Fresh manager so
+    // the background task started above does not make this wait for it.
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    for _ in &messages {
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(9_700);
+    let action = manager.ensure_context_fits(&messages, provider);
+    assert!(matches!(action, CompactionAction::HardCompacted(_)));
+}
+
+#[test]
+fn estimate_calibrates_from_observed_and_survives_reset_of_observed() {
+    let manager = CompactionManager::new().with_budget(200_000);
+    let mut manager = manager;
+    let messages: Vec<Message> = (0..10)
+        .map(|i| make_text_message(Role::User, &format!("{i} {}", "z".repeat(40_000))))
+        .collect();
+    let raw = manager.token_estimate_with(&messages);
+    manager.update_observed_input_tokens((raw * 2) as u64);
+    assert_eq!(manager.effective_token_count_with(&messages), raw * 2);
+    // Compaction clears observed tokens; the estimate must stay honest.
+    manager.observed_input_tokens = None;
+    let calibrated = manager.token_estimate_with(&messages);
+    assert!(
+        calibrated >= raw * 19 / 10,
+        "calibrated {calibrated} vs raw {raw}"
+    );
+}

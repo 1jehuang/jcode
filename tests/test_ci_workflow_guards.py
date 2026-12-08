@@ -165,6 +165,18 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertNotIn('continue-on-error:', arm64)
         self.assertNotIn('if:', arm64)
 
+    def test_windows_executes_bounded_descriptor_and_protected_dacl_controls(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        windows = workflow.split('\n  windows-build-test:\n', 1)[1].split(
+            '\n  windows-arm64-check:', 1)[0]
+        step = windows.split('      - name: Run Windows checkpoint descriptor safety tests\n', 1)[1]
+        windows = step.split('      - name: ', 1)[0]
+        self.assertIn('invoke_cargo_with_timeout.ps1', windows)
+        self.assertIn("'--target', 'x86_64-pc-windows-msvc'", windows)
+        self.assertNotIn('continue-on-error:', windows)
+        self.assertIn("'windows::metadata::tests::'", windows)
+        self.assertIn("'file_history::tests::platform::windows_edit_and_rewind_preserve_a_protected_file_dacl'", windows)
+
     def test_windows_runs_the_hardlink_checkpoint_regression(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         windows = workflow.split('\n  windows-build-test:\n', 1)[1].split(

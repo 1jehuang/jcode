@@ -233,25 +233,17 @@ fn single_link(_: &Path, metadata: &fs::Metadata) -> Result<bool> {
 
 #[cfg(windows)]
 fn single_link(path: &Path, _: &fs::Metadata) -> Result<bool> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     };
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    // SAFETY: the live file handle and writable, zero-valid integer struct outlive the call.
-    let info = unsafe {
-        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        info
-    };
-    Ok(info.nNumberOfLinks == 1)
+    Ok(jcode_sys::windows::metadata::file_link_count(&file)? == 1)
 }
 
 fn aliased_target(path: &Path) -> bool {

@@ -110,6 +110,11 @@ jobs:
         shell: bash
         run: python3 scripts/check_panic_budget.py
 
+      - name: Enforce unsafe-outside-jcode-sys ratchet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 scripts/check_unsafe_budget.py
+
       - name: Enforce swallowed-error usage ratchet
         if: ${{ !cancelled() }}
         shell: bash
@@ -213,6 +218,14 @@ jobs:
             target: aarch64-apple-darwin
 
     steps:
+      # The Linux debug target dir now outgrows the stock runner disk
+      # (ENOSPC while compiling). Drop preinstalled SDKs we never use.
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -572,6 +585,19 @@ jobs:
             -Name 'Windows hardlink edit and checkpoint safety test' `
             -TimeoutSeconds 300 `
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::hardlinks_preserve_edit_behavior_but_disable_restore', '--', '--exact', '--nocapture')
+
+      - name: Run Windows checkpoint descriptor safety tests
+        shell: pwsh
+        run: |
+          & ./scripts/invoke_cargo_with_timeout.ps1 `
+            -Name 'Windows bounded descriptor validation and DACL roundtrip' `
+            -TimeoutSeconds 300 `
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-sys', '--lib', 'windows::metadata::tests::', '--', '--nocapture')
+
+          & ./scripts/invoke_cargo_with_timeout.ps1 `
+            -Name 'Windows protected file DACL checkpoint and restore' `
+            -TimeoutSeconds 300 `
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::platform::windows_edit_and_rewind_preserve_a_protected_file_dacl', '--', '--exact', '--nocapture')
 
       - name: Run Windows search resource safety tests
         shell: pwsh

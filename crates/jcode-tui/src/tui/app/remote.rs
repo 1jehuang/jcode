@@ -1856,27 +1856,6 @@ async fn parse_and_inject_key(
     Ok(format!("injected {:?} with {:?}", key_code, modifiers))
 }
 
-fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
-        app.set_status_notice("Send or stash attached images before opening the dialog");
-        return true;
-    }
-    let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
-
-    if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
-        app.input.clear();
-        app.cursor_pos = 0;
-        app.reset_tab_completion();
-        app.sync_model_picker_preview_from_input();
-        app.clear_input_undo_history();
-    }
-
-    handled
-}
-
 fn queue_message_for_reconnect(app: &mut App) {
     input::promote_dropped_images(app);
     let trimmed = app.input.trim().to_string();
@@ -1885,7 +1864,7 @@ fn queue_message_for_reconnect(app: &mut App) {
     }
 
     if trimmed.starts_with('/') {
-        if handle_disconnected_local_command(app, &trimmed) {
+        if key_handling::handle_disconnected_local_command(app, &trimmed) {
             return;
         }
         app.set_status_notice("This command requires a live connection");

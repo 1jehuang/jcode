@@ -64,7 +64,7 @@ impl MouseScrollTraceState {
 }
 
 fn tui_mouse_scroll_trace_enabled() -> bool {
-    std::env::var_os("JCODE_TUI_SCROLL_TRACE").is_some()
+    jcode_env::var_os("JCODE_TUI_SCROLL_TRACE").is_some()
 }
 
 impl App {

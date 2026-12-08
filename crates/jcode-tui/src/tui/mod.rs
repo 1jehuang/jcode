@@ -224,7 +224,7 @@ pub fn adopt_keyboard_enhancement_ownership() {
 }
 
 fn inside_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+    jcode_env::var_os("TMUX").is_some_and(|value| !value.is_empty())
 }
 
 fn enable_keyboard_enhancement_to(
@@ -421,7 +421,8 @@ pub(crate) fn reapply_terminal_modes_to(
         // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
         // hosts such as VS Code also need the VT tracking modes reasserted.
         #[cfg(windows)]
-        writer.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")?;
+        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
+        writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     }
     if keyboard_enhanced {
         reapply_keyboard_enhancement_to(writer, inside_tmux())?;
@@ -457,217 +458,7 @@ fn reapply_terminal_modes_after_focus_to(
 }
 
 #[cfg(test)]
-mod terminal_mode_tests {
-    use super::{
-        disable_keyboard_enhancement_to, enable_keyboard_enhancement_to,
-        kitty_keyboard_push_active, reapply_keyboard_enhancement_to,
-        reapply_terminal_modes_after_focus_to, reapply_terminal_modes_to,
-        reset_keyboard_enhancement_ownership_for_test,
-    };
-
-    #[test]
-    fn disable_skips_kitty_pop_when_no_push_is_owned() {
-        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_keyboard_enhancement_ownership_for_test();
-
-        // Greptile #4228191597: suspend_terminal_for_editor already popped our
-        // entry while the editor runs, so an extra pop (signal handler firing in
-        // that window) must be a no-op instead of removing the editor's own
-        // stack entry.
-        assert!(!super::disable_keyboard_enhancement_if_owned());
-        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
-
-        reset_keyboard_enhancement_ownership_for_test();
-    }
-
-    #[test]
-    fn disable_pops_kitty_entry_exactly_once_then_ownership_is_released() {
-        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_keyboard_enhancement_ownership_for_test();
-
-        // Greptile #4228894633: run the pop against a buffer so the test never
-        // writes the pop (or the tmux extended-keys reset) to the developer's
-        // real terminal.
-        kitty_keyboard_push_active().store(true, std::sync::atomic::Ordering::Release);
-        let mut output = Vec::new();
-        assert!(super::disable_keyboard_enhancement_if_owned_to(
-            &mut output,
-            false
-        ));
-        assert!(!output.is_empty());
-        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
-
-        // A second cleanup (SIGTERM during the editor window, or a duplicated
-        // teardown) must not pop again now that the ownership is released.
-        let mut second = Vec::new();
-        assert!(!super::disable_keyboard_enhancement_if_owned_to(
-            &mut second,
-            false
-        ));
-        assert!(second.is_empty());
-
-        reset_keyboard_enhancement_ownership_for_test();
-    }
-
-    #[test]
-    fn adopt_records_inherited_entry_without_pushing() {
-        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_keyboard_enhancement_ownership_for_test();
-
-        // Greptile #4228894613: after an exec handoff the entry is already on
-        // the stack, so adopting must only record ownership — no push bytes —
-        // and the pop must then balance the inherited entry.
-        super::adopt_keyboard_enhancement_ownership();
-        assert!(kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
-
-        let mut output = Vec::new();
-        assert!(super::disable_keyboard_enhancement_if_owned_to(
-            &mut output,
-            false
-        ));
-        assert_eq!(output, b"\x1b[<1u");
-
-        reset_keyboard_enhancement_ownership_for_test();
-    }
-
-    #[test]
-    fn cleanup_waits_for_in_flight_kitty_push_to_finish() {
-        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        reset_keyboard_enhancement_ownership_for_test();
-
-        // Greptile #4228894626: a termination cleanup must not observe the
-        // half-applied state between the push write and the ownership flag,
-        // so the disable waits for the state lock instead of racing it. Hold
-        // the lock, set the flag as if a push just completed, and confirm a
-        // concurrent cleanup stays blocked until the lock is released.
-        let state_guard = super::kitty_keyboard_state_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        kitty_keyboard_push_active().store(true, std::sync::atomic::Ordering::Release);
-
-        let cleanup = std::thread::spawn(|| {
-            // Buffer-backed so the blocked cleanup writes no bytes to the
-            // developer's terminal; the flag swap is the observable effect.
-            let mut sink = Vec::new();
-            super::disable_keyboard_enhancement_if_owned_to(&mut sink, false)
-        });
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        // The cleanup is still blocked on the state lock we hold, so the flag
-        // must be untouched and the thread must not have returned yet.
-        assert!(!cleanup.is_finished());
-        assert!(kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
-
-        drop(state_guard);
-        assert!(cleanup.join().expect("cleanup thread"));
-        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
-
-        reset_keyboard_enhancement_ownership_for_test();
-    }
-
-    #[test]
-    fn tmux_keyboard_lifecycle_requests_and_resets_extended_keys() {
-        let mut output = Vec::new();
-        enable_keyboard_enhancement_to(&mut output, true).unwrap();
-        assert_eq!(output, b"\x1b[>4;2m\x1b[>7u");
-
-        output.clear();
-        reapply_keyboard_enhancement_to(&mut output, true).unwrap();
-        assert_eq!(output, b"\x1b[>4;2m\x1b[=7u");
-
-        output.clear();
-        disable_keyboard_enhancement_to(&mut output, true).unwrap();
-        assert_eq!(output, b"\x1b[>4;0m\x1b[<1u");
-    }
-
-    #[test]
-    fn outside_tmux_keyboard_lifecycle_keeps_kitty_protocol_only() {
-        let mut output = Vec::new();
-        enable_keyboard_enhancement_to(&mut output, false).unwrap();
-        assert_eq!(output, b"\x1b[>7u");
-
-        output.clear();
-        reapply_keyboard_enhancement_to(&mut output, false).unwrap();
-        assert_eq!(output, b"\x1b[=7u");
-
-        output.clear();
-        disable_keyboard_enhancement_to(&mut output, false).unwrap();
-        assert_eq!(output, b"\x1b[<1u");
-    }
-
-    #[test]
-    fn reapply_omits_keyboard_protocols_when_disabled() {
-        let mut output = Vec::new();
-        reapply_terminal_modes_to(&mut output, false, false, false).unwrap();
-        assert_eq!(output, b"\x1b[?2004h");
-    }
-
-    #[test]
-    fn reapply_omits_mouse_sequences_when_capture_is_disabled() {
-        let mut output = Vec::new();
-        reapply_terminal_modes_to(&mut output, false, true, true).unwrap();
-
-        let output = String::from_utf8(output).unwrap();
-        assert!(output.starts_with("\x1b[?2004h\x1b[?1004h"));
-        assert!(!output.contains("\x1b[?1000h"));
-        assert!(output.contains("\x1b[="));
-    }
-
-    #[test]
-    fn reapply_emits_configured_idempotent_modes_without_keyboard_push() {
-        let mut output = Vec::new();
-        reapply_terminal_modes_to(&mut output, true, true, true).unwrap();
-
-        let output = String::from_utf8(output).unwrap();
-        assert!(output.contains("\x1b[?2004h"));
-        assert!(output.contains("\x1b[?1004h"));
-        assert!(output.contains("\x1b[?1000h"));
-        assert!(output.contains("\x1b[="), "must set Kitty keyboard flags");
-        assert!(
-            !output.contains("\x1b[>7u"),
-            "must not push the Kitty keyboard stack"
-        );
-    }
-
-    #[test]
-    fn focus_reapply_preserves_other_modes_without_rearming_focus_reporting() {
-        for mouse_capture in [false, true] {
-            for keyboard_enhanced in [false, true] {
-                let mut output = Vec::new();
-                reapply_terminal_modes_after_focus_to(
-                    &mut output,
-                    mouse_capture,
-                    keyboard_enhanced,
-                )
-                .unwrap();
-
-                let output = String::from_utf8(output).unwrap();
-                assert!(output.starts_with("\x1b[?2004h"));
-                assert!(
-                    !output.contains("\x1b[?1004h"),
-                    "must not trigger a focus reply"
-                );
-                assert!(
-                    !output.contains("\x1b[?1004l"),
-                    "must keep focus reporting enabled"
-                );
-                assert_eq!(output.contains("\x1b[?1000h"), mouse_capture);
-                assert_eq!(output.contains("\x1b[=7u"), keyboard_enhanced);
-                assert!(
-                    !output.contains("\x1b[>7u"),
-                    "must not push the Kitty keyboard stack (tmux modifyOtherKeys is allowed)"
-                );
-            }
-        }
-    }
-}
+mod terminal_mode_tests;
 
 /// Hash a rendered image's transcript anchor into `hasher`. Shared by the
 /// default and `App` implementations of `side_pane_images_signature` so both
@@ -1578,8 +1369,31 @@ pub enum OnboardingWelcomeKind {
         yes_highlighted: bool,
         seconds_left: u64,
     },
+    /// Turn on the serverless runtime by creating a Jcode account.
+    Serverless(ServerlessView),
     /// The starter prompt-suggestion cards (default).
     Suggestions,
+}
+
+/// Render snapshot of the serverless onboarding page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerlessView {
+    pub step: ServerlessViewStep,
+    /// (label, caption, is_skip) per choosable row.
+    pub options: Vec<(String, String, bool)>,
+    pub cursor: usize,
+    pub input: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub free_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerlessViewStep {
+    Choose,
+    EnterEmail,
+    EnterCode { email: String },
+    Browser,
 }
 
 /// Render-friendly snapshot of the single-screen login-import checkbox list.
@@ -2054,7 +1868,7 @@ pub struct PickerOption {
 /// An SSH-backed socket is not a shared-filesystem local daemon. Keep this
 /// distinct from `App::is_remote`, which also describes ordinary local clients.
 pub(crate) fn ssh_remote_host() -> Option<String> {
-    std::env::var("JCODE_SSH_REMOTE")
+    jcode_env::var("JCODE_SSH_REMOTE")
         .ok()
         .filter(|host| !host.trim().is_empty())
 }
@@ -2063,7 +1877,7 @@ pub(crate) fn ssh_remote_host() -> Option<String> {
 /// a serverless runtime (e.g. `jcode --serverless`, `JCODE_SERVERLESS_RUNTIME`,
 /// or a `jcode-runtime-*` socket).
 pub(crate) fn serverless_runtime_label() -> Option<String> {
-    if let Ok(val) = std::env::var("JCODE_SERVERLESS_RUNTIME") {
+    if let Ok(val) = jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
@@ -2081,7 +1895,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
         .position(|a| a == "--socket")
         .and_then(|i| args.get(i + 1))
         .cloned()
-        .or_else(|| std::env::var("JCODE_SOCKET").ok());
+        .or_else(|| jcode_env::var("JCODE_SOCKET").ok());
 
     if let Some(sock) = socket_arg.as_deref() {
         let lower = sock.to_ascii_lowercase();

@@ -65,3 +65,15 @@ fn kv_cache_signature_prefix_match_detects_prefix_mutation() {
     assert!(!App::kv_cache_signatures_prefix_match(&current, &baseline));
     assert_eq!(App::kv_cache_common_prefix_messages(&current, &baseline), 0);
 }
+
+#[path = "tests/rewind_boundaries.rs"]
+mod rewind_boundaries;
+#[path = "tests/rewind_checkpoint.rs"]
+mod rewind_checkpoint;
+#[path = "tests/rewind_recovery.rs"]
+mod rewind_recovery;
+#[path = "tasks_dialog_ui_tests.rs"]
+mod tasks_dialog_ui;
+
+#[path = "tests_turn_finalization.rs"]
+mod turn_finalization;

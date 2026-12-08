@@ -174,6 +174,8 @@ pub(super) struct Entry {
     working_dir: Option<String>,
     server_name: Option<String>,
     cloud: bool,
+    /// Resume time, so cold disk scans reach recent sessions first.
+    recency: i64,
 }
 
 /// Bytes compared at each end of an index to detect an in-place refresh.
@@ -191,6 +193,7 @@ impl Entry {
             working_dir: session.working_dir.clone(),
             server_name: session.server_name.clone(),
             cloud: session.server_icon.as_deref() == Some("☁"),
+            recency: super::session_resume_time(session).timestamp(),
             has_prompt: session.first_user_prompt.is_some(),
             opening_prompt: session
                 .first_user_prompt
