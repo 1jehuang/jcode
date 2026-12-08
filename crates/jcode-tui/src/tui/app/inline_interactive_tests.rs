@@ -388,6 +388,23 @@ fn model_picker_current_route_allows_provider_aliases() {
 }
 
 #[test]
+fn model_picker_current_route_accepts_api_aliases() {
+    for (provider, catalog, current) in [
+        ("OpenAI", "openai-api-key", "openai-api"),
+        ("OpenAI", "openai-api", "openai-api-key"),
+        ("Anthropic", "anthropic-api-key", "claude-api"),
+    ] {
+        assert!(model_picker_route_is_current(
+            "same-model",
+            &picker_option_with_method(provider, catalog),
+            "same-model",
+            provider,
+            Some(current),
+        ));
+    }
+}
+
+#[test]
 fn model_picker_provider_match_does_not_use_substring_false_positives() {
     assert!(!jcode_provider_core::model_route_provider_labels_match(
         "OpenRouter/OpenAI",

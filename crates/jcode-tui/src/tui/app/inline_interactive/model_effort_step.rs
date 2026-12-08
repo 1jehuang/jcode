@@ -382,11 +382,14 @@ impl App {
         let levels = model_route_effort_levels(&model.name, &route);
         // The session's level belongs to the route it runs on. Another route
         // of the same model is a different choice and starts on the saved
-        // level. Match by name only when no row knows the current route
-        // (for example a names-only remote catalog).
+        // level. Name-only matching requires an unknown current transport.
         let any_row_is_current = parent.entries.iter().any(|entry| entry.is_current);
-        let is_current_model =
-            model.is_current || (!any_row_is_current && model.name == current_model);
+        let current_transport_unknown = self
+            .current_route_api_method()
+            .as_deref()
+            .is_none_or(placeholder_routes::is_placeholder_route_method);
+        let is_current_model = model.is_current
+            || (!any_row_is_current && current_transport_unknown && model.name == current_model);
         let current_effort = current_effort.filter(|_| is_current_model);
         let saved_effort = saved_default_reasoning_effort(&model.name, &route);
         let selected = model_effort_step_preselection(

@@ -416,6 +416,12 @@ fn model_picker_route_is_current(
     if model_name != current_model {
         return false;
     }
+    let method_matches = current_api_method.is_none_or(|method| {
+        crate::provider::ModelRouteApiMethod::parse(&route.api_method)
+            == crate::provider::ModelRouteApiMethod::parse(method)
+            && jcode_provider_core::oauth_account_label(&route.api_method)
+                == jcode_provider_core::oauth_account_label(method)
+    });
     // Remote sessions whose catalog arrives as names-only do not carry a
     // provider name, so `current_provider` is the generic "remote"
     // placeholder. The model name was synthesized into a real provider route
@@ -423,14 +429,10 @@ fn model_picker_route_is_current(
     // and the current model would not preselect. Fall back to name-only
     // matching in that case.
     if current_provider.trim().eq_ignore_ascii_case("remote") {
-        return current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true);
+        return method_matches;
     }
     jcode_provider_core::model_route_provider_labels_match(&route.provider, current_provider)
-        && current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true)
+        && method_matches
 }
 
 const RECOMMENDED_MODELS: &[&str] = &[
