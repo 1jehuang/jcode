@@ -70,6 +70,39 @@ fn registry_keys_never_clobber_another_daemons_id() {
     assert_eq!(registry.servers.len(), 2);
 }
 
+#[test]
+fn registry_registration_preserves_ids_for_both_name_collision_orders() {
+    let mut first = test_server_info("id-b");
+    first.id = "id-a".into();
+    first.socket = PathBuf::from("/test/first.sock");
+    let mut second = test_server_info("other");
+    second.id = "id-b".into();
+    second.socket = PathBuf::from("/test/second.sock");
+    for entries in [
+        [first.clone(), second.clone()],
+        [second.clone(), first.clone()],
+    ] {
+        let mut registry = ServerRegistry::default();
+        for entry in entries {
+            registry.register(entry);
+        }
+        assert_eq!(
+            registry.servers.len(),
+            2,
+            "friendly keys must not consume incoming IDs"
+        );
+        assert_eq!(
+            registry.find_by_name(&first.id).unwrap().socket,
+            first.socket
+        );
+        assert_eq!(
+            registry.find_by_name(&second.id).unwrap().socket,
+            second.socket
+        );
+        assert_eq!(registry.find_by_name("other").unwrap().id, second.id);
+    }
+}
+
 #[tokio::test]
 async fn concurrent_registry_publishers_and_stale_cleanup_preserve_each_other() {
     let _guard = lock_test_env();

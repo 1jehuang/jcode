@@ -74,8 +74,11 @@ impl ServerRegistry {
 
     /// Register a server
     pub fn register(&mut self, info: ServerInfo) {
-        self.servers
-            .retain(|_, existing| existing.id != info.id && existing.socket != info.socket);
+        self.servers = std::mem::take(&mut self.servers)
+            .into_values()
+            .filter(|existing| existing.id != info.id && existing.socket != info.socket)
+            .map(|existing| (existing.id.clone(), existing))
+            .collect();
         self.servers.insert(info.id.clone(), info);
         self.refresh_keys();
     }
