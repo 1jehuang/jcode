@@ -843,3 +843,6 @@ fn old_credential_exporter_is_rejected_before_return_pauses_the_cloud_session() 
 }
 
 include!("cloud_account_pins_return_tests.rs");
+#[cfg(unix)]
+#[path = "cloud_account_pins_unpinned_tests.rs"]
+mod unpinned_activation;

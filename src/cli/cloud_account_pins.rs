@@ -303,15 +303,24 @@ pub(super) fn record_transferred_accounts(
 ) -> Result<()> {
     let records = accounts
         .iter()
-        .map(|account| TransferredAccount {
-            account: account.clone(),
-            record_id: sess
+        .map(|account| {
+            let pin = match sess
                 .account_pins
                 .get(account.provider.as_str())
                 .filter(|pin| pin.label == account.label)
-                .and_then(|pin| pin.record_id.clone()),
+            {
+                Some(pin) => pin.clone(),
+                None => match account.provider {
+                    TransferProvider::Claude => account_pins::claude_pin(&account.label)?,
+                    TransferProvider::OpenAi => account_pins::openai_pin(&account.label)?,
+                },
+            };
+            Ok(TransferredAccount {
+                account: account.clone(),
+                record_id: pin.record_id,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     storage::write_json_secret(&transferred_accounts_path(&sess.id)?, &records)
 }
 
