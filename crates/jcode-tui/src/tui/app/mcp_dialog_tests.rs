@@ -273,6 +273,74 @@ fn mcp_session_switch_rejects_old_data_and_preserves_new_inspection_intent() {
 }
 
 #[test]
+fn mcp_session_switch_admits_new_inspection_before_old_control_finishes() {
+    let mut app = remote_app();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut remote = RemoteConnection::dummy();
+            let peer = remote.take_dummy_peer().unwrap();
+            let (reader, mut writer) = peer.into_split();
+            let mut reader = BufReader::new(reader);
+            app.tasks_ui.mcp.supported = Some(true);
+            app.tasks_ui.mcp.queued = Some((
+                "mcp-owner".into(),
+                vec!["reconnect".into(), "slow-server".into()],
+            ));
+            assert!(app.dispatch_mcp_control(&mut remote).await);
+            let accepted = request(&mut reader).await;
+            assert_eq!(accepted["command"], "mcp");
+            assert_eq!(accepted["args"], json!(["reconnect", "slow-server"]));
+            let old_id = accepted["id"].as_u64().unwrap();
+            app.handle_mcp_command("/mcp");
+            assert!(!app.dispatch_mcp_control(&mut remote).await);
+            assert_eq!(app.tasks_ui.mcp.pending.as_ref().unwrap().id, old_id);
+
+            deliver(
+                &mut app,
+                &mut remote,
+                &mut writer,
+                ServerEvent::SessionId {
+                    session_id: "new-owner".into(),
+                },
+            )
+            .await;
+            assert_eq!(app.remote_session_id.as_deref(), Some("new-owner"));
+            assert!(app.dialog.is_none());
+            app.handle_mcp_command("/mcp");
+            assert!(
+                app.dispatch_mcp_control(&mut remote).await,
+                "a withheld old-session reply must not block the new session"
+            );
+            let inspect = request(&mut reader).await;
+            assert_eq!(inspect["type"], "runtime_command");
+            assert_eq!(inspect["command"], "mcp");
+            assert_eq!(inspect["args"], json!([]));
+            let new_id = inspect["id"].as_u64().unwrap();
+            assert_ne!(old_id, new_id);
+            // A delayed old control cannot publish into B or retire B's request.
+            for event in [result(old_id), ServerEvent::Done { id: old_id }] {
+                deliver(&mut app, &mut remote, &mut writer, event).await;
+                assert_eq!(app.tasks_ui.mcp.pending.as_ref().unwrap().id, new_id);
+                assert!(!screen(&app).contains("exact ' 界 server"));
+            }
+            deliver(&mut app, &mut remote, &mut writer, result(new_id)).await;
+            assert!(app.tasks_ui.mcp.pending.is_none());
+            assert!(screen(&app).contains("exact ' 界"));
+            assert!(!app.dispatch_mcp_control(&mut remote).await);
+            let mut extra = String::new();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), reader.read_line(&mut extra))
+                    .await
+                    .is_err(),
+                "unexpected cancel, replay or extra wire action: {extra}"
+            );
+        });
+}
+
+#[test]
 fn mcp_error_timeout_and_reconnect_are_terminal_without_automatic_action_replay() {
     let mut app = remote_app();
     tokio::runtime::Builder::new_current_thread()

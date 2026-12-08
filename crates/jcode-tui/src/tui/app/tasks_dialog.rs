@@ -172,6 +172,7 @@ impl App {
             .as_deref()
             .is_some_and(|current| current != session_id)
         {
+            self.mcp_session_changed(session_id);
             self.close_dialog();
         }
     }

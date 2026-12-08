@@ -301,6 +301,28 @@ impl App {
         true
     }
 
+    pub(super) fn mcp_session_changed(&mut self, session_id: &str) {
+        let state = &mut self.tasks_ui.mcp;
+        if let Some(pending) = &state.pending
+            && pending.owner != session_id
+        {
+            // The daemon keeps accepted jobs but withholds replies after a session switch.
+            let id = pending.id;
+            state.pending = None;
+            state.retired.push_back(id);
+            if state.retired.len() > 64 {
+                state.retired.pop_front();
+            }
+        }
+        if state
+            .queued
+            .as_ref()
+            .is_some_and(|(owner, _)| owner != session_id)
+        {
+            state.queued = None;
+        }
+    }
+
     pub(super) fn reset_mcp_connection(&mut self) {
         self.tasks_ui.mcp.pending = None;
         self.tasks_ui.mcp.queued = None;
