@@ -116,11 +116,15 @@ pub(in super::super) async fn process_remote_followups(
         } else {
             // The terminal no-retry path restored the failed turn's images
             // into the composer for a manual resend. Now that the fallback
-            // resend consumed them, drop the restored copies so they do not
-            // attach to whatever newer draft is in the box. (4837685623)
+            // resend consumed them, clear the restored slots so they do not
+            // attach to whatever newer draft is in the box. Clear in place
+            // instead of removing: slot indexes back the draft's
+            // `[image N]` markers, and `take_pending_image_payloads` skips
+            // empty slots. (4837685623, 4840445117)
             for image in payload.images {
-                if let Some(pos) = app.pending_images.iter().position(|p| p == &image) {
-                    app.pending_images.remove(pos);
+                if let Some(slot) = app.pending_images.iter_mut().find(|p| *p == &image) {
+                    slot.0.clear();
+                    slot.1.clear();
                 }
             }
         }
