@@ -64,9 +64,14 @@ fn memory_optimize_should_fire(
     .max();
     let idle_secs = last_activity.map_or(0, |last| now.duration_since(last).as_secs());
     let mut state = crate::memory_optimize::MemoryOptimizeState::load();
-    // A stamp that failed to persist still counts inside this process.
-    if state.last_run_at.is_none()
-        && let Some(attempt) = app.memory_optimize.last_attempt
+    // A stamp that failed to persist still counts inside this process. When a
+    // stale persisted timestamp also exists, the newer of the two wins: an old
+    // on-disk `last_run_at` must not let the next poll queue another pass
+    // right after a failed save (greptile 4817995229 residual).
+    if let Some(attempt) = app.memory_optimize.last_attempt
+        && !state
+            .last_run_at
+            .is_some_and(|persisted: chrono::DateTime<chrono::Utc>| persisted >= attempt)
     {
         state.last_run_at = Some(attempt);
     }
