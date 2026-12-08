@@ -411,6 +411,10 @@ fn draw_input_locked_for_decision(
         Style::default().fg(dim_color()).italic(),
     ));
     let line = Line::from(spans);
+    // Chrome must not wrap: clip the hint to the box width with an ellipsis
+    // (Paragraph does not wrap by default, so without this narrow terminals
+    // would show a silently cut label).
+    let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, area.width as usize);
     let paragraph = if app.centered_mode() {
         Paragraph::new(line.alignment(Alignment::Center)).alignment(Alignment::Center)
     } else {
