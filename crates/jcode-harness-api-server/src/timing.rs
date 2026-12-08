@@ -14,9 +14,9 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const SLOW_TRANSLATE: Duration = Duration::from_millis(20);
 
 fn path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("JCODE_HOME")
+    let home = jcode_env::var_os("JCODE_HOME")
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".jcode")))?;
+        .or_else(|| jcode_env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".jcode")))?;
     Some(home.join("logs").join("api-timing.log"))
 }
 

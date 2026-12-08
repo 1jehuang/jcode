@@ -158,7 +158,9 @@ pub enum ApiEvent {
     /// reads and writes separately, while OpenAI includes cache reads in input.
     TokenUsage {
         session_id: String,
+        #[serde(alias = "input_tokens")]
         input: u64,
+        #[serde(alias = "output_tokens")]
         output: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,

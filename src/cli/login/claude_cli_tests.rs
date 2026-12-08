@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn claude_code_choice_ignores_ambient_browser_suppression() {
     let _env = TestHome::new();
-    let old_no_browser = std::env::var_os("NO_BROWSER");
+    let old_no_browser = jcode_env::var_os("NO_BROWSER");
     crate::env::set_var("NO_BROWSER", "1");
     let claude = login_provider_for_choice(&ProviderChoice::Claude).unwrap();
     assert_eq!(
@@ -115,9 +115,9 @@ fn claude_code_method_rejects_other_provider_account_and_noninteractive_options(
 fn claude_code_native_import_refuses_previously_trusted_file_shadow() {
     let _env = TestHome::new();
     let temp = tempfile::TempDir::new().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_config = std::env::var_os("CLAUDE_CONFIG_DIR");
-    let old_native = std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_config = jcode_env::var_os("CLAUDE_CONFIG_DIR");
+    let old_native = jcode_env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
     crate::env::set_var("JCODE_HOME", temp.path());
     let config_dir = temp.path().join("claude-config");
     crate::env::set_var("CLAUDE_CONFIG_DIR", &config_dir);
@@ -155,9 +155,9 @@ fn claude_code_native_import_refuses_previously_trusted_file_shadow() {
 fn expired_claude_code_file_does_not_shadow_fresh_native_login() {
     let _env = TestHome::new();
     let temp = tempfile::TempDir::new().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_config = std::env::var_os("CLAUDE_CONFIG_DIR");
-    let old_native = std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_config = jcode_env::var_os("CLAUDE_CONFIG_DIR");
+    let old_native = jcode_env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
     crate::env::set_var("JCODE_HOME", temp.path());
     let config_dir = temp.path().join("claude-config");
     crate::env::set_var("CLAUDE_CONFIG_DIR", &config_dir);
@@ -193,9 +193,9 @@ fn expired_claude_code_file_does_not_shadow_fresh_native_login() {
 fn shadowed_claude_code_file_login_does_not_keep_new_trust() {
     let _env = TestHome::new();
     let temp = tempfile::TempDir::new().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_config = std::env::var_os("CLAUDE_CONFIG_DIR");
-    let old_native = std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_config = jcode_env::var_os("CLAUDE_CONFIG_DIR");
+    let old_native = jcode_env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
     let config_dir = temp.path().join("claude-config");
@@ -240,9 +240,9 @@ fn shadowed_claude_code_file_login_does_not_keep_new_trust() {
 fn unusable_claude_code_file_falls_back_to_native_snapshot() {
     let _env = TestHome::new();
     let temp = tempfile::TempDir::new().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_config = std::env::var_os("CLAUDE_CONFIG_DIR");
-    let old_native = std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_config = jcode_env::var_os("CLAUDE_CONFIG_DIR");
+    let old_native = jcode_env::var_os("CLAUDE_CODE_OAUTH_TOKEN");
     crate::env::set_var("JCODE_HOME", temp.path());
     let config_dir = temp.path().join("claude-config");
     crate::env::set_var("CLAUDE_CONFIG_DIR", &config_dir);
@@ -305,7 +305,7 @@ impl TestHome {
             ("JCODE_GLOBAL_HOME", sandbox.root().join("global")),
             ("CLAUDE_CONFIG_DIR", sandbox.root().join("claude")),
         ] {
-            guards.push((key, std::env::var_os(key)));
+            guards.push((key, jcode_env::var_os(key)));
             crate::env::set_var(key, value);
         }
         for (key, value) in [
@@ -313,7 +313,7 @@ impl TestHome {
             ("CLAUDE_CODE_OAUTH_TOKEN", ""),
             ("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES", ""),
         ] {
-            guards.push((key, std::env::var_os(key)));
+            guards.push((key, jcode_env::var_os(key)));
             if key == "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES" {
                 crate::env::remove_var(key);
             } else {
@@ -341,7 +341,7 @@ struct FakeCliEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 #[cfg(unix)]
 impl FakeCliEnv {
     fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
-        self.0.push((key, std::env::var_os(key)));
+        self.0.push((key, jcode_env::var_os(key)));
         crate::env::set_var(key, value);
     }
     fn new(root: &Path, write_file: bool) -> Self {
@@ -363,10 +363,10 @@ fi
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut env = Self(Vec::new());
         let mut paths = vec![bin];
-        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        paths.extend(std::env::split_paths(&jcode_env::var_os("PATH").unwrap()));
         env.set("PATH", std::env::join_paths(paths).unwrap());
         env.set("JCODE_FIXTURE_INVOCATION", root.join("invocation"));
-        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").unwrap();
+        let dir = jcode_env::var_os("CLAUDE_CONFIG_DIR").unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         env.set(
             "JCODE_FIXTURE_AUTH_FILE",

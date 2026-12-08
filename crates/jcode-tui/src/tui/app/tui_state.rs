@@ -111,9 +111,11 @@ fn remote_oauth_widget_usage(
             .map(crate::tui::app::helpers::mask_email),
         primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
         five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
-        // The wire snapshot has one reset timestamp, belonging to the primary
-        // window (or secondary when primary is absent), not both windows.
-        five_hour_resets_at: snapshot.five_hour_ratio.and(snapshot.resets_at.clone()),
+        // The cache stores the first available reset, not which window it belongs to.
+        five_hour_resets_at: snapshot
+            .five_hour_ratio
+            .filter(|_| snapshot.seven_day_ratio.is_none())
+            .and(snapshot.resets_at.clone()),
         secondary_limit_label: snapshot
             .seven_day_ratio
             .and(snapshot.secondary_label.clone()),
@@ -141,7 +143,7 @@ impl App {
         if crate::tui::is_ssh_remote() {
             return None;
         }
-        std::env::var("JCODE_PROVIDER")
+        jcode_env::var("JCODE_PROVIDER")
             .ok()
             .or_else(|| crate::config::config().provider.default_provider.clone())
             .map(|provider| provider.trim().to_string())
@@ -153,7 +155,7 @@ impl App {
             return None;
         }
         Self::sanitize_remote_model_hint(
-            std::env::var("JCODE_MODEL")
+            jcode_env::var("JCODE_MODEL")
                 .ok()
                 .or_else(|| crate::config::config().provider.default_model.clone()),
         )
@@ -436,6 +438,11 @@ impl App {
         // pin maps onto the right dual-auth provider. Explicit reads do no disk
         // I/O, so the common per-frame path stays cheap; auto mode returns `None`
         // here and falls through to the cached heuristic below.
+        if self.provider.name() == "serverless" {
+            // The gateway may fail over. Its resolved credential supersedes the
+            // requested pin, and an unknown credential stays unknown.
+            return self.provider.active_resolved_credential().map(Into::into);
+        }
         if let Some(resolved) = self.provider.active_explicit_credential() {
             return Some(resolved.into());
         }
@@ -1902,7 +1909,7 @@ impl crate::tui::TuiState for App {
             if crate::tui::is_ssh_remote() {
                 return None;
             }
-            return self.provider.oauth_account_label();
+            return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
         remote_oauth_account_label(
@@ -2514,43 +2521,15 @@ fn spawn_swarm_agent_window(
         is_ssh_remote,
         jcode_app_core::terminal_launch::spawn_command_in_new_terminal,
         |exe, session_id, cwd| {
-            let socket = std::env::var("JCODE_SOCKET").ok();
+            let socket = jcode_env::var("JCODE_SOCKET").ok();
             super::spawn_in_new_terminal(exe, session_id, cwd, socket.as_deref())
         },
     )
 }
 
-fn swarm_agent_terminal_command(
-    exe: &std::path::Path,
-    session_id: &str,
-    context: &jcode_app_core::session_launch::SessionSpawnContext,
-) -> jcode_app_core::terminal_launch::TerminalCommand {
-    let title = jcode_app_core::session_launch::resumed_window_title(session_id);
-    let mut args = vec!["--fresh-spawn".into(), "--resume".into(), session_id.into()];
-    if let Some(socket) = context
-        .runtime_env
-        .iter()
-        .find(|(key, _)| key == "JCODE_SOCKET")
-        .map(|(_, value)| value)
-    {
-        args.extend(["--socket".into(), socket.clone()]);
-    }
-    let mut command = jcode_app_core::terminal_launch::TerminalCommand::new(exe, args)
-        .title(title)
-        .fresh_spawn()
-        .kind("resume")
-        .session_id(session_id);
-    for (key, value) in &context.extra_env {
-        command = command.spawn_env(key.clone(), value.clone());
-    }
-    if !context.runtime_env.is_empty() {
-        command = command.runtime_env(context.runtime_env.clone());
-    }
-    if !context.client_terminal_env.is_empty() {
-        command = command.client_terminal_env(context.client_terminal_env.clone());
-    }
-    command
-}
+#[path = "swarm_terminal_command.rs"]
+mod swarm_terminal_command;
+use swarm_terminal_command::swarm_agent_terminal_command;
 
 fn spawn_swarm_agent_window_with_launchers(
     exe: &std::path::Path,

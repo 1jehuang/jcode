@@ -21,6 +21,9 @@ impl AnthropicProvider {
     }
 
     pub(super) fn oauth_refresh_label(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
         self.oauth_account_label()
     }
 
