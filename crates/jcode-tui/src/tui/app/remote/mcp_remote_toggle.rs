@@ -36,16 +36,24 @@ pub(super) async fn try_remote_mcp_toggle(
     };
     if action == "status" {
         // Status reads config the client can also read; keep it local so the
-        // command stays available even while the daemon is mid-turn.
+        // command stays available even while the daemon is mid-turn. The
+        // client manager has no live connections, so a blocking refresh would
+        // only wipe the daemon-reported names; show config state instead.
+        // (4837151057)
         app.mcp_config = crate::mcp::McpConfig::load_for_dir(
             app.session.working_dir.as_deref().map(std::path::Path::new),
         );
         app.command_suggestions_cache.replace(None);
-        app.refresh_mcp_server_names_blocking();
         app.push_display_message(DisplayMessage::system(format_mcp_status_local(app)));
         return Ok(true);
     }
-    let server = rest.split_whitespace().nth(1).unwrap_or("").to_string();
+    // Server names may contain spaces; everything after the action is the
+    // name. (4837151031)
+    let server = rest
+        .split_once(char::is_whitespace)
+        .map(|(_, tail)| tail.trim())
+        .unwrap_or("")
+        .to_string();
     if server.is_empty() {
         app.push_display_message(DisplayMessage::error(format!(
             "Usage: /mcp {action} <server>"
