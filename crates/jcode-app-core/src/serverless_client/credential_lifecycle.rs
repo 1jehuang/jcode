@@ -19,7 +19,10 @@ struct CurrentGrant {
 }
 
 fn expiry(token: &str) -> Option<u64> {
-    token.rsplit_once('.')?.0.rsplit_once(':')?.1.parse().ok()
+    let Ok(timestamp) = token.rsplit_once('.')?.0.rsplit_once(':')?.1.parse() else {
+        return None;
+    };
+    Some(timestamp)
 }
 
 impl GrantLifecycle {

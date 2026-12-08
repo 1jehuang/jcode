@@ -37,7 +37,11 @@ impl Agent {
             // The gateway builds its own default tool/runtime instructions.
             // Only an explicit saved override should replace those defaults.
             static_part: if self.provider.name() == "serverless" {
-                self.session.system_prompt.clone().unwrap_or_default()
+                self.session
+                    .system_prompt
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_owned()
             } else {
                 String::new()
             },

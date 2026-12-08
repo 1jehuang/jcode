@@ -473,16 +473,13 @@ impl Provider for ByokTenantProvider {
                 .filter(|manifest| {
                     manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
                 })
-                .map(|manifest| {
-                    manifest
-                        .routes
-                        .iter()
-                        .filter(|route| {
-                            route.provider == self.provider_name && route.slot == self.provider_name
-                        })
-                        .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|manifest| {
+                    manifest.routes.iter().filter(|route| {
+                        route.provider == self.provider_name && route.slot == self.provider_name
+                    })
                 })
-                .unwrap_or_default();
+                .collect::<Vec<_>>();
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
             let primary_key = primary.first().map(|route| route.account_key.clone());
             let oauth_hint = primary
@@ -553,30 +550,29 @@ impl Provider for ByokTenantProvider {
                             .filter(|candidate| candidate.provider == self.provider_name)
                             .collect();
                         state.rotate_after(&mut ordered, &route.account_key);
-                        let ready = state
-                            .candidates_for_source(
-                                manifest,
-                                &self.provider_name,
-                                automatic_source
-                                    .as_ref()
-                                    .map(|source| source.account_key.as_str())
-                                    .unwrap_or_else(|| {
-                                        manifest
-                                            .routes
-                                            .iter()
-                                            .find(|route| route.slot == self.provider_name)
-                                            .map(|route| route.account_key.as_str())
-                                            .unwrap_or("")
-                                    }),
-                                routing::now_unix_ms(),
-                            )
-                            .unwrap_or_default();
+                        let ready = state.candidates_for_source(
+                            manifest,
+                            &self.provider_name,
+                            automatic_source
+                                .as_ref()
+                                .map(|source| source.account_key.as_str())
+                                .unwrap_or_else(|| {
+                                    manifest
+                                        .routes
+                                        .iter()
+                                        .find(|route| route.slot == self.provider_name)
+                                        .map(|route| route.account_key.as_str())
+                                        .unwrap_or("")
+                                }),
+                            routing::now_unix_ms(),
+                        );
                         candidates = ordered
                             .into_iter()
                             .filter(|candidate| {
                                 !attempted.contains(&candidate.account_key)
                                     && ready
                                         .iter()
+                                        .flatten()
                                         .any(|ready| ready.account_key == candidate.account_key)
                             })
                             .cloned()
@@ -865,7 +861,9 @@ pub async fn start_agent_gateway(
                 )
                 .await;
                 // The sender is dropped to signal EOF, not sent a value.
-                let _ = disconnected.await;
+                if disconnected.await.is_ok() {
+                    crate::logging::debug("Worker explicitly signaled disconnect");
+                }
             })
         });
 

@@ -11,7 +11,9 @@ use std::{
 const VIEW: &str = "JCODE_SERVERLESS_TUI_REEXEC_VIEW";
 type Id = (u64, u64);
 fn identity(path: &Path) -> Option<Id> {
-    let m = fs::metadata(path).ok()?;
+    let Ok(m) = fs::metadata(path) else {
+        return None;
+    };
     m.is_file().then_some((m.dev(), m.ino()))
 }
 
@@ -26,7 +28,7 @@ impl Watch {
         let running = identity(Path::new("/proc/self/exe"))?;
         let arg = PathBuf::from(env::args_os().next()?);
         let launcher = if arg.components().count() > 1 || arg.is_absolute() {
-            std::path::absolute(arg).ok()
+            Some(arg)
         } else {
             env::var_os("PATH").as_ref().and_then(|path| {
                 env::split_paths(path)
@@ -34,9 +36,11 @@ impl Watch {
                     .find(|p| identity(p) == Some(running))
             })
         };
-        let path = launcher
-            .filter(|p| identity(p) == Some(running))
-            .or_else(|| env::current_exe().ok())?;
+        let path = match launcher.filter(|p| identity(p) == Some(running)) {
+            Some(path) => std::path::absolute(path),
+            None => env::current_exe(),
+        };
+        let Ok(path) = path else { return None };
         Some(Self {
             path,
             running,
@@ -70,8 +74,11 @@ fn encode(v: &View) -> String {
     v.scroll.get().to_string()
 }
 fn decode(s: &str) -> Option<View> {
+    let Ok(scroll) = s.parse::<usize>() else {
+        return None;
+    };
     Some(View {
-        scroll: s.parse::<usize>().ok()?.into(),
+        scroll: scroll.into(),
     })
 }
 pub(super) fn saved_view() -> View {

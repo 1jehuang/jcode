@@ -74,7 +74,10 @@ pub fn ttyname(fd: impl AsFd) -> Option<String> {
     }
     // SAFETY: a successful ttyname_r NUL-terminates inside `buffer`.
     let value = unsafe { CStr::from_ptr(buffer.as_ptr()) };
-    value.to_str().ok().map(str::to_string)
+    let Ok(path) = value.to_str() else {
+        return None;
+    };
+    Some(path.to_owned())
 }
 
 /// Foreground process group of the terminal on `fd`.

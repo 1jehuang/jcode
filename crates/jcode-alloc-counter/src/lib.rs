@@ -63,14 +63,14 @@ static PEAK: AtomicI64 = AtomicI64::new(0);
 #[inline]
 fn record(size: usize, freed: usize) {
     // `try_with` because the allocator may run during TLS teardown.
-    let _ = THREAD.try_with(|cell| {
-        if let Some(c) = cell.get() {
+    if let Ok(Some(c)) = THREAD.try_with(Cell::get) {
+        THREAD.with(|cell| {
             cell.set(Some(Counts {
                 calls: c.calls + 1,
                 bytes: c.bytes + size as u64,
-            }));
-        }
-    });
+            }))
+        });
+    }
     if GLOBAL_ON.load(Relaxed) {
         CALLS.fetch_add(1, Relaxed);
         BYTES.fetch_add(size as u64, Relaxed);
@@ -132,8 +132,8 @@ pub fn count_thread<R>(f: impl FnOnce() -> R) -> (R, Counts) {
     impl Drop for Restore {
         fn drop(&mut self) {
             let outer = self.0;
-            let _ = THREAD.try_with(|cell| {
-                let inner = cell.get().unwrap_or_default();
+            THREAD.with(|cell| {
+                let inner = cell.get().expect("active thread allocation measurement");
                 cell.set(outer.map(|o| Counts {
                     calls: o.calls + inner.calls,
                     bytes: o.bytes + inner.bytes,
@@ -143,7 +143,9 @@ pub fn count_thread<R>(f: impl FnOnce() -> R) -> (R, Counts) {
     }
     let restore = Restore(THREAD.with(|cell| cell.replace(Some(Counts::default()))));
     let result = f();
-    let counts = THREAD.with(Cell::get).unwrap_or_default();
+    let counts = THREAD
+        .with(Cell::get)
+        .expect("active thread allocation measurement");
     drop(restore);
     (result, counts)
 }

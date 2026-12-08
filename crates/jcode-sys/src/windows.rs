@@ -467,7 +467,11 @@ pub mod overlapped {
         fn drop(&mut self) {
             if self.pending {
                 self.cancel();
-                let _ = self.complete(None);
+                if let Err(error) = self.complete(None)
+                    && error.kind() != io::ErrorKind::Interrupted
+                {
+                    eprintln!("Overlapped I/O cleanup failed: {error}");
+                }
             }
         }
     }

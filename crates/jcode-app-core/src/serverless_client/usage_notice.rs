@@ -8,7 +8,9 @@ pub(super) fn from_response(status: reqwest::StatusCode, body: &str) -> Option<S
     if status.is_success() {
         return None;
     }
-    let response: serde_json::Value = serde_json::from_str(body).ok()?;
+    let Ok(response) = serde_json::from_str::<serde_json::Value>(body) else {
+        return None;
+    };
     if response.get("code")?.as_str()? != "serverless_hours_exhausted" {
         return None;
     }
@@ -29,8 +31,8 @@ pub(super) fn from_response(status: reqwest::StatusCode, body: &str) -> Option<S
     }
     if let Some(reset) = response
         .get("reset_at_unix_s")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|timestamp| i64::try_from(timestamp).ok())
+        .and_then(serde_json::Value::as_i64)
+        .filter(|timestamp| *timestamp >= 0)
         .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
     {
         notice.push_str(&format!(

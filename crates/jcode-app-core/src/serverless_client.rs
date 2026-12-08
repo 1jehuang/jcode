@@ -1142,13 +1142,15 @@ fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> req
     let Some((upstream, _)) = upstream.split_once(')') else {
         return status;
     };
-    upstream
-        .split_whitespace()
-        .next()
-        .and_then(|code| code.parse::<u16>().ok())
-        .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-        .filter(|code| code.is_client_error())
-        .unwrap_or(status)
+    if let Some(raw) = upstream.split_whitespace().next()
+        && let Ok(number) = raw.parse::<u16>()
+        && let Ok(code) = reqwest::StatusCode::from_u16(number)
+        && code.is_client_error()
+    {
+        code
+    } else {
+        status
+    }
 }
 
 #[path = "serverless_client/interactive.rs"]

@@ -108,7 +108,9 @@ fn release_assertion(id: IOPMAssertionID) -> Result<(), i32> {
 impl Drop for IopmAssertion {
     fn drop(&mut self) {
         // Drop cannot return an IOReturn. Call release() to observe it.
-        let _ = release_assertion(self.id);
+        if let Err(code) = release_assertion(self.id) {
+            eprintln!("Unable to release power assertion: {code}");
+        }
     }
 }
 

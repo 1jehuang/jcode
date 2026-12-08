@@ -7,7 +7,9 @@ use jcode_app_core::provider::Provider;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+    tokio_rustls::rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("TLS provider already installed"))?;
     let mut args = std::env::args().skip(1);
     let url = args.next().context("gateway URL required")?;
     let provider_name = args.next().unwrap_or_else(|| "anthropic".into());

@@ -151,7 +151,7 @@ impl Provider for TenantOpenAIProvider {
                 };
                 // A failed final send means the caller dropped its stream. There is
                 // no remaining consumer, and logging the provider error here may leak credentials.
-                let _ = tx.send(Err(error)).await;
+                drop(tx.send(Err(error)).await);
             }
         });
         Ok(Box::pin(ReceiverStream::new(rx)))

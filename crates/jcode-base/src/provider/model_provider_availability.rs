@@ -45,10 +45,10 @@ pub fn provider_unavailable_until_unix_ms_for_pool_key(pool_key: &str) -> Option
         .observed_at
         .checked_add(PROVIDER_RUNTIME_UNAVAILABLE_TTL)?;
     // A pre-epoch clock reading cannot be advertised as an unsigned deadline.
-    let millis = deadline
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_millis();
+    let Ok(elapsed) = deadline.duration_since(SystemTime::UNIX_EPOCH) else {
+        return None;
+    };
+    let millis = elapsed.as_millis();
     Some(millis.min(u128::from(u64::MAX)) as u64)
 }
 

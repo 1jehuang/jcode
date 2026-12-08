@@ -194,7 +194,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         .iter()
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
-        .map(|message| {
+        .map_or_else(String::new, |message| {
             message
                 .content
                 .iter()
@@ -204,8 +204,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
-        })
-        .unwrap_or_default();
+        });
     Ok(TurnResult {
         served_account: None,
         response,

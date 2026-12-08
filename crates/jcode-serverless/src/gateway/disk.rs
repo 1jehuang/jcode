@@ -65,11 +65,11 @@ impl DiskCache {
                 .name("disk-profile".into())
                 .spawn(move || {
                     // The cache may have been dropped while du was running.
-                    let _ = tx.send(DiskProfile {
+                    drop(tx.send(DiskProfile {
                         storage_kib: sample_kib("storage", &root),
                         logs_kib: sample_kib("logs", Path::new("/var/log")),
                         runtime_kib: sample_kib("runtime", Path::new("/opt/jcode-cloud")),
-                    });
+                    }));
                 }) {
                 Ok(_) => self.pending = Some(rx),
                 Err(err) => eprintln!("gateway disk sampler unavailable: {err}"),

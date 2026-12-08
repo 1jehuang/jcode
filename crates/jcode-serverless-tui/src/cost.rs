@@ -14,7 +14,9 @@ fn rate(
         if fields.next()? != region || fields.next()? != kind {
             return None;
         }
-        let hourly: f64 = fields.next()?.parse().ok()?;
+        let Ok(hourly) = fields.next()?.parse::<f64>() else {
+            return None;
+        };
         return (fields.next().is_none() && hourly > 0.0 && (hourly * 730.0).is_finite())
             .then_some((hourly, "Operator rate (JCODE_EC2_RATE)"));
     }

@@ -147,7 +147,8 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                     .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, ""))
             });
             if let Some(scope) = &oauth_scope {
-                let _ = provider::cached_openai_model_ids_for_scope(scope);
+                // A disk cache hit populates the in-memory freshness state.
+                drop(provider::cached_openai_model_ids_for_scope(scope));
                 if !force && !provider::should_refresh_openai_model_catalog_for_scope(scope) {
                     return Ok(());
                 }
@@ -167,7 +168,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
             };
             let scope = oauth_scope
                 .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(false, &token));
-            let _ = provider::cached_openai_model_ids_for_scope(&scope);
+            drop(provider::cached_openai_model_ids_for_scope(&scope));
             if !force && !provider::should_refresh_openai_model_catalog_for_scope(&scope) {
                 return Ok(());
             }

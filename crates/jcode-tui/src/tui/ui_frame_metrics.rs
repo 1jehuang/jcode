@@ -452,8 +452,7 @@ fn frame_resource_start() -> &'static Mutex<Option<FrameResourceStart>> {
 pub(crate) fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn slow_frame_threshold_ms() -> f64 {
