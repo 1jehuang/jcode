@@ -343,9 +343,15 @@ fn remote_working_dir_option_parses() {
 
 #[test]
 fn model_list_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose"]).unwrap();
+    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose", "--efforts"])
+        .unwrap();
     match args.command {
-        Some(Command::Model(ModelCommand::List { json, verbose })) => {
+        Some(Command::Model(ModelCommand::List {
+            json,
+            verbose,
+            efforts,
+        })) => {
+            assert!(efforts);
             assert!(json);
             assert!(verbose);
         }

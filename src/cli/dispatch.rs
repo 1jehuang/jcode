@@ -814,9 +814,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {
-            ModelCommand::List { json, verbose } => {
-                commands::run_model_command(&args.provider, args.model.as_deref(), json, verbose)
-                    .await?;
+            ModelCommand::List {
+                json,
+                verbose,
+                efforts,
+            } => {
+                commands::run_model_command(
+                    &args.provider,
+                    args.model.as_deref(),
+                    json,
+                    verbose,
+                    efforts,
+                )
+                .await?;
             }
         },
         Some(Command::ProviderTestCoverage {

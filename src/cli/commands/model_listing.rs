@@ -5,6 +5,7 @@ pub async fn run_model_command(
     model: Option<&str>,
     emit_json: bool,
     verbose: bool,
+    efforts: bool,
 ) -> Result<()> {
     let provider = super::super::provider_init::init_provider_quiet(choice, model).await?;
 
@@ -12,6 +13,22 @@ pub async fn run_model_command(
         && !super::super::output::quiet_enabled()
     {
         eprintln!("Warning: failed to refresh dynamic model list: {}", err);
+    }
+
+    let available_efforts: Vec<_> = provider
+        .available_efforts()
+        .into_iter()
+        .filter(|effort| !effort.starts_with("swarm"))
+        .collect();
+    if efforts {
+        if emit_json {
+            println!("{}", serde_json::to_string_pretty(&available_efforts)?);
+        } else {
+            for effort in available_efforts {
+                println!("{effort}");
+            }
+        }
+        return Ok(());
     }
 
     let routes = provider.model_routes();
@@ -38,6 +55,8 @@ pub async fn run_model_command(
         let report = ModelListReport {
             provider: provider_label,
             selected_model: provider.model(),
+            available_efforts,
+            reasoning_effort: provider.reasoning_effort(),
             models,
             routes: filtered_routes
                 .iter()
