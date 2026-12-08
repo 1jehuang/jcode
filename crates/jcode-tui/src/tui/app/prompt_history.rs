@@ -448,6 +448,11 @@ impl App {
                 && !owner.chars().any(char::is_control)
         }) else {
             // Legacy frames cannot prove ownership, even for later backfill.
+            if session_id.is_none() {
+                self.set_status_notice(
+                    "Peer prompts need a newer server. Update Jcode on the server and reconnect.",
+                );
+            }
             return;
         };
         let visible = self.peer_prompt_owner_is_visible(owner);

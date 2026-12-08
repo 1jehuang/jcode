@@ -283,6 +283,9 @@ fn prompt_history_peer_unrelated_and_ambiguous_frames_never_backfill_active_sess
             serde_json::from_str(r#"{"type":"peer_user_message","content":"legacy"}"#).unwrap(),
             &mut remote,
         );
+        assert!(app.status_notice.as_ref().is_some_and(|(notice, _)| {
+            notice.contains("Update Jcode on the server") && notice.contains("reconnect")
+        }));
         assert_eq!(app.remote_session_id.as_deref(), Some("active"));
         assert_eq!(
             app.display_messages
