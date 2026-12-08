@@ -231,7 +231,7 @@ fn invalid_remote_update_preserves_installed_payload_and_registry() {
 fn remote_url_shaped_directory_is_never_local() {
     const MARKER: &str = "JCODE_PLUGIN_URL_SHAPE_TEST";
     let url = "https://example.invalid/repo.git";
-    if std::env::var_os(MARKER).is_some() {
+    if jcode_env::var_os(MARKER).is_some() {
         assert!(Path::new(url).is_dir());
         assert!(!source_is_local(url));
         for source in [
@@ -245,7 +245,7 @@ fn remote_url_shaped_directory_is_never_local() {
     }
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join(url)).unwrap();
-    let status = Command::new(std::env::current_exe().unwrap())
+    let status = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "plugin::tests::remote_url_shaped_directory_is_never_local",

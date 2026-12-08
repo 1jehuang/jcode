@@ -1,7 +1,5 @@
 use super::*;
 
-use std::process::Command;
-
 /// A single dependency check performed by `selfdev setup`.
 struct SetupCheck {
     name: &'static str,
@@ -37,7 +35,7 @@ impl SetupCheck {
 
 /// Run a command and capture trimmed stdout if it succeeds.
 fn command_version(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = jcode_env::command(program).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -334,7 +332,7 @@ impl SelfDevTool {
             std::fs::create_dir_all(parent)?;
         }
 
-        let status = Command::new("git")
+        let status = jcode_env::command("git")
             .arg("clone")
             .arg(super::JCODE_REPO_URL)
             .arg(&repo_dir)

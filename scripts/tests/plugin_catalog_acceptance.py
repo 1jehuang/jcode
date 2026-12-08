@@ -23,6 +23,8 @@ def main():
         project = root / "project"
         home.mkdir()
         project.mkdir()
+        for name in ["home", "tmp", "runtime"]:
+            (root / name).mkdir(mode=0o700)
         config = home / "config.toml"
         config.write_text("deliberately malformed = [\n")
         original_config = config.read_bytes()
@@ -31,6 +33,9 @@ def main():
             "HOME": str(root / "home"),
             "XDG_CONFIG_HOME": str(root / "config"),
             "JCODE_HOME": str(home),
+            "TMPDIR": str(root / "tmp"),
+            "JCODE_RUNTIME_DIR": str(root / "runtime"),
+            "JCODE_SOCKET": str(root / "server.sock"),
             "JCODE_TEST_SESSION": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",

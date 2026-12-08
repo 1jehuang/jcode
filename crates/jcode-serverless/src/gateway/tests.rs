@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn legacy_turn_context_never_grants_automatic_account_rotation() {
+    let context: TurnContext = serde_json::from_value(serde_json::json!({
+        "route":{"model":"gpt-future","api_method":"openai-oauth@work"}
+    }))
+    .unwrap();
+    assert!(!context.allow_account_failover);
+    assert_eq!(context.reasoning_effort, None);
+}
+
+#[test]
+fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
+    let metadata = serde_json::json!({"anthropic#2": {
+        "provider":"anthropic", "refresh_token":"private-refresh",
+        "expires_at_unix_ms":123456, "account_id":null, "id_token":null
+    }});
+    let request = serde_json::json!({
+        "account_token":"account", "credentials":{"anthropic#2":"access"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[]},
+        "oauth_credentials":metadata,
+    });
+    let request: AuthExchangeRequest = serde_json::from_value(request).unwrap();
+    let forwarded: serde_json::Value =
+        serde_json::from_str(&request.vault_import_payload().unwrap()).unwrap();
+    assert_eq!(forwarded["oauth_credentials"], metadata);
+    assert_eq!(forwarded["credentials"]["anthropic#2"], "access");
+    let mut unbound = request.clone();
+    unbound.routing = None;
+    assert!(unbound.vault_import_payload().is_err());
+    let legacy: AuthExchangeRequest = serde_json::from_value(
+        serde_json::json!({"account_token":"account", "credentials":{"openai":"api-key"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&legacy.vault_import_payload().unwrap()).unwrap(),
+        serde_json::json!({"openai":"api-key"})
+    );
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,
@@ -255,6 +294,8 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
         Box::pin(async {
             Ok(TurnResult {
+                served_account: None,
+                context: None,
                 response: "ok".to_string(),
             })
         })
@@ -449,6 +490,37 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     let grant = parsed["grant"].as_str().unwrap();
     assert_eq!(parsed["imported_providers"], 1);
 
+    // The optional manifest must survive the authenticated gateway-to-proxy
+    // exchange, not merely deserialize successfully at either end.
+    let policy_exchange = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &serde_json::json!({
+            "account_token":"jcode-acct-alice","provider":"anthropic",
+            "credentials":{"anthropic":"ALICE_BYOK_KEY"},
+            "routing":{"version":1,"failover_enabled":false,"routes":[{
+                "slot":"anthropic","account_key":"anthropic-api","provider":"anthropic",
+                "priority":2,"auto_switch":false
+            }]}
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(policy_exchange.contains("200 OK"), "{policy_exchange}");
+    let policy = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert!(policy.contains("200 OK"), "{policy}");
+    assert!(!policy.contains("ALICE_BYOK_KEY"));
+    let policy: serde_json::Value =
+        serde_json::from_str(policy.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        policy["routing"]["routes"][0]["account_key"],
+        "anthropic-api"
+    );
+    assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
+    assert_eq!(policy["routing"]["failover_enabled"], false);
+
     // Alice immediately executes a turn using her imported BYOK credential!
     let turn = http_call(
         gw.addr(),
@@ -480,6 +552,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),
         prompt: "finish refactor".to_string(),
@@ -498,6 +571,8 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                served_account: None,
+                context: None,
                 response: format!("resumed:{sid}:{}", req.prompt),
             })
         })
