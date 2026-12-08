@@ -114,6 +114,38 @@ fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
     }
 }
 
+#[test]
+fn turn_plan_title_reads_only_current_explicit_session_title() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let path = home.path().join("todos");
+    std::fs::create_dir(&path).unwrap();
+    let file = path.join("session-a-plan.json");
+    for (plan, expected) in [
+        (r#"{"user_intention":"private prompt"}"#, None),
+        (r#"{"title":"First title"}"#, Some("First title")),
+        (r#"{"title":"New title"}"#, Some("New title")),
+    ] {
+        std::fs::write(&file, plan).unwrap();
+        assert_eq!(turn_plan_title("session-a").as_deref(), expected);
+        assert_eq!(turn_plan_title("session-b"), None);
+    }
+}
+
+#[test]
+fn turn_plan_title_is_optional_and_utf8_bounded() {
+    assert_eq!(bounded_plan_title(None), None);
+    assert_eq!(bounded_plan_title(Some(" \n")), None);
+    assert_eq!(bounded_plan_title(Some("  雨  ")).as_deref(), Some("雨"));
+    let prefix = "a".repeat(254);
+    assert_eq!(
+        bounded_plan_title(Some(&format!("{prefix}雨"))),
+        Some(prefix)
+    );
+    assert_eq!(turn_plan_title("../another-session"), None);
+}
+
 #[tokio::test]
 async fn submitted_turn_reports_running_client_version() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
