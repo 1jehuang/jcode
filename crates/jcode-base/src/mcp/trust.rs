@@ -231,7 +231,7 @@ mod tests {
 
     impl EnvGuard {
         fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, previous }
         }
@@ -391,8 +391,8 @@ mod shared_store_tests {
     fn mcp_grant_lands_in_shared_store_under_the_mcp_scope_only() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
-        let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", home.path().join("runtime"));
         let project = tempfile::tempdir().unwrap();
@@ -432,7 +432,7 @@ mod shared_store_tests {
     fn scope_review_lists_commands_and_redacts_secret_env() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let project = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -455,7 +455,7 @@ mod shared_store_tests {
     fn opaque_values_under_secret_looking_names_are_redacted() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let project = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -484,7 +484,7 @@ mod shared_store_tests {
     fn secret_looking_arguments_are_redacted() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let project = tempfile::tempdir().unwrap();
         // Assembled at runtime so the repository secret scan does not flag the fixture.

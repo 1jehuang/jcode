@@ -73,9 +73,8 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 #[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
-        // SAFETY: killpg only sends a signal to the process group we created.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill_group(pid as i32, libc::SIGKILL) {
+            crate::logging::debug(&format!("Cannot stop hook process group {pid}: {error}"));
         }
     }
 }
@@ -224,9 +223,7 @@ mod cancellation_tests {
         .is_ok();
         if !stopped {
             // Clean up this fixture's still-live descendant before reporting the failure.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
+            jcode_sys::kill(pid as i32, libc::SIGKILL).expect("stop leaked hook fixture");
             tokio::time::timeout(Duration::from_secs(2), async {
                 while crate::platform::is_process_running(pid) {
                     tokio::time::sleep(Duration::from_millis(10)).await;

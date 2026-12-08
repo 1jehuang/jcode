@@ -437,7 +437,7 @@ async fn user_response_multiclient_subscribe_resume_and_disconnect() {
     // Restoring a disk-only target must also leave the source registry private.
     let mut disk_target =
         crate::session::Session::create_with_id("capability-disk-target".into(), None, None);
-    disk_target.save().unwrap();
+    disk_target.save_prepared().unwrap();
     done(
         &mut creator_reader,
         &mut creator_writer,

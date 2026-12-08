@@ -8,7 +8,7 @@ impl TestEnv {
             values
                 .iter()
                 .map(|(name, value)| {
-                    let old = std::env::var_os(name);
+                    let old = jcode_env::var_os(name);
                     crate::env::set_var(name, value);
                     (*name, old)
                 })

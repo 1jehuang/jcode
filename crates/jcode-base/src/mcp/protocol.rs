@@ -497,7 +497,7 @@ impl McpConfig {
 
     pub(super) fn expand_environment_variables(&mut self) {
         let warnings =
-            self.expand_environment_variables_with(|variable| std::env::var(variable).ok());
+            self.expand_environment_variables_with(|variable| jcode_env::var(variable).ok());
         for warning in warnings {
             crate::logging::warn(&format!(
                 "MCP: Server '{}' references unset environment variable '{}'; leaving '${{{}}}' unexpanded",
@@ -736,7 +736,7 @@ impl McpConfig {
 
         let mut merged = Self::default();
         let mut project_approval = None;
-        let claude_mcp_enabled = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
+        let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {

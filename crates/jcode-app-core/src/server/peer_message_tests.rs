@@ -429,6 +429,10 @@ async fn automatic_peer_wakes_leave_quiet_workers_queued() {
 )]
 async fn headless_creation_registers_the_real_owner_before_the_first_channel_message() {
     let _env_lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", home.path().join("runtime"));
+    let _test_session = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let project = tempfile::tempdir().unwrap();
     std::fs::create_dir(project.path().join(".jcode")).unwrap();
     let script = r#"
@@ -488,7 +492,9 @@ done
     let owner = response["session_id"].as_str().unwrap();
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let crate::bus::BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap() {
+            if let crate::bus::BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap()
+                && event.session_id == owner
+            {
                 break event;
             }
         }

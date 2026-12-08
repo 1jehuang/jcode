@@ -173,7 +173,7 @@ fn lock_store_file() -> Result<crate::auth::account_store::StoreLockGuard> {
         let metadata = std::fs::symlink_metadata(&dir)?;
         if metadata.is_dir()
             && metadata.mode() & 0o022 != 0
-            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.uid() == jcode_sys::geteuid()
         {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         }

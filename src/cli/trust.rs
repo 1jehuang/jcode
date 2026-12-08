@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 fn can_prompt() -> bool {
     io::stdin().is_terminal()
         && io::stderr().is_terminal()
-        && std::env::var_os("JCODE_NON_INTERACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NON_INTERACTIVE").is_none()
 }
 
 fn scopes_for(arg: TrustScopeArg) -> Vec<Scope> {

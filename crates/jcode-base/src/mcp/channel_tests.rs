@@ -68,10 +68,13 @@ fn manager(
 
 async fn next(
     events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    sessions: &[&str],
 ) -> crate::bus::PeerMessageReceived {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap() {
+            if let BusEvent::PeerMessageReceived(event) = events.recv().await.unwrap()
+                && sessions.contains(&event.session_id.as_str())
+            {
                 return event;
             }
         }
@@ -88,19 +91,21 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
         config.clone(),
         Some(root.path().to_owned()),
     ));
-    let manager = manager(config, Arc::clone(&pool), "owner-a", root.path());
+    let manager = manager(config, Arc::clone(&pool), "probe-owner-a", root.path());
     let mut events = Bus::global().subscribe();
     let (a, b) = tokio::join!(manager.connect_all(), manager.connect_all());
     assert!(a.unwrap().1.is_empty());
     assert!(b.unwrap().1.is_empty());
-    assert!(
-        events.try_recv().is_err(),
-        "catalog readiness alone cannot release a wake"
-    );
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, BusEvent::PeerMessageReceived(peer) if peer.session_id == "probe-owner-a"),
+            "catalog readiness alone cannot release a wake"
+        );
+    }
     manager.activate_channel("peers").await;
-    let event = next(&mut events).await;
-    assert_eq!(event.session_id, "owner-a");
-    assert!(event.notification.contains("first from owner-a"));
+    let event = next(&mut events, &["probe-owner-a"]).await;
+    assert_eq!(event.session_id, "probe-owner-a");
+    assert!(event.notification.contains("first from probe-owner-a"));
     assert_eq!(
         std::fs::read_to_string(root.path().join("starts"))
             .unwrap()
@@ -110,10 +115,12 @@ async fn first_channel_connection_is_transferred_without_a_discarded_probe() {
     );
     assert!(pool.get_handle("peers").await.is_none());
     assert!(manager.owned_clients.read().await.contains_key("peers"));
-    assert!(
-        events.try_recv().is_err(),
-        "one initial notification, no replay"
-    );
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, BusEvent::PeerMessageReceived(peer) if peer.session_id == "probe-owner-a"),
+            "one initial notification, no replay"
+        );
+    }
     manager.disconnect_all().await;
 }
 
@@ -125,8 +132,13 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
         config.clone(),
         Some(root.path().to_owned()),
     ));
-    let a = manager(config.clone(), Arc::clone(&pool), "owner-a", root.path());
-    let b = manager(config, Arc::clone(&pool), "owner-b", root.path());
+    let a = manager(
+        config.clone(),
+        Arc::clone(&pool),
+        "concurrent-owner-a",
+        root.path(),
+    );
+    let b = manager(config, Arc::clone(&pool), "concurrent-owner-b", root.path());
     let mut events = Bus::global().subscribe();
     let (a_result, b_result) = tokio::join!(
         crate::hooks::with_client_terminal_env(
@@ -142,14 +154,17 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
     assert!(b_result.unwrap().1.is_empty());
     a.activate_channel("peers").await;
     b.activate_channel("peers").await;
-    let mut received = [next(&mut events).await, next(&mut events).await];
+    let mut received = [
+        next(&mut events, &["concurrent-owner-a", "concurrent-owner-b"]).await,
+        next(&mut events, &["concurrent-owner-a", "concurrent-owner-b"]).await,
+    ];
     received.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     for (event, suffix) in received.iter().zip(["a", "b"]) {
-        assert_eq!(event.session_id, format!("owner-{suffix}"));
+        assert_eq!(event.session_id, format!("concurrent-owner-{suffix}"));
         assert!(
             event
                 .notification
-                .contains(&format!("owner=\"owner-{suffix}\""))
+                .contains(&format!("owner=\"concurrent-owner-{suffix}\""))
         );
         assert!(
             event
@@ -161,8 +176,8 @@ async fn concurrent_sessions_in_one_directory_get_distinct_children_and_client_i
     assert_eq!(starts.lines().count(), 2, "no ownerless capability probe");
     for suffix in ["a", "b"] {
         assert!(starts.contains(&format!(
-            "owner-{suffix}|client-{suffix}|{}",
-            root.path().display()
+            "concurrent-owner-{suffix}|client-{suffix}|{}",
+            std::fs::canonicalize(root.path()).unwrap().display()
         )));
     }
     a.disconnect_all().await;
@@ -205,7 +220,7 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
     let mut config = configuration(root.path(), true);
     let script = &mut config.servers.get_mut("peers").unwrap().args[1];
     *script = script.replacen("*'\"tools/list\"'*)", r#"*'"tools/list"'*)
-      if [ "$JCODE_MCP_CHANNEL_SESSION" = bad ]; then
+      if [ "$JCODE_MCP_CHANNEL_SESSION" = overflow-bad ]; then
         i=0
         while [ "$i" -lt 17 ]; do
           printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"burst"}}'
@@ -217,14 +232,19 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
         config.clone(),
         Some(root.path().to_owned()),
     ));
-    let bad = manager(config.clone(), Arc::clone(&pool), "bad", root.path());
-    let good = manager(config, Arc::clone(&pool), "good", root.path());
+    let bad = manager(
+        config.clone(),
+        Arc::clone(&pool),
+        "overflow-bad",
+        root.path(),
+    );
+    let good = manager(config, Arc::clone(&pool), "overflow-good", root.path());
     let mut events = Bus::global().subscribe();
     assert_eq!(bad.connect_all().await.unwrap().1.len(), 1);
     assert!(bad.owned_clients.read().await.is_empty());
     while let Ok(event) = events.try_recv() {
         assert!(
-            !matches!(event, BusEvent::PeerMessageReceived(_)),
+            !matches!(event, BusEvent::PeerMessageReceived(peer) if peer.session_id == "overflow-bad"),
             "no partial startup delivery"
         );
     }
@@ -233,7 +253,10 @@ async fn channel_startup_overflow_is_visible_and_does_not_poison_another_session
         "a channel failure has no global retry cooldown"
     );
     good.activate_channel("peers").await;
-    assert_eq!(next(&mut events).await.session_id, "good");
+    assert_eq!(
+        next(&mut events, &["overflow-good"]).await.session_id,
+        "overflow-good"
+    );
     assert_eq!(
         std::fs::read_to_string(root.path().join("starts"))
             .unwrap()
@@ -265,12 +288,14 @@ async fn overflow_read_after_the_catalog_reply_is_not_published_as_a_ready_inbox
         config.clone(),
         Some(root.path().to_owned()),
     ));
-    let manager = manager(config, pool, "owner", root.path());
+    let manager = manager(config, pool, "catalog-overflow-owner", root.path());
     let mut events = Bus::global().subscribe();
     assert_eq!(manager.connect_all().await.unwrap().1.len(), 1);
     assert!(manager.owned_clients.read().await.is_empty());
     while let Ok(event) = events.try_recv() {
-        assert!(!matches!(event, BusEvent::PeerMessageReceived(_)));
+        assert!(
+            !matches!(event, BusEvent::PeerMessageReceived(peer) if peer.session_id == "catalog-overflow-owner")
+        );
     }
 }
 
