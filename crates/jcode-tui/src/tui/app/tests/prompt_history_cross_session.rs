@@ -14,6 +14,58 @@ fn test_prompt_history_records_only_new_prompts_and_moves_repeats_to_front() {
 }
 
 #[test]
+fn prompt_history_live_peer_repeat_survives_restored_history_and_reload() {
+    use crate::tui::app::prompt_history::load_from_path;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("peer-recall.jsonl");
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.prompt_history_scope.persistence_test_path = Some(path.clone());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.handle_server_event(
+        delta_history_event(
+            "peer-recall",
+            vec![crate::protocol::HistoryMessage {
+                role: "user".into(),
+                content: "restored".into(),
+                tool_calls: None,
+                tool_data: None,
+                response_stats: None,
+            }],
+            None,
+        ),
+        &mut remote,
+    );
+    assert_eq!(app.remote_session_id.as_deref(), Some("peer-recall"));
+    assert_eq!(app.merged_prompt_history(), ["restored"]);
+    for content in ["A", "B", "A"] {
+        app.handle_server_event(
+            crate::protocol::ServerEvent::PeerUserMessage {
+                content: content.into(),
+            },
+            &mut remote,
+        );
+    }
+    app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.input, "A");
+    assert_eq!(app.merged_prompt_history(), ["restored", "B", "A"]);
+    drop(app);
+    assert_eq!(load_from_path(&path), ["restored", "B", "A"]);
+    drop(guard);
+    let mut reopened = create_test_app();
+    reopened.session.id = "peer-recall".into();
+    reopened.prompt_history_scope.persistence_test_path = Some(path);
+    reopened.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    assert_eq!(reopened.input, "A");
+    assert_eq!(reopened.merged_prompt_history(), ["restored", "B", "A"]);
+}
+
+#[test]
 fn test_prompt_history_skips_slash_shell_and_empty_inputs() {
     let mut app = create_test_app();
 
