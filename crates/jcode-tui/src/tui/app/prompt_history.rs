@@ -197,7 +197,7 @@ fn append_snapshot_locked(path: &Path, entries: &[String]) -> Option<(std::fs::F
     };
     let merged = backfill_history(&latest, entries.to_vec());
     if merged != latest
-        && let Err(error) = append_locked(path, merged.iter().map(String::as_str))
+        && let Err(error) = rewrite_history(path, &merged)
     {
         crate::logging::warn(&format!("prompt history: backfill failed: {error}"));
         return None;
@@ -242,17 +242,22 @@ fn maybe_compact(path: &Path) -> std::io::Result<bool> {
     if std::fs::metadata(path)?.len() <= MAX_PERSISTED_BYTES as u64 {
         return Ok(false);
     }
-    let entries = read_history(path)?;
+    rewrite_history(path, &read_history(path)?)?;
+    Ok(true)
+}
+
+fn rewrite_history(path: &Path, entries: &[String]) -> std::io::Result<()> {
     let mut out = String::new();
-    for entry in &entries {
+    for entry in entries {
         let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        if line.len() >= MAX_PERSISTED_BYTES {
+            crate::logging::warn("prompt history: skipping entry beyond journal byte limit");
+            continue;
+        }
         out.push_str(&line);
         out.push('\n');
     }
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(true)
+    crate::storage::write_text_secret(path, &out).map_err(std::io::Error::other)
 }
 
 fn cap_history(entries: &mut Vec<String>) {

@@ -129,3 +129,58 @@ fn prompt_history_pending_submissions_survive_cache_eviction() {
 fn prompt_history_pending_backfill_survives_cache_eviction() {
     exercise_prompt_history_pending_eviction(true);
 }
+
+#[cfg(unix)]
+#[test]
+fn prompt_history_partial_backfill_failure_preserves_order_on_retry() {
+    const CHILD_PATH: &str = "JCODE_PARTIAL_BACKFILL_TEST_PATH";
+    let a = "A".repeat(128);
+    let b = "B".repeat(128);
+    let older = "older".repeat(340);
+    let snapshot = vec![older, "missing middle".repeat(40), a.clone(), b.clone()];
+    if let Some(path) = jcode_env::var_os(CHILD_PATH) {
+        assert!(append_snapshot_to_path(Path::new(&path), &snapshot).is_none());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.jsonl");
+    append_to_path(&path, &a);
+    append_to_path(&path, &b);
+    let original = std::fs::read(&path).unwrap();
+    let child = jcode_env::command("bash")
+        .args(["--noprofile", "--norc", "-c",
+            "trap '' XFSZ; ulimit -f 2 || exit; exec \"$@\"", "backfill-test"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "tui::app::prompt_history::cache_tests::prompt_history_partial_backfill_failure_preserves_order_on_retry", "--nocapture"])
+        .env_remove("POSIXLY_CORRECT")
+        .env(CHILD_PATH, &path)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    let after_failure = std::fs::read(&path).unwrap();
+    let retried = append_snapshot_to_path(&path, &snapshot).unwrap();
+    assert_eq!(retried, snapshot, "retry changed saved prompt order");
+    assert_eq!(
+        after_failure, original,
+        "failed write changed the last good journal"
+    );
+    assert_eq!(load_from_path(&path), snapshot);
+    let mut app = super::super::tests::create_test_app();
+    app.session.id = "partial".into();
+    app.prompt_history_scope.persistence_test_path = Some(path.clone());
+    app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.input, b);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
