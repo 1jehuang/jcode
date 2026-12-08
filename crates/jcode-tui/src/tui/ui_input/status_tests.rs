@@ -217,7 +217,15 @@ fn live_processing_line_uses_real_tokens_transport_and_tool_intent() {
     assert_eq!(stalled_line.spans[1].style.fg, Some(rgb(255, 193, 7)));
     status.stream_message_ended = true;
     let finalizing_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
-    assert!(finalizing_text.contains("finalizing…"), "{finalizing_text}");
+    assert!(!finalizing_text.contains("finalizing"), "{finalizing_text}");
+    assert!(
+        finalizing_text.contains("response received, waiting for server…"),
+        "{finalizing_text}"
+    );
+    status.status_detail = Some(crate::protocol::turn_step_detail("saving response"));
+    let step_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
+    assert!(step_text.contains("saving response…"), "{step_text}");
+    assert!(!step_text.contains("turn-step"), "{step_text}");
     status.stream_message_ended = false;
     status.status_detail = None;
     status.input_tokens = None;
@@ -241,6 +249,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
         branch: None,
         git: None,
         context: None,
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -269,6 +278,7 @@ fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
         branch: None,
         git: None,
         context: Some((74_000, 256_000)),
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -920,6 +930,7 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
         branch: None,
         git: None,
         context: None,
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: Some("Antigravity".to_string()),

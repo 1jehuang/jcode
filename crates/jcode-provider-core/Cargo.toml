@@ -8,6 +8,7 @@ name = "jcode_provider_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"
@@ -29,5 +30,9 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["sync", "time", "macros", "io-util"] }
 
 [dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "io-util"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+
+[lints]
+workspace = true

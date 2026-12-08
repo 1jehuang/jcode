@@ -4,6 +4,7 @@
 //!
 //! Policy is independent of the agent runtime. Shared disk readers let the SDK
 //! and embedding clients use the same dependency state as the TUI.
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 

@@ -61,11 +61,9 @@ fn current_tty_nr() -> Option<u64> {
     // closed its window. Querying the PTY itself fails with ENOTTY/EIO once it
     // has been revoked. Map that failure to zero to match Linux's lost-tty
     // sentinel used by `terminal_abandoned` above.
-    let foreground_pgrp = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
-    if foreground_pgrp < 0 {
-        Some(0)
-    } else {
-        Some(foreground_pgrp as u64)
+    match jcode_sys::tcgetpgrp(std::io::stdin()) {
+        Ok(foreground_pgrp) => Some(foreground_pgrp as u64),
+        Err(_) => Some(0),
     }
 }
 
