@@ -1,5 +1,4 @@
 use super::super::inline_interactive::{PickerAction, picker_is_runtime_model_picker};
-use super::helpers::model_entry_base_name;
 use super::{App, DisplayMessage};
 use crate::tui::app::inline_interactive::key_char_eq_ignore_ascii_case;
 use anyhow::Result;
@@ -17,14 +16,13 @@ impl App {
             if !matches!(entry.action, PickerAction::Model) {
                 return None;
             }
-            let bare_name = model_entry_base_name(entry);
             let route = entry.options.get(entry.selected_option)?;
-            let selection = crate::provider::MultiProvider::default_model_selection_from_route(
-                &bare_name,
-                &route.api_method,
-                &route.provider,
-            );
-            Some(selection.model_spec)
+            // The routed spec keeps the OpenAI-compatible profile prefix so
+            // memory extraction runs through the selected gateway, not the
+            // coordinator's provider or a native account.
+            Some(super::super::inline_interactive::picker_route_model_spec(
+                entry, route,
+            ))
         })() else {
             return;
         };
