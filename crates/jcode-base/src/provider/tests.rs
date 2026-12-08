@@ -3,6 +3,7 @@ use super::*;
 mod catalog_memo;
 mod saved_account_selection;
 mod session_binding;
+mod image_rejection_clear_scope;
 mod startup_pool;
 use crate::provider::models::{ensure_model_allowed_for_subscription, filtered_display_models};
 
@@ -1473,10 +1474,8 @@ fn image_modality_rejection_is_retried_with_filtered_messages() {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
             Some(stub.clone() as Arc<dyn Provider>);
-        super::image_capability::clear_image_input_overrides_for_provider(
-            jcode_provider_core::provider_key(ActiveProvider::Claude),
-        );
-
+        let claude_key = jcode_provider_core::provider_key(ActiveProvider::Claude);
+        super::image_capability::clear_image_input_override_for_model(&claude_key, &stub.model());
         let messages = vec![Message {
             role: Role::User,
             content: vec![

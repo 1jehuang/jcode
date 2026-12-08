@@ -209,6 +209,29 @@ pub fn clear_image_input_overrides_for_provider(provider_key: &str) {
     }
 }
 
+/// Drop the override for exactly `model` on `provider_key`.
+///
+/// Rejection records are scoped to the model that earned them, so a switch on
+/// one session's model must not erase another model's (or another session's)
+/// record on the same runtime. Callers that cannot know the affected model
+/// should use [`clear_image_input_overrides_for_provider`] instead.
+pub fn clear_image_input_override_for_model(provider_key: &str, model: &str) {
+    let model = model.trim();
+    if model.is_empty() || provider_key.trim().is_empty() {
+        return;
+    }
+    let entry_key = format!("{provider_key}::{model}");
+    let removed = IMAGE_INPUT_REJECTIONS
+        .write()
+        .ok()
+        .and_then(|mut rejections| rejections.remove(&entry_key));
+    if removed.is_some() {
+        jcode_logging::info(&format!(
+            "Cleared image-input rejection override for {provider_key}/{model}"
+        ));
+    }
+}
+
 /// True when a serialized request body carries image content parts: the
 /// chat-completions wire shape (`messages[].content[].type == "image_url"`)
 /// or the Responses wire shape (`input[].content[].type == "input_image"`,
@@ -461,6 +484,37 @@ mod tests {
         clear_image_input_overrides_for_provider(&provider);
         assert!(!image_input_rejected(&provider, "text-model"));
         assert!(!image_input_rejected(&provider, "model-a"));
+    }
+
+    #[test]
+    fn model_scoped_clear_only_drops_that_model() {
+        let provider = unique_provider();
+        record_image_input_rejection(
+            Some(&provider),
+            "switched-model",
+            "does not support image input",
+        );
+        record_image_input_rejection(
+            Some(&provider),
+            "other-model",
+            "does not support image input",
+        );
+
+        clear_image_input_override_for_model(&provider, "switched-model");
+
+        assert!(!image_input_rejected(&provider, "switched-model"));
+        assert!(
+            image_input_rejected(&provider, "other-model"),
+            "a switch on one model must not erase another model's rejection"
+        );
+
+        // Empty inputs are ignored, matching the record/lookup guards.
+        clear_image_input_override_for_model(&provider, "  ");
+        clear_image_input_override_for_model("", "switched-model");
+        assert!(image_input_rejected(&provider, "other-model"));
+
+        clear_image_input_overrides_for_provider(&provider);
+        assert!(!image_input_rejected(&provider, "other-model"));
     }
 
     #[test]

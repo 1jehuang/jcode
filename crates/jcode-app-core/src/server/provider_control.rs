@@ -237,7 +237,7 @@ fn apply_set_model(
         let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
             &model,
             &agent.provider_name(),
-            None,
+            agent.session_provider_key().as_deref(),
         );
         persist_confirmed_model_default(&model, provider_key.as_deref());
     }

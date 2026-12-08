@@ -371,10 +371,8 @@ impl Provider for OpenRouterProvider {
 
     fn supports_image_input(&self) -> bool {
         let raw_model = self.model();
-        let model_id = self
-            .strip_session_profile_prefix(&raw_model)
-            .trim()
-            .to_ascii_lowercase();
+        let stripped_model = self.strip_session_profile_prefix(&raw_model).trim();
+        let model_id = stripped_model.to_ascii_lowercase();
         // A recorded runtime rejection (this endpoint/model answered "no
         // image input" earlier, see `jcode_provider_core::image_capability`)
         // is authoritative over the optimistic direct-endpoint default below,
@@ -382,10 +380,12 @@ impl Provider for OpenRouterProvider {
         // the same capability scope the streaming retry loop records under
         // (profile id or endpoint base), so a rejection on one OpenAI-compatible
         // profile never suppresses images for another profile serving the same
-        // model name.
+        // model name. Rejection records preserve the exact model id spelling
+        // (case-sensitive), so the lookup uses the trimmed original id, not
+        // the lowercased form the static catalog tables key on.
         if jcode_provider_core::image_capability::image_input_rejected(
             &self.capability_scope_key(),
-            &model_id,
+            stripped_model,
         ) {
             return false;
         }

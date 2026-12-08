@@ -3835,16 +3835,16 @@ impl App {
                                     self.session.route_api_method =
                                         Some(route_selection.api_method.clone());
                                     let _ = self.session.save();
-                                    // Persist the user's picker choice to
-                                    // config.toml so it survives relaunch /
-                                    // new sessions, just like cycle_model
-                                    // and /model <name> do. Pass the spec
-                                    // verbatim and the resolved provider_key
-                                    // (computed above from the route).
+                                    // Persist the user's picker choice (and the
+                                    // picked effort variant) to config.toml so it
+                                    // survives relaunch/new sessions, just like
+                                    // cycle_model and /model <name> do. Pass the
+                                    // spec verbatim and the resolved provider_key.
                                     let persist_provider_key = self.session.provider_key.clone();
-                                    self.persist_model_switch_to_config(
+                                    self.persist_model_switch_with_effort_to_config(
                                         &spec,
                                         persist_provider_key.as_deref(),
+                                        effort.as_deref(),
                                     );
                                     crate::logging::event_info(
                                         "model_picker_select_applied",
