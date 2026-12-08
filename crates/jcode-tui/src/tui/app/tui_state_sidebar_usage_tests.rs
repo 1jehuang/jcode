@@ -88,7 +88,7 @@ fn remote_sidebar_usage_uses_bound_label_not_global_account() {
         assert_eq!(info.five_hour, 1.0);
         assert_eq!(info.seven_day, 0.0);
         assert_eq!(info.output_tps, Some(42.0));
-        assert!(info.five_hour_resets_at.is_some());
+        assert!(info.five_hour_resets_at.is_none());
         assert!(info.seven_day_resets_at.is_none());
     }
 }

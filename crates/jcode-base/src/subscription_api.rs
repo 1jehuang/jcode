@@ -48,6 +48,10 @@ pub struct SubscriptionCapabilities {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubscriptionMe {
+    /// Explicit serverless entitlement from the authenticated account service.
+    /// Never derive runtime hours from an inference spending cap or local tier.
+    #[serde(default)]
+    pub serverless: Option<ServerlessAllowance>,
     /// Older servers advertise no optional capabilities.
     #[serde(default)]
     pub capabilities: SubscriptionCapabilities,
@@ -65,6 +69,11 @@ pub struct SubscriptionMe {
     /// Absent on older gateways or when the account is not entitled.
     #[serde(default)]
     pub jev_usage: Option<JevUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerlessAllowance {
+    pub limit_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -550,6 +559,51 @@ pub async fn verify_email_code(
             },
         }),
     }
+}
+
+/// Sign in by presenting an OIDC id token another tool on this machine holds
+/// (Codex for `openai`, Gemini/Antigravity for `google`). Id tokens only
+/// assert identity and cannot call any API.
+pub async fn sign_in_with_token_proof(
+    client: &reqwest::Client,
+    api_base: &str,
+    provider: &str,
+    id_token: &str,
+) -> std::result::Result<ApprovedAccountKey, AccountApiError> {
+    let response = client
+        .post(endpoint_url(api_base, "auth/token-proof"))
+        .json(&serde_json::json!({
+            "client_name": "jcode-cli",
+            "provider": provider,
+            "id_token": id_token,
+        }))
+        .timeout(DEVICE_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(offline)?;
+    let status = response.status();
+    let body = response.text().await.map_err(offline)?;
+    if status.is_success() {
+        let approved: ApprovedAccountKeyWire = serde_json::from_str(&body)
+            .map_err(|_| AccountApiError::InvalidResponse("malformed approved token JSON"))?;
+        if approved.api_key.trim().is_empty() {
+            return Err(AccountApiError::InvalidResponse("empty api_key"));
+        }
+        return Ok(ApprovedAccountKey {
+            api_key: approved.api_key,
+            account_id: approved.account_id,
+            email: approved.email,
+            tier: approved.tier,
+            status: approved.status,
+        });
+    }
+    Err(match status {
+        StatusCode::NOT_FOUND => AccountApiError::LegacyBackend,
+        _ => AccountApiError::Http {
+            status: status.as_u16(),
+            code: error_code(&body),
+        },
+    })
 }
 
 pub async fn fetch_subscription_me_with(

@@ -15,7 +15,7 @@ pub(super) fn update_usage(state: &mut SseStreamState, usage: UsageInfo) {
         .or(state.cache_creation_input_tokens);
     if let Some(tier) = usage.service_tier {
         jcode_base::logging::info(&format!("Anthropic granted service_tier={tier}"));
-        if std::env::var("JCODE_LOG_SERVICE_TIER").is_ok() {
+        if jcode_env::var("JCODE_LOG_SERVICE_TIER").is_ok() {
             eprintln!("[anthropic] granted service_tier={tier}");
         }
         state.service_tier = Some(tier);
@@ -158,7 +158,7 @@ mod tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
         jcode_base::env::set_var("JCODE_HOME", home.path());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
