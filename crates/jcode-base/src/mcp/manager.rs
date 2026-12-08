@@ -184,6 +184,30 @@ impl McpManager {
         }
     }
 
+    pub fn same_context(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
+            && self.project_dir == other.project_dir
+            && self.pool.is_some() == other.pool.is_some()
+    }
+
+    /// Apply a new snapshot without losing unchanged servers' process state.
+    pub async fn reconcile_config(&mut self, fresh: Self) -> Result<()> {
+        anyhow::ensure!(self.same_context(&fresh), "MCP session context changed");
+        let changed: Vec<_> = self
+            .config
+            .servers
+            .iter()
+            .filter(|(name, config)| fresh.config.servers.get(*name) != Some(*config))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in changed {
+            self.disconnect(&name).await?;
+        }
+        self.config = fresh.config;
+        self.session_servers = fresh.session_servers;
+        Ok(())
+    }
+
     /// Whether this manager has a shared pool available
     pub fn is_shared(&self) -> bool {
         self.pool.is_some()

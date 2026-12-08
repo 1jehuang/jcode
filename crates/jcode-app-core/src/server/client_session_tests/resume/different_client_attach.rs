@@ -34,6 +34,12 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
         Vec::new(),
     )));
 
+    #[cfg(unix)]
+    existing_agent
+        .lock()
+        .await
+        .set_working_dir(fixture.working_dir());
+
     let new_registry = Registry::new(provider.clone()).await;
     let new_agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
@@ -109,9 +115,18 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
     let mut client_selfdev = false;
     let mut client_session_id = temp_session_id.to_string();
 
-    for _snapshot in [Some("server_b"), None] {
+    for (_index, _snapshot) in [Some("server_b"), Some("server_b"), Some("server_b"), None]
+        .into_iter()
+        .enumerate()
+    {
         #[cfg(unix)]
-        fixture.snapshot(target_session_id, _snapshot);
+        {
+            if _index == 2 {
+                fixture.reconfigure(target_session_id, "server_b");
+            } else {
+                fixture.snapshot(target_session_id, _snapshot);
+            }
+        }
         handle_resume_session(
             45,
             target_session_id.to_string(),
@@ -152,6 +167,8 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
         )
         .await?;
 
+        // A subsequent turn waits for the queued foreground config update.
+        drop(existing_agent.lock().await);
         #[cfg(unix)]
         {
             if let Some(server) = _snapshot {
@@ -163,6 +180,18 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
                 assert!(!names.iter().any(|name| name.starts_with("mcp__server_b__")));
             }
             session_mcp::Fixture::call(&existing_registry, target_session_id, "disk").await;
+            assert_eq!(
+                fixture.starts("disk"),
+                1,
+                "unchanged disk server must keep its process"
+            );
+            if _snapshot.is_some() {
+                assert_eq!(
+                    fixture.starts("server_b"),
+                    if _index == 2 { 2 } else { 1 },
+                    "only changed client servers may restart"
+                );
+            }
         }
     }
 

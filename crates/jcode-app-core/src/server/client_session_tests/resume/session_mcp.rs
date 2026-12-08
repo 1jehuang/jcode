@@ -13,6 +13,7 @@ impl Fixture {
         let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         std::fs::write(home.path().join("server.sh"), r#"
+printf '%s\n' "$SERVER_MARKER" >> "$START_COUNT"
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
@@ -30,7 +31,7 @@ done
 
     fn config(&self, name: &str) -> Value {
         json!({"command":"sh", "args":[self.home.path().join("server.sh")],
-            "env":{"SERVER_MARKER":name}, "shared":false})
+            "env":{"SERVER_MARKER":name, "START_COUNT":self.home.path().join("starts")}, "shared":false})
     }
 
     pub(super) fn snapshot(&self, session: &str, name: Option<&str>) {
@@ -39,6 +40,27 @@ done
             name.into_iter()
                 .map(|name| (name.to_string(), self.config(name)))
                 .collect(),
+        );
+    }
+
+    pub(super) fn working_dir(&self) -> &str {
+        self.home.path().to_str().unwrap()
+    }
+
+    pub(super) fn starts(&self, name: &str) -> usize {
+        std::fs::read_to_string(self.home.path().join("starts"))
+            .unwrap()
+            .lines()
+            .filter(|line| *line == name)
+            .count()
+    }
+
+    pub(super) fn reconfigure(&self, session: &str, name: &str) {
+        let mut config = self.config(name);
+        config["env"]["RECONFIGURED"] = json!("true");
+        crate::session_env::set_session_mcp_servers(
+            session,
+            std::collections::BTreeMap::from([(name.to_string(), config)]),
         );
     }
 

@@ -40,6 +40,12 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         vec![persisted_message],
     )));
 
+    #[cfg(unix)]
+    existing_agent
+        .lock()
+        .await
+        .set_working_dir(fixture.working_dir());
+
     let new_registry = Registry::new(provider.clone()).await;
     let new_agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
