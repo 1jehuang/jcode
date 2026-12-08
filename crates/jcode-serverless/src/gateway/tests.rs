@@ -260,6 +260,9 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
     );
 
     // 4. Verify persisted transcripts in TenantStore are strictly isolated.
+    let public = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(public.contains("200 OK") && public.contains("session_usage"));
+    assert!(!public.contains("last_prompt") && !public.contains("hello from"));
     let saved_a = http_call(
         gw.addr(),
         "GET",
@@ -397,6 +400,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     assert_eq!(
         status.session_usage,
         vec![SessionUsageSnapshot {
+            last_prompt: Some("2".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),
             provider: Some("anthropic".into()),

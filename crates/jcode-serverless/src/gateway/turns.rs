@@ -216,6 +216,8 @@ pub(super) async fn handle_live_turn(
     let started = Instant::now();
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.session_usage
+            .submitted(ctx.tenant_id.as_key(), session_id, &req.prompt);
         m.active_turns += 1;
         m.total_turns += 1;
     }

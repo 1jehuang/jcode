@@ -450,7 +450,7 @@ impl GatewayMetrics {
         true
     }
 
-    pub(super) fn snapshot(&mut self) -> GatewayStatusSnapshot {
+    pub(super) fn snapshot(&mut self, authenticated_admin: bool) -> GatewayStatusSnapshot {
         let mut host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         host.disk_profile = self
@@ -500,7 +500,7 @@ impl GatewayMetrics {
             working_sessions: Some(self.cancellations.working_sessions()),
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
-            session_usage: self.session_usage.snapshot(),
+            session_usage: self.session_usage.snapshot(authenticated_admin),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -567,7 +567,7 @@ mod closure_tests {
                 .is_some_and(|s| s > 0)
         );
         restored.worker_opened(worker("a"));
-        let snapshot = new().snapshot();
+        let snapshot = new().snapshot(false);
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();
