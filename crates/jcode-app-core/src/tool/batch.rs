@@ -215,8 +215,19 @@ impl Tool for BatchTool {
 
         // Check for disallowed tools
         for tc in &params.tool_calls {
-            if Registry::resolve_tool_name(&tc.tool) == "batch" {
+            let resolved = Registry::resolve_tool_name(&tc.tool);
+            if resolved == "batch" {
                 return Err(anyhow::anyhow!("Cannot batch the 'batch' tool"));
+            }
+            // ask_user inside batch has no reliable interactive path: the
+            // chooser competes with parallel subcalls for the decision
+            // channel and the batch's own foreground budget can hand the
+            // whole call to the background while the question is unanswered.
+            // Ask in plain text instead of batching the question.
+            if resolved == "ask_user" {
+                return Err(anyhow::anyhow!(
+                    "Cannot batch 'ask_user'; ask the question as its own top-level call"
+                ));
             }
         }
 

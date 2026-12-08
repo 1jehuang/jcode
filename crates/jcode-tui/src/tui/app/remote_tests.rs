@@ -1299,9 +1299,9 @@ fn remote_embedded_known_slash_commands_are_sent_as_prompt_text() {
 include!("remote_tests/swarm_delivery.rs");
 
 include!("remote_tests/recall_cancellation.rs");
-
 #[path = "remote_tests_additional_tests.rs"]
 mod additional_reload_handoff_active_when_server_flag_is_set;
-
+#[path = "remote_tests/decision_lifecycle_tests.rs"]
+mod decision_lifecycle_tests;
 #[path = "remote_submission_routing_tests.rs"]
 mod submission_routing;

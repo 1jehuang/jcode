@@ -393,3 +393,26 @@ async fn batch_preserves_images_in_input_order_across_failures() {
     assert_eq!(output.images[1].media_type, "image/png");
     assert!(output.output.contains("Completed: 2 succeeded, 1 failed"));
 }
+
+#[tokio::test]
+async fn batch_rejects_ask_user_subcall() {
+    let registry = registry_with_batch_and_echo().await;
+    registry
+        .register(
+            "ask_user".to_string(),
+            Arc::new(crate::tool::ask_user::AskUserTool),
+        )
+        .await;
+    let err = registry
+        .execute(
+            "batch",
+            json!({"tool_calls": [{"tool": "ask_user", "parameters": {
+                "question": "Proceed?",
+                "options": [{"label": "Yes"}, {"label": "No"}]
+            }}]}),
+            test_context(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Cannot batch 'ask_user'"));
+}
