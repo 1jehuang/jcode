@@ -269,3 +269,58 @@ fn prompt_history_atomic_backfill_keeps_encoded_byte_limit() {
     );
     assert_eq!(load_from_path(&path), [newest]);
 }
+
+#[test]
+fn prompt_history_recovers_backup_for_missing_primary_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    append_to_path(&path, "older prompt");
+    append_to_path(&path, "newer prompt");
+    std::fs::rename(&path, path.with_extension("bak")).unwrap();
+    assert_eq!(load_from_path(&path), ["older prompt", "newer prompt"]);
+}
+
+#[test]
+fn prompt_history_recovers_backup_before_appending_or_backfilling() {
+    for backfill in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        append_to_path(&path, "older prompt");
+        append_to_path(&path, "newer prompt");
+        std::fs::rename(&path, path.with_extension("bak")).unwrap();
+        if backfill {
+            assert_eq!(
+                append_snapshot_to_path(&path, &["historical prompt".into()]).unwrap(),
+                ["historical prompt", "older prompt", "newer prompt"]
+            );
+        } else {
+            append_to_path(&path, "latest prompt");
+            assert_eq!(
+                load_from_path(&path),
+                ["older prompt", "newer prompt", "latest prompt"]
+            );
+        }
+        assert!(path.is_file());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("older prompt")
+        );
+    }
+}
+
+#[test]
+fn prompt_history_primary_wins_over_backup_and_first_write_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    assert!(load_from_path(&path).is_empty());
+    append_to_path(&path, "primary prompt");
+    std::fs::write(path.with_extension("bak"), "\"stale backup\"\n").unwrap();
+    assert_eq!(load_from_path(&path), ["primary prompt"]);
+    append_to_path(&path, "latest prompt");
+    assert_eq!(load_from_path(&path), ["primary prompt", "latest prompt"]);
+    std::fs::write(&path, "").unwrap();
+    assert!(load_from_path(&path).is_empty());
+    append_to_path(&path, "after clear");
+    assert_eq!(load_from_path(&path), ["after clear"]);
+}
