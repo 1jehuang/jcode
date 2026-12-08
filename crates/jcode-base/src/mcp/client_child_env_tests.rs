@@ -71,60 +71,82 @@ done
     values
 }
 
-#[tokio::test]
-async fn actual_child_receives_credentials_only_by_explicit_config() {
-    let _credential = jcode_env::EnvVarGuard::set("JCODE_MCP_FIXTURE_API_KEY", "fixture-inherited");
-    let inherited = child_environment(false, false, None).await;
-    assert_eq!(inherited[8], "");
-    let explicit = child_environment(false, false, Some("fixture-explicit")).await;
-    assert_eq!(explicit[8], "fixture-explicit");
-    assert_eq!(
-        &inherited[4..7],
-        ["/usr/bin:/bin", "fixture-current", "fixture-current"]
-    );
-    assert_eq!(&explicit[4..7], &inherited[4..7]);
+#[test]
+fn actual_child_receives_credentials_only_by_explicit_config() {
+    let _env_guard = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _credential =
+                jcode_env::EnvVarGuard::set("JCODE_MCP_FIXTURE_API_KEY", "fixture-inherited");
+            let inherited = child_environment(false, false, None).await;
+            assert_eq!(inherited[8], "");
+            let explicit = child_environment(false, false, Some("fixture-explicit")).await;
+            assert_eq!(explicit[8], "fixture-explicit");
+            assert_eq!(
+                &inherited[4..7],
+                ["/usr/bin:/bin", "fixture-current", "fixture-current"]
+            );
+            assert_eq!(&explicit[4..7], &inherited[4..7]);
+        });
 }
 
-#[tokio::test]
-async fn actual_child_keeps_explicit_terminal_environment() {
-    for interactive in [true, false] {
-        assert_eq!(
-            child_environment(interactive, true, None).await,
-            [
-                "explicit-display",
-                if interactive { "fixture-wayland" } else { "" },
-                "explicit-term",
-                "explicit-tmux",
-                "/usr/bin:/bin",
-                "fixture-current",
-                "fixture-current",
-                "explicit-browser",
-                ""
-            ]
-        );
-    }
+#[test]
+fn actual_child_keeps_explicit_terminal_environment() {
+    let _env_guard = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for interactive in [true, false] {
+                assert_eq!(
+                    child_environment(interactive, true, None).await,
+                    [
+                        "explicit-display",
+                        if interactive { "fixture-wayland" } else { "" },
+                        "explicit-term",
+                        "explicit-tmux",
+                        "/usr/bin:/bin",
+                        "fixture-current",
+                        "fixture-current",
+                        "explicit-browser",
+                        ""
+                    ]
+                );
+            }
+        });
 }
 
-#[tokio::test]
-async fn actual_child_background_environment_keeps_path_and_identity() {
-    for interactive in [true, false] {
-        assert_eq!(
-            child_environment(interactive, false, None).await,
-            [
-                if interactive { "fixture-display" } else { "" },
-                if interactive { "fixture-wayland" } else { "" },
-                "fixture-term",
-                "fixture-tmux",
-                "/usr/bin:/bin",
-                "fixture-current",
-                "fixture-current",
-                if interactive {
-                    "fixture-browser"
-                } else {
-                    "true"
-                },
-                ""
-            ]
-        );
-    }
+#[test]
+fn actual_child_background_environment_keeps_path_and_identity() {
+    let _env_guard = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for interactive in [true, false] {
+                assert_eq!(
+                    child_environment(interactive, false, None).await,
+                    [
+                        if interactive { "fixture-display" } else { "" },
+                        if interactive { "fixture-wayland" } else { "" },
+                        "fixture-term",
+                        "fixture-tmux",
+                        "/usr/bin:/bin",
+                        "fixture-current",
+                        "fixture-current",
+                        if interactive {
+                            "fixture-browser"
+                        } else {
+                            "true"
+                        },
+                        ""
+                    ]
+                );
+            }
+        });
 }
