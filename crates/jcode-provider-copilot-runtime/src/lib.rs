@@ -7,6 +7,8 @@
 //! at startup.
 
 mod catalog;
+#[cfg(test)]
+mod enterprise_tests;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -47,7 +49,9 @@ enum CatalogSource {
 pub struct CopilotApiProvider {
     client: reqwest::Client,
     model: Arc<RwLock<String>>,
+    model_selected: Arc<std::sync::atomic::AtomicBool>,
     github_token: String,
+    endpoints: copilot_auth::CopilotEndpoints,
     bearer_token: Arc<tokio::sync::RwLock<Option<copilot_auth::CopilotApiToken>>>,
     fetched_models: Arc<RwLock<Vec<String>>>,
     catalog_source: Arc<RwLock<CatalogSource>>,
@@ -163,29 +167,9 @@ impl CopilotApiProvider {
     }
 
     pub fn new() -> Result<Self> {
-        let github_token = copilot_auth::load_github_token()?;
-        let model =
-            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
-
-        let provider = Self {
-            client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
-            github_token,
-            bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
-            catalog_source: Arc::new(RwLock::new(CatalogSource::None)),
-            session_id: Uuid::new_v4().to_string(),
-            machine_id: Self::get_or_create_machine_id(),
-            init_ready: Arc::new(tokio::sync::Notify::new()),
-            init_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            premium_mode: Arc::new(std::sync::atomic::AtomicU8::new(Self::env_premium_mode())),
-            user_turn_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            reasoning_effort: Arc::new(RwLock::new(None)),
-            model_efforts: Arc::new(RwLock::new(Default::default())),
-            created_at: std::time::Instant::now(),
-        };
-        provider.seed_cached_catalog();
-        Ok(provider)
+        let endpoints = copilot_auth::CopilotEndpoints::load()?;
+        let github_token = copilot_auth::load_github_token_with_endpoints(&endpoints)?;
+        Ok(Self::with_endpoints(github_token, endpoints))
     }
 
     pub fn has_credentials() -> bool {
@@ -200,14 +184,25 @@ impl CopilotApiProvider {
         }
     }
 
-    pub fn new_with_token(github_token: String) -> Self {
-        let model =
-            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+    pub fn new_with_token(github_token: String) -> Result<Self> {
+        Ok(Self::with_endpoints(
+            github_token,
+            copilot_auth::CopilotEndpoints::load()?,
+        ))
+    }
+
+    fn with_endpoints(github_token: String, endpoints: copilot_auth::CopilotEndpoints) -> Self {
+        let (model, model_selected) = match jcode_env::var("JCODE_COPILOT_MODEL") {
+            Ok(model) => (model, true),
+            Err(_) => (DEFAULT_MODEL.to_owned(), false),
+        };
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
+            model_selected: Arc::new(std::sync::atomic::AtomicBool::new(model_selected)),
             github_token,
+            endpoints,
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
             catalog_source: Arc::new(RwLock::new(CatalogSource::None)),
@@ -329,7 +324,6 @@ impl CopilotApiProvider {
 
     async fn refresh_live_catalog(&self) -> Result<()> {
         let detect_start = std::time::Instant::now();
-        let model_pinned = jcode_env::var("JCODE_COPILOT_MODEL").is_ok();
 
         let bearer_start = std::time::Instant::now();
         let bearer = match self.get_bearer_token().await {
@@ -345,7 +339,13 @@ impl CopilotApiProvider {
         };
 
         let fetch_start = std::time::Instant::now();
-        match copilot_auth::fetch_available_models(&self.client, &bearer).await {
+        match copilot_auth::fetch_available_models_with_endpoints(
+            &self.client,
+            &bearer,
+            &self.endpoints,
+        )
+        .await
+        {
             Ok(models) => {
                 let picker_models: Vec<String> = models
                     .iter()
@@ -374,8 +374,10 @@ impl CopilotApiProvider {
                 // Only replace the placeholder default (or a model the live
                 // catalog no longer serves). A model the user or session already
                 // chose must survive the periodic tier re-detection.
-                if !model_pinned
-                    && let Ok(mut m) = self.model.try_write()
+                if let Ok(mut m) = self.model.try_write()
+                    && !self
+                        .model_selected
+                        .load(std::sync::atomic::Ordering::Acquire)
                     && (m.as_str() == DEFAULT_MODEL || !all_ids.iter().any(|id| id == m.as_str()))
                 {
                     *m = default;
@@ -391,7 +393,7 @@ impl CopilotApiProvider {
                 if let Ok(mut source) = self.catalog_source.try_write() {
                     *source = CatalogSource::Live;
                 }
-                Self::persist_catalog(
+                self.persist_catalog(
                     &self
                         .fetched_models
                         .try_read()
@@ -447,8 +449,12 @@ impl CopilotApiProvider {
         }
 
         // Need to refresh
-        let new_token =
-            copilot_auth::exchange_github_token(&self.client, &self.github_token).await?;
+        let new_token = copilot_auth::exchange_github_token_with_endpoints(
+            &self.client,
+            &self.github_token,
+            &self.endpoints,
+        )
+        .await?;
         let token_str = new_token.token.clone();
         *self.bearer_token.write().await = Some(new_token);
         Ok(token_str)
@@ -544,7 +550,7 @@ impl CopilotApiProvider {
             let resp = attempt_client
                 .post(format!(
                     "{}/{}",
-                    copilot_auth::COPILOT_API_BASE,
+                    self.endpoints.api_base,
                     copilot_api_path(uses_responses_api)
                 ))
                 .header("Authorization", format!("Bearer {}", bearer_token))
@@ -950,7 +956,9 @@ mod canonical_payload_tests {
         CopilotApiProvider {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+            model_selected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             github_token: "test-token".into(),
+            endpoints: copilot_auth::CopilotEndpoints::from_enterprise_url(None).unwrap(),
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
             catalog_source: Arc::new(RwLock::new(CatalogSource::None)),

@@ -5,18 +5,35 @@ use super::*;
 #[derive(serde::Serialize)]
 struct PersistedCatalogRef<'a> {
     models: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_base: Option<&'a str>,
     fetched_at_rfc3339: String,
 }
 
+#[derive(serde::Deserialize)]
+struct ScopedCatalog {
+    #[serde(flatten)]
+    catalog: PersistedCatalog,
+    api_base: Option<String>,
+}
+
 impl CopilotApiProvider {
-    pub(super) fn persisted_catalog_path() -> Result<std::path::PathBuf> {
-        Ok(jcode_base::storage::app_config_dir()?.join("copilot_models_cache.json"))
+    pub(super) fn persisted_catalog_path(&self) -> Result<std::path::PathBuf> {
+        let filename = if self.endpoints.api_base == copilot_auth::COPILOT_API_BASE {
+            "copilot_models_cache.json".into()
+        } else {
+            format!(
+                "copilot_models_cache_{:016x}.json",
+                jcode_provider_core::fingerprint::stable_hash_str(&self.endpoints.api_base)
+            )
+        };
+        Ok(jcode_base::storage::app_config_dir()?.join(filename))
     }
 
-    pub(super) fn load_persisted_catalog() -> Option<PersistedCatalog> {
+    pub(super) fn load_persisted_catalog(&self) -> Option<PersistedCatalog> {
         // The persisted catalog is an optional warm-start hint. Missing or
         // unreadable configuration/cache data must leave live discovery usable.
-        let path = match Self::persisted_catalog_path() {
+        let path = match self.persisted_catalog_path() {
             Ok(path) => path,
             Err(error) => {
                 jcode_base::logging::debug(&format!(
@@ -26,8 +43,13 @@ impl CopilotApiProvider {
             }
         };
         match jcode_base::storage::read_json(&path) {
-            Ok(catalog) => {
-                Some(catalog).filter(|catalog: &PersistedCatalog| !catalog.models.is_empty())
+            Ok(scoped) => {
+                let scoped: ScopedCatalog = scoped;
+                let matches_endpoint = match scoped.api_base.as_deref() {
+                    Some(api_base) => api_base == self.endpoints.api_base,
+                    None => self.endpoints.api_base == copilot_auth::COPILOT_API_BASE,
+                };
+                (matches_endpoint && !scoped.catalog.models.is_empty()).then_some(scoped.catalog)
             }
             Err(error) => {
                 jcode_base::logging::debug(&format!(
@@ -39,15 +61,16 @@ impl CopilotApiProvider {
         }
     }
 
-    pub(super) fn persist_catalog(models: &[String]) {
+    pub(super) fn persist_catalog(&self, models: &[String]) {
         if models.is_empty() {
             return;
         }
-        let Ok(path) = Self::persisted_catalog_path() else {
+        let Ok(path) = self.persisted_catalog_path() else {
             return;
         };
         let payload = PersistedCatalogRef {
             models,
+            api_base: Some(&self.endpoints.api_base),
             fetched_at_rfc3339: Utc::now().to_rfc3339(),
         };
         if let Err(error) = jcode_base::storage::write_json(&path, &payload) {
@@ -60,7 +83,7 @@ impl CopilotApiProvider {
     }
 
     pub(super) fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog() {
+        if let Some(catalog) = self.load_persisted_catalog() {
             if let Ok(mut models) = self.fetched_models.try_write() {
                 *models = catalog.models;
             }
@@ -98,6 +121,7 @@ mod tests {
             let timestamp = "2026-11-16T06:27:30.477+00:00".to_owned();
             let payload = PersistedCatalogRef {
                 models: &models,
+                api_base: None,
                 fetched_at_rfc3339: timestamp.clone(),
             };
             let legacy = PersistedCatalog {

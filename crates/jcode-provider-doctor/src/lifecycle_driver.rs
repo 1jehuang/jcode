@@ -189,11 +189,11 @@ impl AuthLifecycleDriver {
 
         let credential_location = self.apply_credentials(spec, &resolved)?;
         let auth = AuthChanged {
-            provider: jcode_base::protocol::AuthProviderId::new(spec.provider_id),
             credential_source: Some(spec.auth_path.credential_source()),
             auth_method: Some(spec.auth_path.auth_method()),
             expected_runtime: Some(RuntimeProviderKey::new("openai-compatible")),
             expected_catalog_namespace: Some(CatalogNamespace::new(spec.provider_id)),
+            ..AuthChanged::new(spec.provider_id)
         };
         let activation = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
         let catalog_routes = self.catalog_routes_for_spec(spec);
@@ -919,11 +919,11 @@ mod tests {
     fn picker_switch_target_uses_profile_route_not_matching_label_only_route() {
         let spec = AuthLifecycleSpec::cerebras_fixture(AuthLifecycleAuthPath::RemoteTuiPasteApiKey);
         let auth = AuthChanged {
-            provider: jcode_base::protocol::AuthProviderId::new(spec.provider_id),
             credential_source: Some(spec.auth_path.credential_source()),
             auth_method: Some(spec.auth_path.auth_method()),
             expected_runtime: Some(RuntimeProviderKey::new("openai-compatible")),
             expected_catalog_namespace: Some(CatalogNamespace::new(spec.provider_id)),
+            ..AuthChanged::new(spec.provider_id)
         };
         let activation = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
         let routes = vec![

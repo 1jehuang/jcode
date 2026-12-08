@@ -20,6 +20,7 @@ pub(crate) fn is_device_code_progress(provider: &str) -> bool {
         provider,
         "copilot_code" | "openai_device_code" | "grok_build_code" | "jcode_code"
     ) || provider.starts_with("muse_subscription_code#")
+        || provider.starts_with("copilot_code#")
 }
 
 /// Attempt-scoped Muse approval events (`muse-subscription#…`) are consumed by
@@ -59,6 +60,7 @@ pub(crate) fn is_completed_login(login: &LoginCompleted) -> bool {
     login.success
         && !is_device_code_progress(&login.provider)
         && !is_muse_subscription_attempt_event(&login.provider)
+        && !login.provider.starts_with("copilot#")
 }
 
 /// Whether `profile` is the native Muse subscription profile, whose
@@ -83,110 +85,6 @@ pub(super) fn logout_all(summary: &mut Vec<String>, errors: &mut Vec<String>) {
     match muse::clear_credentials() {
         Ok(()) => summary.push("Muse subscription".to_string()),
         Err(err) => errors.push(format!("Muse subscription: {}", err)),
-    }
-}
-
-impl App {
-    pub(super) fn start_copilot_login(&mut self) {
-        self.set_status_notice("Login: copilot device flow...");
-        self.begin_pending_login(PendingLogin::Copilot);
-
-        tokio::spawn(async move {
-            let client = crate::provider::shared_http_client();
-
-            let device_resp = match crate::auth::copilot::initiate_device_flow(&client).await {
-                Ok(resp) => resp,
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Copilot device flow failed: {}", e),
-                    }));
-                    return;
-                }
-            };
-
-            let user_code = device_resp.user_code.clone();
-            let verification_uri = device_resp.verification_uri.clone();
-
-            let clipboard_ok = copy_to_clipboard(&user_code);
-            let browser_opened = Self::open_auth_browser(&verification_uri);
-
-            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                provider: "copilot_code".to_string(),
-                success: true,
-                message: {
-                    let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
-                        &verification_uri,
-                        "Scan this on another device to open the GitHub verification page:",
-                    )
-                    .unwrap_or_default();
-                    let details = format!(
-                        "Enter code `{user_code}` at GitHub and approve access.{}{}",
-                        if qr_section.is_empty() { "" } else { "\n\n" },
-                        qr_section
-                    );
-                    super::auth_progress::encode_device_login_card(
-                        "GitHub",
-                        &verification_uri,
-                        Some(&user_code),
-                        clipboard_ok,
-                        browser_opened,
-                        "Waiting for GitHub authorization",
-                        "Type /cancel to abort",
-                        &details,
-                    )
-                },
-            }));
-
-            let token = match crate::auth::copilot::poll_for_access_token(
-                &client,
-                &device_resp.device_code,
-                device_resp.interval,
-            )
-            .await
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Copilot login failed: {}", e),
-                    }));
-                    return;
-                }
-            };
-
-            let username = crate::auth::copilot::fetch_github_username(&client, &token)
-                .await
-                .unwrap_or_else(|_| "unknown".to_string());
-
-            match crate::auth::copilot::save_github_token(&token, &username) {
-                Ok(()) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: true,
-                        message: format!(
-                            "Authenticated as {} via GitHub Copilot.\n\n\
-                             Copilot models are now available in /model.",
-                            username
-                        ),
-                    }));
-                }
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Failed to save Copilot token: {}", e),
-                    }));
-                }
-            }
-        });
-
-        self.upsert_login_progress_card(
-            super::auth_progress::COPILOT_LOGIN_TITLE,
-            "Copilot login: requesting GitHub device code...\nType /cancel to abort.".to_string(),
-        );
     }
 }
 

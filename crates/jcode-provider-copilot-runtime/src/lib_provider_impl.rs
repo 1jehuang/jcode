@@ -56,7 +56,9 @@ impl Provider for CopilotApiProvider {
         let provider = CopilotApiProvider {
             client: self.client.clone(),
             model: self.model.clone(),
+            model_selected: self.model_selected.clone(),
             github_token: self.github_token.clone(),
+            endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),
             fetched_models: self.fetched_models.clone(),
             catalog_source: self.catalog_source.clone(),
@@ -104,6 +106,8 @@ impl Provider for CopilotApiProvider {
             );
         }
         if let Ok(mut current) = self.model.try_write() {
+            self.model_selected
+                .store(true, std::sync::atomic::Ordering::Release);
             *current = trimmed.to_string();
             Ok(())
         } else {
@@ -131,6 +135,21 @@ impl Provider for CopilotApiProvider {
 
     fn available_models_for_switching(&self) -> Vec<String> {
         self.available_models_display()
+    }
+
+    fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
+        self.available_models_for_switching()
+            .into_iter()
+            .map(|model| jcode_provider_core::ModelRoute {
+                model,
+                provider: "Copilot".into(),
+                api_method: "copilot".into(),
+                available: true,
+                detail: self.model_catalog_detail_impl(),
+                usage: None,
+                cheapness: None,
+            })
+            .collect()
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -189,7 +208,12 @@ impl Provider for CopilotApiProvider {
         Arc::new(CopilotApiProvider {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(self.model())),
+            model_selected: Arc::new(std::sync::atomic::AtomicBool::new(
+                self.model_selected
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )),
             github_token: self.github_token.clone(),
+            endpoints: self.endpoints.clone(),
             bearer_token: self.bearer_token.clone(),
             fetched_models: self.fetched_models.clone(),
             catalog_source: self.catalog_source.clone(),

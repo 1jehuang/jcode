@@ -236,6 +236,10 @@ pub(crate) enum Command {
         #[arg(value_enum, id = "login_provider", value_name = "PROVIDER")]
         provider: Option<ProviderChoice>,
 
+        /// Copilot GitHub Enterprise hostname (or github.com for public GitHub).
+        #[arg(long = "enterprise-url", alias = "github-host")]
+        copilot_enterprise_url: Option<String>,
+
         /// Account label for multi-account support (stored labels are auto-numbered)
         #[arg(long, short = 'a')]
         account: Option<String>,
@@ -269,7 +273,7 @@ pub(crate) enum Command {
         flow_id: Option<String>,
 
         /// Cancel only this provider's pending flow. Does not remove saved credentials.
-        #[arg(long, requires = "flow_id", conflicts_with_all = ["print_auth_url", "callback_url", "auth_code", "complete", "account", "api_base", "api_key", "api_key_env"])]
+        #[arg(long, requires = "flow_id", conflicts_with_all = ["print_auth_url", "callback_url", "auth_code", "complete", "account", "api_base", "api_key", "api_key_env", "copilot_enterprise_url"])]
         cancel: bool,
 
         /// Save credentials without running the post-login live provider validation.

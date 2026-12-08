@@ -5,26 +5,81 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
+#[path = "copilot_endpoints.rs"]
+mod endpoints;
+pub use endpoints::CopilotEndpoints;
+use endpoints::PUBLIC_GITHUB_HOST;
+
 /// Cached GitHub token resolved from file or subprocess sources, with the
 /// time it was cached. Env vars are intentionally NOT served from this cache:
 /// they are cheap to read and must take effect immediately when they change.
 /// The TTL bounds how long a deleted/changed credential file keeps working.
-static GITHUB_TOKEN_CACHE: LazyLock<RwLock<Option<(String, std::time::Instant)>>> =
+static GITHUB_TOKEN_CACHE: LazyLock<RwLock<Option<CachedGithubToken>>> =
     LazyLock::new(|| RwLock::new(None));
 const GITHUB_TOKEN_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const FAILED_VALIDATION_AUTO_USE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
-fn cached_github_token() -> Option<String> {
+struct CachedGithubToken {
+    host: String,
+    scope: CredentialCacheScope,
+    token: String,
+    cached_at: std::time::Instant,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CredentialCacheScope {
+    paths: Vec<PathBuf>,
+    sources: Vec<String>,
+    source_paths: Vec<String>,
+    allow_gh_cli: bool,
+}
+
+impl CredentialCacheScope {
+    fn load() -> Result<Self> {
+        let auth = crate::config::Config::load_strict()?.auth;
+        Ok(Self {
+            paths: vec![
+                crate::storage::jcode_dir()?,
+                copilot_cli_dir(),
+                legacy_copilot_config_dir(),
+                crate::auth::external::ExternalAuthSource::OpenCode.path()?,
+                crate::auth::external::ExternalAuthSource::Pi.path()?,
+            ],
+            sources: auth.trusted_external_sources,
+            source_paths: auth.trusted_external_source_paths,
+            allow_gh_cli: allow_gh_cli_fallback(),
+        })
+    }
+    fn permits(&self, source: &str, path: &Path) -> bool {
+        let Ok(entry) = crate::config::Config::trusted_external_auth_path_entry(source, path)
+        else {
+            return false;
+        };
+        self.source_paths
+            .iter()
+            .any(|value| value.trim().eq_ignore_ascii_case(&entry))
+    }
+}
+
+fn cached_github_token(host: &str, scope: &CredentialCacheScope) -> Option<String> {
     GITHUB_TOKEN_CACHE.read().ok().and_then(|value| {
-        value.as_ref().and_then(|(token, cached_at)| {
-            (cached_at.elapsed() < GITHUB_TOKEN_CACHE_TTL).then(|| token.clone())
+        value.as_ref().and_then(|cached| {
+            (cached.host == host
+                && cached.scope == *scope
+                && cached.cached_at.elapsed() < GITHUB_TOKEN_CACHE_TTL)
+                .then(|| cached.token.clone())
         })
     })
 }
 
-fn cache_github_token(token: &str) {
+fn cache_github_token(host: &str, scope: &CredentialCacheScope, token: &str) {
     if let Ok(mut cache) = GITHUB_TOKEN_CACHE.write() {
-        *cache = Some((token.to_string(), std::time::Instant::now()));
+        *cache = Some(CachedGithubToken {
+            host: host.to_string(),
+            scope: scope.clone(),
+            token: token.to_string(),
+            cached_at: std::time::Instant::now(),
+        });
     }
 }
 
@@ -147,12 +202,24 @@ impl CopilotApiToken {
 /// 1. COPILOT_GITHUB_TOKEN environment variable
 /// 2. GH_TOKEN environment variable
 /// 3. GITHUB_TOKEN environment variable
-/// 4. ~/.copilot/config.json (official Copilot CLI plaintext fallback)
-/// 5. ~/.config/github-copilot/hosts.json (legacy Copilot CLI)
-/// 6. ~/.config/github-copilot/apps.json (legacy VS Code)
-/// 7. trusted OpenCode/pi auth.json OAuth entries
-/// 8. optional `gh auth token` fallback when JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN=1
+/// 4. Jcode-saved grants for the selected host
+/// 5. ~/.copilot/config.json (official Copilot CLI plaintext fallback)
+/// 6. ~/.config/github-copilot/hosts.json (legacy Copilot CLI)
+/// 7. ~/.config/github-copilot/apps.json (legacy VS Code)
+/// 8. trusted OpenCode/pi auth.json OAuth entries
+/// 9. optional `gh auth token` fallback when JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN=1
 pub fn load_github_token() -> Result<String> {
+    load_github_token_with_endpoints(&CopilotEndpoints::load()?)
+}
+
+pub fn load_github_token_with_endpoints(endpoints: &CopilotEndpoints) -> Result<String> {
+    load_github_token_inner(endpoints, true)
+}
+
+fn load_github_token_inner(
+    endpoints: &CopilotEndpoints,
+    should_allow_gh_cli: bool,
+) -> Result<String> {
     // Env vars first: cheap to read and they must win immediately when the
     // user changes them, so they are never served from (or shadowed by) the
     // file-source cache below.
@@ -164,49 +231,55 @@ pub fn load_github_token() -> Result<String> {
         }
     }
 
-    if let Some(token) = cached_github_token() {
-        return Ok(token);
-    }
-
-    let config_path = ExternalCopilotAuthSource::ConfigJson.path();
-    if crate::config::Config::external_auth_source_allowed_for_path(
-        COPILOT_CONFIG_JSON_SOURCE_ID,
-        &config_path,
-    ) && let Ok(token) = load_token_from_config_json(&config_path)
-    {
-        cache_github_token(&token);
+    let scope = CredentialCacheScope::load()?;
+    if let Some(token) = cached_github_token(&endpoints.host, &scope) {
         return Ok(token);
     }
 
     let hosts_path = ExternalCopilotAuthSource::HostsJson.path();
-    if crate::config::Config::external_auth_source_allowed_for_path(
-        COPILOT_HOSTS_AUTH_SOURCE_ID,
-        &hosts_path,
-    ) && let Ok(token) = load_token_from_json(&hosts_path)
+    // An explicit Jcode login wins over older, separately approved imports.
+    if scope.permits(COPILOT_HOSTS_AUTH_SOURCE_ID, &hosts_path)
+        && let Ok(token) = load_token_from_json_for_host(&hosts_path, &endpoints.host, true)
     {
-        cache_github_token(&token);
+        cache_github_token(&endpoints.host, &scope, &token);
+        return Ok(token);
+    }
+
+    let config_path = ExternalCopilotAuthSource::ConfigJson.path();
+    if scope.permits(COPILOT_CONFIG_JSON_SOURCE_ID, &config_path)
+        && let Ok(token) = load_token_from_config_json_with_host(&config_path, endpoints)
+    {
+        cache_github_token(&endpoints.host, &scope, &token);
+        return Ok(token);
+    }
+
+    if scope.permits(COPILOT_HOSTS_AUTH_SOURCE_ID, &hosts_path)
+        && let Ok(token) = load_token_from_json_with_host(&hosts_path, &endpoints.host)
+    {
+        cache_github_token(&endpoints.host, &scope, &token);
         return Ok(token);
     }
 
     let apps_path = ExternalCopilotAuthSource::AppsJson.path();
-    if crate::config::Config::external_auth_source_allowed_for_path(
-        COPILOT_APPS_AUTH_SOURCE_ID,
-        &apps_path,
-    ) && let Ok(token) = load_token_from_json(&apps_path)
+    if scope.permits(COPILOT_APPS_AUTH_SOURCE_ID, &apps_path)
+        && let Ok(token) = load_token_from_json_with_host(&apps_path, &endpoints.host)
     {
-        cache_github_token(&token);
+        cache_github_token(&endpoints.host, &scope, &token);
         return Ok(token);
     }
 
-    if let Some(token) = crate::auth::external::load_copilot_oauth_token() {
-        cache_github_token(&token);
+    if !endpoints.is_enterprise()
+        && let Some(token) = crate::auth::external::load_copilot_oauth_token()
+    {
+        cache_github_token(&endpoints.host, &scope, &token);
         return Ok(token);
     }
 
-    if allow_gh_cli_fallback()
-        && let Some(token) = load_token_from_gh_cli()
+    if should_allow_gh_cli
+        && allow_gh_cli_fallback()
+        && let Some(token) = load_token_from_gh_cli(&endpoints.host)
     {
-        cache_github_token(&token);
+        cache_github_token(&endpoints.host, &scope, &token);
         return Ok(token);
     }
 
@@ -286,76 +359,16 @@ pub fn has_copilot_credentials() -> bool {
 /// This intentionally avoids the `gh auth token` fallback because spawning the
 /// GitHub CLI is too expensive for the fast auth snapshot.
 pub fn has_copilot_credentials_fast() -> bool {
-    use crate::auth::external::{ExternalAuthSource, source_has_copilot_oauth};
-
-    for env_key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = jcode_env::var(env_key)
-            && !token.trim().is_empty()
-        {
-            cache_github_token(token.trim());
-            return true;
-        }
-    }
-
-    let config_path = ExternalCopilotAuthSource::ConfigJson.path();
-    if config_path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path_cached(
-            COPILOT_CONFIG_JSON_SOURCE_ID,
-            &config_path,
-        )
-        && let Ok(token) = load_token_from_config_json(&config_path)
-    {
-        cache_github_token(&token);
-        return true;
-    }
-
-    let hosts_path = ExternalCopilotAuthSource::HostsJson.path();
-    if hosts_path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path_cached(
-            COPILOT_HOSTS_AUTH_SOURCE_ID,
-            &hosts_path,
-        )
-        && let Ok(token) = load_token_from_json(&hosts_path)
-    {
-        cache_github_token(&token);
-        return true;
-    }
-
-    let apps_path = ExternalCopilotAuthSource::AppsJson.path();
-    if apps_path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path_cached(
-            COPILOT_APPS_AUTH_SOURCE_ID,
-            &apps_path,
-        )
-        && let Ok(token) = load_token_from_json(&apps_path)
-    {
-        cache_github_token(&token);
-        return true;
-    }
-
-    for source in [ExternalAuthSource::OpenCode, ExternalAuthSource::Pi] {
-        let Ok(path) = source.path() else {
-            continue;
-        };
-        if !path.exists() {
-            continue;
-        }
-        if crate::config::Config::external_auth_source_allowed_for_path_cached(
-            source.source_id(),
-            &path,
-        ) && source_has_copilot_oauth(source)
-        {
-            if let Some(token) = crate::auth::external::load_copilot_oauth_token() {
-                cache_github_token(&token);
-            }
-            return true;
-        }
-    }
-
-    false
+    CopilotEndpoints::load()
+        .and_then(|endpoints| load_github_token_inner(&endpoints, false))
+        .is_ok()
 }
 
 pub fn preferred_external_auth_source() -> Option<ExternalCopilotAuthSource> {
+    let Ok(endpoints) = CopilotEndpoints::load() else {
+        return None;
+    };
+    let enterprise = endpoints.is_enterprise();
     [
         ExternalCopilotAuthSource::ConfigJson,
         ExternalCopilotAuthSource::HostsJson,
@@ -364,6 +377,13 @@ pub fn preferred_external_auth_source() -> Option<ExternalCopilotAuthSource> {
         ExternalCopilotAuthSource::PiAuth,
     ]
     .into_iter()
+    .filter(|source| {
+        !enterprise
+            || !matches!(
+                source,
+                ExternalCopilotAuthSource::OpenCodeAuth | ExternalCopilotAuthSource::PiAuth
+            )
+    })
     .find(|source| match source {
         ExternalCopilotAuthSource::OpenCodeAuth => {
             let path = source.path();
@@ -464,14 +484,73 @@ pub fn saved_hosts_path() -> PathBuf {
     legacy_copilot_config_dir().join("hosts.json")
 }
 
+#[cfg(test)]
 fn load_token_from_config_json(path: &Path) -> Result<String> {
+    load_token_from_config_json_with_host(path, &CopilotEndpoints::from_enterprise_url(None)?)
+}
+
+fn load_token_from_config_json_with_host(
+    path: &Path,
+    endpoints: &CopilotEndpoints,
+) -> Result<String> {
     let path = crate::storage::validate_external_auth_file(path)?;
     let data = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
     let value: Value = serde_json::from_str(&data)
         .with_context(|| format!("Failed to parse {}", path.display()))?;
-    find_token_in_value(&value)
-        .ok_or_else(|| anyhow::anyhow!("No GitHub token found in {}", path.display()))
+    let token = find_host_token(&value, &endpoints.host);
+    token.ok_or_else(|| anyhow::anyhow!("No GitHub token found in {}", path.display()))
+}
+
+fn find_host_token(value: &Value, host: &str) -> Option<String> {
+    if let Some(token) = value.as_object().and_then(|entries| {
+        entries.iter().find_map(|(raw, entry)| {
+            CopilotEndpoints::from_enterprise_url(Some(raw))
+                .is_ok_and(|endpoints| endpoints.host == host)
+                .then(|| find_token_in_value(entry))
+                .flatten()
+        })
+    }) {
+        return Some(token);
+    }
+    if let Some(auth) = value.get("auth")
+        && let Some(token) = find_host_token(auth, host)
+    {
+        return Some(token);
+    }
+    if let Some(users) = value.get("logged_in_users").and_then(Value::as_array)
+        && let Some(token) = users.iter().find_map(|entry| {
+            let entry_host = entry.get("github_host").and_then(Value::as_str);
+            // Legacy official CLI entries omit github_host for public GitHub.
+            let matches = match entry_host {
+                Some(raw) => CopilotEndpoints::from_enterprise_url(Some(raw))
+                    .is_ok_and(|endpoints| endpoints.host == host),
+                None => host == PUBLIC_GITHUB_HOST,
+            };
+            matches.then(|| find_token_in_value(entry)).flatten()
+        })
+    {
+        return Some(token);
+    }
+    let scoped_host = value.get("github_host").and_then(Value::as_str);
+    if scoped_host.is_some_and(|raw| {
+        CopilotEndpoints::from_enterprise_url(Some(raw))
+            .is_ok_and(|endpoints| endpoints.host == host)
+    }) || (scoped_host.is_none() && host == PUBLIC_GITHUB_HOST)
+    {
+        // Only direct legacy token fields are unscoped. Never recursively select
+        // another hostname's token from a mixed-host config object.
+        for key in ["oauth_token", "token", "github_token", "access_token"] {
+            if let Some(token) = value
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(normalize_candidate_token)
+            {
+                return Some(token);
+            }
+        }
+    }
+    None
 }
 
 fn find_token_in_value(value: &Value) -> Option<String> {
@@ -507,13 +586,13 @@ fn normalize_candidate_token(token: &str) -> Option<String> {
     None
 }
 
-fn load_token_from_gh_cli() -> Option<String> {
+fn load_token_from_gh_cli(host: &str) -> Option<String> {
     if !crate::auth::command_exists("gh") {
         return None;
     }
 
     let output = jcode_env::command("gh")
-        .args(["auth", "token"])
+        .args(["auth", "token", "--hostname", host])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -526,7 +605,16 @@ fn load_token_from_gh_cli() -> Option<String> {
 
 /// Parse a Copilot config JSON file to extract the oauth_token.
 /// Format: { "github.com": { "oauth_token": "gho_xxxx", "user": "..." } }
+#[cfg(test)]
 fn load_token_from_json(path: &Path) -> Result<String> {
+    load_token_from_json_with_host(path, PUBLIC_GITHUB_HOST)
+}
+
+fn load_token_from_json_with_host(path: &Path, host: &str) -> Result<String> {
+    load_token_from_json_for_host(path, host, false)
+}
+
+fn load_token_from_json_for_host(path: &Path, host: &str, saved_only: bool) -> Result<String> {
     let path = crate::storage::validate_external_auth_file(path)?;
     let data = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
@@ -535,27 +623,48 @@ fn load_token_from_json(path: &Path) -> Result<String> {
         serde_json::from_str(&data)
             .with_context(|| format!("Failed to parse {}", path.display()))?;
 
-    let token = select_preferred_token(&config)
+    let token = select_preferred_token(&config, host, saved_only)
         .ok_or_else(|| anyhow::anyhow!("No oauth_token found in {}", path.display()))?;
 
     Ok(token.clone())
 }
 
-fn select_preferred_token(
-    config: &HashMap<String, HashMap<String, serde_json::Value>>,
-) -> Option<&String> {
+fn select_preferred_token<'a>(
+    config: &'a HashMap<String, HashMap<String, serde_json::Value>>,
+    selected_host: &str,
+    saved_only: bool,
+) -> Option<&'a String> {
     config
         .iter()
         .filter_map(|(host, value)| {
+            if saved_only && value.get("jcode_saved").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
             let token = match value.get("oauth_token") {
                 Some(serde_json::Value::String(token)) if !token.is_empty() => token,
                 _ => return None,
             };
 
-            let normalized_host = normalize_github_host_key(host)?;
+            let normalized_host = if selected_host == PUBLIC_GITHUB_HOST {
+                normalize_github_host_key(host)?
+            } else {
+                let key = host.trim().strip_prefix("https://").unwrap_or(host.trim());
+                let key = key.trim_end_matches('/');
+                let key = key
+                    .strip_suffix(&format!(":{GITHUB_COPILOT_CLIENT_ID}"))
+                    .unwrap_or(key);
+                if !key.eq_ignore_ascii_case(selected_host) {
+                    return None;
+                }
+                selected_host.to_string()
+            };
             let raw_host = host.trim().to_ascii_lowercase();
             Some((
-                github_host_priority(&raw_host, &normalized_host),
+                if selected_host == PUBLIC_GITHUB_HOST {
+                    github_host_priority(&raw_host, &normalized_host)
+                } else {
+                    u8::from(host.trim() != selected_host)
+                },
                 normalized_host,
                 raw_host,
                 token,
@@ -610,237 +719,13 @@ fn normalize_github_host_key(host: &str) -> Option<String> {
     }
 }
 
-/// Maximum attempts for the Copilot token exchange when GitHub returns a
-/// transient 5xx (e.g. a 502 from a bad gateway).
-const TOKEN_EXCHANGE_MAX_ATTEMPTS: u32 = 5;
+#[path = "copilot_login.rs"]
+mod login;
+pub use login::CopilotLogin;
 
-/// Backoff delay (milliseconds) before retry attempt `attempt` (1-based count
-/// of completed attempts). Exponential: 500ms, 1s, 2s, capped at 4s.
-pub(crate) fn token_exchange_backoff_ms(attempt: u32) -> u64 {
-    let base: u64 = 500;
-    base.saturating_mul(1u64 << attempt.saturating_sub(1).min(6))
-        .min(4_000)
-}
-
-/// Whether an HTTP status from the token exchange is worth retrying.
-pub(crate) fn token_exchange_retryable_status(status: u16) -> bool {
-    (500..600).contains(&status)
-}
-
-/// Exchange a GitHub OAuth token for a short-lived Copilot API bearer token.
-///
-/// GitHub's token service occasionally returns transient 5xx responses
-/// (see issue #548); those are retried with exponential backoff before
-/// failing. 4xx responses (bad/unauthorized token) fail immediately.
-pub async fn exchange_github_token(
-    client: &reqwest::Client,
-    github_token: &str,
-) -> Result<CopilotApiToken> {
-    let mut attempt: u32 = 0;
-    loop {
-        attempt += 1;
-        let resp = client
-            .get(COPILOT_TOKEN_URL)
-            .header("Authorization", format!("Token {}", github_token))
-            .header("User-Agent", EDITOR_VERSION)
-            .send()
-            .await
-            .context("Failed to exchange GitHub token for Copilot token")?;
-
-        let status = resp.status();
-        if status.is_success() {
-            let token_resp: CopilotTokenResponse = resp
-                .json()
-                .await
-                .context("Failed to parse Copilot token response")?;
-
-            return Ok(CopilotApiToken {
-                token: token_resp.token,
-                expires_at: token_resp.expires_at,
-            });
-        }
-
-        let retryable = token_exchange_retryable_status(status.as_u16());
-        if retryable && attempt < TOKEN_EXCHANGE_MAX_ATTEMPTS {
-            let delay_ms = token_exchange_backoff_ms(attempt);
-            crate::logging::warn(&format!(
-                "Copilot token exchange got transient HTTP {}, retrying in {}ms (attempt {}/{})",
-                status, delay_ms, attempt, TOKEN_EXCHANGE_MAX_ATTEMPTS
-            ));
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            continue;
-        }
-
-        let body = crate::util::http_error_body(resp, "HTTP error").await;
-        if retryable {
-            anyhow::bail!(
-                "Copilot token exchange failed after {} attempts (HTTP {}): {}",
-                attempt,
-                status,
-                body
-            );
-        }
-        anyhow::bail!("Copilot token exchange failed (HTTP {}): {}", status, body);
-    }
-}
-
-/// Run a live Copilot auth check and persist the result as a validation record.
-///
-/// This is the only definitive way to know a discovered GitHub token is actually
-/// usable for Copilot: a token can exist locally while the account is banned,
-/// not entitled, or otherwise rejected by the Copilot token service. We exchange
-/// the GitHub OAuth token for a Copilot bearer token (the same call the live
-/// provider makes) and record success/failure so presence-based readiness
-/// surfaces (`validation_failure_blocks_auto_use`, `check_fast`) reflect reality.
-///
-/// Returns `Ok(())` when the token exchange succeeds, or the underlying error
-/// (whose message embeds the HTTP status, e.g. `HTTP 401`/`HTTP 403`) otherwise.
-pub async fn verify_copilot_credentials_live(client: &reqwest::Client) -> Result<()> {
-    let github_token = load_github_token()?;
-    let result = exchange_github_token(client, &github_token).await;
-
-    let summary = match &result {
-        Ok(_) => "copilot token exchange ok".to_string(),
-        Err(err) => format!("{err}"),
-    };
-    let record = crate::auth::validation::ProviderValidationRecord {
-        checked_at_ms: chrono::Utc::now().timestamp_millis(),
-        success: result.is_ok(),
-        provider_smoke_ok: Some(result.is_ok()),
-        tool_smoke_ok: None,
-        summary,
-    };
-    // Best-effort: a failure to persist must not change the live result.
-    let _ = crate::auth::validation::save("copilot", record);
-    // Refresh the auth snapshot so readiness surfaces pick up the new record.
-    crate::auth::AuthStatus::invalidate_cache();
-
-    result.map(|_| ())
-}
-
-/// Convenience wrapper around [`verify_copilot_credentials_live`] that builds a
-/// short-lived HTTP client. Useful for callers (e.g. the TUI crate) that do not
-/// depend on `reqwest` directly.
-pub async fn verify_copilot_credentials_live_default() -> Result<()> {
-    let client = reqwest::Client::new();
-    verify_copilot_credentials_live(&client).await
-}
-
-/// Initiate GitHub OAuth device flow for Copilot authentication.
-/// Returns the device code response with user instructions.
-pub async fn initiate_device_flow(client: &reqwest::Client) -> Result<DeviceCodeResponse> {
-    let resp = client
-        .post(GITHUB_DEVICE_CODE_URL)
-        .header("Accept", "application/json")
-        .form(&[
-            ("client_id", GITHUB_COPILOT_CLIENT_ID),
-            ("scope", "read:user"),
-        ])
-        .send()
-        .await
-        .context("Failed to initiate GitHub device flow")?;
-
-    if !resp.status().is_success() {
-        let body = crate::util::http_error_body(resp, "HTTP error").await;
-        anyhow::bail!("GitHub device flow failed: {}", body);
-    }
-
-    resp.json::<DeviceCodeResponse>()
-        .await
-        .context("Failed to parse device code response")
-}
-
-/// Poll for the access token after user has authorized the device.
-/// Returns the GitHub OAuth token (gho_xxx format).
-pub async fn poll_for_access_token(
-    client: &reqwest::Client,
-    device_code: &str,
-    interval: u64,
-) -> Result<String> {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
-
-        let resp = client
-            .post(GITHUB_ACCESS_TOKEN_URL)
-            .header("Accept", "application/json")
-            .form(&[
-                ("client_id", GITHUB_COPILOT_CLIENT_ID),
-                ("device_code", device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ])
-            .send()
-            .await
-            .context("Failed to poll for access token")?;
-
-        let token_resp: AccessTokenResponse = resp
-            .json()
-            .await
-            .context("Failed to parse access token response")?;
-
-        if let Some(token) = token_resp.access_token {
-            return Ok(token);
-        }
-
-        match token_resp.error.as_deref() {
-            Some("authorization_pending") => continue,
-            Some("slow_down") => {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                continue;
-            }
-            Some("expired_token") => {
-                anyhow::bail!("Device code expired. Please try again.");
-            }
-            Some("access_denied") => {
-                anyhow::bail!("Authorization was denied by the user.");
-            }
-            Some(err) => {
-                let desc = token_resp.error_description.unwrap_or_default();
-                anyhow::bail!("GitHub auth error: {} - {}", err, desc);
-            }
-            None => {
-                anyhow::bail!("Unexpected response from GitHub");
-            }
-        }
-    }
-}
-
-/// Save a GitHub OAuth token to the standard Copilot config location.
+/// Save a token for the configured host, preserving credentials for other hosts.
 pub fn save_github_token(token: &str, username: &str) -> Result<()> {
-    let config_dir = legacy_copilot_config_dir();
-    std::fs::create_dir_all(&config_dir)
-        .with_context(|| format!("Failed to create {}", config_dir.display()))?;
-    crate::platform::set_directory_permissions_owner_only(&config_dir)
-        .with_context(|| format!("Failed to secure {}", config_dir.display()))?;
-
-    let hosts_path = config_dir.join("hosts.json");
-
-    let mut config: HashMap<String, HashMap<String, String>> =
-        if let Ok(data) = std::fs::read_to_string(&hosts_path) {
-            serde_json::from_str(&data).unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
-
-    let mut entry = HashMap::new();
-    entry.insert("user".to_string(), username.to_string());
-    entry.insert("oauth_token".to_string(), token.to_string());
-    config.insert("github.com".to_string(), entry);
-
-    let json = serde_json::to_string_pretty(&config)?;
-    crate::storage::write_text_secret(&hosts_path, &json)
-        .with_context(|| format!("Failed to write {}", hosts_path.display()))?;
-
-    // A token written by jcode's own device-login flow should be immediately
-    // usable in future sessions. Without this, later reads treat the saved
-    // hosts.json as an untrusted external auth source and appear to "lose"
-    // the Copilot login after restart/new session.
-    crate::config::Config::allow_external_auth_source_for_path(
-        COPILOT_HOSTS_AUTH_SOURCE_ID,
-        &hosts_path,
-    )?;
-    super::AuthStatus::invalidate_cache();
-
-    Ok(())
+    CopilotLogin::begin(None)?.finish(token, username)
 }
 
 /// Copilot account type - determines API base URL and available models
@@ -936,35 +821,6 @@ struct ModelsResponse {
     data: Vec<CopilotModelInfo>,
 }
 
-/// Fetch available models from the Copilot API.
-pub async fn fetch_available_models(
-    client: &reqwest::Client,
-    bearer_token: &str,
-) -> Result<Vec<CopilotModelInfo>> {
-    let resp = client
-        .get(format!("{}/models", COPILOT_API_BASE))
-        .header("Authorization", format!("Bearer {}", bearer_token))
-        .header("Editor-Version", EDITOR_VERSION)
-        .header("Editor-Plugin-Version", EDITOR_PLUGIN_VERSION)
-        .header("Copilot-Integration-Id", COPILOT_INTEGRATION_ID)
-        .send()
-        .await
-        .context("Failed to fetch Copilot models")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = crate::util::http_error_body(resp, "HTTP error").await;
-        anyhow::bail!("Copilot models fetch failed (HTTP {}): {}", status, body);
-    }
-
-    let models_resp: ModelsResponse = resp
-        .json()
-        .await
-        .context("Failed to parse Copilot models response")?;
-
-    Ok(models_resp.data)
-}
-
 /// Determine the best default model from the live Copilot catalog.
 ///
 /// Uses the same flagship-first ranking and new-release auto-promotion as every
@@ -1024,33 +880,31 @@ pub fn choose_default_model(available_models: &[CopilotModelInfo]) -> String {
     if model_ids.contains(&"claude-sonnet-4.6") {
         "claude-sonnet-4.6".to_string()
     } else {
-        "claude-sonnet-4".to_string()
+        candidates
+            .first()
+            .copied()
+            .unwrap_or("claude-sonnet-4")
+            .to_string()
     }
 }
 
-/// Fetch the authenticated GitHub username using an OAuth token.
-pub async fn fetch_github_username(client: &reqwest::Client, token: &str) -> Result<String> {
-    let resp = client
-        .get("https://api.github.com/user")
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", EDITOR_VERSION)
-        .send()
-        .await
-        .context("Failed to fetch GitHub user")?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("Failed to fetch GitHub user (HTTP {})", resp.status());
-    }
-
-    #[derive(Deserialize)]
-    struct GithubUser {
-        login: String,
-    }
-
-    let user: GithubUser = resp.json().await.context("Failed to parse GitHub user")?;
-    Ok(user.login)
-}
+#[path = "copilot_protocol.rs"]
+mod protocol;
+pub use protocol::{
+    exchange_github_token, exchange_github_token_with_endpoints, fetch_available_models,
+    fetch_available_models_with_endpoints, fetch_github_username,
+    fetch_github_username_with_endpoints, initiate_device_flow,
+    initiate_device_flow_with_endpoints, poll_for_access_token,
+    poll_for_access_token_with_endpoints, verify_copilot_credentials_live,
+    verify_copilot_credentials_live_default,
+};
+#[cfg(test)]
+pub(crate) use protocol::{token_exchange_backoff_ms, token_exchange_retryable_status};
 
 #[cfg(test)]
 #[path = "copilot_auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "copilot_enterprise_tests.rs"]
+mod enterprise_tests;

@@ -541,6 +541,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             provider: login_provider,
             account,
             no_browser,
+            copilot_enterprise_url,
             print_auth_url,
             callback_url,
             auth_code,
@@ -558,6 +559,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         }) => {
             let mut options = login::LoginOptions {
                 no_browser,
+                copilot_enterprise_url,
                 print_auth_url,
                 callback_url,
                 auth_code,
