@@ -116,7 +116,7 @@ impl McpConfigLock {
             .truncate(false)
             .write(true)
             .open(&lock_path)?;
-        jcode_sys::lock_file_exclusive_blocking(&file)?;
+        jcode_sys::windows::lock_file_exclusive_blocking(&file)?;
         Ok(McpConfigLock { file })
     }
 }
