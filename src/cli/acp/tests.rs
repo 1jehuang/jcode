@@ -803,3 +803,6 @@ fn acp_turn_outcome_ignores_stale_interrupt_before_ack() {
     o.observe(&ServerEvent::Interrupted, 9);
     assert_eq!(o.stop_reason(false), "cancelled");
 }
+
+#[path = "control_dispatch_tests.rs"]
+mod control_dispatch_tests;

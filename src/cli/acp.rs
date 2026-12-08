@@ -18,7 +18,6 @@ const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 const JSONRPC_INTERNAL_ERROR: i64 = -32603;
-const JSONRPC_SERVER_ERROR: i64 = -32000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpProfile {
@@ -381,7 +380,7 @@ impl DaemonSession {
 
 #[derive(Clone)]
 struct AcpRuntime {
-    stdout: Arc<Mutex<tokio::io::Stdout>>,
+    stdout: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     profile: AcpProfile,
     provider_choice: ProviderChoice,
@@ -397,7 +396,7 @@ impl AcpRuntime {
         provider_profile: Option<String>,
     ) -> Self {
         Self {
-            stdout: Arc::new(Mutex::new(tokio::io::stdout())),
+            stdout: Arc::new(Mutex::new(Box::new(tokio::io::stdout()))),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             profile,
             provider_choice,
@@ -651,7 +650,7 @@ impl AcpRuntime {
         {
             self.write_error_value(
                 id,
-                JSONRPC_SERVER_ERROR,
+                JSONRPC_INTERNAL_ERROR,
                 format!("Session {session_id} is already processing a prompt"),
             )
             .await?;
@@ -872,7 +871,7 @@ impl AcpRuntime {
         if session.prompt_running.load(Ordering::SeqCst) {
             self.write_error_value(
                 id,
-                JSONRPC_SERVER_ERROR,
+                JSONRPC_INTERNAL_ERROR,
                 format!("Session {session_id} is processing a prompt; retry when it finishes"),
             )
             .await?;
@@ -924,7 +923,7 @@ impl AcpRuntime {
             Err(err) => {
                 self.write_error_value(
                     id,
-                    JSONRPC_SERVER_ERROR,
+                    JSONRPC_INTERNAL_ERROR,
                     format!("Failed to set {config_id}: {err:#}"),
                 )
                 .await?;
@@ -1326,7 +1325,7 @@ impl AcpRuntime {
                         return Ok(());
                     }
                     cleanup_prompt_state(&session).await;
-                    self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
+                    self.write_error_value(rpc_id, JSONRPC_INTERNAL_ERROR, message)
                         .await?;
                     return Ok(());
                 }
