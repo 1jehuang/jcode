@@ -66,7 +66,7 @@ fn should_defer_history_for_runtime_identity(
     should_defer_history_for_runtime_identity_with_allow(
         server_has_update,
         client_detected_stale,
-        std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some(),
+        jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some(),
     )
 }
 
