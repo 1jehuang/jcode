@@ -106,11 +106,9 @@ impl McpConfigLock {
 
     #[cfg(not(unix))]
     fn acquire(jcode_dir: &std::path::Path) -> anyhow::Result<Self> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
         let lock_path = jcode_dir.join("mcp.json.lock");
         std::fs::create_dir_all(jcode_dir)?;
-        // LockFileEx blocks in the kernel until the range is free, so a
+        // The wrapper blocks in the kernel until the range is free, so a
         // competing process waits instead of silently racing the save. The
         // handle close releases the lock, including on a crashed holder.
         let file = std::fs::OpenOptions::new()
@@ -118,20 +116,7 @@ impl McpConfigLock {
             .truncate(false)
             .write(true)
             .open(&lock_path)?;
-        unsafe {
-            let handle = file.as_raw_handle();
-            // Whole-file range (0..u64::MAX split per the API's two u32s).
-            let mut overlapped = std::mem::zeroed();
-            windows_sys::Win32::Storage::FileSystem::LockFileEx(
-                handle as _,
-                windows_sys::Win32::Storage::FileSystem::LOCKFILE_EXCLUSIVE_LOCK
-                    | windows_sys::Win32::Storage::FileSystem::LOCKFILE_FAIL_IMMEDIATELY,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            );
-        }
+        jcode_sys::lock_file_exclusive_blocking(&file)?;
         Ok(McpConfigLock { file })
     }
 }
@@ -191,9 +176,15 @@ pub fn persist_toggle(
                         fresh.disabled = Some(!enable);
                         saved_config.servers.insert(server_name.to_string(), fresh);
                     } else {
-                        saved_config
-                            .servers
-                            .insert(server_name.to_string(), server_config.clone());
+                        // Toggling a server defined only in a project file
+                        // records just the flag, not the definition: copying
+                        // the merged definition here would freeze expanded
+                        // env values and make a project-only server run in
+                        // every unrelated project. (4837673197)
+                        let mut fresh = McpServerConfig::default();
+                        fresh.enabled = Some(enable);
+                        fresh.disabled = Some(!enable);
+                        saved_config.servers.insert(server_name.to_string(), fresh);
                     }
                     saved_config.save_to_file(&mcp_path)
                 })

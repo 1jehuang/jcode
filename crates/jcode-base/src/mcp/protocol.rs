@@ -186,7 +186,7 @@ pub struct ResourceContent {
 }
 
 /// MCP server configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct McpServerConfig {
     /// Command for stdio servers. Empty for remote (HTTP/SSE) servers, which
     /// are reached at `url` instead.
@@ -862,6 +862,12 @@ impl McpConfig {
     /// merge: live and project-local sources carry no toggle state, so their
     /// definitions would otherwise silently re-enable a disabled server at
     /// every load. (Greptile 4817607165)
+    ///
+    /// Only `~/.jcode/mcp.json` entries carry saved toggle state, and that
+    /// file loads first without going through this merge; every source here
+    /// follows normal precedence. The earlier blanket flag preservation let a
+    /// lower-precedence project entry keep a stale explicit flag and win
+    /// over a higher-precedence file. (4837151040)
     fn merge_servers_preferring_runnable(
         existing: &mut std::collections::HashMap<String, McpServerConfig>,
         incoming: std::collections::HashMap<String, McpServerConfig>,
@@ -876,24 +882,6 @@ impl McpConfig {
                     name,
                     cfg.transport.as_deref().unwrap_or("http")
                 ));
-                continue;
-            }
-            if let Some(current) = existing.get(&name)
-                && current.enabled.is_none()
-                && current.disabled.is_none()
-                && (cfg.enabled.is_some() || cfg.disabled.is_some())
-            {
-                existing.insert(name, cfg);
-                continue;
-            }
-            if let Some(current) = existing.get_mut(&name)
-                && (current.enabled.is_some() || current.disabled.is_some())
-            {
-                // Keep the jcode-saved toggle flags on the incoming definition.
-                let mut fresh = cfg;
-                fresh.enabled = current.enabled;
-                fresh.disabled = current.disabled;
-                *current = fresh;
                 continue;
             }
             existing.insert(name, cfg);
