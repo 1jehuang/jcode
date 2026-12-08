@@ -24,6 +24,7 @@ use crossterm::event::{
 };
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
+// mcp_remote_toggle: client side of the daemon-routed /mcp toggle
 
 mod held_network;
 #[cfg(test)]
@@ -33,6 +34,7 @@ mod input_dispatch;
 mod key_handling;
 mod latency;
 mod mobile_session_close;
+mod mcp_remote_toggle;
 mod queue_recovery;
 mod reconnect;
 mod reload_dispatch;
@@ -52,8 +54,7 @@ use queue_recovery::{
     recover_local_interleave_to_queue, recover_rejected_queued_continuation,
     recover_stranded_soft_interrupts, recover_undelivered_queued_continuation,
 };
-// Re-export for sibling modules and tests that access reconnect state and helpers
-// through `super::remote::*` without reaching into private submodules directly.
+// Re-export reconnect state/helpers to siblings via `super::remote::*`.
 #[allow(unused_imports)]
 pub(super) use reconnect::{
     ConnectOutcome, PostConnectOutcome, ReloadReconnectHints, RemoteRunState, connect_with_retry,
