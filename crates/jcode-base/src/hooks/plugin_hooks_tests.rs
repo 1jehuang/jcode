@@ -548,10 +548,10 @@ async fn cancelling_a_hook_while_it_ignores_stdin_stops_its_descendants() {
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(temp.path().join("child.pid")) {
-            if let Ok(pid) = text.trim().parse() {
-                break pid;
-            }
+        if let Ok(text) = std::fs::read_to_string(temp.path().join("child.pid"))
+            && let Ok(pid) = text.trim().parse()
+        {
+            break pid;
         }
         assert!(std::time::Instant::now() < deadline, "hook did not start");
         tokio::time::sleep(Duration::from_millis(10)).await;

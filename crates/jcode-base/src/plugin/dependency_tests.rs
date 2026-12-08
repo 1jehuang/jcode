@@ -739,7 +739,7 @@ fn dependency_name_policy_parser_matches_boundary_names_and_useful_errors() {
         for declaration in [json!(name), json!({"name":name})] {
             assert_eq!(
                 dependencies::parse(Some(&json!([declaration]))).unwrap(),
-                [name.clone()]
+                std::slice::from_ref(&name)
             );
         }
         for declaration in [
