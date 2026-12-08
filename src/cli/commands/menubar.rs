@@ -146,7 +146,7 @@ pub fn run_menubar_command(once: bool, json: bool) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub fn ensure_menubar_helper_running() {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // Allow users to opt out entirely.
     if jcode_env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
@@ -415,8 +415,6 @@ mod macos {
     /// back to `Some` so a transient filesystem issue never permanently hides
     /// the indicator.
     fn acquire_singleton_lock() -> Option<SingletonLock> {
-        use std::os::unix::io::AsRawFd;
-
         let dir = super::global_menubar_dir()?;
         let lock_path = dir.join("menubar.lock");
         let file = match std::fs::OpenOptions::new()

@@ -191,7 +191,7 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
             self.prepared_command().output().unwrap()
         }
 
-        fn prepared_command(&self) -> Command {
+        fn prepared_command(&self) -> std::process::Command {
             let mut command = jcode_env::command("sh");
             command
                 .arg(self.dir.path().join("prepare.sh"))
