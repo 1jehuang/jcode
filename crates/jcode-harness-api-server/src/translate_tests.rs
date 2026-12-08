@@ -3422,7 +3422,8 @@ fn pdf_panels_opt_in_and_survive_native_api_attach_reconnect_and_live_updates() 
     }
     let mut state = BridgeState::default();
     for _ in 0..2 {
-        let (mut history, reply) = recovery_attach(&mut state, Some("recover"));
+        let (mut history, reply) =
+            attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
         history["side_panel"] = snapshot.clone();
         state.legacy_event_to_api(&reply);
         assert_panel(
@@ -3493,7 +3494,8 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
         for target in [None, Some("recover")] {
             let mut state = BridgeState::default();
             for snapshot in [Some(markdown_panel()), None] {
-                let (mut history, state_reply) = recovery_attach(&mut state, target);
+                let (mut history, state_reply) =
+                    attachment_recovery_tests::recovery_attach(&mut state, target);
                 if let Some(snapshot) = &snapshot {
                     history["side_panel"] = snapshot.clone();
                 }
@@ -3517,7 +3519,7 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
 #[test]
 fn side_panel_state_hydration_requires_correlated_attachment() {
     let mut state = BridgeState::default();
-    let (_, mut reply) = recovery_attach(&mut state, Some("recover"));
+    let (_, mut reply) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     reply["side_panel"] = markdown_panel();
     let mut wrong = reply.clone();
     wrong["session_id"] = json!("other");
@@ -3541,7 +3543,7 @@ fn side_panel_history_refresh_hydrates_but_catalog_does_not_clear_panel() {
         panic!("history request")
     };
     assert_panel(&state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "session_id":"s1", "messages":[], "side_panel":markdown_panel()})), "s1", markdown_panel());
-    let (_, _) = recovery_attach(&mut state, Some("recover"));
+    let (_, _) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     let id = state.pending_model_probe.unwrap();
     let frames =
         state.legacy_event_to_api(&json!({"type":"history", "id":id, "session_id":"recover"}));
