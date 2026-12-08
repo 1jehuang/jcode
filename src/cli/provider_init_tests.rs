@@ -1063,17 +1063,15 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     // leave the scrubbed provider env missing, which would change later
     // tests' settings.
     let _restore = SavedEnvRestore(saved);
-    // The dev shell can export real keys for OpenAI-compatible profiles
-    // (NVIDIA, Fireworks, Together, ...). Auto detection would treat any of
-    // them as direct credentials, so save and clear every catalog profile's
-    // key env for the duration of this test.
+    // Dev shells can export OpenAI-compatible profile keys; save and clear
+    // them all so auto detection sees no direct credentials here.
     let compat_key_envs: Vec<String> = provider_catalog::openai_compatible_profiles()
         .iter()
         .map(|profile| profile.api_key_env.to_string())
         .collect();
     let saved_compat_keys: Vec<(String, Option<String>)> = compat_key_envs
         .iter()
-        .map(|k| (k.clone(), std::env::var(k).ok()))
+        .map(|k| (k.clone(), jcode_env::var(k).ok()))
         .collect();
 
     crate::env::set_var("JCODE_HOME", dir.path());
