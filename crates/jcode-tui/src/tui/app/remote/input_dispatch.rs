@@ -694,6 +694,7 @@ pub(in crate::tui::app) fn apply_transcript_event(
         return;
     }
 
+    app.cancel_prompt_history_search();
     match mode {
         TranscriptMode::Insert => {
             input::insert_input_text(app, &text);
@@ -794,6 +795,7 @@ pub(in crate::tui::app) async fn apply_remote_transcript_event(
         return Ok(());
     }
 
+    app.cancel_prompt_history_search();
     match mode {
         TranscriptMode::Send => {
             let text = transcript_send_text(&text);
