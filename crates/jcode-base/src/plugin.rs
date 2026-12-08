@@ -593,7 +593,7 @@ fn acquire_git(
 }
 
 fn git_command() -> Command {
-    let mut command = Command::new("git");
+    let mut command = jcode_env::command("git");
     command
         .args([
             "-c",

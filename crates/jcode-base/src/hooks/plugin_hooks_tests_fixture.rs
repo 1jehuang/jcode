@@ -30,7 +30,7 @@ impl Fixture {
         );
         let manager = crate::plugin::PluginManager::new(home.clone(), project.clone());
         manager.add_marketplace(market.to_str().unwrap()).unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", &home);
         Self {
             _temp: temp,

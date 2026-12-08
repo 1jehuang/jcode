@@ -428,7 +428,7 @@ fn test_model_picker_copilot_models_have_copilot_route() {
 fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
     let _lock = crate::storage::lock_test_env();
     let _provider_env = ProviderEnvGuard::clear();
-    let prev_key = std::env::var("COMTEGRA_API_KEY").ok();
+    let prev_key = jcode_env::var("COMTEGRA_API_KEY").ok();
     crate::env::set_var("COMTEGRA_API_KEY", "test-key");
 
     let mut app = create_test_app();
@@ -471,9 +471,9 @@ fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
 #[test]
 fn test_model_picker_remote_bedrock_model_has_bedrock_route_when_configured() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var("JCODE_HOME").ok();
-    let prev_key = std::env::var(crate::provider::bedrock::API_KEY_ENV).ok();
-    let prev_region = std::env::var(crate::provider::bedrock::REGION_ENV).ok();
+    let prev_home = jcode_env::var("JCODE_HOME").ok();
+    let prev_key = jcode_env::var(crate::provider::bedrock::API_KEY_ENV).ok();
+    let prev_region = jcode_env::var(crate::provider::bedrock::REGION_ENV).ok();
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path().display().to_string());
     crate::env::set_var(crate::provider::bedrock::API_KEY_ENV, "test-bedrock-key");

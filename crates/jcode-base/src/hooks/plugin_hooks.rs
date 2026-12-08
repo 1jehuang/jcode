@@ -383,7 +383,7 @@ async fn execute(
         }
     };
     let mut cmd = if let Some(args) = &hook.args {
-        let mut cmd = std::process::Command::new(expand_plugin_paths(
+        let mut cmd = jcode_env::command(expand_plugin_paths(
             &hook.command,
             &hook.root,
             data.as_deref(),
@@ -395,14 +395,14 @@ async fn execute(
     } else {
         #[cfg(unix)]
         {
-            let mut cmd = std::process::Command::new("/bin/sh");
+            let mut cmd = jcode_env::command("/bin/sh");
             cmd.arg("-c").arg(&hook.command);
             cmd
         }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let mut cmd = std::process::Command::new("cmd.exe");
+            let mut cmd = jcode_env::command("cmd.exe");
             cmd.args(["/D", "/S", "/C"])
                 .raw_arg(format!("\"{}\"", hook.command));
             cmd

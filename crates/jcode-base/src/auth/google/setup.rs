@@ -14,7 +14,6 @@ use super::{GoogleCredentials, GoogleService};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 /// Default display name and id prefix for a project created by setup.
@@ -101,7 +100,7 @@ impl GcloudStatus {
 }
 
 fn gcloud_output(args: &[&str]) -> Result<std::process::Output> {
-    Command::new("gcloud")
+    jcode_env::command("gcloud")
         .args(args)
         .arg("--quiet")
         .output()
@@ -115,7 +114,7 @@ fn non_empty(value: &[u8]) -> Option<String> {
 
 /// Detect `gcloud`, its signed-in account, and default project.
 pub fn gcloud_status() -> GcloudStatus {
-    let installed = Command::new("gcloud")
+    let installed = jcode_env::command("gcloud")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -277,7 +276,7 @@ pub fn default_download_dirs() -> Vec<PathBuf> {
     if let Some(d) = dirs::download_dir() {
         dirs_out.push(d);
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let d = home.join("Downloads");
         if !dirs_out.contains(&d) {
             dirs_out.push(d);

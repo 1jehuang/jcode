@@ -46,7 +46,7 @@ async fn plugin_data_discovery_is_inert_and_runtime_env_and_argv_are_qualified()
             }
         }
     }
-    let _parent = ParentData(std::env::var_os("CLAUDE_PLUGIN_DATA"));
+    let _parent = ParentData(jcode_env::var_os("CLAUDE_PLUGIN_DATA"));
     crate::env::set_var("CLAUDE_PLUGIN_DATA", "/wrong-parent-data");
     let output = execute(&hooks[0], &event, Some("{}")).await.unwrap();
     assert!(output.status.success());
@@ -380,7 +380,7 @@ async fn public_dispatch_honors_enabled_scope_and_recursion_guard() {
     let keys = ["JCODE_HOME", "JCODE_HOOKS_DISABLED", "JCODE_HOOK_PRE_TOOL"];
     let _env = EnvReset(
         keys.into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
     );
     crate::env::set_var("JCODE_HOME", home.path());

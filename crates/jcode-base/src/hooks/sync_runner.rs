@@ -68,11 +68,10 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 
 #[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // SAFETY: killpg only sends a signal to the process group we created.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-        }
+    if let Some(pid) = pid
+        && let Err(error) = jcode_sys::kill_group(pid as i32, libc::SIGKILL)
+    {
+        crate::logging::debug(&format!("Hook process group {pid} cleanup: {error}"));
     }
 }
 
