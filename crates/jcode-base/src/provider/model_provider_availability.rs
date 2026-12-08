@@ -84,6 +84,73 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
     }
 }
 
+/// Runtime cooldown keys that a renewed login for `provider_id` must clear.
+///
+/// Cooldowns are recorded under the *runtime slot* that sent the request
+/// (`provider_runtime_cooldown_key`), not under the auth provider id that
+/// `/login` reports. Several auth ids share one slot (every OpenAI-compatible
+/// profile, `jcode`, `grok-build`, and `azure-openai` all run through the
+/// OpenRouter slot), so clearing by auth id alone leaves `openrouter::global`
+/// in place and the next request is still skipped for up to five minutes.
+///
+/// Every returned key is a slot id: pass each one to
+/// [`clear_provider_unavailable_for_account`]. Unknown ids have no runtime
+/// slot, so nothing can be recorded for them and they yield no keys.
+///
+/// Auth ids that map to a fixed set of slot keys. Ids not listed here resolve
+/// through the OpenAI-compatible profile catalog in [`auth_provider_cooldown_keys`].
+const AUTH_PROVIDER_COOLDOWN_KEYS: &[(&str, &[&str])] = &[
+    // `record_failed_account_route` can also record `grok-build::global`.
+    // (Defensive: today the OpenRouter runtime always reports `openrouter`
+    // as its slot name, so this key is usually a no-op.)
+    ("openrouter", &["openrouter", "grok-build"]),
+    ("jcode", &["openrouter", "grok-build"]),
+    ("grok-build", &["openrouter", "grok-build"]),
+    ("azure-openai", &["openrouter", "grok-build"]),
+    // API-key Claude runs through the `anthropic-api` runtime slot.
+    ("claude-api", &["anthropic-api", "claude-api"]),
+    // These ids have their own slot but may also be routed through the
+    // OpenRouter slot, so a renewed login clears both.
+    ("openai-api", &["openai-api", "openrouter", "grok-build"]),
+    (
+        "anthropic-api",
+        &["anthropic-api", "openrouter", "grok-build"],
+    ),
+    ("gemini-api", &["gemini-api", "openrouter", "grok-build"]),
+    // Login providers whose slot key equals their auth id.
+    ("bedrock", &["bedrock"]),
+    ("cursor", &["cursor"]),
+    ("copilot", &["copilot"]),
+    ("gemini", &["gemini"]),
+    ("antigravity", &["antigravity"]),
+    ("openai", &["openai"]),
+    ("claude", &["claude"]),
+];
+
+pub fn auth_provider_cooldown_keys(provider_id: &str) -> Vec<&'static str> {
+    let normalized = normalize_provider_id(provider_id);
+    if let Some((_, keys)) = AUTH_PROVIDER_COOLDOWN_KEYS
+        .iter()
+        .find(|(id, _)| *id == normalized)
+    {
+        return keys.to_vec();
+    }
+    // Every remaining OpenAI-compatible profile (groq, cerebras, deepseek, ...)
+    // runs through the OpenRouter slot.
+    if crate::provider_catalog::openai_compatible_profile_by_id(&normalized).is_some() {
+        return vec!["openrouter", "grok-build"];
+    }
+    Vec::new()
+}
+
+/// Clear every runtime cooldown that a renewed login for `provider_id`
+/// invalidates. See [`auth_provider_cooldown_keys`].
+pub fn clear_provider_unavailable_for_auth_provider(provider_id: &str) {
+    for key in auth_provider_cooldown_keys(provider_id) {
+        clear_provider_unavailable_for_account(key);
+    }
+}
+
 pub fn clear_provider_unavailable_for_account(provider: &str) {
     let key = current_provider_runtime_scope_key(provider);
     if key.trim().is_empty() {
@@ -304,6 +371,83 @@ mod quota_recovery_tests {
             .write()
             .unwrap()
             .remove(&scope);
+    }
+
+    #[test]
+    fn clearing_openai_compatible_auth_clears_openrouter_slot_cooldown() {
+        let _guard = crate::storage::lock_test_env();
+        // A request for an `openai-compatible` model runs through the
+        // OpenRouter slot, so a 401 is recorded under `openrouter::global`, not
+        // under the auth provider id that `/login` later reports.
+        record_provider_unavailable_for_account("openrouter", "401 Unauthorized");
+        assert!(
+            ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
+                .read()
+                .unwrap()
+                .contains_key("openrouter::global")
+        );
+        assert!(provider_unavailability_detail_for_account("openrouter").is_some());
+
+        for key in auth_provider_cooldown_keys("openai-compatible") {
+            clear_provider_unavailable_for_account(key);
+        }
+        assert!(
+            provider_unavailability_detail_for_account("openrouter").is_none(),
+            "renewed openai-compatible login must clear the OpenRouter slot cooldown"
+        );
+    }
+
+    #[test]
+    fn auth_provider_cooldown_keys_map_auth_ids_to_runtime_slots() {
+        // Every OpenAI-compatible profile, plus the ids routed through the
+        // OpenRouter slot, clears the slot (and grok-build) rather than the id.
+        for id in [
+            "openrouter",
+            "jcode",
+            "grok-build",
+            "azure-openai",
+            "openai-compatible",
+            "groq",
+            "cerebras",
+            " OpenAI-Compatible ",
+        ] {
+            let keys = auth_provider_cooldown_keys(id);
+            assert!(keys.contains(&"openrouter"), "{id} -> {keys:?}");
+            assert!(keys.contains(&"grok-build"), "{id} -> {keys:?}");
+        }
+        // API-key Claude records under the `anthropic-api` slot.
+        assert_eq!(
+            auth_provider_cooldown_keys("claude-api"),
+            vec!["anthropic-api", "claude-api"]
+        );
+        // Ids that may run through either slot clear both.
+        assert_eq!(
+            auth_provider_cooldown_keys("openai-api"),
+            vec!["openai-api", "openrouter", "grok-build"]
+        );
+        assert_eq!(
+            auth_provider_cooldown_keys("anthropic-api"),
+            vec!["anthropic-api", "openrouter", "grok-build"]
+        );
+        // Ids whose slot equals their auth id map to themselves.
+        assert_eq!(auth_provider_cooldown_keys("openai"), vec!["openai"]);
+        assert_eq!(auth_provider_cooldown_keys("claude"), vec!["claude"]);
+        assert_eq!(auth_provider_cooldown_keys("bedrock"), vec!["bedrock"]);
+        // Unknown ids have no slot and must not be echoed back as a key.
+        assert!(auth_provider_cooldown_keys("not-a-provider").is_empty());
+    }
+
+    #[test]
+    fn clearing_claude_api_auth_clears_anthropic_api_slot_cooldown() {
+        let _guard = crate::storage::lock_test_env();
+        record_provider_unavailable_for_account("anthropic-api", "401 Unauthorized");
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_some());
+
+        clear_provider_unavailable_for_auth_provider("claude-api");
+        assert!(
+            provider_unavailability_detail_for_account("anthropic-api").is_none(),
+            "renewed Claude API-key login must clear the anthropic-api slot cooldown"
+        );
     }
 
     #[test]

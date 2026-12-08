@@ -4,7 +4,7 @@ pub(crate) fn normalize_model_id(model: &str) -> String {
     jcode_provider_core::model_id::canonical(model)
 }
 
-pub(super) fn normalize_provider_id(provider: &str) -> String {
+pub(crate) fn normalize_provider_id(provider: &str) -> String {
     provider.trim().to_ascii_lowercase()
 }
 

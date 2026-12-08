@@ -799,3 +799,62 @@ fn test_on_auth_changed_hot_initializes_cursor_and_marks_routes_available() {
         })
     });
 }
+
+#[test]
+fn test_on_auth_changed_clears_openrouter_slot_cooldown_but_keeps_account_scoped_ones() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+
+        // `on_auth_changed` runs from TUI-local paths and
+        // `spawn_account_switch_refresh` too, without a provider id, so it must
+        // clear the non-account-scoped slot cooldowns on its own.
+        let previous_claude = crate::auth::claude::get_active_account_override();
+        crate::auth::claude::set_active_account_override(Some("cooldown-keep-login".to_string()));
+        record_provider_unavailable_for_account("openrouter", "401 Unauthorized");
+        record_provider_unavailable_for_account("grok-build", "401 Unauthorized");
+        record_provider_unavailable_for_account("anthropic-api", "401 Unauthorized");
+        // A specific Claude login's cooldown belongs to that login, not to the
+        // auth change, and must survive.
+        record_provider_unavailable_for_account("claude", "old refresh token rejected");
+        assert!(provider_unavailability_detail_for_account("openrouter").is_some());
+        assert!(provider_unavailability_detail_for_account("grok-build").is_some());
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_some());
+
+        let provider = MultiProvider {
+            anthropic: RwLock::new(None),
+            openai: RwLock::new(None),
+            copilot_api: RwLock::new(None),
+            antigravity: RwLock::new(None),
+            gemini: RwLock::new(None),
+            cursor: RwLock::new(None),
+            bedrock: RwLock::new(None),
+            openrouter: RwLock::new(None),
+            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+            active_openai_compatible_profile: RwLock::new(None),
+            session_id: RwLock::new(None),
+            active: RwLock::new(ActiveProvider::OpenRouter),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: Some(ActiveProvider::OpenRouter),
+            catalog_scope: next_catalog_scope(),
+            routes_memo: std::sync::Mutex::new(None),
+            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+
+        provider.on_auth_changed();
+
+        assert!(
+            provider_unavailability_detail_for_account("openrouter").is_none(),
+            "auth change must clear the OpenRouter slot cooldown"
+        );
+        assert!(provider_unavailability_detail_for_account("grok-build").is_none());
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_none());
+        assert!(
+            provider_unavailability_detail_for_account("claude").is_some(),
+            "auth change must not clear a specific login's account-scoped cooldown"
+        );
+
+        clear_provider_unavailable_for_account("claude");
+        crate::auth::claude::set_active_account_override(previous_claude);
+    });
+}

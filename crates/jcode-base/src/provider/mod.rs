@@ -217,14 +217,15 @@ pub use self::models::begin_forced_anthropic_model_catalog_refresh_for_scope;
 pub use self::models::{
     AccountModelAvailability, AccountModelAvailabilityState, AnthropicModelCatalog,
     ModelCatalogHttpStatus, OpenAIModelCatalog, anthropic_catalog_scope_for_route,
-    begin_anthropic_model_catalog_refresh, begin_anthropic_model_catalog_refresh_for_scope,
-    begin_openai_model_catalog_refresh, cached_anthropic_model_ids,
-    cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
-    cached_openai_reasoning_efforts, clear_all_model_unavailability_for_account,
-    clear_all_provider_unavailability_for_account,
+    auth_provider_cooldown_keys, begin_anthropic_model_catalog_refresh,
+    begin_anthropic_model_catalog_refresh_for_scope, begin_openai_model_catalog_refresh,
+    cached_anthropic_model_ids, cached_anthropic_model_ids_for_scope,
+    cached_context_limit_for_model, cached_openai_model_ids, cached_openai_reasoning_efforts,
+    clear_all_model_unavailability_for_account, clear_all_provider_unavailability_for_account,
     clear_claude_provider_unavailability_for_account_label, clear_model_unavailable_for_account,
     clear_openai_provider_unavailability_for_account_label, clear_provider_unavailable_for_account,
-    context_limit_for_model, context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
+    clear_provider_unavailable_for_auth_provider, context_limit_for_model,
+    context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
     fetch_anthropic_model_catalog_oauth, fetch_openai_api_key_model_catalog,
     fetch_openai_context_limits, fetch_openai_model_catalog,
     finish_anthropic_model_catalog_refresh_for_scope, finish_openai_model_catalog_refresh,
@@ -1331,6 +1332,16 @@ impl MultiProvider {
         // Auth just changed, so discard any stale full/fast snapshots before
         // using cheap local probes to hot-initialize newly configured providers.
         crate::auth::AuthStatus::invalidate_cache();
+        // `on_auth_changed` is also called from TUI-local paths and
+        // `spawn_account_switch_refresh`, not only via the server's
+        // `notify_auth_changed` handler, and the cooldown ledger is
+        // process-global. This path receives no provider id, so clear the
+        // non-account-scoped slot cooldowns a renewed login invalidates. The
+        // account-scoped `openai::<scope>`/`claude::<scope>` keys belong to
+        // specific logins and are left alone here.
+        for slot in ["openrouter", "grok-build", "anthropic-api"] {
+            clear_provider_unavailable_for_account(slot);
+        }
 
         if self.anthropic_provider().is_none()
             && (crate::auth::claude::load_credentials().is_ok()

@@ -877,8 +877,10 @@ pub(super) async fn handle_notify_auth_changed(
         super::account_usage::request_after_auth_change(id, client_event_tx_clone.clone());
         if let Some(provider_id) = activation.provider_id.as_deref() {
             // A renewed login must get a real request instead of inheriting the
-            // previous credential's cached runtime failure.
-            crate::provider::clear_provider_unavailable_for_account(provider_id);
+            // previous credential's cached runtime failure. Cooldowns live under
+            // the runtime slot (e.g. `openrouter`), which can differ from the
+            // auth id (e.g. `openai-compatible`), so clear via the slot mapping.
+            crate::provider::clear_provider_unavailable_for_auth_provider(provider_id);
         }
         // Snapshot which providers jcode now believes are configured right after
         // an auth change activates. This is the cornerstone for diagnosing
@@ -1116,7 +1118,9 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     ));
     super::account_usage::request_after_auth_change(id, client_event_tx.clone());
     if let Some(provider_id) = activation.provider_id.as_deref() {
-        crate::provider::clear_provider_unavailable_for_account(provider_id);
+        // Same slot-keyed clear as `handle_notify_auth_changed`: the auth id can
+        // differ from the runtime slot that recorded the cooldown.
+        crate::provider::clear_provider_unavailable_for_auth_provider(provider_id);
     }
     provider_template.on_auth_changed();
     let agents: Vec<Arc<Mutex<Agent>>> = sessions.read().await.values().cloned().collect();
