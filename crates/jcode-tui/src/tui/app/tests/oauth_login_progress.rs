@@ -404,6 +404,7 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
 
         // App construction performs synchronous runtime-backed setup, so build
         // it before entering the async test runtime to avoid nested `block_on`.
+        mark_serverless_offer_answered();
         let mut app = quality_first_openai_test_app();
         let runtime = tokio::runtime::Runtime::new().expect("test runtime");
         runtime.block_on(async {
@@ -484,4 +485,98 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
             assert_eq!(provider_key.as_deref(), Some("openai-api"));
         });
     });
+}
+
+#[test]
+fn test_tui_api_key_auth_refreshes_catalog_shows_diff_without_opening_picker() {
+    ensure_test_jcode_home_if_unset();
+    clear_persisted_test_ui_state();
+    crate::tui::ui::clear_test_render_state_for_tests();
+
+    let provider = AuthUxStateSpaceProvider {
+        authed: StdArc::new(AtomicBool::new(false)),
+        refreshes: StdArc::new(AtomicUsize::new(0)),
+        model: StdArc::new(StdMutex::new("pre-auth-model".to_string())),
+        set_model_requests: StdArc::new(StdMutex::new(Vec::new())),
+        provider_id: "state-space",
+        provider_label: "StateSpace",
+        models: &["state-space-alpha", "state-space-beta"],
+        include_wrong_profile_first: true,
+        include_generic_profile_duplicate: false,
+    };
+    let refreshes = provider.refreshes.clone();
+    let provider: Arc<dyn Provider> = Arc::new(provider);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+    let mut app = App::new_for_test_harness(provider, registry);
+    app.queue_mode = false;
+    app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+    let mut bus_rx = crate::bus::Bus::global().subscribe();
+    while bus_rx.try_recv().is_ok() {}
+    {
+        // Keep synthetic broadcasts out of other fixtures holding the env lock.
+        let _noise_lock = crate::storage::lock_test_env();
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::ProviderModelActivated {
+            session_id: "other-fixture-session".into(),
+            model: "foreign-fixture-model".into(),
+            provider_key: None,
+            message: "foreign fixture activation".into(),
+            open_picker: false,
+        });
+    }
+
+    let _guard = rt.enter();
+    app.start_openai_compatible_post_login_activation(
+        "state-space".to_string(),
+        "StateSpace".to_string(),
+    );
+    assert_eq!(
+        app.status_notice(),
+        Some("StateSpace: fetching models...".to_string())
+    );
+    assert!(
+        app.inline_interactive_state.is_none(),
+        "auth-triggered discovery should not open /model automatically"
+    );
+
+    let own_session = app.session.id.clone();
+    let activation = rt.block_on(async {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
+                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. }))
+                    if matches!(&event, crate::bus::BusEvent::ProviderModelActivated { session_id, .. } if session_id == &own_session) => break event,
+                Ok(Ok(_)) => continue,
+                other => panic!("expected ProviderModelActivated event, got {other:?}"),
+            }
+        }
+    });
+    assert_eq!(
+        refreshes.load(Ordering::SeqCst),
+        1,
+        "auth completion must refresh the model catalog exactly once"
+    );
+
+    super::local::handle_bus_event(&mut app, Ok(activation));
+    assert!(
+        app.inline_interactive_state.is_none(),
+        "activation completion should still not open /model automatically"
+    );
+    assert_eq!(app.session.model.as_deref(), Some("state-space-alpha"));
+    let last = app.display_messages.last().expect("activation message");
+    assert!(last.content.contains("Added models:"));
+    assert!(last.content.contains("state-space-alpha"));
+    assert!(last.content.contains("state-space-beta"));
+    assert!(last.content.contains("Use /model"));
+    assert!(!last.content.contains("model picker is open"));
+
+    assert!(super::model_context::handle_model_command(
+        &mut app,
+        "/model state-space-beta"
+    ));
+    assert_eq!(app.session.model.as_deref(), Some("state-space-beta"));
+    assert_eq!(
+        app.status_notice(),
+        Some("Model → state-space-beta".to_string())
+    );
 }

@@ -24,7 +24,7 @@ impl RuntimeEnvGuard {
     fn new() -> (Self, tempfile::TempDir) {
         let guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("create runtime dir");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
         (
             Self {

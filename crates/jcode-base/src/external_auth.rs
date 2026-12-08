@@ -15,7 +15,7 @@ use crate::auth;
 pub fn can_prompt_for_external_auth() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stderr().is_terminal()
-        && std::env::var("JCODE_NON_INTERACTIVE").is_err()
+        && jcode_env::var("JCODE_NON_INTERACTIVE").is_err()
 }
 
 pub fn external_auth_blocked_message(
@@ -863,7 +863,7 @@ mod rerun_safety_tests {
     impl TempHome {
         fn new() -> Self {
             let dir = tempfile::TempDir::new().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             crate::config::invalidate_config_cache();
             auth::AuthStatus::invalidate_cache();

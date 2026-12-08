@@ -84,14 +84,25 @@ impl App {
                 })
             }
         };
-        let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
-            && (options.credential_failure || failover_decision.should_failover())
-            && source_is_pooled
-            && !crate::tui::is_ssh_remote()
-            && crate::config::Config::load()
+        let eligibility = jcode_provider_core::AutomaticFailoverEligibility {
+            automatic_consent: crate::config::Config::load()
                 .provider
                 .cross_provider_failover
-                == crate::config::CrossProviderFailoverMode::Countdown;
+                == crate::config::CrossProviderFailoverMode::Countdown,
+            // A source whose credential is broken cannot serve the turn at all,
+            // so leaving it needs no opt-in. Otherwise an automatic switch into
+            // a non-pooled route (e.g. Cursor with an expired login) stalled on
+            // a manual Ctrl+Y offer instead of continuing to the next route.
+            // Targets must still be pool-approved below.
+            source_pool_member: source_is_pooled || options.credential_failure,
+            // Evaluate the target independently after ranking. This initial
+            // gate only decides whether automatic candidates can be offered.
+            target_pool_approved: true,
+        };
+        let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
+            && (options.credential_failure || failover_decision.should_failover())
+            && !crate::tui::is_ssh_remote()
+            && eligibility.allowed();
         // One shared ranking for both the automatic and manual paths: pool
         // order, then newest generation, then affinity.
         let ranked = jcode_provider_core::rank_fallback_routes(
@@ -106,9 +117,15 @@ impl App {
             // Never let an excluded preferred route hide an approved later one.
             let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
                 let selection = crate::provider::RouteSelection::from_model_route(route);
-                crate::provider::MultiProvider::is_failover_route_pool_approved(
-                    &selection.routed_model_spec(),
-                ) && Self::fallback_pool_identity(&route.api_method) != source_identity
+                jcode_provider_core::AutomaticFailoverEligibility {
+                    target_pool_approved:
+                        crate::provider::MultiProvider::is_failover_route_pool_approved(
+                            &selection.routed_model_spec(),
+                        ),
+                    ..eligibility
+                }
+                .allowed()
+                    && Self::fallback_pool_identity(&route.api_method) != source_identity
             });
             if let Some(route) = approved {
                 let target_route =

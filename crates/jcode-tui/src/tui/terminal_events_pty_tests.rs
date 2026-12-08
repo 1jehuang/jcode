@@ -18,7 +18,7 @@ async fn next_event(events: &mut EventStream) -> Event {
 
 #[test]
 fn pty_child() {
-    if std::env::var_os("JCODE_TEST_THEME_PTY").is_none() {
+    if jcode_env::var_os("JCODE_TEST_THEME_PTY").is_none() {
         return;
     }
     crossterm::terminal::enable_raw_mode().unwrap();
@@ -86,7 +86,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     // SAFETY: these descriptors are newly allocated and exclusively owned.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",
