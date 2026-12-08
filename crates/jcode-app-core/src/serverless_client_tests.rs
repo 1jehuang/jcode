@@ -115,6 +115,35 @@ fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
 }
 
 #[tokio::test]
+async fn submitted_turn_reports_running_client_version() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        let mut versions = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("x-jcode-client-version")
+            {
+                versions.push(value.trim().to_owned());
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        versions
+    });
+    let _ = send_turn(&url, "version-test", "grant", "anthropic", "hello").await;
+    assert_eq!(server.await.unwrap(), [jcode_build_meta::semver()]);
+}
+
+#[tokio::test]
 async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

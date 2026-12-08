@@ -1066,6 +1066,7 @@ async fn send_turn_detailed(
     let resp = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
+        .header("x-jcode-client-version", jcode_build_meta::semver())
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
             prompt: prompt.to_string(),
