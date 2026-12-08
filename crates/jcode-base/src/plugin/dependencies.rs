@@ -182,7 +182,9 @@ impl Walk<'_> {
                 })
                 .collect();
             ensure!(existing.len() <= 1, "ambiguous installed dependency: {id}");
-            if let Some(existing) = existing.first() {
+            if let Some(existing) = existing.first().filter(|p| {
+                p.enabled || market == self.root_marketplace || self.allowlist.contains(market)
+            }) {
                 ensure!(
                     existing.enabled || existing.automatically_disabled,
                     "dependency {id} is disabled; enable dependency first (automatic override of explicit disabled policy is unsupported)"

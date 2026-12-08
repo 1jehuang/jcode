@@ -1,6 +1,68 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[test]
+fn automatically_disabled_cross_market_reuse_requires_root_authorization() {
+    let (temp, manager) = fixture();
+    let a = market(
+        temp.path(),
+        "a",
+        json!([{"name":"root","source":"./root","dependencies":["leaf@b"]}]),
+        &[],
+    );
+    let b = market(
+        temp.path(),
+        "b",
+        json!([
+            {"name":"inactive","source":"./inactive","defaultEnabled":false,"dependencies":["leaf"]},
+            {"name":"leaf","source":"./leaf"}
+        ]),
+        &[],
+    );
+    for root in [&a, &b] {
+        manager.add_marketplace(root.to_str().unwrap()).unwrap();
+    }
+    manager.install("inactive@b", PluginScope::User).unwrap();
+    let leaf = manager
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "leaf")
+        .unwrap();
+    assert!(!leaf.enabled && leaf.automatically_disabled);
+    let bytes = fs::read(leaf.root.join("bytes")).unwrap();
+    let before = registry(&manager);
+    let error = manager
+        .install("root@a", PluginScope::User)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("ROOT"), "{error}");
+    assert_eq!(registry(&manager), before);
+    assert!(manager.enabled_roots().unwrap().is_empty());
+    assert_eq!(fs::read(leaf.root.join("bytes")).unwrap(), bytes);
+
+    let catalog_path = a.join(".claude-plugin/marketplace.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+    catalog["allowCrossMarketplaceDependenciesOn"] = json!(["b"]);
+    fs::write(catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    manager.update_marketplace("a").unwrap();
+    manager.install("root@a", PluginScope::User).unwrap();
+    let restored = PluginManager::new(temp.path().join("home"), temp.path().join("project"));
+    let records = restored.list().unwrap();
+    let enabled_leaf = records.iter().find(|p| p.name == "leaf").unwrap();
+    assert!(enabled_leaf.enabled && !enabled_leaf.automatically_disabled);
+    assert_eq!(enabled_leaf.root, leaf.root);
+    assert_eq!(fs::read(enabled_leaf.root.join("bytes")).unwrap(), bytes);
+    assert!(
+        !records
+            .iter()
+            .find(|p| p.name == "inactive")
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(restored.enabled_roots().unwrap().len(), 2);
+}
+
 fn fixture() -> (tempfile::TempDir, PluginManager) {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
