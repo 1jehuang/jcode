@@ -199,6 +199,37 @@ async fn custom_test_executes_from_detected_repo_root() {
     );
 }
 
+#[test]
+fn command_status_keeps_overlay_and_removes_workspace_wrapper() {
+    let _guard = crate::storage::lock_test_env();
+    let root = checkout();
+    let mut params = input("test");
+    params.command = Some(
+        "printf '%s|%s' \"${JCODE_DESKTOP_OVERLAY_FIXTURE:-}\" \"${RUSTC_WORKSPACE_WRAPPER-unset}\""
+            .into(),
+    );
+    let spec = command_spec(root.path(), &params, "debug", None).unwrap();
+    let previous = ["JCODE_DESKTOP_OVERLAY_FIXTURE", "RUSTC_WORKSPACE_WRAPPER"]
+        .map(|key| (key, jcode_env::var_os(key)));
+    crate::env::set_var("JCODE_DESKTOP_OVERLAY_FIXTURE", "overlay-value");
+    crate::env::set_var("RUSTC_WORKSPACE_WRAPPER", "fixture-wrapper");
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(run_command_status(root.path(), spec, 5));
+    for (key, previous) in previous {
+        match previous {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    let (success, output) = result.unwrap();
+    assert!(success);
+    let data: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(data["stdout"], "overlay-value|unset");
+}
+
 #[tokio::test]
 async fn invalid_timeout_and_action_fail_before_execution() {
     let root = checkout();

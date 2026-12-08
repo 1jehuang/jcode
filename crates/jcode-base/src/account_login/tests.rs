@@ -179,7 +179,7 @@ impl EnvGuard {
         Self(
             keys.into_iter()
                 .map(|key| {
-                    let old = std::env::var_os(key);
+                    let old = jcode_env::var_os(key);
                     crate::env::remove_var(key);
                     (key, old)
                 })
@@ -307,7 +307,7 @@ async fn in_flight_poll_is_cancellable_without_a_detached_worker() {
 #[tokio::test]
 #[ignore = "set JCODE_ACCOUNT_TEST_API_BASE to opt into live device start/pending validation"]
 async fn deployed_account_start_and_pending_are_compatible() {
-    let base = std::env::var("JCODE_ACCOUNT_TEST_API_BASE").expect("explicit account API base");
+    let base = jcode_env::var("JCODE_ACCOUNT_TEST_API_BASE").expect("explicit account API base");
     let client = reqwest::Client::new();
     let flow = start_with_api_base(&client, &base).await.unwrap();
     assert!(flow.auth_url().starts_with("https://"));
@@ -378,4 +378,26 @@ fn gmail_link_searches_for_our_sender_including_spam() {
         gmail_search_link(" Me@Gmail.com "),
         "https://mail.google.com/mail/?authuser=me%40gmail.com#search/from%3Alogin%40solosystems.dev%20in%3Aanywhere%20newer_than%3A1d"
     );
+}
+
+#[test]
+fn id_token_proof_requires_matching_unexpired_email() {
+    use base64::Engine as _;
+    let jwt = |claims: serde_json::Value| {
+        let enc = |v: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+        };
+        format!(
+            "{}.{}.sig",
+            enc(&serde_json::json!({"alg": "RS256"})),
+            enc(&claims)
+        )
+    };
+    let now = chrono::Utc::now().timestamp();
+    let good = jwt(serde_json::json!({"email": "A@x.com", "exp": now + 600}));
+    assert!(super::id_token_fresh_for(&good, "a@x.com"));
+    assert!(!super::id_token_fresh_for(&good, "b@x.com"));
+    let stale = jwt(serde_json::json!({"email": "a@x.com", "exp": now - 1}));
+    assert!(!super::id_token_fresh_for(&stale, "a@x.com"));
+    assert!(!super::id_token_fresh_for("garbage", "a@x.com"));
 }
