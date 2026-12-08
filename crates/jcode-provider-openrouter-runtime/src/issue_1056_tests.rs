@@ -4,6 +4,7 @@ use jcode_message_types::Message;
 use jcode_provider_core::Provider;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::mpsc;
 
 #[test]
@@ -86,4 +87,43 @@ fn mistral_max_effort_is_sent_as_official_xhigh_value() {
     let request = request_rx.recv().unwrap();
     assert!(request.contains(r#""reasoning_effort":"xhigh""#));
     assert!(!request.contains(r#""reasoning_effort":"max""#));
+}
+
+/// Rejection records preserve the exact model id spelling; the runtime lookup
+/// used to lowercase the id first, so a mixed-case rejection never matched and
+/// images kept shipping to the endpoint that refused them (greptile 4817310845).
+#[test]
+fn image_rejection_lookup_preserves_mixed_case_model_id() {
+    use tokio::sync::RwLock;
+
+    let key = jcode_provider_core::selection::provider_key(
+        jcode_provider_core::selection::ActiveProvider::OpenRouter,
+    );
+    let endpoint_key = format!("{key}::profile:gateway::endpoint:https://gateway.example/v1");
+    jcode_provider_core::image_capability::clear_image_input_overrides_for_provider(&endpoint_key);
+
+    let provider = super::tests::make_custom_compatible_provider();
+    let provider = OpenRouterProvider {
+        api_base: "https://gateway.example/v1".to_string(),
+        model: Arc::new(RwLock::new("Model-A".to_string())),
+        profile_id: Some("gateway".to_string()),
+        supports_model_catalog: false,
+        ..provider
+    };
+    assert!(
+        provider.supports_image_input(),
+        "precondition: compat default is optimistic before any rejection"
+    );
+
+    jcode_provider_core::image_capability::record_image_input_rejection(
+        Some(&endpoint_key),
+        "Model-A",
+        "this model does not support image input",
+    );
+    assert!(
+        !provider.supports_image_input(),
+        "a mixed-case rejection record must match the mixed-case model id"
+    );
+
+    jcode_provider_core::image_capability::clear_image_input_overrides_for_provider(&endpoint_key);
 }

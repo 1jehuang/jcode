@@ -1105,3 +1105,7 @@ mod mcp_tests;
 #[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
+
+#[cfg(test)]
+#[path = "config/config_lock_tests.rs"]
+mod config_lock_tests;

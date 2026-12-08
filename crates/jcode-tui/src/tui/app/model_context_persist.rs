@@ -8,6 +8,11 @@ pub(super) const MODEL_CONFIG_PERSIST_DEBOUNCE: Duration = Duration::from_millis
 pub(super) struct PendingModelConfigPersist {
     pub(super) model_spec: String,
     pub(super) provider_key: Option<String>,
+    /// Effort variant picked with the model (e.g. "high" in
+    /// "Claude Opus 5 (high)"); persisted alongside the model so a relaunch
+    /// does not silently downgrade the effort. `None` leaves the configured
+    /// effort untouched.
+    pub(super) effort: Option<String>,
     pub(super) due_at: Instant,
 }
 
@@ -37,10 +42,26 @@ impl App {
         model_spec: &str,
         provider_key: Option<&str>,
     ) {
+        self.persist_model_switch_with_effort_to_config(model_spec, provider_key, None)
+    }
+
+    /// [`Self::persist_model_switch_to_config`] with an effort variant picked
+    /// in the model picker. The picker auto-save path must persist effort just
+    /// like the explicit Ctrl+O save does (issue #675 twin).
+    pub(super) fn persist_model_switch_with_effort_to_config(
+        &mut self,
+        model_spec: &str,
+        provider_key: Option<&str>,
+        effort: Option<&str>,
+    ) {
         let provider_key = match provider_key {
             Some(key) => Some(key.to_string()),
             None => self.session.provider_key.clone(),
         };
+        let effort = effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string);
 
         let cfg = crate::config::config();
         if !cfg.provider.persist_model_switch {
@@ -63,7 +84,9 @@ impl App {
             .pending_model_config_persist
             .as_ref()
             .is_some_and(|pending| {
-                pending.model_spec == model_spec && pending.provider_key == provider_key
+                pending.model_spec == model_spec
+                    && pending.provider_key == provider_key
+                    && pending.effort == effort
             })
         {
             crate::logging::info(&format!(
@@ -77,6 +100,7 @@ impl App {
         self.pending_model_config_persist = Some(PendingModelConfigPersist {
             model_spec: model_spec.to_string(),
             provider_key,
+            effort,
             due_at: Instant::now() + MODEL_CONFIG_PERSIST_DEBOUNCE,
         });
         crate::logging::info(&format!(
@@ -112,7 +136,7 @@ impl App {
         &mut self,
         pending: super::PendingModelConfigPersist,
     ) -> bool {
-        match crate::config::Config::set_default_model_if_changed(
+        let persisted = match crate::config::Config::set_default_model_if_changed(
             Some(&pending.model_spec),
             pending.provider_key.as_deref(),
         ) {
@@ -140,6 +164,29 @@ impl App {
                 ));
                 false
             }
+        };
+        if let Some(effort) = pending.effort.as_deref()
+            && persisted
+        {
+            // Same key-to-config mapping the explicit Ctrl+O picker save uses,
+            // so a debounced picker auto-save persists the effort variant with
+            // the model instead of dropping it (issue #675).
+            let save_result = match pending.provider_key.as_deref() {
+                Some("claude-oauth") | Some("claude-api") => Some(
+                    crate::config::Config::set_anthropic_reasoning_effort(Some(effort)),
+                ),
+                Some("openai-oauth") | Some("openai-api") => Some(
+                    crate::config::Config::set_openai_reasoning_effort(Some(effort)),
+                ),
+                _ => None,
+            };
+            if let Some(Err(e)) = save_result {
+                self.push_display_message(DisplayMessage::error(format!(
+                    "Saved default model, but failed to save effort: {}",
+                    e
+                )));
+            }
         }
+        persisted
     }
 }
