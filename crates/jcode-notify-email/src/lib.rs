@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
