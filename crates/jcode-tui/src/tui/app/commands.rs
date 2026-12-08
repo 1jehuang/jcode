@@ -3230,28 +3230,22 @@ fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
         Ok(()) => {
             // Apply theme immediately at runtime. Mode and palette must both
             // follow the newly saved preference: resolving the mode from the
-            // same config value (not the stale global) keeps a forced dark on a
-            // light terminal from reinstalling the light-adapted palette
-            // (or vice versa).
+            // same config value keeps a forced dark on a light terminal from
+            // reinstalling the light-adapted palette (or vice versa).
             let mode = match theme_value.as_str() {
                 "light" => jcode_tui_style::ThemeMode::Light,
                 "dark" => jcode_tui_style::ThemeMode::Dark,
-                _ => {
-                    // system/auto: detect from terminal
-                    crate::tui::theme_detect::init_theme_mode()
-                }
+                _ => crate::tui::theme_detect::refresh_theme_mode_now(),
             };
-            jcode_tui_style::set_theme_mode(mode);
-            // Re-apply the palette for the just-saved preference. Passing the
-            // saved value explicitly matters when JCODE_THEME is set:
-            // apply_configured_palette() re-reads configured_theme(), which
-            // prefers the env var, so /theme dark on a JCODE_THEME=light
-            // terminal would reinstall the light palette and the forced dark
-            // mode would render bright-on-bright text. (Greptile 4307637330)
+            // Runtime choice: a forced mode must survive background reports.
+            crate::tui::theme_detect::set_runtime_theme_mode(mode);
+            // Re-apply the palette for the just-saved preference; the explicit
+            // value matters when JCODE_THEME is set, since it is still preferred
+            // over the saved config (Greptile 4307637330).
             crate::tui::theme_detect::apply_configured_palette_for(&theme_value);
-            // Cached transcript lines carry the previous theme's colors;
-            // drop them so existing messages re-render with the new palette.
+            // Cached lines carry the previous theme's colors; drop them.
             jcode_tui_messages::clear_message_cache();
+            crate::tui::clear_side_panel_render_caches();
 
             app.push_display_message(DisplayMessage::system(format!(
                 "Theme set to {theme_value}. Applied immediately."
