@@ -1414,12 +1414,12 @@ fn gateway_provider_if_requested(
     );
     let gateway: Arc<dyn provider::Provider> =
         Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
-    if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
-        if model != gateway.model() {
-            gateway.set_model(model).with_context(|| format!(
+    if let Some(model) = model.filter(|model| !model.trim().is_empty())
+        && model != gateway.model()
+    {
+        gateway.set_model(model).with_context(|| format!(
                 "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
             ))?;
-        }
     }
     Ok(Some(gateway))
 }

@@ -328,15 +328,16 @@ fn passwd_home_probe_child() {
 fn passwd_home_matches_getpwuid_and_ignores_home_env() {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
-    // SAFETY: getpwuid returns a pointer to static storage; read immediately.
-    let expected = unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        assert!(!pw.is_null());
-        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
-            CStr::from_ptr((*pw).pw_dir).to_bytes(),
-        ))
-    };
     let uid = jcode_sys::getuid();
+    // SAFETY: getpwuid accepts any uid and returns null on lookup failure.
+    let pw = unsafe { libc::getpwuid(uid) };
+    assert!(!pw.is_null());
+    // SAFETY: successful lookup returned a valid passwd entry.
+    let dir = unsafe { (*pw).pw_dir };
+    // SAFETY: pw_dir points to a NUL-terminated string, copied immediately.
+    let expected = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
+        unsafe { CStr::from_ptr(dir) }.to_bytes(),
+    ));
     assert_eq!(passwd_home_dir_for_uid(uid).expect("passwd home"), expected);
 
     // Run the probe in a child with HOME pointing elsewhere. This process's

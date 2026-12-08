@@ -186,7 +186,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 && !matches!(&args.command, Some(Command::ApiBridge { .. }));
             #[cfg(not(unix))]
             let interactive_background_boot = !headless_serverless_run;
-            let provider = args.provider.clone();
+            let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
             let startup = async move {

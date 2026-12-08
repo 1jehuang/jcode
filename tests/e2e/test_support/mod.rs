@@ -18,10 +18,6 @@ pub(crate) use std::ffi::OsString;
 #[cfg(unix)]
 pub(crate) use std::io::Read;
 pub(crate) use std::net::TcpListener as StdTcpListener;
-#[cfg(unix)]
-use std::os::fd::FromRawFd;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 pub(crate) use std::process::{Child, Command, Stdio};
 pub(crate) use std::sync::Arc;
 pub(crate) use std::sync::Mutex;
@@ -982,35 +978,10 @@ impl PtyChild {
 }
 
 #[cfg(unix)]
-#[allow(
-    clippy::unnecessary_mut_passed,
-    reason = "libc::openpty takes a mutable winsize pointer on Apple targets"
-)]
 pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
-    let mut master_fd = -1;
-    let mut slave_fd = -1;
-    let mut winsize = libc::winsize {
-        ws_row: 40,
-        ws_col: 120,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-
-    let rc = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut winsize,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-
-    let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+    let (master, slave) = jcode_sys::openpty(40, 120)?;
+    let master = std::fs::File::from(master);
+    let slave = std::fs::File::from(slave);
     let writer = master.try_clone()?;
 
     cmd.env("TERM", "xterm-256color");
