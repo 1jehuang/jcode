@@ -308,61 +308,53 @@ fn menubar_helper_pids_matches_only_exact_menubar_argv() {
     assert_eq!(menubar_helper_pids(ps, 105), vec![100, 101]);
 }
 
+#[cfg(unix)]
 const PASSWD_PROBE_ENV: &str = "JCODE_MENUBAR_PASSWD_PROBE";
 
-/// Child-mode helper: a no-op unless spawned with PASSWD_PROBE_ENV set, in
-/// which case it prints what `passwd_home_dir()` returns under the child's
-/// overridden HOME.
 #[cfg(unix)]
 #[test]
 fn passwd_home_probe_child() {
-    if jcode_env::var_os(PASSWD_PROBE_ENV).is_none() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(output) = jcode_env::var_os(PASSWD_PROBE_ENV) else {
         return;
-    }
-    let home = passwd_home_dir().expect("passwd home");
-    println!("PASSWD_HOME={}", home.display());
+    };
+    let home = if jcode_env::var_os("HOME").is_none() {
+        // Without HOME, the standard library independently looks up the user's home.
+        std::env::home_dir().expect("system home")
+    } else {
+        passwd_home_dir().expect("passwd home")
+    };
+    std::fs::write(output, home.as_os_str().as_bytes()).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
 fn passwd_home_matches_getpwuid_and_ignores_home_env() {
-    use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
-    let uid = jcode_sys::getuid();
-    // SAFETY: getpwuid accepts any uid and returns null on lookup failure.
-    let pw = unsafe { libc::getpwuid(uid) };
-    assert!(!pw.is_null());
-    // SAFETY: successful lookup returned a valid passwd entry.
-    let dir = unsafe { (*pw).pw_dir };
-    // SAFETY: pw_dir points to a NUL-terminated string, copied immediately.
-    let expected = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
-        unsafe { CStr::from_ptr(dir) }.to_bytes(),
-    ));
-    assert_eq!(passwd_home_dir_for_uid(uid).expect("passwd home"), expected);
-
-    // Run the probe in a child with HOME pointing elsewhere. This process's
-    // own HOME is never mutated (tests run in parallel).
-    let fake_home = tempfile::tempdir().unwrap();
-    assert_ne!(fake_home.path(), expected.as_path());
-    let output = jcode_env::command(std::env::current_exe().unwrap())
-        .args([
+    let tmp = tempfile::tempdir().unwrap();
+    let probe = |name: &str, home: Option<&std::path::Path>| {
+        let result = tmp.path().join(name);
+        let mut cmd = jcode_env::command(std::env::current_exe().unwrap());
+        cmd.args([
             "--exact",
             "cli::commands::menubar::tests::passwd_home_probe_child",
-            "--nocapture",
-            "--test-threads=1",
         ])
-        .env(PASSWD_PROBE_ENV, "1")
-        .env("HOME", fake_home.path())
-        .output()
-        .expect("spawn probe");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "probe failed: {stdout}");
-    let got = stdout
-        .lines()
-        .find_map(|line| {
-            let rest = &line[line.find("PASSWD_HOME=")? + "PASSWD_HOME=".len()..];
-            Some(rest.trim_end())
-        })
-        .unwrap_or_else(|| panic!("probe printed no home: {stdout}"));
-    assert_eq!(std::path::Path::new(got), expected.as_path());
+        .env(PASSWD_PROBE_ENV, &result);
+        if let Some(home) = home {
+            cmd.env("HOME", home);
+        } else {
+            cmd.env_remove("HOME");
+        }
+        let output = cmd.output().expect("spawn probe");
+        assert!(output.status.success(), "probe failed: {output:?}");
+        let bytes = std::fs::read(result).expect("probe wrote home");
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))
+    };
+    let expected = probe("oracle", None);
+    assert_eq!(
+        passwd_home_dir_for_uid(jcode_sys::getuid()).expect("passwd home"),
+        expected
+    );
+    assert_ne!(tmp.path(), expected);
+    assert_eq!(probe("actual", Some(tmp.path())), expected);
 }
