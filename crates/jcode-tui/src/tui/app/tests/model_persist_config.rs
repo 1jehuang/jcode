@@ -213,6 +213,54 @@ fn model_picker_selection_persists_switch_to_config_toml() {
     });
 }
 
+/// The model picker auto-save path must persist the picked effort variant with
+/// the model (the explicit Ctrl+O save already did), so a relaunch does not
+/// silently downgrade e.g. "Claude Opus 5 (high)" to the configured default
+/// effort (issue #675 twin).
+#[test]
+fn model_picker_selection_persists_effort_to_config_toml() {
+    with_temp_jcode_home(|| {
+        write_test_config(
+            "[provider]\ndefault_model = \"model-a\"\ndefault_provider = \"cycle-test\"\n",
+        );
+        crate::config::invalidate_config_cache();
+
+        let mut app = create_cycle_switch_test_app("model-a", vec!["model-a", "model-b"]);
+        app.session.provider_key = Some("openai-api".to_string());
+
+        // Same call the picker's Enter path makes after a successful route
+        // selection: spec + resolved provider key + the picked effort.
+        app.persist_model_switch_with_effort_to_config("model-b", None, Some("high"));
+
+        flush_debounced_model_persist(&mut app);
+        crate::config::invalidate_config_cache();
+        let cfg = crate::config::Config::load();
+        assert_eq!(
+            cfg.provider.default_model.as_deref(),
+            Some("model-b"),
+            "picker auto-save must persist the model"
+        );
+        assert_eq!(
+            cfg.provider.openai_reasoning_effort.as_deref(),
+            Some("high"),
+            "picker auto-save must persist the effort variant with the model"
+        );
+
+        // The same picker path with no effort variant leaves the configured
+        // effort untouched.
+        app.persist_model_switch_with_effort_to_config("model-a", None, None);
+        flush_debounced_model_persist(&mut app);
+        crate::config::invalidate_config_cache();
+        let cfg = crate::config::Config::load();
+        assert_eq!(cfg.provider.default_model.as_deref(), Some("model-a"));
+        assert_eq!(
+            cfg.provider.openai_reasoning_effort.as_deref(),
+            Some("high"),
+            "an effort-less picker pick must not erase the saved effort"
+        );
+    });
+}
+
 /// Test that `persist_model_switch_to_config` with `None` provider_key falls
 /// back to the session's current provider_key (the path used by cycle_model
 /// and /model <name>).
