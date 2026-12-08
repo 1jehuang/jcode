@@ -201,7 +201,7 @@ async fn await_dependencies_validate_before_delivery_and_accept_terminal_race() 
 #[tokio::test]
 async fn invalid_background_dependencies_do_not_write_state() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = format!("todo-invalid-dependency-{}", uuid::Uuid::new_v4());
@@ -250,7 +250,7 @@ async fn invalid_background_dependencies_do_not_write_state() {
 #[tokio::test]
 async fn missing_historical_dependencies_allow_unrelated_writes_but_not_new_refs() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "todo-retained-missing-background";
@@ -311,7 +311,7 @@ async fn missing_historical_dependencies_allow_unrelated_writes_but_not_new_refs
 #[tokio::test]
 async fn patch_mode_accepts_phase_and_lane_and_counts_write_modes() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "todo-phase-lane";
@@ -362,7 +362,7 @@ async fn patch_mode_accepts_phase_and_lane_and_counts_write_modes() {
 #[tokio::test]
 async fn patch_mode_updates_adds_and_removes_without_resending_the_list() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "todo-patch-mode";
@@ -440,7 +440,7 @@ async fn patch_mode_updates_adds_and_removes_without_resending_the_list() {
 #[tokio::test]
 async fn an_ungrouped_goal_does_not_survive_into_a_grouped_next_task() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "issue-695-ungrouped";
@@ -503,7 +503,7 @@ async fn an_ungrouped_goal_does_not_survive_into_a_grouped_next_task() {
 #[tokio::test]
 async fn moving_to_a_new_task_replaces_what_the_todos_panel_shows() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "issue-695-new-task";
@@ -584,7 +584,7 @@ async fn moving_to_a_new_task_replaces_what_the_todos_panel_shows() {
 #[tokio::test]
 async fn a_moderate_first_write_returns_no_continuation_and_records_instead() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "gate-deferral-execute";
@@ -716,7 +716,7 @@ async fn a_moderate_first_write_returns_no_continuation_and_records_instead() {
 #[tokio::test]
 async fn low_ownership_completion_is_saved_without_mid_write_rejection() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "ownership-save-before-turn-gate";

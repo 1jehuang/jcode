@@ -8,6 +8,30 @@ pub(crate) async fn stream_response(
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<(), OpenAIStreamFailure> {
+    stream_response_explicit(
+        client,
+        credentials,
+        account_label,
+        request,
+        initial_status_detail,
+        tx,
+        None,
+    )
+    .await
+}
+
+/// The tenant variant shares the complete native HTTP parser but does not read
+/// saved credentials, account quota state, or persist model/usage caches.
+pub(crate) async fn stream_response_explicit(
+    client: Client,
+    credentials: Arc<RwLock<CodexCredentials>>,
+    account_label: Option<String>,
+    request: &Value,
+    initial_status_detail: String,
+    tx: mpsc::Sender<Result<StreamEvent>>,
+    tenant_endpoint: Option<&str>,
+) -> Result<(), OpenAIStreamFailure> {
+    let tenant = tenant_endpoint.is_some();
     use jcode_message_types::ConnectionPhase;
     let requested_tier = request
         .get("service_tier")
@@ -23,7 +47,11 @@ pub(crate) async fn stream_response(
             ("transport", "https".to_string()),
         ],
     );
-    let (usage_diag, usage_exhausted) = serving_account_diag(&*credentials.read().await);
+    let (usage_diag, usage_exhausted) = if tenant {
+        ("tenant".to_string(), false)
+    } else {
+        serving_account_diag(&*credentials.read().await)
+    };
     jcode_base::logging::info(&format!(
         "OpenAI limit diag: starting fresh HTTPS request usage=({usage_diag})"
     ));
@@ -32,7 +60,11 @@ pub(crate) async fn stream_response(
     if tx.is_closed() {
         return Ok(());
     }
-    let access_token = openai_access_token(account_label.clone(), &credentials).await?;
+    let access_token = if tenant {
+        credentials.read().await.access_token.clone()
+    } else {
+        openai_access_token(account_label.clone(), &credentials).await?
+    };
     if tx.is_closed() {
         return Ok(());
     }
@@ -44,10 +76,16 @@ pub(crate) async fn stream_response(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
+    let mut usage_recorder = (!tenant).then(|| OAuthUsageRecorder::capture(&creds, request));
     let is_chatgpt_mode = !creds.refresh_token.is_empty() || creds.id_token.is_some();
-    let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
-    let url = OpenAIProvider::responses_url(&creds);
+    let catalog_scope = if tenant {
+        String::new()
+    } else {
+        OpenAIProvider::catalog_scope_for(&creds)
+    };
+    let url = tenant_endpoint
+        .map(str::to_owned)
+        .unwrap_or_else(|| OpenAIProvider::responses_url(&creds));
     let account_id = creds.account_id.clone();
     drop(creds);
 
@@ -64,12 +102,20 @@ pub(crate) async fn stream_response(
 
     emit_connection_phase(&tx, ConnectionPhase::SendingRequest).await;
     let connect_start = std::time::Instant::now();
-    let idle_timeout = effective_https_idle_timeout(request);
+    let idle_timeout = if tenant {
+        Duration::from_secs(300)
+    } else {
+        effective_https_idle_timeout(request)
+    };
     let builder = jcode_provider_core::request_compression::json_body(
         builder,
         &url,
         request,
-        jcode_base::provider::request_compression_mode(),
+        if tenant {
+            jcode_provider_core::request_compression::CompressionMode::Off
+        } else {
+            jcode_base::provider::request_compression_mode()
+        },
     )
     .map_err(OpenAIStreamFailure::Other)?;
 
@@ -124,6 +170,8 @@ pub(crate) async fn stream_response(
         else {
             return Ok(());
         };
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&body));
         log_openai_stream_lifecycle(
             jcode_base::logging::LogLevel::Warn,
             "https_http_error",
@@ -136,7 +184,14 @@ pub(crate) async fn stream_response(
                         .map(|hint| hint.remaining().as_secs().to_string())
                         .unwrap_or_else(|| "none".to_string()),
                 ),
-                ("body", body.clone()),
+                (
+                    "body",
+                    if tenant {
+                        "<tenant upstream error body omitted>".to_owned()
+                    } else {
+                        body.clone()
+                    },
+                ),
                 (
                     "elapsed_ms",
                     stream_started_at.elapsed().as_millis().to_string(),
@@ -144,7 +199,8 @@ pub(crate) async fn stream_response(
             ],
         );
 
-        if let Some(reason) = classify_unavailable_model_error(status, &body)
+        if !tenant
+            && let Some(reason) = classify_unavailable_model_error(status, &body)
             && let Some(model_name) = request.get("model").and_then(|m| m.as_str())
         {
             jcode_base::provider::record_model_unavailable_for_scope(
@@ -159,7 +215,7 @@ pub(crate) async fn stream_response(
         }
 
         // Check if we need to refresh token
-        if should_refresh_token(status, &body) {
+        if !tenant && should_refresh_token(status, &body) {
             if tx.is_closed() {
                 return Ok(());
             }
@@ -287,7 +343,9 @@ pub(crate) async fn stream_response(
                     saw_message_end = true;
                 }
                 if let StreamEvent::Error { message, .. } = &event {
-                    if let Some(model_name) = request.get("model").and_then(|m| m.as_str()) {
+                    if !tenant
+                        && let Some(model_name) = request.get("model").and_then(|m| m.as_str())
+                    {
                         maybe_record_runtime_model_unavailable_from_stream_error(
                             &catalog_scope,
                             model_name,
@@ -300,7 +358,14 @@ pub(crate) async fn stream_response(
                             "https_stream_retryable_error",
                             vec![
                                 ("model", request_model.clone()),
-                                ("error", message.clone()),
+                                (
+                                    "error",
+                                    if tenant {
+                                        "<tenant upstream error omitted>".to_owned()
+                                    } else {
+                                        message.clone()
+                                    },
+                                ),
                                 (
                                     "elapsed_ms",
                                     stream_started_at.elapsed().as_millis().to_string(),
@@ -313,7 +378,9 @@ pub(crate) async fn stream_response(
                         )));
                     }
                 }
-                usage_recorder.observe(&event).await;
+                if let Some(recorder) = &mut usage_recorder {
+                    recorder.observe(&event).await;
+                }
                 if tx.send(Ok(event)).await.is_err() {
                     // Receiver dropped, stop streaming
                     log_openai_stream_lifecycle(
@@ -339,7 +406,14 @@ pub(crate) async fn stream_response(
             Err(e) => {
                 let mut fields = vec![
                     ("model", request_model.clone()),
-                    ("error", e.to_string()),
+                    (
+                        "error",
+                        if tenant {
+                            "<tenant upstream error omitted>".to_owned()
+                        } else {
+                            e.to_string()
+                        },
+                    ),
                     (
                         "elapsed_ms",
                         stream_started_at.elapsed().as_millis().to_string(),

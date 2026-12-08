@@ -934,6 +934,10 @@ impl SessionControlHandle {
                 active_turn_signals.len()
             ));
         }
+        // Signal locally before callbacks: a remote request registering during
+        // Stop can observe the signal even if it missed the callback snapshot.
+        // Losing the mobile connection alone does not fire either path.
+        crate::turn_cancel_registry::remote::fire(&self.session_id);
         self.stop_current_turn_signal.epoch()
     }
 
