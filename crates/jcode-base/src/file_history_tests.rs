@@ -379,7 +379,7 @@ fn tracked_edit_and_rewind_preserve_unprivileged_xattrs_and_group() {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let value = b"preserved";
     assert_eq!(
-        jcode_sys::set_xattr_nofollow(&c_path, &name, &value)
+        jcode_sys::set_xattr_nofollow(&c_path, &name, value)
             .map(|()| 0)
             .unwrap(),
         0
@@ -415,7 +415,7 @@ fn external_user_xattr_change_blocks_rewind_even_when_bytes_are_unchanged() {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let initial = b"initial";
     assert_eq!(
-        jcode_sys::set_xattr_nofollow(&c_path, &name, &initial)
+        jcode_sys::set_xattr_nofollow(&c_path, &name, initial)
             .map(|()| 0)
             .unwrap(),
         0
@@ -424,7 +424,7 @@ fn external_user_xattr_change_blocks_rewind_even_when_bytes_are_unchanged() {
     mutate("metadata-conflict", &path, Some(b"tracked edit")).unwrap();
     let changed = b"external";
     assert_eq!(
-        jcode_sys::set_xattr_nofollow(&c_path, &name, &changed)
+        jcode_sys::set_xattr_nofollow(&c_path, &name, changed)
             .map(|()| 0)
             .unwrap(),
         0
