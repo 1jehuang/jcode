@@ -13,7 +13,7 @@
     "Running tools stay visible during long calls, and the status line names the remaining work instead of saying ‘finalizing’",
     "Lean code blocks and .lean files now have syntax highlighting",
     "Scroll through runtime metrics in one dashboard and see each session’s working directory",
-    "Each response shows its estimated cost at API rates alongside its token count"
+    "See the API-rate equivalent beside each response’s token count, so you can compare usage without mistaking the estimate for a charge"
   ],
   "improvements": [
     "Name execution environments and switch between them or wait for a worker to attach",
