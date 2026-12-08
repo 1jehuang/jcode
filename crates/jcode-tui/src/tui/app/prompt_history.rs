@@ -242,7 +242,16 @@ fn maybe_compact(path: &Path) -> std::io::Result<bool> {
     if std::fs::metadata(path)?.len() <= MAX_PERSISTED_BYTES as u64 {
         return Ok(false);
     }
-    rewrite_history(path, &read_history(path)?)?;
+    let entries = read_history(path)?;
+    let mut out = String::new();
+    for entry in &entries {
+        let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let tmp = path.with_extension("jsonl.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)?;
     Ok(true)
 }
 
