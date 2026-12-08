@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! `jcode companion`: the per-login helper for desktop-only effects.
 //!
 //! The harness server and agent runtime stay free of screens, keyboards,

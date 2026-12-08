@@ -114,7 +114,7 @@ fn result(value: &Value) -> &Value {
 #[tokio::test]
 #[ignore = "requires JCODE_BROWSER_LIVE_BROWSER, an installed enabled browser integration, and macOS browser automation permissions; creates a disposable loopback tab"]
 async fn live_macos_browser_core_workflow() -> Result<()> {
-    let browser = std::env::var("JCODE_BROWSER_LIVE_BROWSER")
+    let browser = jcode_env::var("JCODE_BROWSER_LIVE_BROWSER")
         .context("Set JCODE_BROWSER_LIVE_BROWSER to brave, chrome, opera, safari, or firefox")?;
     ensure!(
         ["brave", "chrome", "opera", "safari", "firefox"].contains(&browser.as_str()),

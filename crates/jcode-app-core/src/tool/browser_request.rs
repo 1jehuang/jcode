@@ -407,7 +407,7 @@ pub(super) fn require_safe_macos_bridge_command(action: &str, params: &Value) ->
         return Ok(());
     }
     anyhow::bail!(
-        "Refusing unscoped or unsafe macOS browser action '{action}'. Page actions require a concrete positive tabId, not windowId alone. Create a tab with action='new_tab' and pass its tab_id. Managed bridge sessions do not prove macOS page isolation. Composite, unknown and fork-routed commands are not allowed."
+        "Refusing unscoped or unsupported macOS browser action '{action}'. Page actions require a concrete positive tabId, not windowId alone. Create a tab with action='new_tab' and pass its tab_id. Managed bridge sessions do not prove macOS page isolation. Composite, unknown and fork-routed commands are not allowed."
     )
 }
 

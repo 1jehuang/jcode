@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 fn runtime_dir() -> PathBuf {
     // Match the bridge CLI, which does not use JCODE_RUNTIME_DIR or TMPDIR.
-    std::env::var_os("XDG_RUNTIME_DIR")
+    jcode_env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -155,8 +155,11 @@ pub fn reset_browser_session_for(session_id: &str, browser: Option<&str>) {
     {
         #[cfg(unix)]
         // SAFETY: plain signal to the pid this session's daemon recorded.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
+        if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGTERM)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate browser session: {error}"));
+            return;
         }
     }
     let _ = std::fs::remove_file(session_socket_path(&name));
@@ -178,7 +181,7 @@ pub fn is_stale_session_target_error(message: &str) -> bool {
 }
 
 fn browser_supports_bind_window(bin: &std::path::Path) -> bool {
-    match std::process::Command::new(bin)
+    match jcode_env::command(bin)
         .args(["session", "start", "--help"])
         .stdin(std::process::Stdio::null())
         .output()
@@ -196,41 +199,6 @@ fn browser_supports_bind_window(bin: &std::path::Path) -> bool {
     }
 }
 
-fn prevent_inherited_cargo_gate(
-    command: &mut std::process::Command,
-    gate: Option<&std::path::Path>,
-) {
-    #[cfg(unix)]
-    if let Some(metadata) = gate.and_then(|path| {
-        let Ok(metadata) = std::fs::metadata(path) else {
-            return None;
-        };
-        Some(metadata)
-    }) {
-        use std::os::unix::{fs::MetadataExt, process::CommandExt};
-        let (device, inode) = (metadata.dev(), metadata.ino());
-        // Only child state changes. fstat/fcntl are async-signal-safe, and an
-        // unrelated descriptor 9 is preserved even if an environment flag lied.
-        unsafe {
-            command.pre_exec(move || {
-                let mut stat: libc::stat = std::mem::zeroed();
-                if libc::fstat(9, &mut stat) == 0
-                    && stat.st_dev as u64 == device
-                    && stat.st_ino as u64 == inode
-                {
-                    let flags = libc::fcntl(9, libc::F_GETFD);
-                    if flags >= 0 && libc::fcntl(9, libc::F_SETFD, flags | libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (command, gate);
-}
-
 fn spawn_browser_session(
     bin: &std::path::Path,
     session_name: &str,
@@ -241,21 +209,23 @@ fn spawn_browser_session(
     if bind_window {
         args.push("--bind-window");
     }
-    let mut command = std::process::Command::new(bin);
-    let gate = if std::env::var("JCODE_CARGO_GATE_HELD").as_deref() == Ok("1") {
-        std::env::var_os("JCODE_CARGO_GATE_PATH")
+    let mut command = jcode_env::command(bin);
+    #[cfg(unix)]
+    let gate = if jcode_env::var("JCODE_CARGO_GATE_HELD").as_deref() == Ok("1") {
+        jcode_env::var_os("JCODE_CARGO_GATE_PATH")
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                let dir = std::env::var_os("JCODE_CARGO_GATE_DIR")
-                    .or_else(|| std::env::var_os("XDG_RUNTIME_DIR"))
-                    .or_else(|| std::env::var_os("TMPDIR"))
+                let dir = jcode_env::var_os("JCODE_CARGO_GATE_DIR")
+                    .or_else(|| jcode_env::var_os("XDG_RUNTIME_DIR"))
+                    .or_else(|| jcode_env::var_os("TMPDIR"))
                     .unwrap_or_else(|| "/tmp".into());
                 Some(std::path::PathBuf::from(dir).join("jcode-cargo-build.lock"))
             })
     } else {
         None
     };
-    prevent_inherited_cargo_gate(&mut command, gate.as_deref());
+    #[cfg(unix)]
+    jcode_sys::prevent_inherited_cargo_gate(&mut command, gate.as_deref());
     command.env_remove("BROWSER_SESSION");
     apply_bridge_browser_env(&mut command, browser);
     let result = command

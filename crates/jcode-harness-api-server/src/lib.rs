@@ -218,8 +218,6 @@ impl Drop for InstanceLock {
 /// dies, so a crashed bridge never wedges the next one out.
 #[cfg(unix)]
 pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Option<InstanceLock>> {
-    use std::os::fd::AsRawFd;
-
     let path = api_socket.with_extension("lock");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -231,7 +229,7 @@ pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Optio
         .truncate(false)
         .open(&path)
         .with_context(|| format!("open bridge lock {}", path.display()))?;
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    let taken = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok();
     Ok(taken.then_some(InstanceLock { _file: file, path }))
 }
 
@@ -371,6 +369,7 @@ where
         }
     };
     let reply_to = hello["id"].as_u64().unwrap_or(0);
+    let named_usage = hello["named_token_usage"].as_bool().unwrap_or(false);
     let client_name = hello["client"].as_str().unwrap_or_default();
     let compatible = hello["req"] == "hello"
         && hello["min_version"].as_u64().unwrap_or(0) <= u64::from(API_VERSION_MAJOR)
@@ -425,6 +424,7 @@ where
                 "api_key_provisioning",
                 "auth_changed_notification",
                 "usage_invalidation",
+                "named_token_usage",
                 "session_archive",
                 "session_retention",
                 "session_files",
@@ -559,7 +559,7 @@ where
                             write_json_line(&mut legacy_write, &value).await?;
                         }
                         translate::Outbound::Reply(frame) => {
-                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge").await?;
+                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge", named_usage).await?;
                         }
                     }
                 }
@@ -611,7 +611,7 @@ where
                 }
                 drop(event);
                 for frame in frames {
-                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon").await?;
+                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon", named_usage).await?;
                 }
                 if large {
                     release_large_frame(&mut legacy_frame);
@@ -627,11 +627,24 @@ async fn write_frame_timed<W>(
     frame: &ServerFrame,
     pending: &mut timing::Pending,
     source: &str,
+    named_usage: bool,
 ) -> Result<()>
 where
     W: AsyncWriteExt + Unpin,
 {
-    let mut line = serde_json::to_string(frame)?;
+    let mut line = if named_usage && matches!(frame.event, ApiEvent::TokenUsage { .. }) {
+        let mut wire = serde_json::to_value(frame)?;
+        if let Some(fields) = wire.as_object_mut() {
+            for (old, new) in [("input", "input_tokens"), ("output", "output_tokens")] {
+                if let Some(count) = fields.remove(old) {
+                    fields.insert(new.into(), count);
+                }
+            }
+        }
+        serde_json::to_string(&wire)?
+    } else {
+        serde_json::to_string(frame)?
+    };
     line.push('\n');
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;
@@ -737,8 +750,8 @@ mod public_acceptance_tests {
     impl Drop for JcodeHomeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-                None => unsafe { std::env::remove_var("JCODE_HOME") },
+                Some(value) => jcode_env::set_var("JCODE_HOME", value),
+                None => jcode_env::remove_var("JCODE_HOME"),
             }
         }
     }
@@ -755,8 +768,8 @@ mod public_acceptance_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        unsafe { std::env::set_var("JCODE_HOME", &root) };
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        jcode_env::set_var("JCODE_HOME", &root);
         let _home_guard = JcodeHomeGuard(previous_home);
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();

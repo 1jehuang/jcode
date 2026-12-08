@@ -1,7 +1,24 @@
-use super::BackgroundTaskManager;
+use super::{BackgroundTaskManager, TaskStatusFile};
 use anyhow::Result;
 
 impl BackgroundTaskManager {
+    pub(super) async fn write_status_file(path: &std::path::Path, status: &TaskStatusFile) {
+        let path = path.to_path_buf();
+        let status = status.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            if let Err(error) = Self::persist_status_file(&path, &status) {
+                crate::logging::warn(&format!(
+                    "Cannot persist background task status {}: {error}",
+                    path.display()
+                ));
+            }
+        })
+        .await
+        {
+            crate::logging::warn(&format!("Background status writer failed: {error}"));
+        }
+    }
+
     pub(super) fn persist_status_file(
         path: &std::path::Path,
         status: &impl serde::Serialize,

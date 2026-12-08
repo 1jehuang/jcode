@@ -267,7 +267,7 @@ fn anonymous_firefox_identity_requires_unchanged_native_listener_attestation() {
 #[test]
 fn explicit_targets_override_inherited_websocket_urls_and_missing_targets_fail_closed() {
     let endpoint = firefox_endpoint_fixture();
-    let mut command = std::process::Command::new("unused-fixture");
+    let mut command = jcode_env::command("unused-fixture");
     command.env("FAB_WS_URL", "ws://127.0.0.1:8766");
     apply_bridge_browser_env_with_endpoint(&mut command, Some("firefox"), Some(&endpoint));
     assert!(command.get_envs().any(|(key, value)| key == "FAB_WS_URL"
@@ -335,10 +335,7 @@ fn chromium_opera_detector_identifies_browsers_in_javascript() {
         "const vm=require('vm');const detector={};const cases={cases};for(const c of cases){{const actual=vm.runInNewContext(detector+'\\ndetectBrowserName()',{{IS_GECKO:c.gecko,navigator:{{userAgent:c.ua,brave:c.brave}}}});if(actual!==c.expected)throw Error(c.expected+' got '+actual);}}",
         serde_json::to_string(&detector).unwrap()
     );
-    match std::process::Command::new("node")
-        .args(["-e", &script])
-        .output()
-    {
+    match jcode_env::command("node").args(["-e", &script]).output() {
         Ok(output) => assert!(
             output.status.success(),
             "{}",
@@ -352,40 +349,19 @@ fn chromium_opera_detector_identifies_browsers_in_javascript() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn darwin_temp_directory_parser_rejects_invalid_confstr_results() {
-    let path = b"/var/folders/user/T/\0";
-    assert_eq!(
-        parse_macos_temp_directory(path, path.len()),
-        Some(PathBuf::from("/var/folders/user/T/"))
-    );
-    for (bytes, length) in [
-        (&b"\0"[..], 1),
-        (&b"relative\0"[..], 9),
-        (&b"/missing-terminator"[..], 19),
-        (&b"/embedded\0nul\0"[..], 14),
-        (&b"/\xff\0"[..], 3),
-        (&b"/ok\0"[..], 0),
-        (&b"/ok\0"[..], 100),
-    ] {
-        assert!(parse_macos_temp_directory(bytes, length).is_none());
-    }
-}
-
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_bridge_children_use_system_temp_and_preserve_explicit_xdg_override() {
     let _guard = crate::storage::lock_test_env();
-    let previous_tmp = std::env::var_os("TMPDIR");
-    let previous_xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    let previous_tmp = jcode_env::var_os("TMPDIR");
+    let previous_xdg = jcode_env::var_os("XDG_RUNTIME_DIR");
     let temp = tempfile::tempdir().unwrap();
     let bin = temp.path().join("browser-fixture");
     write_executable(
         &bin,
         "#!/bin/sh\nprintf '%s\\n%s\\n' \"$TMPDIR\" \"$XDG_RUNTIME_DIR\"\n",
     );
-    let mut command = tokio::process::Command::new(&bin);
+    let mut command = jcode_env::tokio_command(&bin);
     command.env("TMPDIR", temp.path().join("agent-scratch"));
     command.env("XDG_RUNTIME_DIR", temp.path());
     apply_bridge_browser_env(&mut command, Some("chrome"));
@@ -395,9 +371,9 @@ async fn macos_bridge_children_use_system_temp_and_preserve_explicit_xdg_overrid
     assert_eq!(lines[0], macos_native_host_temp_dir().to_str().unwrap());
     assert_ne!(PathBuf::from(lines[0]), temp.path().join("agent-scratch"));
     assert_eq!(PathBuf::from(lines[1]), temp.path());
-    assert_eq!(std::env::var_os("TMPDIR"), previous_tmp);
-    assert_eq!(std::env::var_os("XDG_RUNTIME_DIR"), previous_xdg);
-    let mut session_command = std::process::Command::new("unused-fixture");
+    assert_eq!(jcode_env::var_os("TMPDIR"), previous_tmp);
+    assert_eq!(jcode_env::var_os("XDG_RUNTIME_DIR"), previous_xdg);
+    let mut session_command = jcode_env::command("unused-fixture");
     apply_bridge_browser_env(&mut session_command, Some("firefox"));
     assert!(
         session_command
@@ -411,7 +387,7 @@ async fn macos_bridge_children_use_system_temp_and_preserve_explicit_xdg_overrid
 #[tokio::test]
 async fn wrong_browser_reply_is_not_ready_and_is_not_probed() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
     std::fs::create_dir_all(browser_dir()).unwrap();
@@ -611,7 +587,7 @@ fn chromium_detector_ping_requires_unchanged_exact_native_attestation() {
         "const vm=require('vm');process.stdout.write(vm.runInNewContext({}+\"\\ndetectBrowserName()\",{{IS_GECKO:false,navigator:{{userAgent:'Mozilla/5.0 Chrome/140.0 Safari/537.36'}}}}));",
         serde_json::to_string(&detector).unwrap()
     );
-    let report = match std::process::Command::new("node")
+    let report = match jcode_env::command("node")
         .args(["-e", &javascript])
         .output()
     {

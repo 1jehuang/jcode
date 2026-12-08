@@ -133,7 +133,7 @@ pub(super) fn register_windows_native_host_manifest(
 ) -> Result<()> {
     for root in kind.windows_native_host_registry_roots() {
         let key = format!(r"{}\{}", root, NATIVE_HOST_NAME);
-        let output = std::process::Command::new("reg")
+        let output = jcode_env::command("reg")
             .args([
                 "add",
                 &key,
@@ -168,7 +168,7 @@ pub(super) fn native_messaging_hosts_dirs_for(kind: BrowserKind) -> Result<Vec<P
     let mut dirs = kind.native_messaging_dirs();
     if kind.family() == BrowserFamily::Chromium {
         dirs.extend(extra_native_messaging_dirs(
-            std::env::var_os("JCODE_BROWSER_NATIVE_HOST_DIRS").as_deref(),
+            jcode_env::var_os("JCODE_BROWSER_NATIVE_HOST_DIRS").as_deref(),
         ));
     }
     if dirs.is_empty() {
@@ -514,7 +514,7 @@ pub(super) fn reattest_captured_endpoint(
 
 pub(super) fn browser_diagnostic(message: String) {
     crate::logging::warn(&message);
-    if std::env::var("JCODE_BROWSER_DIAGNOSTICS").as_deref() == Ok("1") {
+    if jcode_env::var("JCODE_BROWSER_DIAGNOSTICS").as_deref() == Ok("1") {
         eprintln!("[browser diagnostic] {message}");
     }
 }
@@ -553,7 +553,7 @@ pub(super) fn bounded_process_output(
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Option<String> {
-    let Ok(mut child) = std::process::Command::new(program)
+    let Ok(mut child) = jcode_env::command(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -610,42 +610,13 @@ pub(super) fn macos_process_path(pid: u32) -> Option<PathBuf> {
     if pid == 0 || pid > i32::MAX as u32 {
         return None;
     }
-    let mut buffer = [0_u8; 4096];
-    // SAFETY: proc_pidpath writes at most the supplied writable buffer size.
-    let length =
-        unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if length <= 0 {
-        return None;
+    match jcode_sys::proc_pidpath(pid as i32) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            browser_diagnostic(format!("process_path_unavailable pid={pid}: {error}"));
+            None
+        }
     }
-    let nul = buffer.iter().position(|byte| *byte == 0)?;
-    let Ok(path) = std::str::from_utf8(&buffer[..nul]) else {
-        return None;
-    };
-    Some(PathBuf::from(path))
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn macos_process_info(pid: u32) -> Option<libc::proc_bsdinfo> {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return None;
-    }
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
-    // SAFETY: proc_pidinfo receives a writable buffer of the exact struct size.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid as i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size as i32,
-        )
-    };
-    if written != size as i32 {
-        return None;
-    }
-    // SAFETY: the full struct was initialized successfully by proc_pidinfo.
-    Some(unsafe { info.assume_init() })
 }
 
 #[cfg(target_os = "macos")]
@@ -678,13 +649,17 @@ pub(super) fn attest_listener_entry(
     let Ok(expected_host) = std::fs::canonicalize(host_binary_path()) else {
         return None;
     };
-    let info = macos_process_info(entry.pid)?;
+    let Ok(pid) = i32::try_from(entry.pid) else {
+        browser_diagnostic(format!("native_host_pid_out_of_range pid={}", entry.pid));
+        return None;
+    };
+    let info = jcode_sys::proc_bsdinfo(pid)?;
     let Ok(host) = std::fs::canonicalize(macos_process_path(entry.pid)?) else {
         return None;
     };
     let parent = macos_process_path(info.pbi_ppid)?;
     entry.process = Some(parent.to_string_lossy().into_owned());
-    let same_user = info.pbi_uid == unsafe { libc::getuid() };
+    let same_user = info.pbi_uid == jcode_sys::getuid();
     if !native_host_entry_matches_process_evidence(
         &entry,
         kind,
@@ -726,35 +701,9 @@ pub fn native_host_identity_evidence(_kind: BrowserKind) -> Option<serde_json::V
 #[cfg(target_os = "macos")]
 pub(super) fn macos_native_host_temp_dir() -> &'static std::path::Path {
     static DIRECTORY: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
-        let mut buffer = [0_u8; 4096];
-        // SAFETY: the buffer is writable for exactly the size supplied. confstr
-        // reports the required size including its terminating NUL. No environment
-        // mutation or subprocess is needed, and allocation/probing are bounded.
-        let length = unsafe {
-            libc::confstr(
-                libc::_CS_DARWIN_USER_TEMP_DIR,
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-            )
-        };
-        parse_macos_temp_directory(&buffer, length).unwrap_or_else(|| PathBuf::from("/tmp"))
+        jcode_sys::darwin_user_temp_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
     });
     &DIRECTORY
-}
-
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn parse_macos_temp_directory(buffer: &[u8], length: usize) -> Option<PathBuf> {
-    if length <= 1 || length > buffer.len() {
-        return None;
-    }
-    let Ok(value) = std::ffi::CStr::from_bytes_with_nul(&buffer[..length]) else {
-        return None;
-    };
-    let Ok(value) = value.to_str() else {
-        return None;
-    };
-    let path = PathBuf::from(value);
-    path.is_absolute().then_some(path)
 }
 
 /// How long to wait for the browser CLI before declaring the bridge dead.
@@ -789,7 +738,7 @@ pub(super) async fn run_browser_cli_capped_with_endpoint(
     kind: Option<BrowserKind>,
     endpoint: Option<&NativeHostEndpoint>,
 ) -> Result<Option<std::process::Output>> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = jcode_env::tokio_command(bin);
     // Status and capability probes address the selected host directly, never
     // a daemon inherited from another agent or browser.
     cmd.args(args)

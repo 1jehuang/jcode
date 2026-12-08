@@ -144,12 +144,12 @@ fn test_should_attempt_firefox_launch_only_when_firefox_closed_and_bridge_silent
 #[test]
 fn exited_firefox_process_does_not_block_browser_autolaunch() {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     // A real Linux process, not a saved /proc fixture: keep it alive until the
     // parent closes stdin, then leave it unreaped to reproduce the cold start.
-    let mut child = Command::new("/bin/sh")
+    let mut child = jcode_env::command("/bin/sh")
         .args([
             "-c",
             "printf firefox > /proc/self/comm; printf ready; read line || true",
@@ -194,7 +194,7 @@ impl BrowserLaunchTestEnv {
         let previous = values
             .iter()
             .map(|(key, value)| {
-                let old = std::env::var_os(key);
+                let old = jcode_env::var_os(key);
                 crate::env::set_var(key, value);
                 (*key, old)
             })
@@ -283,7 +283,7 @@ async fn extension_install_reports_missing_firefox_instead_of_claiming_success()
 #[test]
 fn setup_complete_requires_native_host_binary() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -313,7 +313,7 @@ async fn test_inspect_browser_status_without_binary() {
     // observe different JCODE_HOME values mid-test.
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let target = resolve_target_browser(Some("firefox")).unwrap();
     let status = inspect_browser_status_for(&target).await.unwrap();
@@ -332,7 +332,7 @@ async fn test_ensure_browser_ready_noninteractive_without_binary() {
     // that mutate JCODE_HOME under the test-env lock.
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
     let target = resolve_target_browser(Some("firefox")).unwrap();
     let status = ensure_browser_ready_noninteractive_for(&target)
@@ -355,7 +355,7 @@ fn ensure_browser_session_fails_fast_when_session_process_exits_immediately() {
     use std::time::{Duration, Instant};
 
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -393,7 +393,7 @@ fn ensure_browser_session_does_not_pass_unsupported_bind_window_flag() {
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -744,7 +744,7 @@ fn extra_native_host_dirs_come_from_a_path_list() {
 #[tokio::test]
 async fn bridge_cli_is_pointed_at_the_target_browsers_host() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("FAB_BROWSER");
+    let prev = jcode_env::var_os("FAB_BROWSER");
     crate::env::remove_var("FAB_BROWSER");
     let temp = tempfile::tempdir().expect("temp dir");
     let bin = temp.path().join("browser");
@@ -774,7 +774,7 @@ async fn bridge_cli_is_pointed_at_the_target_browsers_host() {
     assert_eq!(chrome, "target=chrome");
     assert_eq!(firefox, "target=firefox");
     assert_eq!(run(None).await, "target=helium");
-    assert_eq!(std::env::var("FAB_BROWSER").unwrap(), "helium");
+    assert_eq!(jcode_env::var("FAB_BROWSER").unwrap(), "helium");
     match prev {
         Some(v) => crate::env::set_var("FAB_BROWSER", v),
         None => crate::env::remove_var("FAB_BROWSER"),
@@ -810,7 +810,7 @@ fn bridge_update_check_is_throttled() {
 #[test]
 fn bridge_update_is_skipped_until_the_bridge_is_installed() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -838,7 +838,7 @@ fn update_stops_only_hosts_running_the_replaced_binary() {
     let host = temp.path().join("firefox-agent-bridge-host");
     let sleep = std::path::Path::new("/bin/sleep");
     std::fs::copy(sleep, &host).expect("copy sleep");
-    let mut old = std::process::Command::new(&host)
+    let mut old = jcode_env::command(&host)
         .arg("30")
         .spawn()
         .expect("old host");
@@ -846,7 +846,7 @@ fn update_stops_only_hosts_running_the_replaced_binary() {
     let staged = temp.path().join(".staged");
     std::fs::copy(sleep, &staged).expect("stage");
     std::fs::rename(&staged, &host).expect("replace");
-    let mut new = std::process::Command::new(&host)
+    let mut new = jcode_env::command(&host)
         .arg("30")
         .spawn()
         .expect("new host");

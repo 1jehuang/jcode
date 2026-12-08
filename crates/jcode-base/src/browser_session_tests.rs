@@ -1,10 +1,10 @@
 // Own descriptors in a separate process so parallel forks cannot retain them.
 fn session_test_runs_in_child(test_name: &str) -> bool {
-    if std::env::var("JCODE_BROWSER_SESSION_TEST").as_deref() == Ok(test_name) {
+    if jcode_env::var("JCODE_BROWSER_SESSION_TEST").as_deref() == Ok(test_name) {
         return false;
     }
     let _guard = crate::storage::lock_test_env();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             &format!("browser::browser_session::tests::{test_name}"),
@@ -27,111 +27,9 @@ use super::*;
 use std::os::unix::net::UnixListener;
 
 #[test]
-fn session_child_drops_only_verified_gate_descriptor() {
-    use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let gate = tempfile::NamedTempFile::new().unwrap();
-    let unrelated = tempfile::NamedTempFile::new().unwrap();
-    for (expected_gate, should_be_closed) in [(gate.path(), true), (unrelated.path(), false)] {
-        let fd = gate.as_file().as_raw_fd();
-        let mut command = std::process::Command::new("/bin/sh");
-        command.args([
-            "-c",
-            if should_be_closed {
-                "test ! -e /dev/fd/9"
-            } else {
-                "test -e /dev/fd/9"
-            },
-        ]);
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(fd, 9) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        prevent_inherited_cargo_gate(&mut command, Some(expected_gate));
-        assert!(command.status().unwrap().success());
-    }
-    assert!(
-        gate.as_file().metadata().is_ok(),
-        "parent descriptor must stay open"
-    );
-}
-
-#[test]
-fn session_child_cannot_retain_parent_gate_lock() {
-    if session_test_runs_in_child("session_child_cannot_retain_parent_gate_lock") {
-        return;
-    }
-    use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let gate = tempfile::NamedTempFile::new().unwrap();
-    let owner = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(gate.path())
-        .unwrap();
-    let contender = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(gate.path())
-        .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
-    let owner_fd = owner.as_raw_fd();
-    let other_fds = [gate.as_file().as_raw_fd(), contender.as_raw_fd()];
-    let mut command = std::process::Command::new("/bin/sleep");
-    command.arg("1");
-    unsafe {
-        command.pre_exec(move || {
-            for fd in other_fds.into_iter().chain(std::iter::once(owner_fd)) {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            if libc::dup2(owner_fd, 9) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    prevent_inherited_cargo_gate(&mut command, Some(gate.path()));
-    let mut child = command.spawn().unwrap();
-    assert_ne!(
-        unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0,
-        "parent must retain its lock"
-    );
-    let path = gate.path().to_path_buf();
-    drop(contender);
-    // Darwin flock lifetime can include other open handles to this vnode in
-    // the owner process. Close all of them before checking the child alone.
-    let (_, persisted_path) = gate.keep().unwrap();
-    drop(owner);
-    let contender = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    assert!(child.try_wait().unwrap().is_none());
-    assert_eq!(
-        unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0,
-        "child must not retain the gate after owner exits"
-    );
-    child.kill().unwrap();
-    child.wait().unwrap();
-    drop(contender);
-    std::fs::remove_file(persisted_path).unwrap();
-}
-
-#[test]
 fn long_session_ids_bind_real_unix_sockets_for_all_bridge_browsers() {
     let _guard = crate::storage::lock_test_env();
-    let previous_runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("XDG_RUNTIME_DIR");
     crate::env::set_var("XDG_RUNTIME_DIR", "/tmp");
     for length in [49, 100, 300] {
         let id = format!("{}{}", "x".repeat(length), std::process::id());
@@ -221,7 +119,7 @@ fn browser_session_liveness_checks_pid_and_listener() {
     );
 
     // Reap a real child to obtain a dead PID without assuming a platform PID limit.
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let mut child = jcode_env::command("true").spawn().unwrap();
     let dead_pid = child.id();
     child.wait().unwrap();
     std::fs::write(&pid, dead_pid.to_string()).unwrap();
@@ -248,7 +146,7 @@ fn browser_session_liveness_checks_pid_and_listener() {
 #[test]
 fn browser_session_paths_follow_bridge_runtime_directory() {
     let _guard = crate::storage::lock_test_env();
-    let expected = std::env::var_os("XDG_RUNTIME_DIR")
+    let expected = jcode_env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     assert_eq!(

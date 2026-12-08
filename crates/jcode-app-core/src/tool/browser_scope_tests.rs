@@ -191,7 +191,7 @@ async fn macos_bridge_public_tool_denies_before_dispatch_despite_live_session() 
             "JCODE_BROWSER_HANDOFF",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     jcode_base::env::set_var("JCODE_BROWSER_HANDOFF", "1");
@@ -240,7 +240,7 @@ async fn macos_bridge_public_tool_denies_before_dispatch_despite_live_session() 
         assert!(
             error
                 .to_string()
-                .contains("Refusing unscoped or unsafe macOS browser action"),
+                .contains("Refusing unscoped or unsupported macOS browser action"),
             "{error}"
         );
     }
@@ -359,7 +359,7 @@ async fn live_macos_bridge_explicit_tab_ignores_selected_decoy() -> Result<()> {
     use anyhow::{Context, ensure};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let browser = std::env::var("JCODE_BROWSER_LIVE_BROWSER")?;
+    let browser = jcode_env::var("JCODE_BROWSER_LIVE_BROWSER")?;
     ensure!(
         matches!(browser.as_str(), "chrome" | "firefox"),
         "Only Chrome and Firefox are approved"
