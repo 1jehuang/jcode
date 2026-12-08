@@ -81,7 +81,7 @@ mod worker_revive;
 pub(super) use self::await_members_state::AwaitMembersRuntime;
 use self::background_tasks::{
     dispatch_background_task_completion, dispatch_background_task_progress,
-    dispatch_background_task_stalled, dispatch_swarm_await_completion,
+    dispatch_background_task_stalled, dispatch_peer_message, dispatch_swarm_await_completion,
     dispatch_swarm_batch_progress, dispatch_swarm_output_tail, dispatch_swarm_runtime_status,
     dispatch_swarm_todo_progress, dispatch_swarm_tool_activity, dispatch_ui_activity,
 };
@@ -1617,8 +1617,7 @@ impl Server {
             &swarm_event_tx,
         );
         let mut last_cleanup = Instant::now();
-        // Per-recipient notice still waiting for injection, so bursts of peer
-        // edits fold into one model-facing message.
+        // Fold queued peer edit notices into one model-facing message per recipient.
         let mut pending_file_notices: HashMap<String, PendingFileActivityNotice> = HashMap::new();
         const TOUCH_EXPIRY: Duration = Duration::from_secs(30 * 60); // 30 min
         const CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60); // 5 min
@@ -1895,13 +1894,13 @@ impl Server {
                     }
                 }
                 BusEvent::PeerMessageReceived(event) => {
-                    background_tasks::dispatch_peer_message(
+                    dispatch_peer_message(
                         &event,
                         &sessions,
                         &soft_interrupt_queues,
                         peer_swarm.clone(),
                     )
-                    .await;
+                    .await
                 }
                 BusEvent::BackgroundTaskCompleted(task) => {
                     dispatch_background_task_completion(
@@ -2055,8 +2054,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this
@@ -2230,14 +2229,8 @@ pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: valid pointer to a timespec; CLOCK_THREAD_CPUTIME_ID is
-        // supported on Linux and macOS.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
         }
     }
     0.0

@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 mod channel;
@@ -250,14 +250,15 @@ impl McpClient {
         // config. The long-lived jcode daemon contains provider credentials in
         // its process environment, and blindly inheriting them exposes those
         // credentials to every configured MCP executable (issue #771).
-        let inherited: HashMap<String, String> = std::env::vars().collect();
+        let inherited: HashMap<String, String> = jcode_env::vars().collect();
         let mut env = mcp_child_env(inherited, &config.env);
         let interactive = INTERACTIVE_CONNECT.try_with(|v| *v).unwrap_or(false);
         if !interactive {
             suppress_browser_launch(&mut env, &config.env);
         }
 
-        let mut command = std::process::Command::new(&config.command);
+        let mut command = jcode_env::command(&config.command);
+        command.env_clear();
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }
@@ -310,7 +311,7 @@ impl McpClient {
         if let Some(dir) = working_dir {
             command.current_dir(dir);
         }
-        let mut command = Command::from(command);
+        let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = command
             .spawn()
@@ -802,8 +803,10 @@ fn kill_process_group(child: &Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child leads its own process group (process_group(0)).
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate MCP process group: {error}"));
         }
     }
     #[cfg(not(unix))]
