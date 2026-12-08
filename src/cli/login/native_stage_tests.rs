@@ -48,6 +48,8 @@ impl NativeStageFixture {
             auth::claude::trust_native_source().unwrap();
         }
         Self::save_account("account-a");
+        let original = auth::claude::active_account_label().unwrap();
+        auth::claude::rename_account(&original, "claude-otter").unwrap();
         Self {
             _temp: temp,
             file,
