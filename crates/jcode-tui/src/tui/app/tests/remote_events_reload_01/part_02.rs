@@ -529,7 +529,7 @@ fn test_remote_done_does_not_challenge_moderate_or_unrecorded_confidence_jumps()
 fn test_handle_post_connect_marker_without_reload_context_does_not_queue_selfdev_continuation() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let mut app = create_test_app();
@@ -574,10 +574,10 @@ fn test_handle_post_connect_marker_without_reload_context_does_not_queue_selfdev
     );
     assert!(app.reload_info.is_empty());
     assert!(
-        app.display_messages()
+        !app.display_messages()
             .iter()
             .any(|m| m.content.contains("✓ Reconnected successfully.")),
-        "reconnect success message should still be shown"
+        "routine reconnect success should stay out of the transcript"
     );
 
     if let Some(prev_home) = prev_home {
