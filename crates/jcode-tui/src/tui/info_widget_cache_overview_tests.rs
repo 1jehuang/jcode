@@ -92,12 +92,15 @@ fn overview_cache_height_and_fallback_match_all_miss_states() {
                 assert_eq!(layout.pages[0].height as usize, lines.len());
                 assert!(lines.iter().all(|line| line.width() <= width as usize));
                 let height = lines.len() as u16;
+                // The KV dock stays eligible regardless of pocket height: the
+                // Overview's one-liner is a ratio only and never covers the
+                // dock's cache-miss details and reasons.
                 assert!(!widget::overview_shows_section_of(
                     WidgetKind::KvCache,
                     &data,
                     Rect::new(0, 0, width + 2, height + 1),
                 ));
-                assert!(widget::overview_shows_section_of(
+                assert!(!widget::overview_shows_section_of(
                     WidgetKind::KvCache,
                     &data,
                     Rect::new(0, 0, width + 2, height + 2),

@@ -275,7 +275,9 @@ pub(crate) fn overview_shows_section_of(
         // mode, transport) that the identity-only Models section never
         // renders, so it always places when it has data.
         WidgetKind::ModelInfo => false,
-        WidgetKind::BackgroundTasks => vis.background,
+        // Background summary is counts-only; details live in the dock, which
+        // therefore stays eligible.
+        WidgetKind::BackgroundTasks => false,
         WidgetKind::UsageLimits => vis.usage,
         WidgetKind::Compaction => vis.compaction,
         // The Overview's changes row is counts-only; the per-file rows and
@@ -287,7 +289,8 @@ pub(crate) fn overview_shows_section_of(
         // The Overview's cloud row is a status one-liner; the directory
         // listing (agents/busy per path) lives only in the dock.
         WidgetKind::CloudDirectories => false,
-        WidgetKind::KvCache => vis.kv_cache,
+        // KV one-liner is a ratio only; details live in the dock.
+        WidgetKind::KvCache => false,
         _ => true,
     }
 }
@@ -821,6 +824,11 @@ pub struct InfoWidgetData {
     pub usage_display_used: bool,
     /// Streaming output tokens per second (approximate)
     pub tokens_per_second: Option<f32>,
+    /// `display.show_tps` inverted: hides every throughput row and
+    /// placeholder (including the Runtime footer's `tok/s n/a` filler).
+    /// Inverted so the default (false) matches the config default and test
+    /// fixtures keep rendering throughput.
+    pub hide_tps: bool,
     /// Active provider name (openrouter/openai/anthropic/...)
     pub provider_name: Option<String>,
     /// Authentication method used to access the model
@@ -1246,13 +1254,11 @@ pub fn apply_settlement(margins: &mut Margins, area_width: u16) {
     margins.content_churning |= state
         .last_scroll_change
         .is_some_and(|at| at.elapsed() < SCROLL_CHURN_GRACE);
-    // Settlement exists to keep new widgets off content that is still
-    // re-rendering. It counts frames, but an idle client draws only one frame
-    // per state change, so a layout change while idle (History adding the
-    // `mcp:` header row) never accumulated the frames to settle: the free
-    // space stayed "unsettled" and the Overview could not be re-homed until
-    // some unrelated activity redrew a few times. When nothing is churning,
-    // the current widths are already final.
+    // Settlement keeps new widgets off content that is still re-rendering,
+    // but an idle client draws one frame per state change, so an idle layout
+    // change never accumulated settle frames and the Overview could not
+    // re-home until unrelated activity redrew. When nothing churns, the
+    // current widths are already final.
     if !margins.content_churning {
         return;
     }
@@ -1481,11 +1487,9 @@ pub(crate) fn calculate_widget_height(
             let inner_h = max_height.saturating_sub(border_height);
             let layout = compute_page_layout(&overview, inner_width, inner_h);
             if layout.max_page_height == 0 {
-                // Taller than the pocket even as a compact page. Rather than
-                // dropping the Overview (and with it usage limits and changes,
-                // which it merges in place of their own widgets), take the
-                // pocket and let the renderer truncate the compact page. The
-                // sections are ordered by importance, so the tail is what goes.
+                // Taller than the pocket even compact: keep the Overview (it
+                // merges usage limits and changes) and let the renderer
+                // truncate; sections are importance-ordered, the tail goes.
                 let full = compute_page_layout(&overview, inner_width, u16::MAX);
                 if full.max_page_height == 0
                     || inner_h
@@ -2245,14 +2249,12 @@ pub(super) fn startup_usage_lines(width: u16) -> Vec<Line<'static>> {
 fn render_sections(data: &InfoWidgetData, inner: Rect, now: i64) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    // Section order follows the session's information flow:
-    // where (project) → who (models) → cost (session spend, unless the
-    // usage section already carries it) → reuse (KV) → identity (session)
-    // → plan state (todos) → limits (usage) → context
-    // hygiene (compaction) → knowledge (memory) → work products (git)
-    // → helpers (agents) → the plan itself (todo list, last).
-    // Detail layer only: context % and agent-edited markers live on the
-    // overscroll status line and the Changes widget, never repeated here.
+    // Section order follows the session's information flow: where (project)
+    // → who (models) → cost (session spend) → reuse (KV) → identity (session)
+    // → plan state (todos) → limits (usage) → context hygiene (compaction)
+    // → knowledge (memory) → work products (git) → helpers (agents) → the
+    // plan itself (todo list). Context % and agent-edited markers live on the
+    // overscroll status line and Changes widget, never repeated here.
 
     // 1. Project: directory + branch.
     lines.extend(render_project_row(data, inner.width));
@@ -2705,12 +2707,9 @@ fn render_git_summary_rows(data: &InfoWidgetData, width: u16, _now: i64) -> Vec<
         ));
     }
 
-    // Total commits on the branch: plain count plus the summed +/− lines
-    // across the recent-commit window, so the row carries both the number of
-    // commits and the line totals like the rows above it. The line totals
-    // only cover every commit while the recent window holds them all;
-    // otherwise the figures are labeled as a recent sample so they are not
-    // mistaken for the branch totals.
+    // Total commits on the branch plus summed +/− lines across the
+    // recent-commit window. The totals cover every commit only while that
+    // window holds them all; otherwise they are labeled a recent sample.
     if let Some(total) = git.total_commits
         && total > 0
     {
