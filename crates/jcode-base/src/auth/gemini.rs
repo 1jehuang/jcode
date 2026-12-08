@@ -96,11 +96,11 @@ pub fn save_api_key(key: &str) -> Result<()> {
 }
 
 fn gemini_client_id() -> String {
-    std::env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
+    jcode_env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
 }
 
 fn gemini_client_secret() -> String {
-    std::env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
+    jcode_env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,7 +167,7 @@ struct GeminiCliOAuthCredentials {
 /// 3. `npx @google/gemini-cli`
 pub fn gemini_cli_command() -> GeminiCliCommand {
     resolve_gemini_cli_command_with(
-        std::env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
+        jcode_env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
         super::command_exists,
     )
 }
@@ -745,4 +745,30 @@ mod authorization_code_request_tests {
             );
         }
     }
+}
+
+/// A fresh Google id token for the stored Gemini login, for proving its email
+/// to the Jcode account service. Refreshes (Google does not rotate refresh
+/// tokens for this grant, but a rotated one is saved anyway).
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Gemini",
+        &gemini_client_id(),
+        &gemini_client_secret(),
+        &tokens.refresh_token,
+        None,
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Gemini refresh returned no id token"))?;
+    save_tokens(&GeminiTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+    })?;
+    Ok((tokens.email, id_token))
 }
