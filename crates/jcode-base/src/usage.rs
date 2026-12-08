@@ -243,13 +243,13 @@ async fn fetch_anthropic_usage_data_uncached(
     if let Some(label) = cache_key.strip_prefix("label:")
         && quota_known
         && !usage.is_stale()
-        && [usage.five_hour, usage.seven_day]
+    {
+        let has_headroom = [usage.five_hour, usage.seven_day]
             .into_iter()
             .chain(usage.seven_day_opus)
             .chain(usage.model_scoped.iter().map(|window| window.utilization))
-            .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio))
-    {
-        recovery::record_available("claude", label, probe_started);
+            .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio));
+        recovery::record_probe_outcome("claude", label, probe_started, has_headroom);
     }
     let usage = disk_cache::store_success_with_reset_status(&cache_key, &usage, Some(reset_status));
     store_anthropic_usage(cache_key, usage.clone());
