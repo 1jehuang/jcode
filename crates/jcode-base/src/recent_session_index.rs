@@ -23,6 +23,7 @@ pub struct RecentSessionMetadata {
     pub save_label: Option<String>,
     pub updated_at_ms: i64,
     pub last_active_at_ms: Option<i64>,
+    pub is_debug: bool,
 }
 
 impl RecentSessionMetadata {
@@ -116,6 +117,7 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
         ("resume_short_name", "TEXT"),
         ("resume_fingerprint", "TEXT"),
         ("resume_updated_at", "TEXT"),
+        ("is_debug", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !columns.contains(column) {
             transaction.execute(
@@ -135,7 +137,7 @@ pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {
 fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     let mut statement = connection.prepare(
         "SELECT session_id, working_dir, generated_title, custom_title,
-                todo_title, saved, updated_at_ms, last_active_at_ms, save_label
+                todo_title, saved, updated_at_ms, last_active_at_ms, save_label, is_debug
          FROM recent_sessions
          ORDER BY COALESCE(last_active_at_ms, updated_at_ms) DESC
          LIMIT ?1",
@@ -152,6 +154,7 @@ fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessio
                 updated_at_ms: row.get(6)?,
                 last_active_at_ms: row.get(7)?,
                 save_label: row.get(8)?,
+                is_debug: row.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -188,6 +191,7 @@ fn index_session(
         save_label: session.save_label.clone(),
         updated_at_ms: session.updated_at.timestamp_millis(),
         last_active_at_ms: session.last_active_at.map(|time| time.timestamp_millis()),
+        is_debug: session.is_debug,
     };
     let encoded_fingerprint = fingerprint.map(serde_json::to_string).transpose()?;
     with_connection(|connection| {
@@ -241,8 +245,8 @@ fn upsert_with_resume(
         "INSERT INTO recent_sessions (
              session_id, working_dir, generated_title, custom_title, todo_title,
              saved, updated_at_ms, last_active_at_ms, save_label,
-             resume_short_name, resume_fingerprint, resume_updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             resume_short_name, resume_fingerprint, resume_updated_at, is_debug
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(session_id) DO UPDATE SET
              working_dir = excluded.working_dir,
              generated_title = excluded.generated_title,
@@ -254,7 +258,8 @@ fn upsert_with_resume(
              save_label = excluded.save_label,
              resume_short_name = excluded.resume_short_name,
              resume_fingerprint = excluded.resume_fingerprint,
-             resume_updated_at = excluded.resume_updated_at",
+             resume_updated_at = excluded.resume_updated_at,
+             is_debug = excluded.is_debug",
         params![
             entry.session_id,
             entry.working_dir,
@@ -268,6 +273,7 @@ fn upsert_with_resume(
             short_name,
             fingerprint,
             updated_at,
+            entry.is_debug,
         ],
     )?;
     Ok(())
@@ -425,6 +431,7 @@ mod tests {
             save_label: None,
             updated_at_ms: 1,
             last_active_at_ms: None,
+            is_debug: false,
         };
         assert_eq!(entry.display_title(), Some("Todo goal"));
         entry.custom_title = Some("Renamed".into());
@@ -443,6 +450,7 @@ mod tests {
             save_label: Some("yc mcp".into()),
             updated_at_ms: 1,
             last_active_at_ms: None,
+            is_debug: false,
         };
         assert_eq!(entry.display_title(), Some("yc mcp"));
         entry.custom_title = Some("Renamed".into());
