@@ -39,6 +39,9 @@ pub enum ApiRequest {
         /// Opt in only when this client renders user_response tool calls.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_user_response: bool,
+        /// Accept tool_output_delta prefixes before a final tool_done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_tool_output_delta: bool,
     },
 
     /// List sessions visible to this client.

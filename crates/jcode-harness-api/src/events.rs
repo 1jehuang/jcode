@@ -121,6 +121,12 @@ pub enum ApiEvent {
         call_id: String,
         name: String,
     },
+    /// Prefix of a large tool result. Append in order by call_id, followed by ToolDone.output.
+    ToolOutputDelta {
+        session_id: String,
+        call_id: String,
+        delta: String,
+    },
     ToolDone {
         session_id: String,
         call_id: String,

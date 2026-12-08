@@ -547,6 +547,7 @@ impl JcodeClient {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: options.client_name.clone(),
+                supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
             },
             hello_timeout,
@@ -1594,6 +1595,7 @@ impl JcodeClient {
         )?;
         let mut result = TurnResult::default();
         let mut text_stream = TextCollector::default();
+        let mut tool_output = HashMap::<String, String>::new();
         while let Some(event) = stream.next() {
             if let Some(on_event) = &options.on_event {
                 on_event(&event);
@@ -1615,6 +1617,9 @@ impl JcodeClient {
                     }
                 }
                 ApiEvent::ReasoningDelta { text, .. } => result.reasoning.push_str(&text),
+                ApiEvent::ToolOutputDelta { call_id, delta, .. } => {
+                    tool_output.entry(call_id).or_default().push_str(&delta);
+                }
                 ApiEvent::ToolDone {
                     call_id,
                     name,
@@ -1622,9 +1627,12 @@ impl JcodeClient {
                     error,
                     ..
                 } => result.tool_calls.push(ToolCall {
+                    output: match tool_output.remove(&call_id) {
+                        Some(prefix) => prefix + &output,
+                        None => output,
+                    },
                     call_id,
                     name,
-                    output,
                     error,
                 }),
                 ApiEvent::TokenUsage {
@@ -1738,6 +1746,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }
         | ToolExec { session_id, .. }
+        | ToolOutputDelta { session_id, .. }
         | ToolDone { session_id, .. }
         | ToolCall { session_id, .. }
         | Tools { session_id, .. }

@@ -329,6 +329,7 @@ export class JcodeClient extends EventEmitter {
       min_version: API_VERSION_MAJOR,
       max_version: API_VERSION_MAJOR,
       client: clientName,
+      supports_tool_output_delta: true,
       supports_user_response: options.supportsUserResponse ?? false,
     });
     if (frame.ev !== "hello_ok") {
@@ -1364,6 +1365,7 @@ export class JcodeClient extends EventEmitter {
     const result: TurnResult = {
       text: "", finalText: "", messages: [], reasoning: "", toolCalls: [], usage: undefined,
     };
+    const toolOutput = new Map<string, string>();
     const parts: AssistantTextMessage[] = [];
     const messagesById = new Map<string, AssistantTextMessage>();
     const completed = new Set<AssistantTextMessage>();
@@ -1410,13 +1412,17 @@ export class JcodeClient extends EventEmitter {
         case "reasoning_delta":
           result.reasoning += event.text;
           break;
+        case "tool_output_delta":
+          toolOutput.set(event.call_id, (toolOutput.get(event.call_id) ?? "") + event.delta);
+          break;
         case "tool_done":
           result.toolCalls.push({
             callId: event.call_id,
             name: event.name,
-            output: event.output,
+            output: (toolOutput.get(event.call_id) ?? "") + event.output,
             error: event.error,
           });
+          toolOutput.delete(event.call_id);
           break;
         case "token_usage":
           result.usage = {

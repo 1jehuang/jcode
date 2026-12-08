@@ -261,6 +261,7 @@ fn request_roundtrip() {
             min_version: 1,
             max_version: 1,
             client: "test/0".into(),
+            supports_tool_output_delta: false,
             supports_user_response: false,
         },
         ApiRequest::ListSessions {

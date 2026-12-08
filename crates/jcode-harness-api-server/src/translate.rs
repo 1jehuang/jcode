@@ -141,6 +141,7 @@ pub struct BridgeState {
     pub crash_on_disconnect: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub supports_user_response: bool,
+    pub supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
     pub client_name: Option<String>,
     /// Session id assigned by the daemon for this connection.
@@ -1835,13 +1836,31 @@ impl BridgeState {
                 }));
                 frames
             }
-            "tool_done" => vec![ServerFrame::event(ApiEvent::ToolDone {
-                session_id: session(self),
-                call_id: event["id"].as_str().unwrap_or("").to_string(),
-                name: event["name"].as_str().unwrap_or("").to_string(),
-                output: event["output"].as_str().unwrap_or("").to_string(),
-                error: event["error"].as_str().map(str::to_string),
-            })],
+            "tool_done" => {
+                let mut output = event["output"].as_str().unwrap_or("");
+                let call_id = event["id"].as_str().unwrap_or("");
+                let mut frames = Vec::new();
+                // 8 KiB of UTF-8 stays below 48 KiB even if every byte needs
+                // six-byte JSON escaping. Never split a Unicode scalar.
+                const LIMIT: usize = 8192;
+                while self.supports_tool_output_delta && output.len() > LIMIT {
+                    let (prefix, rest) = output.split_at(output.floor_char_boundary(LIMIT));
+                    frames.push(ServerFrame::event(ApiEvent::ToolOutputDelta {
+                        session_id: session(self),
+                        call_id: call_id.into(),
+                        delta: prefix.into(),
+                    }));
+                    output = rest;
+                }
+                frames.push(ServerFrame::event(ApiEvent::ToolDone {
+                    session_id: session(self),
+                    call_id: call_id.into(),
+                    name: event["name"].as_str().unwrap_or("").to_string(),
+                    output: output.into(),
+                    error: event["error"].as_str().map(str::to_string),
+                }));
+                frames
+            }
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
                 match (session_id, event.get("snapshot")) {
