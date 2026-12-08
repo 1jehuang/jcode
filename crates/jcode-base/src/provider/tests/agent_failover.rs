@@ -301,7 +301,7 @@ fn agent_failover_api_capacity_does_not_inherit_codex_limits() {
 
         let scope = models::openai_catalog_scope_for_credential(
             false,
-            &std::env::var("OPENAI_API_KEY").unwrap(),
+            &jcode_env::var("OPENAI_API_KEY").unwrap(),
         );
         models::persist_openai_model_catalog_for_scope(
             &scope,

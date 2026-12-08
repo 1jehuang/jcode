@@ -477,7 +477,7 @@ mod tests {
     fn usage_aggregate_enrichment_tracks_external_writes_and_unknown_failures() {
         let _guard = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         assert!(
             usage_aggregate().is_err(),

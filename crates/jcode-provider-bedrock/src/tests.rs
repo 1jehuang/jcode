@@ -347,13 +347,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_core::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_core::env::remove_var(key);
         Self { key, previous }
     }
@@ -785,7 +785,7 @@ fn legacy_model_route_is_unavailable_with_reason() {
 #[tokio::test]
 #[ignore = "requires AWS credentials and enabled Bedrock model access"]
 async fn bedrock_live_smoke_test() {
-    if std::env::var("JCODE_BEDROCK_LIVE_TEST").ok().as_deref() != Some("1") {
+    if jcode_env::var("JCODE_BEDROCK_LIVE_TEST").ok().as_deref() != Some("1") {
         return;
     }
     let provider = BedrockProvider::new();

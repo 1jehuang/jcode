@@ -665,8 +665,8 @@ impl MessageChannel for JadeRelayChannel {
     }
 
     async fn reply_loop(&self, runner: AmbientRunnerHandle) {
-        let host = std::env::var("HOSTNAME")
-            .or_else(|_| std::env::var("COMPUTERNAME"))
+        let host = jcode_env::var("HOSTNAME")
+            .or_else(|_| jcode_env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| "laptop".to_string());
         let device_id = format!("jcode-{}", host);
         logging::info(&format!(
@@ -854,17 +854,17 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires live Jade relay credentials"]
     async fn test_relay_live_roundtrip() {
-        let api_base = match std::env::var("JADE_RELAY_API_BASE") {
+        let api_base = match jcode_env::var("JADE_RELAY_API_BASE") {
             Ok(v) => v,
             Err(_) => {
                 eprintln!("skipping: JADE_RELAY_API_BASE not set");
                 return;
             }
         };
-        let token = std::env::var("JADE_RELAY_TOKEN").expect("JADE_RELAY_TOKEN");
-        let token_id = std::env::var("JADE_RELAY_TOKEN_ID").ok();
-        let user_id = std::env::var("JADE_RELAY_USER_ID").unwrap_or_else(|_| "jeremy".to_string());
-        let session_id = std::env::var("JADE_RELAY_SESSION_ID")
+        let token = jcode_env::var("JADE_RELAY_TOKEN").expect("JADE_RELAY_TOKEN");
+        let token_id = jcode_env::var("JADE_RELAY_TOKEN_ID").ok();
+        let user_id = jcode_env::var("JADE_RELAY_USER_ID").unwrap_or_else(|_| "jeremy".to_string());
+        let session_id = jcode_env::var("JADE_RELAY_SESSION_ID")
             .unwrap_or_else(|_| format!("rust-live-{}", chrono::Utc::now().timestamp()));
 
         let ch = JadeRelayChannel::new(
