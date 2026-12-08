@@ -20,7 +20,7 @@ impl ProviderEnvGuard {
         }
         let guard = Self(
             keys.into_iter()
-                .map(|key| (key, std::env::var_os(key)))
+                .map(|key| (key, jcode_env::var_os(key)))
                 .collect(),
         );
         for (key, _) in &guard.0 {
@@ -60,17 +60,17 @@ fn provider_env_guard_restores_present_and_absent_values_even_on_unwind() {
                 "COMTEGRA_API_KEY",
                 "FPT_API_KEY",
             ] {
-                assert!(std::env::var_os(key).is_none(), "{key} was not isolated");
+                assert!(jcode_env::var_os(key).is_none(), "{key} was not isolated");
             }
             crate::env::set_var("FPT_API_KEY", "temporary-key");
             assert!(!panic, "exercise unwinding");
         });
         assert_eq!(result.is_err(), panic);
         assert_eq!(
-            std::env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(),
+            jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(),
             "inherited-profile"
         );
-        assert_eq!(std::env::var("COMTEGRA_API_KEY").unwrap(), "inherited-key");
-        assert!(std::env::var_os("FPT_API_KEY").is_none());
+        assert_eq!(jcode_env::var("COMTEGRA_API_KEY").unwrap(), "inherited-key");
+        assert!(jcode_env::var_os("FPT_API_KEY").is_none());
     }
 }

@@ -147,6 +147,7 @@ pub(in crate::tui::app) async fn handle_remote_key(
 
 #[path = "key_handling/key_events.rs"]
 mod key_events;
+pub(super) use key_events::handle_ctrl_kill_to_end;
 pub(in crate::tui::app) use key_events::handle_remote_key_event;
 use key_events::handle_remote_key_internal;
 

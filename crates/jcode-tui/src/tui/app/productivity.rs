@@ -100,7 +100,7 @@ impl App {
 /// then arboard (which expects raw RGBA, so we decode the PNG for it).
 fn copy_image_to_clipboard(path: &Path, png: &[u8]) -> bool {
     // Wayland: wl-copy from a file is most reliable.
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() && copy_image_wl(png) {
+    if jcode_env::var_os("WAYLAND_DISPLAY").is_some() && copy_image_wl(png) {
         return true;
     }
 
@@ -114,7 +114,7 @@ fn copy_image_to_clipboard(path: &Path, png: &[u8]) -> bool {
 }
 
 fn copy_image_wl(png: &[u8]) -> bool {
-    let child = std::process::Command::new("wl-copy")
+    let child = jcode_env::command("wl-copy")
         .arg("-t")
         .arg("image/png")
         .stdin(std::process::Stdio::piped())
@@ -135,7 +135,7 @@ fn copy_image_wl(png: &[u8]) -> bool {
 }
 
 fn copy_image_xclip(path: &Path) -> bool {
-    std::process::Command::new("xclip")
+    jcode_env::command("xclip")
         .args(["-selection", "clipboard", "-t", "image/png", "-i"])
         .arg(path)
         .stdout(std::process::Stdio::null())

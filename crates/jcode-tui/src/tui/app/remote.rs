@@ -70,6 +70,7 @@ pub(super) use input_dispatch::{
     stage_turn_for_remote_tick_loop, submit_prepared_remote_input, submit_remote_slash_input,
     submit_remote_voice_transcript, submit_voice_transcript,
 };
+use key_handling::handle_ctrl_kill_to_end;
 pub(super) use key_handling::{
     handle_remote_char_input, handle_remote_key, handle_remote_key_event, send_interleave_now,
 };
@@ -77,21 +78,6 @@ pub(super) use latency::handle_server_event;
 
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
-
-fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    // Match the local draft semantics before remote navigation can claim Ctrl+K.
-    // Ctrl+Shift+K remains reserved for scrolling.
-    if modifiers.contains(KeyModifiers::CONTROL)
-        && !modifiers.contains(KeyModifiers::SHIFT)
-        && matches!(code, KeyCode::Char('k'))
-        && !app.input.is_empty()
-    {
-        input::delete_input_to_end(app);
-        return true;
-    }
-
-    false
-}
 
 pub(super) enum RemoteEventOutcome {
     Continue,
