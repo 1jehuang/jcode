@@ -8,7 +8,7 @@ const CHILD: &str = "JCODE_TEST_CLAUDE_ADMISSION_CHILD";
 const READY: &str = "TEST_SOURCE_AUTHORITY_PUBLISHED";
 
 fn child(mode: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::command(std::env::current_exe().unwrap());
     let module = module_path!().strip_prefix("jcode_base::").unwrap();
     command
         .args([
