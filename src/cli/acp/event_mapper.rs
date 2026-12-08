@@ -331,7 +331,7 @@ impl EventMapper {
                 }
             }
             ServerEvent::Notification {
-                from_session: _,
+                from_session,
                 from_name,
                 notification_type,
                 message,
@@ -343,7 +343,12 @@ impl EventMapper {
                     NotificationType::FileConflict { .. } => "file_conflict".to_string(),
                     NotificationType::SharedContext { .. } => "shared_context".to_string(),
                 };
-                let identity = (from_name.clone(), Some(type_tag), message.clone());
+                let identity = (
+                    from_session.clone(),
+                    from_name.clone(),
+                    Some(type_tag),
+                    message.clone(),
+                );
                 if self.last_notification.as_ref() == Some(&identity) {
                     return Vec::new();
                 }

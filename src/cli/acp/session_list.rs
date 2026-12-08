@@ -161,9 +161,10 @@ fn scan_session_store(
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let Some(header) = read_session_header(&path) else {
+        let Some(snapshot_header) = read_session_header(&path) else {
             continue;
         };
+        let header = apply_journal_header(&path, snapshot_header);
         if cwd_filter.is_some_and(|filter| filter != header.working_dir) {
             continue;
         }
@@ -174,12 +175,14 @@ fn scan_session_store(
         // (`session/fork`) copy a saved parent, while spawned workers are
         // flagged by the runtime `internal_pids` marker, which is the
         // authoritative signal and was already checked above.
-        let updated_at = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|duration| DateTime::from_timestamp_millis(duration.as_millis() as i64))
-            .unwrap_or(DateTime::UNIX_EPOCH);
+        let updated_at = header.updated_at.unwrap_or_else(|| {
+            metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|duration| DateTime::from_timestamp_millis(duration.as_millis() as i64))
+                .unwrap_or(DateTime::UNIX_EPOCH)
+        });
         sessions.push(ListedSession {
             session_id: stem.to_string(),
             working_dir: header.working_dir,
@@ -197,6 +200,7 @@ struct SessionHeader {
     /// top-level loadable sessions. A `parent_id` alone is not enough:
     /// user-created forks also carry one.
     internal: bool,
+    updated_at: Option<DateTime<Utc>>,
 }
 
 /// Top-level string fields of a session snapshot, read by skipping nested
@@ -205,27 +209,111 @@ struct SessionHeader {
 fn read_session_header(path: &std::path::Path) -> Option<SessionHeader> {
     let file = std::fs::File::open(path).ok()?;
     let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
-    let map = serde_json::Map::deserialize(&mut de).ok()?;
-    let working_dir = map
-        .get("working_dir")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())?
-        .to_string();
-    let title = map
-        .get("custom_title")
-        .or_else(|| map.get("title"))
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string);
-    let internal = map
-        .get("is_debug")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    Some(SessionHeader {
-        working_dir,
-        title,
-        internal,
-    })
+    use serde::Deserializer as _;
+    de.deserialize_map(HeaderVisitor).ok()
+}
+
+struct HeaderVisitor;
+
+impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
+    type Value = SessionHeader;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a session snapshot object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        use serde::de::IgnoredAny;
+        let mut working_dir = None;
+        let mut custom_title: Option<String> = None;
+        let mut title: Option<String> = None;
+        let mut internal = false;
+        let mut updated_at = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "working_dir" => {
+                    let dir: Option<String> = map.next_value()?;
+                    if let Some(dir) = dir
+                        && !dir.trim().is_empty()
+                    {
+                        working_dir = Some(dir);
+                    }
+                }
+                "custom_title" => custom_title = map.next_value()?,
+                "title" => title = map.next_value()?,
+                "is_debug" => {
+                    internal = map.next_value::<bool>().unwrap_or(false);
+                }
+                "updated_at" => updated_at = map.next_value()?,
+                // Everything else (messages, replay_events, ...) is skipped
+                // without parsing its structure.
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        let title = custom_title
+            .or(title)
+            .filter(|text| !text.trim().is_empty());
+        Ok(SessionHeader {
+            working_dir: working_dir
+                .ok_or_else(|| serde::de::Error::missing_field("working_dir"))?,
+            title,
+            internal,
+            updated_at,
+        })
+    }
+}
+
+/// The journal is newer than its snapshot whenever it exists; its last meta
+/// record carries the live title, working dir, and timestamps, so the scan
+/// must not report stale snapshot mtime metadata for active sessions.
+fn apply_journal_header(path: &std::path::Path, mut header: SessionHeader) -> SessionHeader {
+    #[derive(Deserialize)]
+    struct MetaOnly {
+        title: Option<String>,
+        custom_title: Option<String>,
+        working_dir: Option<String>,
+        updated_at: Option<DateTime<Utc>>,
+        last_active_at: Option<DateTime<Utc>>,
+    }
+    #[derive(Deserialize)]
+    struct JournalLine {
+        meta: Option<MetaOnly>,
+    }
+    let journal = crate::session::session_journal_path_from_snapshot(path);
+    let Ok(file) = std::fs::File::open(journal) else {
+        return header;
+    };
+    let mut meta: Option<MetaOnly> = None;
+    use std::io::BufRead;
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else { break };
+        if let Ok(entry) = serde_json::from_str::<JournalLine>(&line)
+            && let Some(found) = entry.meta
+        {
+            meta = Some(found);
+        }
+    }
+    let Some(meta) = meta else {
+        return header;
+    };
+    if let Some(dir) = meta.working_dir.filter(|dir| !dir.trim().is_empty()) {
+        header.working_dir = dir;
+    }
+    header.title = meta
+        .custom_title
+        .or(meta.title)
+        .filter(|text| !text.trim().is_empty())
+        .or(header.title);
+    header.updated_at = meta
+        .last_active_at
+        .or(meta.updated_at)
+        .or(header.updated_at);
+    header
 }
 
 /// Opaque pagination token; carries only an offset so it stays valid while
