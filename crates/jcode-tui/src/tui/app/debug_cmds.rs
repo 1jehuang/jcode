@@ -575,6 +575,9 @@ impl App {
                 Ok(t) => t,
                 Err(e) => return format!("cells error: {}", e),
             };
+            let _render_state =
+                crate::tui::ui::debug_capture::interactive_state::preserve_interactive_render_state(
+                );
             let draw_result = if synthetic {
                 let saved_messages = std::mem::replace(
                     &mut self.display_messages,

@@ -1,5 +1,51 @@
 // "Jump to bottom" pill + scroll_to_bottom hotkey.
 
+fn assert_cell_capture_keeps_live_pill_clickable(command: &str) {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let _env_lock = crate::storage::lock_test_env();
+    let _render_lock = scroll_render_test_lock();
+    let (mut app, _terminal, screen) = jump_to_bottom_scrolled_up_app();
+    let (column, row) = find_on_screen(&screen, "Jump to bottom").unwrap();
+    let layout = format!("{:?}", crate::tui::ui::last_layout_snapshot());
+    let scroll = app.scroll_offset;
+    let output = app.handle_debug_command(command);
+    let cells: serde_json::Value = serde_json::from_str(&output)
+        .unwrap_or_else(|error| panic!("capture failed: {error}: {output}"));
+    assert_eq!(cells["rows"].as_array().unwrap().len() as u64, cells["height"].as_u64().unwrap());
+    if command == "cells:80x24" {
+        assert_eq!(cells["width"], 80);
+        assert_eq!(cells["height"], 24);
+    } else {
+        assert!(output.contains("All checks passed"), "synthetic capture lost its own rendered content");
+    }
+    assert_eq!(app.scroll_offset, scroll);
+    assert!(app.auto_scroll_paused);
+    // Click the original visible pill immediately, without another live draw.
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+        app.handle_mouse_event(MouseEvent {
+            kind,
+            column: column + 3,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.scroll_offset, 0, "{command} changed the live pill's click target");
+    assert!(!app.auto_scroll_paused);
+    assert!(app.copy_selection_anchor.is_none());
+    assert_eq!(format!("{:?}", crate::tui::ui::last_layout_snapshot()), layout);
+}
+
+#[test]
+fn synthetic_cells_capture_keeps_live_pill_clickable() {
+    assert_cell_capture_keeps_live_pill_clickable("cells:synthetic");
+}
+
+#[test]
+fn resized_cells_capture_keeps_live_pill_clickable() {
+    assert_cell_capture_keeps_live_pill_clickable("cells:80x24");
+}
+
 /// Render a long transcript, scroll well away from the bottom, and return the
 /// app, terminal, and the rendered screen text.
 fn jump_to_bottom_scrolled_up_app() -> (
