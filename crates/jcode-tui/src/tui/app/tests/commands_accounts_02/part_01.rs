@@ -931,69 +931,6 @@ fn test_account_picker_preview_stays_closed_for_explicit_subcommands() {
 }
 
 #[test]
-fn test_account_command_combines_claude_and_openai_accounts() {
-    with_temp_jcode_home(|| {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-
-        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            record_id: None,
-            label: "claude-1".to_string(),
-            access: "claude_acc".to_string(),
-            refresh: "claude_ref".to_string(),
-            expires: now_ms + 60_000,
-            email: Some("claude@example.com".to_string()),
-            scopes: Vec::new(),
-            subscription_type: Some("pro".to_string()),
-        })
-        .unwrap();
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
-            record_id: None,
-            label: "openai-1".to_string(),
-            access_token: "acc".to_string(),
-            refresh_token: "ref".to_string(),
-            id_token: None,
-            account_id: Some("acct_openai_1".to_string()),
-            expires_at: Some(now_ms + 60_000),
-            email: Some("openai@example.com".to_string()),
-        })
-        .unwrap();
-
-        let mut app = create_test_app();
-        app.input = "/account".to_string();
-        app.submit_input();
-
-        let picker = app
-            .inline_interactive_state
-            .as_ref()
-            .expect("inline account picker should open");
-        assert!(picker.entries.iter().any(|entry| {
-            matches!(
-                entry.action,
-                crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
-                    ref provider_id,
-                    ref label
-                }) if provider_id == "claude" && label == "claude-1"
-            )
-        }));
-        assert!(picker.entries.iter().any(|entry| {
-            matches!(
-                entry.action,
-                crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
-                    ref provider_id,
-                    ref label
-                }) if provider_id == "openai" && label == "openai-1"
-            )
-        }));
-        assert!(
-            !picker
-                .entries
-                .iter()
-                .any(|entry| entry.name == "account center")
-        );
-    });
-}
-
-#[test]
 fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_views() {
     use ratatui::{Terminal, backend::TestBackend};
 

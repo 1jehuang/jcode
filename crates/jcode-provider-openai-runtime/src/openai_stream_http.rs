@@ -12,7 +12,7 @@ pub(crate) async fn stream_response(
     stream_response_explicit(
         client,
         credentials,
-        account_label,
+        (credential_mode, account_label),
         request,
         initial_status_detail,
         tx,
@@ -25,8 +25,11 @@ pub(crate) async fn stream_response(
 /// saved credentials, account quota state, or persist model/usage caches.
 pub(crate) async fn stream_response_explicit(
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    (credential_mode, account_label): (
+        OpenAICredentialMode,
+        Option<jcode_provider_core::AccountPin>,
+    ),
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
