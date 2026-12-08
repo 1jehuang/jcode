@@ -1,5 +1,23 @@
 use super::*;
 
+#[derive(Debug, Serialize)]
+struct ModelListReport {
+    available_efforts: Vec<&'static str>,
+    reasoning_effort: Option<String>,
+    provider: String,
+    selected_model: String,
+    models: Vec<String>,
+    routes: Vec<ModelListRouteReport>,
+}
+
+#[derive(Debug, Serialize)]
+struct ModelListRouteReport {
+    provider: String,
+    model: String,
+    method: String,
+    available: bool,
+}
+
 pub async fn run_model_command(
     choice: &super::super::provider_init::ProviderChoice,
     model: Option<&str>,
