@@ -259,6 +259,33 @@ pub fn set_thread_execution_state(flags: u32) -> io::Result<u32> {
     }
 }
 
+/// Whole-file exclusive lock via `LockFileEx`: the call blocks in the
+/// kernel until the range is free, mirroring `flock(LOCK_EX)` semantics,
+/// and closing the handle (including on a crashed holder) releases it.
+pub fn lock_file_exclusive_blocking(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+    // SAFETY: the handle is borrowed from a live File, and the zeroed
+    // OVERLAPPED requests the whole file (range 0..u64::MAX, split into the
+    // API's two u32s) with no caller-owned event.
+    let mut overlapped = unsafe { std::mem::zeroed() };
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    };
+    if locked == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 /// Overlapped (asynchronous) I/O on a handle opened with
 /// `FILE_FLAG_OVERLAPPED`, exposed as blocking calls.
 pub mod overlapped {

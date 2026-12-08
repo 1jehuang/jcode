@@ -494,6 +494,30 @@ fn test_load_project_locals_merge_order() {
 }
 
 #[test]
+fn merge_keeps_config_flag_precedence_over_earlier_sources() {
+    // A higher-precedence file's explicit enabled/disabled flag must win
+    // over an earlier source's explicit flag; only saved /mcp toggles
+    // (global ~/.jcode/mcp.json, loaded first) are exempt. (4837151040)
+    let mut merged = McpConfig::default();
+    let mut project = McpServerConfig::default();
+    project.command = "project-bin".to_string();
+    project.enabled = Some(true);
+    merged.servers.insert("shared-name".to_string(), project);
+
+    let mut higher = McpServerConfig::default();
+    higher.command = "higher-bin".to_string();
+    higher.enabled = Some(false);
+    let mut incoming = std::collections::HashMap::new();
+    incoming.insert("shared-name".to_string(), higher);
+
+    McpConfig::merge_servers_preferring_runnable(&mut merged.servers, incoming);
+    assert!(
+        !merged.servers.get("shared-name").unwrap().is_enabled(),
+        "the higher-precedence disable must not be overridden by the earlier source's flag"
+    );
+}
+
+#[test]
 fn test_server_enabled_defaults_true() {
     // Existing configs without the flag keep current behavior (issue #436).
     let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
