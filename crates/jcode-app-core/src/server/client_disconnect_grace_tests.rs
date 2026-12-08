@@ -37,7 +37,7 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         Self {
             _dir: dir,
@@ -494,11 +494,11 @@ async fn busy_without_successor_aborts_owner_and_marks_crashed() {
 }
 
 fn run_extraction_child(name: &str) -> bool {
-    if std::env::var_os("JCODE_DISCONNECT_EXTRACTION_CHILD").is_some() {
+    if jcode_env::var_os("JCODE_DISCONNECT_EXTRACTION_CHILD").is_some() {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             &format!("server::client_disconnect_cleanup::grace_tests::{name}"),
@@ -528,7 +528,7 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
     }
     let _lock = crate::storage::lock_test_env();
     let _home = Home::new();
-    let log_dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".jcode/logs");
+    let log_dir = std::path::PathBuf::from(jcode_env::var_os("HOME").unwrap()).join(".jcode/logs");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

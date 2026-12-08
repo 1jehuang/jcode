@@ -175,7 +175,7 @@ fn restored_closed_session_with_pending_user_message_during_reload_should_count_
 -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let runtime = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
     crate::server::write_reload_state(
         "reload-pending-user",
@@ -223,7 +223,7 @@ fn restored_closed_session_with_pending_user_message_during_socket_ready_handoff
 -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let runtime = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
     crate::server::write_reload_state(
         "reload-pending-user-ready",
@@ -270,7 +270,7 @@ fn restored_closed_session_with_pending_user_message_during_socket_ready_handoff
 fn restored_closed_session_with_pending_user_message_without_reload_marker_is_not_interrupted() {
     let _guard = crate::storage::lock_test_env();
     let runtime = tempfile::TempDir::new().expect("runtime dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
     crate::server::clear_reload_marker();
 
@@ -330,7 +330,7 @@ fn restored_closed_session_without_reload_marker_is_not_interrupted() {
 fn mark_remote_reload_started_writes_starting_marker() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     mark_remote_reload_started("reload-test");
@@ -353,7 +353,7 @@ fn mark_remote_reload_started_writes_starting_marker() -> Result<()> {
 fn handle_reload_queues_signal_for_canary_session() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let rt = tokio::runtime::Runtime::new().map_err(|e| anyhow!(e))?;
@@ -469,7 +469,7 @@ fn handle_reload_queues_signal_for_canary_session() -> Result<()> {
 async fn handle_reload_does_not_wait_for_busy_agent_lock() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let mut rx = crate::server::subscribe_reload_signal_for_tests();
 

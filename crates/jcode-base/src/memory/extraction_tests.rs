@@ -43,11 +43,11 @@ impl crate::provider::Provider for ExtractionProvider {
 }
 
 fn run_in_child(name: &str) -> bool {
-    if std::env::var_os("JCODE_MEMORY_EXTRACTION_CHECKPOINT_CHILD").is_some() {
+    if jcode_env::var_os("JCODE_MEMORY_EXTRACTION_CHECKPOINT_CHILD").is_some() {
         return false;
     }
     let home = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             &format!("memory::extraction::tests::{name}"),
