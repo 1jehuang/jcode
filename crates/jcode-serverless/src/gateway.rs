@@ -22,6 +22,8 @@ mod disk;
 mod idle;
 mod inventory;
 mod metrics;
+mod session_usage;
+pub use session_usage::{SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
 pub use disk::DiskProfile;
@@ -153,6 +155,9 @@ pub struct TurnRequest {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnResult {
+    /// Provider measurements supplied by the trusted turn executor only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TurnUsage>,
     pub response: String,
     /// Complete post-turn native history, committed with the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +358,7 @@ impl ServerlessGateway {
             let storage_root_bg = storage_root.clone();
             let proxy_endpoint_bg = proxy_endpoint.clone();
             let signer_bg = signer.clone();
+            let recovery_metrics = metrics.clone();
             tokio::spawn(async move {
                 for cp in recovered {
                     let tid = match TenantId::remote(&cp.tenant_id) {
@@ -376,8 +382,13 @@ impl ServerlessGateway {
                         }
                     };
                     let _turn = idle.track(ctx.tenant_id.as_key(), &cp.session_id, true);
-                    if let Err(error) = turns::resume_checkpoint(ctx, cp, &executor).await {
-                        eprintln!("gateway checkpoint recovery failed: {error:#}");
+                    match turns::resume_checkpoint(ctx, cp, &executor).await {
+                        Ok(turn) => recovery_metrics
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .session_usage
+                            .record(turn),
+                        Err(error) => eprintln!("gateway checkpoint recovery failed: {error:#}"),
                     }
                 }
             });
