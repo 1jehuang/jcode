@@ -1216,22 +1216,31 @@ fn event_mapper_maps_peer_user_message_to_user_chunk() {
 fn background_task_notice_carries_meta() {
     let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, true, false);
     mapper.reconfigure(AcpProfile::Standard, true, false, false, false);
-    let updates = mapper.map_event(ServerEvent::Notification {
-        from_session: "background_task".to_string(),
-        from_name: Some("background task".to_string()),
-        notification_type: NotificationType::Message {
-            scope: Some("background_task".to_string()),
-            channel: None,
-            tldr: None,
-        },
-        message: "**Background task** `abc123` · `bash` · completed · 1.2s · exit 0".to_string(),
-    });
-    assert_eq!(updates.len(), 1);
-    let meta = &updates[0]["_meta"]["com.jcode/backgroundTask"];
-    assert_eq!(meta["taskId"], "abc123");
-    assert_eq!(meta["state"], "completed");
-    assert_eq!(updates[0]["sessionUpdate"], "notice");
-    assert_eq!(updates[0]["severity"], "info");
+    for (rendered_state, plain_state) in [
+        ("completed", "completed"),
+        ("✓ completed", "completed"),
+        ("✗ failed", "failed"),
+        ("↻ superseded", "superseded"),
+    ] {
+        let updates = mapper.map_event(ServerEvent::Notification {
+            from_session: "background_task".to_string(),
+            from_name: Some("background task".to_string()),
+            notification_type: NotificationType::Message {
+                scope: Some("background_task".to_string()),
+                channel: None,
+                tldr: None,
+            },
+            message: format!(
+                "**Background task** `abc123` · `bash` · {rendered_state} · 1.2s · exit 0"
+            ),
+        });
+        assert_eq!(updates.len(), 1);
+        let meta = &updates[0]["_meta"]["com.jcode/backgroundTask"];
+        assert_eq!(meta["taskId"], "abc123");
+        assert_eq!(meta["state"], plain_state);
+        assert_eq!(updates[0]["sessionUpdate"], "notice");
+        assert_eq!(updates[0]["severity"], "info");
+    }
 }
 
 #[test]
