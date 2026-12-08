@@ -121,7 +121,11 @@ pub(super) fn render_overview_usage(
     }
     data.usage_info
         .as_ref()
-        .filter(|info| info.available || info.limit_reached)
+        .filter(|info| {
+            info.available
+                || info.limit_reached
+                || info.provider == super::info_widget::UsageProvider::Anthropic
+        })
         .map(|info| compact_usage_rows(info, width, data.usage_display_used))
         .unwrap_or_default()
 }
@@ -137,7 +141,7 @@ fn compact_usage_height(data: &InfoWidgetData) -> u16 {
         return 1;
     }
     if !info.available {
-        return 0;
+        return u16::from(info.provider == super::info_widget::UsageProvider::Anthropic);
     }
     if matches!(info.provider, super::info_widget::UsageProvider::CostBased) {
         return 1;
@@ -149,8 +153,7 @@ fn compact_usage_height(data: &InfoWidgetData) -> u16 {
         + u16::from(info.spark.is_some())
 }
 
-/// Overview height. Status-line facts (model identity, context %, branch and
-/// counts) are not sections here, only the detail behind them.
+/// Overview height, measured from the same sections as its renderer.
 fn compact_overview_height(data: &InfoWidgetData) -> u16 {
     model_info_height(data)
         + compact_memory_height(data)

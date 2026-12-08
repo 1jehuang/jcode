@@ -157,10 +157,9 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
     stored.short_name = Some(session.short_name.clone());
     stored.model = session.model.clone();
     stored.provider_key = session.provider_key.clone();
-    // Session identity belongs to the status line. A margin widget requires a
-    // genuine detail, here an attributed quota observation from the saved route.
+    // Known model identity remains visible while quota telemetry is absent.
     let identity_only = persisted_info_from_snapshot(&stored, None);
-    assert!(identity_only.available_widgets().is_empty());
+    assert!(identity_only.has_data_for(info_widget::WidgetKind::ModelInfo));
     let snapshot = crate::session_telemetry::SessionTelemetry {
         session_id: stored.id.clone(),
         model: stored.model.clone(),
@@ -202,10 +201,10 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         &[],
     );
     assert!(
-        placements
-            .visible
-            .iter()
-            .any(|widget| widget.kind == info_widget::WidgetKind::UsageLimits),
+        placements.visible.iter().any(|widget| matches!(
+            widget.kind,
+            info_widget::WidgetKind::UsageLimits | info_widget::WidgetKind::Overview
+        )),
         "persisted attributed quota must yield a real widget"
     );
     let mut actual = Terminal::new(TestBackend::new(120, 30)).unwrap();
@@ -217,6 +216,14 @@ fn persisted_session_widget_matches_real_margin_engine_and_buffer() {
         .draw(|frame| info_widget::render_all(frame, &placements.visible, &data))
         .unwrap();
     assert_eq!(actual.backend().buffer(), expected.backend().buffer());
+    let rendered: String = actual
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(rendered.contains("75% left"), "{rendered}");
     assert!(
         actual
             .backend()

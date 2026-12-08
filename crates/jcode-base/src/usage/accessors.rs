@@ -233,6 +233,63 @@ pub fn get_openai_usage_for_label_sync(label: &str) -> OpenAIUsageData {
         .unwrap_or_default()
 }
 
+/// Read one session's saved Claude quota without blocking the render thread.
+pub fn get_anthropic_usage_for_label_sync(label: &str) -> Option<AccountUsageSnapshot> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let snapshot = cached_account_usage_status_snapshot(MultiAccountProviderKind::Anthropic, label);
+    if snapshot.is_none()
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        static ATTEMPTS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Instant>>> =
+            std::sync::OnceLock::new();
+        let refresh =
+            ATTEMPTS
+                .get_or_init(Default::default)
+                .try_lock()
+                .is_ok_and(|mut attempts| {
+                    attempts.retain(|_, started| started.elapsed() < CACHE_DURATION);
+                    if attempts.contains_key(label) {
+                        return false;
+                    }
+                    attempts.insert(label.to_string(), Instant::now());
+                    true
+                });
+        if refresh {
+            let label = label.to_string();
+            runtime.spawn(async move {
+                let accounts = match auth::claude::list_accounts() {
+                    Ok(accounts) => accounts,
+                    Err(error) => {
+                        crate::logging::debug(&format!(
+                            "Cannot read Claude accounts for quota refresh: {error}"
+                        ));
+                        return;
+                    }
+                };
+                if let Some(account) = accounts.into_iter().find(|account| account.label == label) {
+                    let report = super::provider_fetch::fetch_anthropic_usage_for_token(
+                        "Anthropic (Claude)".into(),
+                        account.access,
+                        account.refresh,
+                        account.label,
+                        account.expires,
+                    )
+                    .await;
+                    if let Some(error) = report.error {
+                        crate::logging::debug(&format!(
+                            "Claude account quota refresh failed: {error}"
+                        ));
+                    }
+                }
+            });
+        }
+    }
+    snapshot
+}
+
 #[derive(Default)]
 struct EmailScopedOpenAiUsage {
     generation: u64,

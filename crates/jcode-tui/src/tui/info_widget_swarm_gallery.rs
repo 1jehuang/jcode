@@ -144,7 +144,7 @@ pub(crate) fn members_to_gallery(members: &[SwarmMemberStatus]) -> Vec<GalleryMe
 }
 
 /// Add display-order badges without changing the sort keys used by pop-out.
-fn badged_gallery(members: &[SwarmMemberStatus]) -> Vec<GalleryMember> {
+pub(crate) fn badged_gallery(members: &[SwarmMemberStatus]) -> Vec<GalleryMember> {
     let mut gallery = members_to_gallery(members);
     for (index, member_index) in display_order(&gallery).into_iter().take(10).enumerate() {
         let badge = format!("[{}]", alt_chord_lower(&((index + 1) % 10).to_string()));

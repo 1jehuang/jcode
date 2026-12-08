@@ -1,17 +1,49 @@
 use super::*;
 
-/// Worker activity and progress live in the pinned todo lanes.
+/// Measure the exact checklist rows before transcript packing changes its height.
+pub(crate) fn for_chat(
+    app: &dyn TuiState,
+    area: Rect,
+    fixed_height: u16,
+    footer_height: u16,
+    scrollbar: bool,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let width = area.width.saturating_sub(u16::from(scrollbar));
+    let width = width.saturating_sub(super::super::left_aligned_content_inset(
+        width,
+        app.centered_mode(),
+    ));
+    pinned_todo_band_lines_with_footer(
+        app,
+        width,
+        area.height.saturating_sub(fixed_height),
+        footer_height,
+    )
+}
+
+/// Checklist rows and task metadata above the composer.
+#[cfg(test)]
 pub(crate) fn pinned_todo_band_lines(
     app: &dyn TuiState,
     width: u16,
     viewport_height: u16,
 ) -> (Vec<Line<'static>>, Option<usize>) {
-    let (mut lines, more) = pinned_todo_band_lines_for_payload(
+    pinned_todo_band_lines_with_footer(app, width, viewport_height, 0)
+}
+
+pub(crate) fn pinned_todo_band_lines_with_footer(
+    app: &dyn TuiState,
+    width: u16,
+    viewport_height: u16,
+    footer_height: u16,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let (mut lines, more) = todo_margins::pinned_todo_band_lines_with_footer(
         app.pinned_todos_payload(),
         app.pinned_todos_expanded(),
         app.diff_mode(),
         width,
         viewport_height,
+        footer_height,
     );
     if width > 0
         && viewport_height >= 3

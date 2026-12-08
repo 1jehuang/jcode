@@ -1,4 +1,4 @@
-//! Buffer-level verification for the retired bottom swarm strip and notifications.
+//! Buffer-level verification for worker activity beneath input and notifications.
 //! Full draws must leave worker status to pinned todos or the dedicated page.
 
 use super::*;
@@ -80,7 +80,7 @@ fn fact_test_state(input: String, scheduled: bool) -> TestState {
 }
 
 #[test]
-fn swarm_full_draw_has_no_bottom_worker_strip_even_when_focused_without_todos() {
+fn swarm_full_draw_keeps_workers_below_composer_without_todos() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
     // Clear process-global placement state so this frame is self-contained.
@@ -88,6 +88,7 @@ fn swarm_full_draw_has_no_bottom_worker_strip_even_when_focused_without_todos() 
     let mut state = TestState {
         display_messages: vec![DisplayMessage::assistant("hello from the coordinator")],
         messages_version: 1,
+        input: "COMPOSER".into(),
         swarm_members: vec![
             strip_member("s1", "researcher", "running"),
             strip_member("s2", "reviewer", "completed"),
@@ -103,12 +104,19 @@ fn swarm_full_draw_has_no_bottom_worker_strip_even_when_focused_without_todos() 
         terminal
             .draw(|frame| crate::tui::ui::draw(frame, &state))
             .expect("full draw without bottom swarm strip should not panic");
-        let rows = buffer_rows(&terminal).join("\n");
-        for retired_content in ["🐝", "researcher", "reviewer", "2/5"] {
+        let rows = buffer_rows(&terminal);
+        let prompt = rows
+            .iter()
+            .position(|row| row.contains("COMPOSER"))
+            .unwrap();
+        for worker in ["researcher", "reviewer", "2/5"] {
             assert!(
-                !rows.contains(retired_content),
-                "bottom worker strip must stay absent focused={focused}: {rows:?}"
+                rows.iter().position(|row| row.contains(worker)).unwrap() > prompt,
+                "worker must be below input, focused={focused}: {rows:?}"
             );
+        }
+        for worker in ["researcher", "reviewer"] {
+            assert_eq!(rows.join("\n").matches(worker).count(), 1, "{rows:?}");
         }
     }
 }
@@ -496,11 +504,10 @@ fn overscroll_model_is_pink() {
     );
 }
 
-/// End to end: with widgets on and the status line pinned, the frame
-/// shows each status-line fact once (on the line) while the widgets carry
-/// only the detail behind it.
+/// Selected model identity stays visible with Changes details; context and
+/// git counts retain their single compact status-line representation.
 #[test]
-fn widgets_render_detail_layer_without_repeating_status_line_facts() {
+fn widgets_show_selected_identity_and_details_without_duplicate_context_or_git_counts() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
     crate::tui::info_widget::clear_widget_placements_for_tests();
@@ -559,9 +566,18 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         !widgets.contains("tok/s"),
         "Unexpected throughput:\n{frame}"
     );
-    for owned in [
-        "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
-    ] {
+    for identity in ["GPT-5.6 Sol", "high", "OAuth", "OpenAI"] {
+        assert!(
+            widgets.contains(identity),
+            "missing selected {identity:?}:\n{frame}"
+        );
+        assert_eq!(
+            widgets.matches(identity).count(),
+            1,
+            "duplicate selected {identity:?}:\n{frame}"
+        );
+    }
+    for owned in ["74k", "256k", "29%", "main", "~3", "↑1"] {
         assert!(
             !widgets.contains(owned),
             "{owned:?} is a status-line fact and must not repeat in widgets:\n{frame}"

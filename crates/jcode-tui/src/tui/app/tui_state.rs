@@ -1811,6 +1811,13 @@ impl crate::tui::TuiState for App {
                 Some(self.provider.display_name())
             },
             auth_method,
+            oauth_account_label: matches!(
+                auth_method,
+                crate::tui::info_widget::AuthMethod::AnthropicOAuth
+                    | crate::tui::info_widget::AuthMethod::OpenAIOAuth
+            )
+            .then(|| self.startup_oauth_account_label())
+            .flatten(),
             upstream_provider: self.upstream_provider.clone(),
             connection_type: self.connection_type.clone(),
             diagrams,

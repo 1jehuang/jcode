@@ -20,6 +20,33 @@ pub(crate) use stage_lines::push_ordered_stage_lines;
 #[cfg(test)]
 pub(crate) use stage_lines::push_stage_lines;
 
+/// Overall card header: progress pips (numbered per stage) plus the roster
+/// of swarm agent emoji working on this list.
+pub(super) fn render_todo_stage_status_header(
+    todos: &[&crate::todo::TodoItem],
+    agents: &[TodoCardAgent],
+    base_indent: &str,
+    inner_width: usize,
+    show_agents: bool,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    let roster = if show_agents {
+        agent_roster_spans(todos, agents)
+    } else {
+        Vec::new()
+    };
+    let blocked = blocked_phase_spans(todos, agents);
+    let side: usize = roster
+        .iter()
+        .chain(blocked.iter())
+        .map(|span| span.content.width())
+        .sum();
+    push_stage_pips(&mut spans, todos, inner_width.saturating_sub(side));
+    spans.extend(blocked);
+    spans.extend(roster);
+    todo_card_line(spans, base_indent, inner_width)
+}
+
 pub(super) fn work_rank(items: &[&crate::todo::TodoItem], agents: &[TodoCardAgent]) -> u8 {
     let statuses = lane_item_statuses(items, agents);
     if statuses
@@ -1012,6 +1039,14 @@ fn push_lane_status_lines_inner(
         else {
             continue;
         };
+        if is_live_status(&agent.status)
+            && agent.live_status.is_none()
+            && agent.activity.is_none()
+            && agent.age_secs.is_none()
+            && agent.wait_reason.is_none()
+        {
+            continue;
+        }
         if agent.live_status.is_none() && todo.status != "in_progress" {
             continue;
         }

@@ -1,5 +1,6 @@
 use super::*;
 
+mod agent_footer;
 mod cloud_directories;
 mod codemode_preview;
 mod compact_agent_dms;
@@ -165,6 +166,7 @@ struct TestState {
     status_notice: Option<String>,
     time_since_user_interaction: Option<Duration>,
     swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
+    background_task_rows: Vec<crate::tui::BackgroundTaskRow>,
     transcript_swarm_members: Option<Vec<crate::protocol::SwarmMemberStatus>>,
     swarm_panel_selected: usize,
     swarm_panel_focused: bool,
@@ -344,6 +346,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn time_since_user_interaction(&self) -> Option<Duration> {
         self.time_since_user_interaction
+    }
+    fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
+        &self.background_task_rows
     }
     fn inline_swarm_gallery_active(&self) -> bool {
         !self.swarm_members.is_empty()

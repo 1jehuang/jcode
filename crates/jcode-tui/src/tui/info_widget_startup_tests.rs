@@ -129,15 +129,15 @@ fn startup_runtime_slots_preserve_partial_and_extra_metadata() {
     assert_eq!(model_info_height(&data), 2);
     data.provider_name = Some("openai".into());
     data.service_tier = Some("priority".into());
-    assert_eq!(model_info_height(&data), 2);
+    assert_eq!(model_info_height(&data), 3);
     data.startup_runtime_pending = false;
-    assert_eq!(model_info_height(&data), 2);
+    assert_eq!(model_info_height(&data), 3);
     data.session_name = None;
     data.connection_type = None;
     data.upstream_provider = None;
     data.tokens_per_second = None;
     data.service_tier = None;
-    assert_eq!(model_info_height(&data), 0);
+    assert_eq!(model_info_height(&data), 1);
 }
 
 #[test]
@@ -163,8 +163,11 @@ fn startup_usage_slots_are_only_for_pending_openai_oauth() {
         ..pending()
     };
     assert!(!data.has_data_for(WidgetKind::UsageLimits));
-    assert_eq!(model_info_height(&data), 0);
-    assert!(render_sections(&data, Rect::new(0, 0, 30, 10), None).is_empty());
+    assert_eq!(model_info_height(&data), 1);
+    assert_eq!(
+        render_sections(&data, Rect::new(0, 0, 30, 10), None).len(),
+        1
+    );
 }
 
 #[test]
@@ -175,7 +178,7 @@ fn startup_placeholders_fit_even_zero_or_one_cell_width() {
     };
     for width in 0..20 {
         let lines = render_sections(&data, Rect::new(0, 0, width, 10), None);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         for line in lines {
             let text = line_text(&line);
             assert!(

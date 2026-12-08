@@ -969,7 +969,7 @@ fn collapsed_overflow_prioritizes_live_lanes_without_reordering_full_plan() {
     ];
     let payload = serde_json::json!({"todos":todos,"agents":agents}).to_string();
     let band = |expanded, height| {
-        let (lines, _) = crate::tui::ui::viewport::pinned_todo_band_lines_for_payload(
+        let (lines, _) = crate::tui::ui::viewport::todo_margins::pinned_todo_band_lines_for_payload(
             Some(&payload),
             expanded,
             crate::config::DiffDisplayMode::Off,

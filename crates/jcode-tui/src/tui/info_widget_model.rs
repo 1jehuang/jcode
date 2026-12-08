@@ -1,9 +1,4 @@
-//! Runtime widget: the detail layer behind the status line's model segment.
-//!
-//! The overscroll status line owns the identity facts: model, reasoning
-//! effort, provider, auth method, directory, and branch. This widget never
-//! repeats those. It shows only the runtime facts the line has no room for:
-//! the OpenAI service tier, the upstream route, and live throughput.
+//! Selected session identity and runtime details.
 
 use super::InfoWidgetData;
 use super::frame::{self, Framed};
@@ -13,23 +8,27 @@ use ratatui::prelude::*;
 /// Content rows the Runtime widget renders, mirroring [`render_model_widget`].
 #[cfg(test)]
 pub(super) fn runtime_height(data: &InfoWidgetData) -> u16 {
-    runtime_frame_rows(data).0.len() as u16
+    (identity_rows(data).len() + runtime_frame_rows(data).0.len()) as u16
 }
 
 /// Content rows in the unframed overview, which retains every runtime fact.
-pub(super) fn overview_runtime_height(data: &InfoWidgetData) -> u16 {
-    runtime_rows(data).len() as u16
+pub(crate) fn overview_runtime_height(data: &InfoWidgetData) -> u16 {
+    (identity_rows(data).len() + runtime_rows(data).len()) as u16
 }
 
 pub(super) fn runtime_has_data(data: &InfoWidgetData) -> bool {
-    !runtime_rows(data).is_empty()
+    !identity_rows(data).is_empty() || !runtime_rows(data).is_empty()
 }
 
 /// Keep a distinct runtime fact on the border without duplicating body facts.
 pub(super) fn render_model_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let max_len = inner.width as usize;
     let (rows, footer) = runtime_frame_rows(data);
-    let lines = rows.into_iter().map(|row| row.into_line(max_len)).collect();
+    let lines = identity_rows(data)
+        .into_iter()
+        .chain(rows)
+        .map(|row| row.into_line(max_len))
+        .collect();
     let framed = Framed::body(lines).title(frame::label("Runtime"));
     match footer {
         Some(footer) => framed.footer_right(footer.into_line(max_len)),
@@ -40,8 +39,9 @@ pub(super) fn render_model_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
 /// Overview section: every runtime fact as a row, no border.
 pub(super) fn render_model_info(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let max_len = inner.width.saturating_sub(2) as usize;
-    runtime_rows(data)
+    identity_rows(data)
         .into_iter()
+        .chain(runtime_rows(data))
         .map(|row| row.into_line(max_len))
         .collect()
 }
@@ -71,22 +71,78 @@ struct RuntimeRow {
 
 impl RuntimeRow {
     fn into_line(self, max_len: usize) -> Line<'static> {
+        let text = self
+            .text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>();
         let line = if self.icon.is_empty() {
-            Line::from(Span::styled(
-                self.text,
-                Style::default().fg(self.text_color),
-            ))
+            Line::from(Span::styled(text, Style::default().fg(self.text_color)))
         } else {
             Line::from(vec![
                 Span::styled(
                     format!("{} ", self.icon),
                     Style::default().fg(self.icon_color),
                 ),
-                Span::styled(self.text, Style::default().fg(self.text_color)),
+                Span::styled(text, Style::default().fg(self.text_color)),
             ])
         };
         jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, max_len)
     }
+}
+
+fn identity_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
+    let accent = rgb(140, 180, 255);
+    let muted = rgb(140, 140, 150);
+    let mut rows = Vec::new();
+
+    if let Some(model) = non_empty(data.model.as_deref()) {
+        let mut text = crate::tui::session_facts::pretty_model(model);
+        if let Some(effort) = non_empty(data.reasoning_effort.as_deref()) {
+            text.push_str(&format!(" · {effort}"));
+        }
+        rows.push(RuntimeRow {
+            icon: "◆",
+            icon_color: accent,
+            text,
+            text_color: rgb(220, 220, 230),
+        });
+    }
+    let mut identity = non_empty(data.provider_name.as_deref()).map_or_else(
+        String::new,
+        crate::tui::ui::input_ui::overscroll_provider_display,
+    );
+    if let Some((auth, _)) = crate::tui::ui::input_ui::overscroll_auth_label(data.auth_method) {
+        if !identity.is_empty() {
+            identity.push_str(" · ");
+        }
+        identity.push_str(auth);
+    }
+    if !identity.is_empty() {
+        rows.push(RuntimeRow {
+            icon: "",
+            icon_color: accent,
+            text: identity,
+            text_color: muted,
+        });
+    }
+    if matches!(
+        data.auth_method,
+        super::AuthMethod::AnthropicOAuth | super::AuthMethod::OpenAIOAuth
+    ) && let Some(account) = non_empty(data.oauth_account_label.as_deref()).or_else(|| {
+        data.usage_info
+            .as_ref()
+            .and_then(|usage| non_empty(usage.account_hint.as_deref()))
+    }) {
+        rows.push(RuntimeRow {
+            icon: "",
+            icon_color: accent,
+            text: format!("Account {account}"),
+            text_color: muted,
+        });
+    }
+
+    rows
 }
 
 fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
@@ -189,16 +245,13 @@ mod tests {
     }
 
     #[test]
-    fn runtime_widget_never_repeats_status_line_identity() {
+    fn runtime_widget_keeps_selected_model_provider_and_auth_while_idle() {
         let mut d = data();
         d.connection_type = Some("websocket".to_string());
         d.tokens_per_second = Some(61.7);
         let out = text(render_model_widget(&d, Rect::new(0, 0, 30, 8)).all_lines());
-        for owned in ["GPT", "codex", "high", "(hi)", "openai", "OAuth", "jcode"] {
-            assert!(
-                !out.contains(owned),
-                "{owned:?} belongs to the status line: {out}"
-            );
+        for fact in ["Codex", "high", "OpenAI", "OAuth"] {
+            assert!(out.contains(fact), "missing {fact}: {out}");
         }
         assert!(out.contains("fast tier"), "{out}");
         assert!(!out.contains("websocket"), "{out}");
@@ -237,16 +290,16 @@ mod tests {
         for tier in [None, Some("off"), Some("default")] {
             let mut d = data();
             d.service_tier = tier.map(str::to_string);
-            assert!(!runtime_has_data(&d), "tier {tier:?}");
+            assert!(runtime_rows(&d).is_empty(), "tier {tier:?}");
         }
     }
 
     #[test]
-    fn identity_only_session_has_no_runtime_widget() {
+    fn identity_only_session_keeps_runtime_widget() {
         let mut d = data();
         d.service_tier = None;
-        assert!(!runtime_has_data(&d));
-        assert_eq!(runtime_height(&d), 0);
+        assert!(runtime_has_data(&d));
+        assert_eq!(runtime_height(&d), 2);
     }
 
     #[test]
@@ -281,7 +334,7 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].icon, icon);
             assert!(footer.is_none());
-            assert_eq!(runtime_height(&d), 1);
+            assert_eq!(runtime_height(&d), 3);
         }
     }
 
@@ -293,7 +346,7 @@ mod tests {
             d.startup_runtime_pending = true;
             let (rows, footer) = runtime_frame_rows(&d);
             assert_eq!(rows.len(), 2);
-            assert_eq!(runtime_height(&d), 2);
+            assert_eq!(runtime_height(&d), 4);
             assert!(footer.is_none());
         }
     }
@@ -325,7 +378,7 @@ mod tests {
             render_model_info(&d, Rect::new(0, 0, 80, 8)).len() as u16,
             overview_runtime_height(&d)
         );
-        assert_eq!(overview_runtime_height(&d), 2);
+        assert_eq!(overview_runtime_height(&d), 4);
     }
 
     #[test]
@@ -342,5 +395,72 @@ mod tests {
         assert!(!rendered.contains("websocket"), "{rendered}");
         assert!(!rendered.contains("sauropod"), "{rendered}");
         assert!(!rendered.contains("3 sessions"), "{rendered}");
+    }
+}
+
+#[cfg(test)]
+mod selected_account_tests {
+    use super::*;
+    use crate::tui::info_widget::{AuthMethod, UsageInfo, UsageProvider};
+
+    #[test]
+    fn idle_panel_keeps_selected_identity_limits_and_unavailable_data() {
+        let mut data = InfoWidgetData {
+            model: Some("claude-sonnet-4-6".into()),
+            provider_name: Some("Anthropic".into()),
+            auth_method: AuthMethod::AnthropicOAuth,
+            oauth_account_label: Some("work".into()),
+            usage_info: Some(UsageInfo {
+                provider: UsageProvider::Anthropic,
+                available: true,
+                primary_limit_label: Some("5-hour".into()),
+                five_hour: 0.75,
+                secondary_limit_label: Some("Weekly".into()),
+                seven_day: 0.2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = |data: &InfoWidgetData| {
+            super::super::render_overview_framed(data, Rect::new(0, 0, 46, 20))
+                .unwrap()
+                .all_lines()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let initial = text(&data);
+        for fact in [
+            "Sonnet",
+            "Anthropic",
+            "OAuth",
+            "Account work",
+            "25% left",
+            "80% left",
+        ] {
+            assert!(initial.contains(fact), "missing {fact}: {initial}");
+        }
+        data.oauth_account_label = Some("personal".into());
+        data.usage_info.as_mut().unwrap().five_hour = 0.1;
+        let switched = text(&data);
+        assert!(switched.contains("Account personal"), "{switched}");
+        assert!(switched.contains("90% left"), "{switched}");
+        assert!(
+            !switched.contains("work") && !switched.contains("25% left"),
+            "{switched}"
+        );
+        data.usage_info.as_mut().unwrap().available = false;
+        let unavailable = text(&data);
+        assert!(unavailable.contains("Usage unavailable"), "{unavailable}");
+        assert!(!unavailable.contains("90% left"), "{unavailable}");
+        data.provider_name = Some("提供者\nlong provider".into());
+        data.oauth_account_label = Some("職場👩‍💻\tlong account".into());
+        for width in [0, 1, 4, 9, 20, 32, 44] {
+            for row in render_model_widget(&data, Rect::new(0, 0, width, 20)).lines {
+                assert!(row.width() <= width as usize, "width={width}: {row}");
+                assert!(!row.to_string().chars().any(char::is_control), "{row}");
+            }
+        }
     }
 }
