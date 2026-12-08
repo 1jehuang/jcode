@@ -431,6 +431,37 @@ fn session_rename_subcommand_parses() {
 }
 
 #[test]
+fn session_delete_subcommand_parses() {
+    let args = Args::try_parse_from(["jcode", "session", "delete", "fox", "--yes"]).unwrap();
+    match args.command {
+        Some(Command::Session(SessionCommand::Delete {
+            session,
+            yes,
+            json,
+        })) => {
+            assert_eq!(session, "fox");
+            assert!(yes);
+            assert!(!json);
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+
+    let args = Args::try_parse_from(["jcode", "session", "delete", "fox", "--json"]).unwrap();
+    match args.command {
+        Some(Command::Session(SessionCommand::Delete {
+            session,
+            yes,
+            json,
+        })) => {
+            assert_eq!(session, "fox");
+            assert!(!yes);
+            assert!(json);
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+}
+
+#[test]
 fn cloud_sessions_subcommands_parse() {
     let args = Args::try_parse_from([
         "jcode",

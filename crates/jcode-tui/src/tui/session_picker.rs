@@ -310,7 +310,7 @@ pub struct SessionPicker {
     /// Whether we're in search input mode
     pub(crate) search_active: bool,
     /// Feedback from the most recent clipboard action, cleared on the next key.
-    copy_notice: Option<&'static str>,
+    copy_notice: Option<String>,
     /// Hidden test session count (debug + canary)
     hidden_test_count: usize,
     /// Which pane has keyboard focus
@@ -387,6 +387,9 @@ pub struct SessionPicker {
     /// live Claude session never stops it; only confirming this prompt emits
     /// `PickerResult::TakeOverClaude`.
     pending_claude_takeover: Option<ResumeTarget>,
+    /// Session awaiting a second Ctrl+W to confirm deletion. `None` means no
+    /// deletion is pending.
+    pending_delete_session: Option<SessionInfo>,
 }
 
 impl SessionPicker {
@@ -455,6 +458,7 @@ impl SessionPicker {
             cloud_presence: Default::default(),
             current_session_id: None,
             pending_claude_takeover: None,
+            pending_delete_session: None,
         };
         picker.refresh_live_presence();
         picker.rebuild_items();
@@ -520,6 +524,7 @@ impl SessionPicker {
             cloud_presence: Default::default(),
             current_session_id: None,
             pending_claude_takeover: None,
+            pending_delete_session: None,
         }
     }
 
@@ -617,6 +622,7 @@ impl SessionPicker {
             cloud_presence: Default::default(),
             current_session_id: None,
             pending_claude_takeover: None,
+            pending_delete_session: None,
         };
         picker.refresh_live_presence();
         picker.rebuild_items();
@@ -926,15 +932,15 @@ impl SessionPicker {
     /// Copy the highlighted session's resume identifier and report clipboard errors.
     fn copy_selected_session_with(&mut self, copy: impl FnOnce(&str) -> bool) {
         let Some(session) = self.selected_session() else {
-            self.copy_notice = Some("No session selected");
+            self.copy_notice = Some("No session selected".to_string());
             return;
         };
         let is_path = matches!(session.resume_target, ResumeTarget::PiSession { .. });
         let copied = copy(session.resume_target.stable_id());
         self.copy_notice = Some(match (copied, is_path) {
-            (true, true) => "Session path copied",
-            (true, false) => "Session ID copied",
-            (false, _) => "Could not copy to clipboard",
+            (true, true) => "Session path copied".to_string(),
+            (true, false) => "Session ID copied".to_string(),
+            (false, _) => "Could not copy to clipboard".to_string(),
         });
     }
 
@@ -978,6 +984,70 @@ impl SessionPicker {
 
     pub fn clear_selected_sessions(&mut self) {
         self.selected_session_ids.clear();
+    }
+
+    /// Handle Ctrl+W: first press sets a pending-delete session and shows a
+    /// confirmation notice; a second press deletes it. Any other key clears
+    /// the pending state without deleting.
+    fn pending_delete_action(&mut self) -> Result<OverlayAction> {
+        let Some(session) = self.selected_session() else {
+            self.pending_delete_session = None;
+            self.copy_notice = Some("No session selected".to_string());
+            return Ok(OverlayAction::Continue);
+        };
+        if self.pending_delete_session.as_ref()
+            .map(|pending| pending.id == session.id)
+            .unwrap_or(false)
+        {
+            self.do_delete_selected_session();
+            return Ok(OverlayAction::Continue);
+        }
+        self.pending_delete_session = Some(session.clone());
+        self.copy_notice = Some("Ctrl+W again to delete session".to_string());
+        Ok(OverlayAction::Continue)
+    }
+
+    fn do_delete_selected_session(&mut self) {
+        let Some(session) = self.pending_delete_session.take() else {
+            return;
+        };
+        match Session::load(&session.id).and_then(|s| s.delete()) {
+            Ok(()) => {
+                self.remove_visible_session(&session.id);
+                self.copy_notice = Some("Session deleted".to_string());
+            }
+            Err(error) => {
+                self.copy_notice = Some(format!("Delete failed: {error}"));
+            }
+        }
+    }
+
+    fn remove_visible_session(&mut self, session_id: &str) {
+        self.preview_fingerprints
+            .get_mut()
+            .retain(|(key, _)| match key {
+                SessionRef::Flat(idx) => {
+                    self.all_sessions.get(*idx).map_or(true, |s| s.id != session_id)
+                }
+                SessionRef::Group {
+                    group_idx,
+                    session_idx,
+                } => self
+                    .all_server_groups
+                    .get(*group_idx)
+                    .and_then(|g| g.sessions.get(*session_idx))
+                    .map_or(true, |s| s.id != session_id),
+                SessionRef::Orphan(idx) => {
+                    self.all_orphan_sessions.get(*idx)
+                        .map_or(true, |s| s.id != session_id)
+                }
+            });
+        self.all_sessions.retain(|s| s.id != session_id);
+        self.all_orphan_sessions.retain(|s| s.id != session_id);
+        for group in &mut self.all_server_groups {
+            group.sessions.retain(|s| s.id != session_id);
+        }
+        self.rebuild_items();
     }
 
     fn selected_session_ref(&self) -> Option<SessionRef> {
@@ -1521,6 +1591,10 @@ impl SessionPicker {
         modifiers: KeyModifiers,
     ) -> Result<OverlayAction> {
         self.copy_notice = None;
+        // Clear any pending deletion unless this key is the confirmation Ctrl+W.
+        if !(code == KeyCode::Char('w') && modifiers.contains(KeyModifiers::CONTROL)) {
+            self.pending_delete_session = None;
+        }
         if let Some(action) = self.handle_claude_takeover_confirmation_key(code, modifiers) {
             return Ok(action);
         }
@@ -1539,9 +1613,15 @@ impl SessionPicker {
                 _ => {}
             }
         }
-        // Search editing must work even before the first cached list arrives.
-        // Keep the query in picker state so reseeding applies it to new entries.
         if self.search_active {
+            // When the search bar is empty (picker just opened via --resume),
+            // Ctrl+W initiates session deletion instead of search-word deletion.
+            if self.search_query.is_empty()
+                && code == KeyCode::Char('w')
+                && modifiers.contains(KeyModifiers::CONTROL)
+            {
+                return self.pending_delete_action();
+            }
             return self.handle_search_key(code, modifiers);
         }
 
@@ -1635,6 +1715,9 @@ impl SessionPicker {
             }
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
                 return Ok(OverlayAction::Close);
+            }
+            KeyCode::Char('w') if modifiers.contains(KeyModifiers::CONTROL) => {
+                return self.pending_delete_action();
             }
             _ => {}
         }

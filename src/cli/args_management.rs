@@ -33,6 +33,20 @@ pub(crate) enum SessionCommand {
         #[arg(long)]
         json: bool,
     },
+
+    /// Permanently delete a saved session and its transcript
+    Delete {
+        /// Session ID or memorable short name, e.g. fox
+        session: String,
+
+        /// Delete without prompting for confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// Emit JSON instead of human-readable output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

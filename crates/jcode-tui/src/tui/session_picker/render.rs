@@ -810,7 +810,7 @@ impl SessionPicker {
 
         title_parts.push(Span::styled(" ", Style::default()));
 
-        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
+        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice.as_deref() {
             vec![notice.to_string()]
         } else if self.search_submission_pending() {
             vec![
