@@ -11,9 +11,7 @@ use std::time::Instant;
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
-        unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
-        }
+        let _ = jcode_sys::kill_group(self.0.id() as i32, libc::SIGKILL);
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -37,7 +35,7 @@ fn connect(options: &SshConnectOptions, config: &Path) -> Result<JcodeClient> {
     // Keep production argument generation intact, but replace the config only
     // for this fixture. This does not mutate PATH/HOME in the test process.
     let generated = options.command()?;
-    let mut command = Command::new("/usr/bin/ssh");
+    let mut command = jcode_env::command("/usr/bin/ssh");
     command.arg("-F").arg(config).args(generated.get_args());
     let transport = SshTransport::spawn_command(command)?;
     JcodeClient::over_ssh(transport, options.clone())
@@ -47,7 +45,7 @@ fn connect(options: &SshConnectOptions, config: &Path) -> Result<JcodeClient> {
 #[ignore = "requires /usr/bin/sshd, ssh-keygen and JCODE_SSH_TEST_BINARY freshly built CLI"]
 fn localhost_native_harness() {
     let binary = std::fs::canonicalize(
-        std::env::var_os("JCODE_SSH_TEST_BINARY")
+        jcode_env::var_os("JCODE_SSH_TEST_BINARY")
             .expect("set JCODE_SSH_TEST_BINARY to the freshly built jcode CLI"),
     )
     .unwrap();
@@ -57,7 +55,7 @@ fn localhost_native_harness() {
     let runtime = root.join("runtime");
     std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&runtime).unwrap();
-    let help = Command::new(&binary)
+    let help = jcode_env::command(&binary)
         .env_clear()
         .env("HOME", &home)
         .env("JCODE_HOME", &home)
@@ -75,7 +73,7 @@ fn localhost_native_harness() {
     );
     let daemon_socket = runtime.join("jcode.sock");
     let daemon_log = root.join("daemon.log");
-    let mut daemon_command = Command::new(&binary);
+    let mut daemon_command = jcode_env::command(&binary);
     daemon_command
         .current_dir(root)
         .env_clear()
@@ -108,7 +106,7 @@ fn localhost_native_harness() {
 
     for name in ["host_key", "client_key"] {
         assert!(
-            Command::new("/usr/bin/ssh-keygen")
+            jcode_env::command("/usr/bin/ssh-keygen")
                 .args(["-q", "-t", "ed25519", "-N", "", "-f"])
                 .arg(root.join(name))
                 .status()
@@ -118,7 +116,7 @@ fn localhost_native_harness() {
     }
     std::fs::copy(root.join("client_key.pub"), root.join("authorized_keys")).unwrap();
     let user = String::from_utf8(
-        Command::new("/usr/bin/id")
+        jcode_env::command("/usr/bin/id")
             .arg("-un")
             .output()
             .unwrap()
@@ -143,7 +141,7 @@ fn localhost_native_harness() {
         root.join("authorized_keys").display(), home.display(), user.trim(), remote_script.display(),
     )).unwrap();
     let sshd_log = root.join("sshd.log");
-    let mut sshd_command = Command::new("/usr/bin/sshd");
+    let mut sshd_command = jcode_env::command("/usr/bin/sshd");
     sshd_command
         .args(["-D", "-e", "-f"])
         .arg(&server_config)
