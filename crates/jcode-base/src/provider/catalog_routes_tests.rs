@@ -171,8 +171,8 @@ impl EnvGuard {
         let lock = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
         let vars = vec![
-            ("JCODE_HOME", std::env::var_os("JCODE_HOME")),
-            ("OPENCODE_API_KEY", std::env::var_os("OPENCODE_API_KEY")),
+            ("JCODE_HOME", jcode_env::var_os("JCODE_HOME")),
+            ("OPENCODE_API_KEY", jcode_env::var_os("OPENCODE_API_KEY")),
         ];
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::env::set_var("OPENCODE_API_KEY", "sk-test-opencode");
@@ -184,7 +184,7 @@ impl EnvGuard {
     }
 
     fn save_opencode_cache(&self, source_api_base: &str, model_ids: &[&str]) {
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
+        let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
         let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
         std::fs::create_dir_all(&cache_dir).expect("create cache dir");
         let cache = jcode_provider_openrouter::DiskCache {
@@ -303,7 +303,7 @@ fn simplified_anthropic_routes_preserve_oauth_vs_api_key_state_space() {
         "JCODE_ANTHROPIC_API_KEY_NAME",
         "JCODE_ANTHROPIC_ENV_FILE",
     ] {
-        guard.vars.push((key, std::env::var_os(key)));
+        guard.vars.push((key, jcode_env::var_os(key)));
         crate::env::remove_var(key);
     }
     super::super::models::reset_model_catalog_services_for_tests();
@@ -365,7 +365,7 @@ fn simplified_anthropic_routes_preserve_oauth_vs_api_key_state_space() {
 #[test]
 fn custom_config_profile_model_is_routed_and_not_offered_a_copilot_route() {
     let _guard = EnvGuard::new();
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
     std::fs::write(
         std::path::PathBuf::from(jcode_home).join("config.toml"),
         "[providers.omlx]\ntype = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:18000/v1\"\ndefault_model = \"KAT-Coder-V2.5-Dev-OptiQ-4bit\"\n",
@@ -407,7 +407,7 @@ fn custom_config_profile_model_is_routed_and_not_offered_a_copilot_route() {
 #[test]
 fn custom_config_profile_model_never_gets_a_copilot_route_from_either_source() {
     let _guard = EnvGuard::new();
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
     std::fs::write(
         std::path::PathBuf::from(jcode_home).join("config.toml"),
         "[providers.omlx]\ntype = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:18000/v1\"\ndefault_model = \"KAT-Coder-V2.5-Dev-OptiQ-4bit\"\n",
@@ -515,7 +515,7 @@ fn remote_compatible_route_ignores_live_cache_from_wrong_api_base() {
 }
 
 fn save_openrouter_catalog_cache(model_ids: &[&str]) {
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("JCODE_HOME set");
     let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
     std::fs::create_dir_all(&cache_dir).expect("create cache dir");
     let cache = jcode_provider_openrouter::DiskCache {

@@ -35,7 +35,13 @@ fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
     let session_id = active_clipboard_session_id(app);
     let task_kind = kind.clone();
     spawn_blocking_or_thread(move || {
+        let started = std::time::Instant::now();
         let content = read_clipboard_for_paste(&task_kind);
+        crate::logging::info(&format!(
+            "clipboard_paste: read {:?} in {}ms",
+            std::mem::discriminant(&content),
+            started.elapsed().as_millis()
+        ));
         publish_clipboard_result(session_id, task_kind, content);
     });
 }
@@ -137,7 +143,7 @@ pub(super) fn text_names_an_image(
     if !crate::tui::is_ssh_remote()
         && names_existing_file(
             path,
-            dirs::home_dir(),
+            jcode_env::home_dir(),
             match std::env::current_dir() {
                 Ok(cwd) => Some(cwd),
                 Err(error) => {
