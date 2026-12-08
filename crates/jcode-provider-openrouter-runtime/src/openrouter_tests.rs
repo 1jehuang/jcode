@@ -1287,7 +1287,7 @@ pub(super) fn make_provider() -> OpenRouterProvider {
     }
 }
 
-fn make_custom_compatible_provider() -> OpenRouterProvider {
+pub(crate) fn make_custom_compatible_provider() -> OpenRouterProvider {
     OpenRouterProvider {
         client: jcode_provider_core::shared_http_client(),
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),

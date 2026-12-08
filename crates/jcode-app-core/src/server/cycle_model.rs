@@ -67,7 +67,7 @@ pub(super) fn apply_cycle_model(
         let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
             &next_model,
             &agent.provider_name(),
-            None,
+            agent.session_provider_key().as_deref(),
         );
         super::persist_confirmed_model_default(&next_model, provider_key.as_deref());
     }

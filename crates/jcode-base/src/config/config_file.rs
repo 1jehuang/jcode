@@ -2,8 +2,6 @@ use super::*;
 use crate::storage::jcode_dir;
 use std::path::PathBuf;
 
-static CONFIG_FILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 type TrustedExternalAuthKey = (
     Option<PathBuf>,
     Option<std::time::SystemTime>,
@@ -88,13 +86,14 @@ impl Config {
 
     /// Save config to file.
     ///
-    /// Multiple sessions (client app plus the shared daemon) can persist
-    /// preferences concurrently. The lock serializes their whole
-    /// load-patch-save sequences inside this process, and the temp-file
-    /// rename means a racing writer outside this process can never leave a
-    /// truncated mix of two configs behind.
+    /// Multiple processes (client app plus the shared daemon) persist
+    /// preferences concurrently; a lock file next to the config serializes
+    /// their load-patch-save sequences, and the temp-file rename means a racing
+    /// writer can never leave a truncated mix of two configs behind.
     pub fn save(&self) -> anyhow::Result<()> {
-        let _guard = Self::lock_file_writes();
+        // Per-path mutex + flock in `lock_store` serializes concurrent savers
+        // both inside this process and across processes.
+        let _cross_process = Self::cross_process_lock()?;
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
         // Ensure parent directory exists
@@ -123,10 +122,14 @@ impl Config {
         Ok(())
     }
 
-    fn lock_file_writes() -> std::sync::MutexGuard<'static, ()> {
-        CONFIG_FILE_WRITE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// Cross-process lock over config.toml read-modify-write, using the
+    /// account-store sidecar convention: a `.config.toml.lock` next to the
+    /// config, never replaced (the data file is, via rename), so every process
+    /// flocks the same inode and client/daemon saves cannot interleave.
+    fn cross_process_lock() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
+        let home = crate::storage::jcode_dir()?;
+        crate::auth::account_store::lock_store(&home, "config.toml")
+            .map_err(|e| anyhow::anyhow!("Could not lock config.toml for writing: {e}"))
     }
 
     /// Mark the process-cached config as stale and notify dependent caches.
@@ -929,11 +932,11 @@ mod issue_1056_tests {
         Config::set_update_channel(super::UpdateChannel::Preview).unwrap();
         // A temp file created beside the symlink (in JCODE_HOME) instead of
         // beside the resolved target would leak into the home dir; the save
-        // must only leave the real file behind.
+        // must only leave the real file (plus the lock sidecar) behind.
         let leftovers: Vec<_> = std::fs::read_dir(home.path())
             .unwrap()
             .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
-            .filter(|name| name != "config.toml")
+            .filter(|name| name != "config.toml" && name != ".config.toml.lock")
             .collect();
         assert!(
             leftovers.is_empty(),
