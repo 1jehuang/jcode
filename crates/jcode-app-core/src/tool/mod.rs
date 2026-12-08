@@ -33,6 +33,8 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+mod manual_subagent;
+pub use manual_subagent::manual_subagent_input;
 pub mod mcp;
 mod memory;
 mod name_suggestions;

@@ -2321,22 +2321,7 @@ fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter()
     );
 }
 
-#[test]
-fn test_subagent_model_command_sets_and_resets_session_preference() {
-    let mut app = create_test_app();
-
-    assert!(super::commands::handle_session_command(
-        &mut app,
-        "/subagent-model gpt-5.4"
-    ));
-    assert_eq!(app.session.subagent_model.as_deref(), Some("gpt-5.4"));
-
-    assert!(super::commands::handle_session_command(
-        &mut app,
-        "/subagent-model inherit"
-    ));
-    assert_eq!(app.session.subagent_model, None);
-}
+include!("manual_subagent.rs");
 
 #[test]
 fn test_autoreview_command_toggles_session_preference() {

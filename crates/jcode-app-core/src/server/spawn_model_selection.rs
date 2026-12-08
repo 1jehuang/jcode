@@ -183,12 +183,14 @@ pub(super) async fn session_swarm_model(
     if let Some(agent) = agent
         && let Ok(guard) = agent.try_lock()
     {
-        return guard
-            .session_for_split()
-            .effective_agent_model("swarm", global);
+        let session = guard.session_for_split();
+        return session.effective_agent_model("swarm", session.subagent_model.clone().or(global));
     }
     Session::load_startup_stub(req_session_id)
-        .map(|session| session.effective_agent_model("swarm", global.clone()))
+        .map(|session| {
+            session
+                .effective_agent_model("swarm", session.subagent_model.clone().or(global.clone()))
+        })
         .unwrap_or(global)
 }
 

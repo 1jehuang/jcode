@@ -46,6 +46,12 @@ pub(super) fn launch_manual_subagent(app: &mut App, spec: ManualSubagentSpec) {
     app.set_status_notice("Running subagent");
 
     let registry = app.registry.clone();
+    let input = crate::tool::manual_subagent_input(
+        &spec.prompt,
+        &spec.subagent_type,
+        spec.model.as_deref(),
+        spec.session_id.as_deref(),
+    );
     let session_id = app.session.id.clone();
     let working_dir = app.session.working_dir.clone();
     let tool_call_for_task = tool_call.clone();
@@ -71,13 +77,10 @@ pub(super) fn launch_manual_subagent(app: &mut App, spec: ManualSubagentSpec) {
         };
 
         let start = Instant::now();
-        let result = registry
-            .execute(
-                &tool_call_for_task.name,
-                tool_call_for_task.input.clone(),
-                ctx,
-            )
-            .await;
+        let result = match input {
+            Ok(input) => registry.execute("swarm", input, ctx).await,
+            Err(error) => Err(error),
+        };
         let duration_ms = start.elapsed().as_millis() as u64;
 
         let (output, is_error, title, status) = match result {
