@@ -146,7 +146,7 @@ async fn preparation_is_read_only_and_pins_the_organization() {
         "0b5c7e36-1d1a-4a4c-9f49-5f7d5e6b8a10"
     );
     assert_eq!(pending.account_label(), Some("claude-otter"));
-    assert!(pending.account_display().contains("person@example.com"));
+    assert!(pending.account_display().contains("p***n@example.com"));
     assert!(!format!("{pending:?}").contains("secret"));
     let requests = task.await.unwrap();
     assert_eq!(requests.len(), 2);

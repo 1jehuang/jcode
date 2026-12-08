@@ -1,6 +1,8 @@
 #[path = "turn_system_reminder.rs"]
 pub(super) mod system_reminder;
 use super::*;
+#[path = "turn_prepared_turn.rs"]
+mod prepared_turn;
 
 use crate::message::ToolDefinition;
 

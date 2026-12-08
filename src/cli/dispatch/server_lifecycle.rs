@@ -137,6 +137,8 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .truncate(false)
         .open(path)?;
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this call and then moves
+    // into the guard. flock only takes an advisory lock and touches no memory.
     let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if ret == 0 {
         Ok(Some(SpawnLockGuard {
@@ -193,7 +195,7 @@ pub(crate) async fn maybe_prompt_server_bootstrap_login(
     // legacy headless CLI bootstrap flow. On Windows those reads may trigger
     // expensive security-product inspection even when credentials are already
     // configured, delaying every cold launch before the server is spawned.
-    let cli_bootstrap_requested = std::env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
+    let cli_bootstrap_requested = jcode_env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
     if !should_detect_cli_bootstrap_credentials(provider_choice, cli_bootstrap_requested) {
         startup_profile::mark("cred_check_done");
         return Ok(());
@@ -255,7 +257,7 @@ pub(super) async fn detect_bootstrap_credentials() -> BootstrapCredentialState {
     let has_openai = has_openai.unwrap_or(false);
     let has_openrouter = provider::openrouter::has_credentials();
     let has_copilot = auth::copilot::has_copilot_credentials();
-    let has_api_key = std::env::var("ANTHROPIC_API_KEY").is_ok();
+    let has_api_key = jcode_env::var("ANTHROPIC_API_KEY").is_ok();
 
     BootstrapCredentialState {
         has_any: has_claude || has_openai || has_openrouter || has_copilot || has_api_key,
@@ -295,6 +297,7 @@ pub(super) async fn spawn_server_with_executable(
         provider_profile,
         executable,
         ServerLifetime::Shared,
+        true,
     )
     .await
 }
@@ -317,12 +320,25 @@ pub(crate) async fn spawn_owned_server(
     model: Option<&str>,
     provider_profile: Option<&str>,
 ) -> Result<()> {
+    spawn_owned_server_with_announce(provider_choice, model, provider_profile, true).await
+}
+
+/// Like [`spawn_owned_server`], but lets callers that run after the TUI has
+/// taken over the terminal (the background serverless boot) keep the startup
+/// notice out of stderr, where it would be painted over the alternate screen.
+pub(crate) async fn spawn_owned_server_with_announce(
+    provider_choice: &ProviderChoice,
+    model: Option<&str>,
+    provider_profile: Option<&str>,
+    announce: bool,
+) -> Result<()> {
     spawn_server_with_lifetime(
         provider_choice,
         model,
         provider_profile,
         Some(std::env::current_exe().context("Cannot locate executable for owned server")?),
         ServerLifetime::OwnedByThisProcess,
+        announce,
     )
     .await
 }
@@ -385,6 +401,7 @@ pub(super) async fn spawn_server_with_lifetime(
     provider_profile: Option<&str>,
     executable: Option<std::path::PathBuf>,
     lifetime: ServerLifetime,
+    announce: bool,
 ) -> Result<()> {
     let socket_path = server::socket_path();
     if server_is_running_at(&socket_path).await {
@@ -416,12 +433,17 @@ pub(super) async fn spawn_server_with_lifetime(
     }
 
     startup_profile::mark("server_spawn_start");
-    match lifetime {
-        ServerLifetime::Shared => output::stderr_info("Starting server..."),
-        ServerLifetime::OwnedByThisProcess => output::stderr_info(format!(
+    let notice = match lifetime {
+        ServerLifetime::Shared => "Starting server...".to_string(),
+        ServerLifetime::OwnedByThisProcess => format!(
             "Starting a temporary server on {} for this run...",
             socket_path.display()
-        )),
+        ),
+    };
+    if announce {
+        output::stderr_info(notice);
+    } else {
+        crate::logging::info(&notice);
     }
     let client_requested_selfdev = selfdev::client_selfdev_requested();
     let exe = executable
@@ -431,8 +453,22 @@ pub(super) async fn spawn_server_with_lifetime(
         .map(Ok)
         .unwrap_or_else(std::env::current_exe)
         .context("Could not determine executable path for server spawn")?;
-    let mut cmd = ProcessCommand::new(&exe);
+    // Inherit the in-process env overlay (`jcode_env::set_var`), e.g. the
+    // serverless grant an owned server needs to reach the gateway.
+    let mut cmd = jcode_env::command(&exe);
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
+    // The shared daemon outlives whichever client happened to start it, and it
+    // is the process that creates sessions — so a serverless client's inherited
+    // `JCODE_SERVERLESS_*` would pin *every* later session on that daemon to
+    // serverless, including ones that asked for `--no-serverless`. An owned
+    // server is different: a serverless run spawns it on its own per-pid socket
+    // and it needs the grant to reach the gateway, so only the shared daemon is
+    // sanitised.
+    if lifetime == ServerLifetime::Shared {
+        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+            cmd.env_remove(key);
+        }
+    }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
     }

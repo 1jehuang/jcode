@@ -3480,26 +3480,7 @@ pub(super) async fn process_locked_message_streaming_mpsc(
     .await
 }
 
-/// Execute only with this runtime's non-cloneable turn reservation.
-pub(super) async fn process_reserved_message_streaming_mpsc(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    process_reserved_message_with_role(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-        None,
-    )
-    .await
-}
+pub(super) use client_processing::process_reserved_message_streaming_mpsc;
 
 pub(super) async fn process_reserved_message_with_role(
     agent: &mut Agent,
