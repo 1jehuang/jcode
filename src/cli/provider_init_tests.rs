@@ -340,7 +340,6 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
         "JCODE_OPENROUTER_PROVIDER",
         "JCODE_OPENROUTER_NO_FALLBACK",
     ]);
->>>>>>> a6c8eed4d (fix: hermetic test flake/flicker and picker-catalog state isolation)
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::subscription_catalog::clear_runtime_env();
     crate::env::remove_var("JCODE_OPENROUTER_MODEL");
@@ -1180,6 +1179,14 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     assert!(jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_none());
     assert!(init_provider(&ProviderChoice::Auto, None).await.is_err());
 
+    for (key, value) in saved_compat_keys {
+        if let Some(value) = value {
+            crate::env::set_var(&key, value);
+        } else {
+            crate::env::remove_var(&key);
+        }
+    }
+
     crate::config::invalidate_config_cache();
 }
 
@@ -1197,13 +1204,6 @@ impl Drop for SavedEnvRestore {
             }
         }
         crate::config::invalidate_config_cache();
-    }
-    for (key, value) in saved_compat_keys {
-        if let Some(value) = value {
-            crate::env::set_var(&key, value);
-        } else {
-            crate::env::remove_var(&key);
-        }
     }
 }
 
