@@ -237,7 +237,13 @@ fn overview_suppresses_mergeable_widgets_under_contention() {
         if *kind != WidgetKind::Overview {
             assert!(
                 !is_overview_mergeable(*kind)
-                    || matches!(*kind, WidgetKind::ModelInfo | WidgetKind::GitStatus),
+                    || matches!(
+                        *kind,
+                        WidgetKind::ModelInfo
+                            | WidgetKind::GitStatus
+                            | WidgetKind::KvCache
+                            | WidgetKind::BackgroundTasks
+                    ),
                 "mergeable widget {kind:?} placed alongside overview: {kinds:?}"
             );
         }
@@ -577,11 +583,11 @@ fn single_overview_false_places_separate_widgets_instead_of_overview() {
         "default layout should place the consolidated Overview"
     );
     assert!(
-        !consolidated
+        consolidated
             .visible
             .iter()
             .any(|p| p.kind == WidgetKind::BackgroundTasks),
-        "with the Overview placed, the standalone Background widget stays suppressed"
+        "the background dock stays eligible alongside the Overview: its summary omits task names, progress, and failure states"
     );
 
     // Opt out: classic separate widgets, no Overview anywhere.
@@ -632,9 +638,12 @@ fn single_overview_false_places_separate_widgets_instead_of_overview() {
 #[test]
 fn overview_folded_sections_do_not_suppress_standalone_widgets() {
     // Front sections: model (1) + session spend (1) + session identity (1)
-    // + todos summary (1) + background (1) + usage (label + primary +
+    // + todos summary (1) + compaction (1) + usage (label + primary +
     // secondary = 3) = 8 inner rows, so a 10-row slot (inner 8) fills its
-    // body exactly and the changes counts row folds away.
+    // body exactly and the changes counts row folds away. No background or
+    // KV section: those docks are always-eligible now (their summaries are
+    // counts-only) and would compete with GitStatus for the single
+    // left-pocket slot; compaction stays covered, so it does not compete.
     let data = InfoWidgetData {
         model: Some("claude-test-model".to_string()),
         provider_name: Some("anthropic".to_string()),
@@ -648,10 +657,12 @@ fn overview_folded_sections_do_not_suppress_standalone_widgets() {
             pending: 2,
             blocked: 0,
         }),
-        background_info: Some(BackgroundInfo {
-            running_count: 1,
-            running_tasks: vec!["bash".to_string()],
-            ..Default::default()
+        compaction_info: Some(CompactionInfo {
+            is_compacting: false,
+            compacted_messages: 12,
+            active_messages: 6,
+            summary_chars: 500,
+            mode: "auto".to_string(),
         }),
         usage_info: Some(UsageInfo {
             provider: UsageProvider::Anthropic,
@@ -676,8 +687,8 @@ fn overview_folded_sections_do_not_suppress_standalone_widgets() {
         ..Default::default()
     };
 
-    // Both pockets are 10 rows (inner height 8): the Overview places on the
-    // right, capped at the pocket, so its 9-row content folds the tail
+    // The right pocket is 10 rows (inner height 8): the Overview places on
+    // the right, capped at the pocket, so its 9-row content folds the tail
     // (changes counts) away. Centered mode opens the left pocket for the
     // standalone widgets (left margins only exist when centered).
     let area = Rect::new(0, 0, 80, 10);
@@ -711,7 +722,9 @@ fn overview_folded_sections_do_not_suppress_standalone_widgets() {
         "folded-out changes section must keep its standalone GitStatus widget: {:?}",
         outcome.visible.iter().map(|p| p.kind).collect::<Vec<_>>()
     );
-    // Sections the Overview does show stay suppressed exactly as before.
+    // Sections the Overview does show stay suppressed exactly as before,
+    // except the counts-only summaries (background, KV) whose docks keep
+    // carrying the details the Overview never renders.
     assert!(
         !outcome
             .visible

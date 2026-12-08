@@ -114,6 +114,14 @@ impl App {
             return false;
         }
         self.remote_todos_payload = Some((session_id, payload));
+        // Decode now, not lazily: with the todo card, todos view, and pinned
+        // band all closed (`display.pin_todos = false`), no `current_todo_state`
+        // call runs this turn, and the Overview's summary/items getters read
+        // the cache directly. A snapshot that changed must reach them too.
+        {
+            let payload = self.remote_todos_payload.as_ref().map(|(_, p)| p.as_str());
+            let _ = remote_cache::load(&self.remote_todos_cache, payload);
+        }
         self.refresh_todo_card_if_needed();
         self.refresh_todos_view_now();
         self.refresh_pinned_todos_now();

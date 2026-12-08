@@ -468,15 +468,20 @@ pub(super) fn wide_rows_that_fit(
         if wrapped.fragments.len() > space_left {
             straddled = true;
             consumed += 1;
-            display = band_rows;
+            // The straddled line continues full-width directly below the
+            // band (its remainder row), so it costs the band rows it filled
+            // plus one more display row, not just one display row.
+            display = band_rows + 1;
         } else {
             display += wrapped.fragments.len();
             consumed += 1;
             idx += 1;
         }
     }
-    let below = visible_height - display;
-    consumed += below.saturating_sub(straddled as usize);
+    // `display` already includes the straddle's remainder row, so the
+    // identity rows below are exactly what is left of the viewport.
+    let below = visible_height.saturating_sub(display.min(visible_height));
+    consumed += below;
     consumed.min(remaining)
 }
 
