@@ -213,7 +213,7 @@ async fn reload_grace_lets_short_tasks_finish_and_redelivers_completion() -> Res
     let status = manager
         .status(&info.task_id)
         .await
-        .ok_or_else(|| anyhow!("status should exist"))?;
+        .ok_or_else(|| anyhow::anyhow!("status should exist"))?;
     assert_eq!(status.status, BackgroundTaskStatus::Completed);
 
     let pending = manager

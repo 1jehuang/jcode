@@ -189,7 +189,7 @@ async fn approved_external_refresh_keeps_source_and_saved_login() {
     let selected = claude::load_credentials().unwrap();
     assert_eq!(selected.refresh_token, "external-source-refresh");
     let before = auth_bytes();
-    let external_before = std::fs::read(&external).unwrap();
+    let external_before = std::fs::read(external).unwrap();
     let mut polled = false;
     let refreshed = refresh_selected_with(&selected.refresh_token, |token| {
         let polled = &mut polled;
@@ -209,7 +209,7 @@ async fn approved_external_refresh_keeps_source_and_saved_login() {
     );
     assert_eq!(refreshed.access_token, "rotated-access");
     assert_eq!(auth_bytes(), before);
-    assert_eq!(std::fs::read(&external).unwrap(), external_before);
+    assert_eq!(std::fs::read(external).unwrap(), external_before);
     assert_eq!(
         claude::load_credentials().unwrap().access_token,
         "rotated-access"

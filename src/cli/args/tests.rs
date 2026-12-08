@@ -1,3 +1,4 @@
+use super::claude_login_tests::parse_login_args;
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
@@ -625,7 +626,7 @@ include!("login_flag_tests.rs");
 
 #[test]
 fn login_accepts_provider_positional() {
-    let args = Args::try_parse_from(["jcode", "login", "google"]).unwrap();
+    let args = parse_login_args(&["jcode", "login", "google"]).unwrap();
     match args.command {
         Some(Command::Login { provider, .. }) => {
             assert_eq!(provider, Some(ProviderChoice::Google));
@@ -637,7 +638,7 @@ fn login_accepts_provider_positional() {
 #[test]
 fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
     for action in ["--print-auth-url", "--complete", "--cancel"] {
-        let args = Args::try_parse_from([
+        let args = parse_login_args(&[
             "jcode",
             "login",
             "--provider",
@@ -656,16 +657,16 @@ fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
         "", ".", "..", "../other", "a/b", "a\\b", "a b", "a\n", "é", "a.json", "%2f", "x;touch",
     ] {
         assert!(
-            Args::try_parse_from(["jcode", "login", "--flow-id", id, "--print-auth-url"]).is_err(),
+            parse_login_args(&["jcode", "login", "--flow-id", id, "--print-auth-url"]).is_err(),
             "accepted {id:?}"
         );
     }
-    assert!(Args::try_parse_from(["jcode", "login", "--flow-id", &"a".repeat(65)]).is_err());
-    assert!(Args::try_parse_from(["jcode", "login", "--flow-id", &"a".repeat(64)]).is_ok());
-    assert!(Args::try_parse_from(["jcode", "login", "openai", "--cancel"]).is_err());
+    assert!(parse_login_args(&["jcode", "login", "--flow-id", &"a".repeat(65)]).is_err());
+    assert!(parse_login_args(&["jcode", "login", "--flow-id", &"a".repeat(64)]).is_ok());
+    assert!(parse_login_args(&["jcode", "login", "openai", "--cancel"]).is_err());
     for action in ["--print-auth-url", "--complete"] {
         assert!(
-            Args::try_parse_from([
+            parse_login_args(&[
                 "jcode",
                 "login",
                 "openai",
@@ -679,7 +680,7 @@ fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
     }
     for input in ["--callback-url", "--auth-code"] {
         assert!(
-            Args::try_parse_from([
+            parse_login_args(&[
                 "jcode",
                 "login",
                 "openai",
@@ -692,7 +693,7 @@ fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
             .is_err()
         );
         assert!(
-            Args::try_parse_from(["jcode", "login", "openai", "--flow-id", "safe", input, "-"])
+            parse_login_args(&["jcode", "login", "openai", "--flow-id", "safe", input, "-"])
                 .is_ok()
         );
     }
@@ -700,7 +701,7 @@ fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
 
 #[test]
 fn login_openai_compatible_scriptable_flags_parse() {
-    let args = Args::try_parse_from([
+    let args = parse_login_args(&[
         "jcode",
         "--provider",
         "openai-compatible",
@@ -730,7 +731,7 @@ fn login_openai_compatible_scriptable_flags_parse() {
 
 #[test]
 fn login_openai_compatible_accepts_global_provider_and_model_after_subcommand() {
-    let args = Args::try_parse_from([
+    let args = parse_login_args(&[
         "jcode",
         "login",
         "--provider",
@@ -754,7 +755,7 @@ fn login_openai_compatible_accepts_global_provider_and_model_after_subcommand() 
 
 #[test]
 fn login_scriptable_flags_parse() {
-    let args = Args::try_parse_from(["jcode", "login", "--print-auth-url", "--json"]).unwrap();
+    let args = parse_login_args(&["jcode", "login", "--print-auth-url", "--json"]).unwrap();
     match args.command {
         Some(Command::Login {
             print_auth_url,
@@ -775,7 +776,7 @@ fn login_scriptable_flags_parse() {
         other => panic!("unexpected command: {:?}", other),
     }
 
-    let args = Args::try_parse_from([
+    let args = parse_login_args(&[
         "jcode",
         "login",
         "--callback-url",
@@ -792,7 +793,7 @@ fn login_scriptable_flags_parse() {
         other => panic!("unexpected command: {:?}", other),
     }
 
-    let args = Args::try_parse_from(["jcode", "login", "--auth-code", "abc123"]).unwrap();
+    let args = parse_login_args(&["jcode", "login", "--auth-code", "abc123"]).unwrap();
     match args.command {
         Some(Command::Login { auth_code, .. }) => {
             assert_eq!(auth_code.as_deref(), Some("abc123"));
@@ -800,7 +801,7 @@ fn login_scriptable_flags_parse() {
         other => panic!("unexpected command: {:?}", other),
     }
 
-    let args = Args::try_parse_from([
+    let args = parse_login_args(&[
         "jcode",
         "login",
         "--complete",
@@ -821,7 +822,7 @@ fn login_scriptable_flags_parse() {
         other => panic!("unexpected command: {:?}", other),
     }
 
-    let args = Args::try_parse_from([
+    let args = parse_login_args(&[
         "jcode",
         "login",
         "--provider",

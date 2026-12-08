@@ -177,7 +177,7 @@ fn native_stage_success_imports_without_overwriting_previous_account() {
     )
     .unwrap();
     assert_eq!(
-        auth::claude::load_credentials_for_account("claude-otter")
+        auth::claude::load_credentials_for_account(&auth::claude::primary_account_label())
             .unwrap()
             .access_token,
         "account-a-access"
