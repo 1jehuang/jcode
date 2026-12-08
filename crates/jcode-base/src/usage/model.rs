@@ -385,6 +385,9 @@ pub struct AccountUsageSnapshot {
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
     pub seven_day_ratio: Option<f32>,
+    pub five_hour_resets_at: Option<String>,
+    pub seven_day_resets_at: Option<String>,
+    /// First available reset retained for compact account summaries.
     pub resets_at: Option<String>,
     pub error: Option<String>,
 }

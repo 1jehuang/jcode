@@ -1061,6 +1061,43 @@ impl AnthropicProvider {
         }
     }
 
+    fn serving_oauth_account(&self) -> Option<auth::claude::AnthropicAccount> {
+        if self.tenant.is_some() {
+            return None;
+        }
+        if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
+        {
+            return None;
+        }
+        let cached = match self.credentials.try_read() {
+            Ok(cached) => cached,
+            Err(error) => {
+                jcode_base::logging::debug(&format!(
+                    "Anthropic account identity deferred while credentials are in use: {error}"
+                ));
+                return None;
+            }
+        };
+        let accounts = match auth::claude::list_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                jcode_base::logging::warn(&format!(
+                    "Cannot read Anthropic OAuth account identities: {error:#}"
+                ));
+                return None;
+            }
+        };
+        // An explicit binding identifies the next request even before its token is cached.
+        if let Some(label) = self.oauth_account_label() {
+            return accounts.into_iter().find(|account| account.label == label);
+        }
+        let cached = cached.as_ref()?;
+        accounts.into_iter().find(|account| {
+            (!cached.access_token.is_empty() && account.access == cached.access_token)
+                || (!cached.refresh_token.is_empty() && account.refresh == cached.refresh_token)
+        })
+    }
+
     fn oauth_refresh_label(&self) -> Option<String> {
         if self.tenant.is_some() {
             return None;
@@ -1598,49 +1635,13 @@ impl Provider for AnthropicProvider {
             .clone()
     }
 
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        self.serving_oauth_account().map(|account| account.label)
+    }
+
     fn active_oauth_account_email(&self) -> Option<String> {
-        if self.tenant.is_some() {
-            return None;
-        }
-        if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
-        {
-            return None;
-        }
-        let cached = match self.credentials.try_read() {
-            Ok(cached) => cached,
-            Err(error) => {
-                jcode_base::logging::debug(&format!(
-                    "Anthropic account identity deferred while credentials are in use: {error}"
-                ));
-                return None;
-            }
-        };
-        let accounts = match auth::claude::list_accounts() {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                jcode_base::logging::warn(&format!(
-                    "Cannot read Anthropic OAuth account identities: {error:#}"
-                ));
-                return None;
-            }
-        };
-        let Some(cached) = cached.as_ref() else {
-            // Binding an account clears the token cache until the next request.
-            // The explicit binding still names the exact account that will
-            // serve, so a just-switched route can show its identity at once.
-            // An unbound runtime stays unknown: never guess the global account.
-            let label = self.oauth_account_label()?;
-            return accounts
-                .into_iter()
-                .find(|account| account.label == label)
-                .and_then(|account| account.email);
-        };
-        accounts.into_iter().find_map(|account| {
-            let matches = (!cached.access_token.is_empty()
-                && account.access == cached.access_token)
-                || (!cached.refresh_token.is_empty() && account.refresh == cached.refresh_token);
-            matches.then_some(account.email).flatten()
-        })
+        self.serving_oauth_account()
+            .and_then(|account| account.email)
     }
 
     fn set_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> Result<()> {

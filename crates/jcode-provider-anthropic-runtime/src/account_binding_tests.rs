@@ -88,11 +88,17 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
         .unwrap();
     assert_eq!(provider.oauth_account_label(), None);
     assert_eq!(provider.active_oauth_account_email(), None);
+    assert_eq!(provider.serving_oauth_account_label(), None);
     provider.get_access_token().await.unwrap();
     auth::claude::set_active_account(&work).unwrap();
     assert_eq!(
         provider.active_oauth_account_email().as_deref(),
         Some("personal@example.com")
+    );
+
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some(personal.as_str())
     );
 
     // A concurrently rotated access token still matches the held refresh identity.
@@ -108,11 +114,33 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
         Some("personal@example.com")
     );
 
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some(personal.as_str())
+    );
+
     // Auto falling back to a direct key must not expose the old OAuth cache.
     provider.request_credential.store(2, Ordering::Release);
     assert_eq!(provider.active_oauth_account_email(), None);
+    assert_eq!(provider.serving_oauth_account_label(), None);
     provider.request_credential.store(0, Ordering::Release);
     assert_eq!(provider.active_oauth_account_email(), None);
+    assert_eq!(provider.serving_oauth_account_label(), None);
+
+    // Account failover clears the previous bearer before loading the next binding.
+    provider.set_oauth_account(Some(&work)).unwrap();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some(work.as_str())
+    );
+    assert_eq!(provider.get_access_token().await.unwrap().0, "work-access");
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some(work.as_str())
+    );
 }
 
 /// Switching to a saved account must identify it immediately, before the
@@ -135,9 +163,14 @@ fn active_oauth_email_is_known_right_after_binding_an_account() {
         provider.active_oauth_account_email().as_deref(),
         Some("work@example.com")
     );
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some(work.as_str())
+    );
     // Unbinding returns to unknown rather than the global active account.
     provider.set_oauth_account(None).unwrap();
     assert_eq!(provider.active_oauth_account_email(), None);
+    assert_eq!(provider.serving_oauth_account_label(), None);
 }
 
 #[tokio::test]

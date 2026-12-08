@@ -32,6 +32,8 @@ fn snapshot() -> AccountUsageSnapshot {
         five_hour_ratio: Some(1.0),
         secondary_label: Some("7-day".into()),
         seven_day_ratio: Some(0.0),
+        five_hour_resets_at: Some("2099-01-01T00:00:00Z".into()),
+        seven_day_resets_at: Some("2099-01-06T00:00:00Z".into()),
         resets_at: Some("2099-01-01T00:00:00Z".into()),
         error: None,
     }
@@ -88,8 +90,8 @@ fn remote_sidebar_usage_uses_bound_label_not_global_account() {
         assert_eq!(info.five_hour, 1.0);
         assert_eq!(info.seven_day, 0.0);
         assert_eq!(info.output_tps, Some(42.0));
-        assert!(info.five_hour_resets_at.is_none());
-        assert!(info.seven_day_resets_at.is_none());
+        assert_eq!(info.five_hour_resets_at, snapshot().five_hour_resets_at);
+        assert_eq!(info.seven_day_resets_at, snapshot().seven_day_resets_at);
     }
 }
 
@@ -157,7 +159,7 @@ fn remote_sidebar_usage_preserves_weekly_only_and_unavailable_snapshots() {
         assert!(info.primary_limit_label.is_none());
         assert_eq!(info.secondary_limit_label.as_deref(), Some("7-day"));
         assert_eq!(info.seven_day, 0.0);
-        assert_eq!(info.seven_day_resets_at, usage.resets_at);
+        assert_eq!(info.seven_day_resets_at, usage.seven_day_resets_at);
         for error in ["HTTP 429", "HTTP 401", "connection failed"] {
             usage.error = Some(error.into());
             let info = remote_oauth_widget_usage(provider, Some(&usage), false, None);
@@ -333,4 +335,25 @@ fn selected_claude_panel_tracks_serving_account_and_never_borrows_other_quota() 
     assert_eq!(remote.usage_info.unwrap().five_hour, 0.1);
     crate::usage::clear_remote_account_usage();
     assert!(!app.info_widget_data().usage_info.unwrap().available);
+}
+
+#[test]
+fn legacy_remote_reset_is_used_only_for_a_single_known_window() {
+    for (provider, _) in providers() {
+        let mut usage = snapshot();
+        usage.five_hour_resets_at = None;
+        usage.seven_day_resets_at = None;
+        let both = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert!(both.five_hour_resets_at.is_none());
+        assert!(both.seven_day_resets_at.is_none());
+        usage.seven_day_ratio = None;
+        let primary = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert_eq!(primary.five_hour_resets_at, usage.resets_at);
+        assert!(primary.seven_day_resets_at.is_none());
+        usage.five_hour_ratio = None;
+        usage.seven_day_ratio = Some(0.5);
+        let secondary = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert_eq!(secondary.seven_day_resets_at, usage.resets_at);
+        assert!(secondary.five_hour_resets_at.is_none());
+    }
 }

@@ -111,19 +111,27 @@ fn remote_oauth_widget_usage(
             .map(crate::tui::app::helpers::mask_email),
         primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
         five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
-        // The cache stores the first available reset, not which window it belongs to.
-        five_hour_resets_at: snapshot
-            .five_hour_ratio
-            .filter(|_| snapshot.seven_day_ratio.is_none())
-            .and(snapshot.resets_at.clone()),
+        five_hour_resets_at: snapshot.five_hour_ratio.and(
+            snapshot.five_hour_resets_at.clone().or_else(|| {
+                // Daemon snapshots carry one reset without window provenance.
+                snapshot
+                    .resets_at
+                    .clone()
+                    .filter(|_| snapshot.seven_day_ratio.is_none())
+            }),
+        ),
         secondary_limit_label: snapshot
             .seven_day_ratio
             .and(snapshot.secondary_label.clone()),
         seven_day: snapshot.seven_day_ratio.unwrap_or(0.0),
-        seven_day_resets_at: snapshot
-            .seven_day_ratio
-            .filter(|_| snapshot.five_hour_ratio.is_none())
-            .and(snapshot.resets_at.clone()),
+        seven_day_resets_at: snapshot.seven_day_ratio.and(
+            snapshot.seven_day_resets_at.clone().or_else(|| {
+                snapshot
+                    .resets_at
+                    .clone()
+                    .filter(|_| snapshot.five_hour_ratio.is_none())
+            }),
+        ),
         output_tps,
         limit_reached: quota_rejected,
         available: snapshot.error.is_none()

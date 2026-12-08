@@ -127,6 +127,8 @@ pub fn remote_account_list() -> Option<(Vec<AccountUsageSnapshot>, Vec<AccountUs
                 five_hour_ratio: data.five_hour_ratio,
                 secondary_label: data.secondary_label.clone(),
                 seven_day_ratio: data.seven_day_ratio,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 resets_at: data.resets_at.clone(),
                 error: data.error.clone(),
             })
@@ -173,6 +175,8 @@ impl RemoteAccounts {
             five_hour_ratio: data.five_hour_ratio,
             secondary_label: data.secondary_label.clone(),
             seven_day_ratio: data.seven_day_ratio,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: data.resets_at.clone(),
             error: data.error.clone(),
         })

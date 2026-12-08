@@ -367,11 +367,15 @@ fn detail(state: impl Into<CredentialStatus>, label: String, selected: bool) -> 
 }
 
 #[cfg(test)]
+#[path = "account_router_quota_tests.rs"]
+mod quota_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::{ActiveCredential, ProviderAuth};
 
-    fn text(lines: Vec<Line<'static>>) -> String {
+    pub(super) fn text(lines: Vec<Line<'static>>) -> String {
         lines
             .iter()
             .map(|line| {
@@ -382,32 +386,6 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn remote_rows_mask_email_and_show_quota() {
-        let account = crate::usage::AccountUsageSnapshot {
-            additional_windows: Vec::new(),
-            label: "work".into(),
-            email: Some("jeremy@example.com".into()),
-            exhausted: false,
-            primary_label: Some("5-hour".into()),
-            five_hour_ratio: Some(0.15),
-            secondary_label: None,
-            seven_day_ratio: None,
-            resets_at: None,
-            error: None,
-        };
-        let out = text(remote_inventory_lines(
-            &[],
-            &[account],
-            "openai",
-            Some("work"),
-        ));
-        assert!(out.contains("openai"), "{out}");
-        assert!(out.contains("j***y@example.com"), "{out}");
-        assert!(!out.contains("jeremy@"), "{out}");
-        assert!(out.contains("85%"), "{out}");
     }
 
     #[test]
@@ -425,6 +403,8 @@ mod tests {
                 usage_ratio: 0.73,
                 resets_at: None,
             }],
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -487,6 +467,8 @@ mod tests {
                     resets_at: None,
                 },
             ],
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -851,6 +833,8 @@ mod tests {
             five_hour_ratio: Some(0.48),
             secondary_label: None,
             seven_day_ratio: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -895,6 +879,8 @@ mod tests {
             five_hour_ratio: Some(0.48),
             secondary_label: None,
             seven_day_ratio: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -1025,6 +1011,8 @@ mod tests {
             five_hour_ratio: None,
             secondary_label: None,
             seven_day_ratio: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -1126,6 +1114,8 @@ mod tests {
             five_hour_ratio: None,
             secondary_label: Some("7-day window".into()),
             seven_day_ratio: Some(0.0),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };
@@ -1157,6 +1147,8 @@ mod tests {
             five_hour_ratio: Some(0.48),
             secondary_label: None,
             seven_day_ratio: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: None,
         };

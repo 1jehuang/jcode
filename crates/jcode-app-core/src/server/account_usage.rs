@@ -219,6 +219,8 @@ mod tests {
             five_hour_ratio: Some(1.0),
             secondary_label: None,
             seven_day_ratio: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             resets_at: None,
             error: error.map(str::to_string),
         }
