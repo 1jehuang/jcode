@@ -9,6 +9,7 @@ impl AnthropicProvider {
         &self,
         pin: Option<jcode_provider_core::AccountPin>,
     ) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
         let pin = pin
             .as_ref()
             .map(auth::account_pins::normalize_claude_pin)
@@ -23,6 +24,7 @@ impl AnthropicProvider {
         &self,
         pin: &jcode_provider_core::AccountPin,
     ) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
         let scope = jcode_provider_core::AccountScope::Pinned(pin.clone());
         if self.oauth_account_scope() == scope {
             return Ok(());
@@ -53,13 +55,13 @@ impl AnthropicProvider {
 }
 
 pub(super) fn initial_model(scope: &jcode_provider_core::AccountScope) -> String {
-    std::env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
+    jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
         let exhausted = if matches!(scope, jcode_provider_core::AccountScope::Legacy) {
             jcode_base::usage::active_claude_usage_exhausted_sync()
         } else if AnthropicCredentialMode::from_runtime_env(
             jcode_provider_core::DualAuthProvider::Anthropic,
         ) == AnthropicCredentialMode::ApiKey
-            || std::env::var_os("JCODE_ANTHROPIC_API_BASE").is_some()
+            || jcode_env::var_os("JCODE_ANTHROPIC_API_BASE").is_some()
         {
             false
         } else {
@@ -85,7 +87,7 @@ pub(super) fn prefetch_usage(scope: jcode_provider_core::AccountScope) {
         && (AnthropicCredentialMode::from_runtime_env(
             jcode_provider_core::DualAuthProvider::Anthropic,
         ) == AnthropicCredentialMode::ApiKey
-            || std::env::var_os("JCODE_ANTHROPIC_API_BASE").is_some())
+            || jcode_env::var_os("JCODE_ANTHROPIC_API_BASE").is_some())
     {
         return;
     }

@@ -49,25 +49,25 @@ fn rounded_pill_caps_supported() -> bool {
         if cfg!(test) {
             return true;
         }
-        if let Ok(raw) = std::env::var("JCODE_ROUNDED_PILLS") {
+        if let Ok(raw) = jcode_env::var("JCODE_ROUNDED_PILLS") {
             match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => return true,
                 "0" | "false" | "no" | "off" => return false,
                 _ => {}
             }
         }
-        if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+        if let Ok(tp) = jcode_env::var("TERM_PROGRAM") {
             let tp = tp.to_ascii_lowercase();
             if tp == "ghostty" || tp == "apple_terminal" || tp == "vscode" {
                 return false;
             }
         }
-        if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-            || std::env::var("GHOSTTY_BIN_DIR").is_ok()
+        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
         {
             return false;
         }
-        if let Ok(term) = std::env::var("TERM")
+        if let Ok(term) = jcode_env::var("TERM")
             && term.to_ascii_lowercase().contains("ghostty")
         {
             return false;
@@ -696,6 +696,10 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             push_esc_skip_hint(&mut lines, align);
             return lines;
         }
+        OnboardingWelcomeKind::Serverless(view) => {
+            lines.extend(serverless_page_lines(&view, align));
+            return lines;
+        }
         OnboardingWelcomeKind::Suggestions => {}
     }
 
@@ -806,4 +810,170 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
         Paragraph::new(body).alignment(Alignment::Center),
         chunks[idx],
     );
+}
+
+/// The serverless runtime page: what it is, the free hours, and how to create
+/// the Jcode account (detected email, another email, Google, or skip).
+fn serverless_page_lines(
+    view: &crate::tui::ServerlessView,
+    align: Alignment,
+) -> Vec<Line<'static>> {
+    use crate::tui::ServerlessViewStep as Step;
+    let accent = Style::default()
+        .fg(welcome_accent())
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(dim_color());
+    let text = |s: String, style: Style| Line::from(Span::styled(s, style)).alignment(align);
+    let mut lines = vec![
+        Line::from(""),
+        text("Serverless Jcode runtime".into(), accent),
+        text(
+            "Sessions keep running in the cloud, even when your laptop sleeps.".into(),
+            dim,
+        ),
+        text("Tools still run on this computer by default.".into(), dim),
+        Line::from(""),
+        text(
+            format!(
+                "Free: {} serverless session hours per user per month.",
+                view.free_hours
+            ),
+            Style::default().fg(rgb(120, 200, 140)),
+        ),
+        text("Local sessions remain unrestricted.".into(), dim),
+        Line::from(""),
+    ];
+    match &view.step {
+        Step::Choose => {
+            lines.push(text("Create your free account with:".into(), accent));
+            lines.push(Line::from(""));
+            // Lay the options out as one aligned column: pills share a width
+            // and captions are padded to a shared width, so every centered
+            // row starts at the same column. Long captions are truncated.
+            use unicode_width::UnicodeWidthStr;
+            const MAX_CAPTION: usize = 36;
+            let captions: Vec<String> = view
+                .options
+                .iter()
+                .map(|(_, c, _)| truncate_cells(c, MAX_CAPTION))
+                .collect();
+            let label_w = view
+                .options
+                .iter()
+                .map(|(l, _, _)| l.width())
+                .max()
+                .unwrap_or(0);
+            let caption_w = captions.iter().map(|c| c.width()).max().unwrap_or(0);
+            for (i, (label, _, is_skip)) in view.options.iter().enumerate() {
+                let focused = i == view.cursor;
+                let caption = &captions[i];
+                let padded = format!("{label}{}", " ".repeat(label_w - label.width()));
+                let mut spans = lozenge_pill_spans(&padded, focused);
+                if caption_w > 0 {
+                    spans.push(Span::styled(
+                        format!("  {caption}{}", " ".repeat(caption_w - caption.width())),
+                        dim,
+                    ));
+                }
+                if *is_skip && i > 0 {
+                    lines.push(Line::from(""));
+                }
+                lines.push(Line::from(spans).alignment(align));
+            }
+        }
+        Step::EnterEmail => {
+            lines.push(text("Your email:".into(), accent));
+            lines.push(text(format!("{}▏", view.input), Style::default()));
+            lines.push(Line::from(""));
+            lines.push(text(
+                "Enter to send a sign-in code · Esc to go back".into(),
+                dim,
+            ));
+        }
+        Step::EnterCode { email } => {
+            lines.push(text(format!("We sent a 6-digit code to {email}"), accent));
+            let mut code: String = view.input.clone();
+            while code.chars().count() < 6 {
+                code.push('_');
+            }
+            let spaced: String = code
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(text(spaced, Style::default().add_modifier(Modifier::BOLD)));
+            lines.push(Line::from(""));
+            lines.push(text("Type the code · Esc to go back".into(), dim));
+        }
+        Step::Browser => {
+            lines.push(text("Continue with Google in your browser…".into(), accent));
+            lines.push(text("Esc to go back".into(), dim));
+        }
+    }
+    if view.busy {
+        lines.push(text("Working…".into(), dim));
+    }
+    if let Some(error) = &view.error {
+        lines.push(Line::from(""));
+        lines.push(text(error.clone(), Style::default().fg(rgb(230, 120, 120))));
+    }
+    if matches!(view.step, Step::Choose) {
+        lines.push(Line::from(""));
+        lines.push(text(
+            "Enter to choose · Esc to skip (not recommended)".into(),
+            dim,
+        ));
+    }
+    lines
+}
+
+/// Truncate to `max` display cells, ending with an ellipsis when cut.
+fn truncate_cells(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod serverless_allowance_tests {
+    use super::*;
+
+    #[test]
+    fn serverless_onboarding_scopes_monthly_allowance_to_serverless_sessions() {
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        let rendered = serverless_page_lines(&view, Alignment::Left)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("50 serverless session hours per user per month"));
+        assert!(rendered.contains("Local sessions remain unrestricted."));
+        assert!(!rendered.to_lowercase().contains("token"));
+    }
 }

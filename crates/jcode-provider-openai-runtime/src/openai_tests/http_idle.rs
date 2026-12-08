@@ -85,6 +85,8 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
     while let Some(event) = rx.recv().await {
         events.push(event.unwrap());
     }
+    assert!(matches!(events.first(), Some(StreamEvent::StatusDetail { detail }) if detail == "fixture"));
+    assert!(matches!(events.get(1), Some(StreamEvent::ConnectionPhase { phase }) if *phase == jcode_message_types::ConnectionPhase::Authenticating));
     if complete {
         assert!(result.is_ok(), "{result:?}");
         assert!(

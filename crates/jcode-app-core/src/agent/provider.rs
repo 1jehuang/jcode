@@ -555,9 +555,13 @@ impl Agent {
                 self.provider.name(),
                 self.session.provider_key.as_deref(),
             );
-        if let Some(route) = crate::provider::account_routes::selected_native_credential_route(
-            self.provider.as_ref(),
-        ) {
+        if let Some(method) = self.provider.active_route_api_method() {
+            self.session.route_api_method = Some(method);
+        } else if let Some(route) =
+            crate::provider::account_routes::selected_native_credential_route(
+                self.provider.as_ref(),
+            )
+        {
             self.session.route_api_method = Some(route);
         } else if self
             .session
@@ -710,6 +714,9 @@ impl Agent {
     /// swarm agents inherit this so they reconstruct the coordinator's exact
     /// auth route instead of falling back to the config default.
     pub fn session_route_api_method(&self) -> Option<String> {
+        if let Some(method) = self.provider.active_route_api_method() {
+            return Some(method);
+        }
         if let Some((method, label)) =
             crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
         {

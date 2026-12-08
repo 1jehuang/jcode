@@ -18,7 +18,7 @@ pub(super) fn auto_reload_loop_guard_tripped_at(raw: Option<&str>, now_secs: u64
 }
 
 pub(super) fn clear_auto_reload_loop_guard() {
-    if std::env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
+    if jcode_env::var_os(AUTO_RELOAD_LOOP_GUARD_ENV).is_some() {
         crate::env::remove_var(AUTO_RELOAD_LOOP_GUARD_ENV);
     }
 }

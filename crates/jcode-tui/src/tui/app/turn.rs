@@ -1,8 +1,8 @@
 #[path = "turn_system_reminder.rs"]
 pub(super) mod system_reminder;
 use super::*;
-
 use crate::message::ToolDefinition;
+use crate::provider::account_routes::{ensure_account_identity, retain_session_account_pins};
 
 #[path = "turn_streaming_tools.rs"]
 mod streaming_tools;
@@ -23,15 +23,8 @@ impl App {
         let mut status_spinner_renderer = super::run_shell::StatusSpinnerRenderer::default();
 
         'turn_loop: loop {
-            crate::provider::account_routes::retain_session_account_pins(
-                self.provider.as_ref(),
-                &self.session,
-                None,
-            );
-            crate::provider::account_routes::ensure_account_identity(
-                self.provider.as_ref(),
-                &self.session,
-            )?;
+            retain_session_account_pins(self.provider.as_ref(), &self.session, None);
+            ensure_account_identity(self.provider.as_ref(), &self.session)?;
             self.streaming.response_output.reset();
             // Mark the turn as in-flight work: from here until the turn ends,
             // missing progress beats mean a real hang, not an idle client.

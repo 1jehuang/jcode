@@ -15,7 +15,7 @@ impl SourceFixture {
             "CLAUDE_CODE_OAUTH_TOKEN",
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         ]
-        .map(|key| (key, std::env::var_os(key)));
+        .map(|key| (key, jcode_env::var_os(key)));
         for (key, _) in &env {
             crate::env::remove_var(key);
         }

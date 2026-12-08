@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod catalog;
 
 #[cfg(feature = "aws-sdk")]
@@ -105,50 +106,13 @@ pub struct BedrockProvider {
     legacy_models: Arc<RwLock<HashSet<String>>>,
 }
 
+#[path = "default_model.rs"]
+mod default_model;
+
 impl BedrockProvider {
-    /// The built-in placeholder model used when nothing was configured. Callers
-    /// that know the live catalog replace it via
-    /// [`Self::replace_placeholder_default_model`].
-    pub const PLACEHOLDER_DEFAULT_MODEL: &'static str = DEFAULT_MODEL;
-
-    /// Swap the stale placeholder default for `model` (chosen by the caller from
-    /// this provider's usable routes). No-op when `JCODE_BEDROCK_MODEL` is set or
-    /// the current model is anything other than the placeholder, so explicit
-    /// user, env and session choices always win. Returns whether it switched.
-    pub fn replace_placeholder_default_model(&self, model: &str) -> bool {
-        if std::env::var_os("JCODE_BEDROCK_MODEL").is_some()
-            || model.trim().is_empty()
-            // Resolve the built-in flagship against the runtime client's actual
-            // region, not an automatically ranked global/foreign catalog route.
-            || Self::normalize_model_id(model) == DEFAULT_MODEL
-        {
-            return false;
-        }
-        match self.model.write() {
-            Ok(mut current) if current.as_str() == DEFAULT_MODEL && current.as_str() != model => {
-                jcode_logging::info(&format!(
-                    "Bedrock default model {DEFAULT_MODEL} -> {model} (newest flagship in catalog)"
-                ));
-                *current = model.to_string();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a live or cached `ListFoundationModels` catalog is loaded. Without
-    /// one, only the hardcoded known list is available and its availability
-    /// flags (inference-profile requirements) are unverified.
-    pub fn has_catalog(&self) -> bool {
-        self.fetched_models
-            .read()
-            .map(|models| !models.is_empty())
-            .unwrap_or(false)
-    }
-
     pub fn new() -> Self {
         let model =
-            std::env::var("JCODE_BEDROCK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+            jcode_env::var("JCODE_BEDROCK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
         let provider = Self {
             model: Arc::new(RwLock::new(model)),
             effort: Arc::new(RwLock::new(Self::env_or_config("JCODE_BEDROCK_EFFORT"))),
@@ -163,7 +127,7 @@ impl BedrockProvider {
     }
 
     pub fn has_credentials() -> bool {
-        let explicitly_enabled = std::env::var("JCODE_BEDROCK_ENABLE")
+        let explicitly_enabled = jcode_env::var("JCODE_BEDROCK_ENABLE")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
@@ -174,12 +138,12 @@ impl BedrockProvider {
         let has_region = Self::configured_region().is_some();
         let has_credential_hint = Self::configured_bearer_token().is_some()
             || Self::configured_profile().is_some()
-            || std::env::var_os("AWS_ACCESS_KEY_ID").is_some()
-            || std::env::var_os("AWS_WEB_IDENTITY_TOKEN_FILE").is_some()
-            || std::env::var_os("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").is_some()
-            || std::env::var_os("AWS_CONTAINER_CREDENTIALS_FULL_URI").is_some()
-            || std::env::var_os("AWS_SHARED_CREDENTIALS_FILE").is_some()
-            || std::env::var_os("AWS_CONFIG_FILE").is_some();
+            || jcode_env::var_os("AWS_ACCESS_KEY_ID").is_some()
+            || jcode_env::var_os("AWS_WEB_IDENTITY_TOKEN_FILE").is_some()
+            || jcode_env::var_os("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").is_some()
+            || jcode_env::var_os("AWS_CONTAINER_CREDENTIALS_FULL_URI").is_some()
+            || jcode_env::var_os("AWS_SHARED_CREDENTIALS_FILE").is_some()
+            || jcode_env::var_os("AWS_CONFIG_FILE").is_some();
 
         has_region && has_credential_hint
     }
@@ -233,7 +197,7 @@ impl BedrockProvider {
 
     #[cfg(feature = "aws-sdk")]
     async fn validate_credentials_if_requested() -> Result<()> {
-        let validate = std::env::var("JCODE_BEDROCK_VALIDATE_STS")
+        let validate = jcode_env::var("JCODE_BEDROCK_VALIDATE_STS")
             .ok()
             .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
             .unwrap_or(false);
@@ -275,7 +239,7 @@ impl BedrockProvider {
     }
 
     fn env_or_config(name: &str) -> Option<String> {
-        std::env::var(name)
+        jcode_env::var(name)
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -606,19 +570,19 @@ impl BedrockProvider {
 
     #[cfg(feature = "aws-sdk")]
     fn inference_config(model: &str) -> Option<InferenceConfiguration> {
-        let max_tokens = std::env::var("JCODE_BEDROCK_MAX_TOKENS")
+        let max_tokens = jcode_env::var("JCODE_BEDROCK_MAX_TOKENS")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .filter(|v| *v > 0);
-        let temperature = std::env::var("JCODE_BEDROCK_TEMPERATURE")
+        let temperature = jcode_env::var("JCODE_BEDROCK_TEMPERATURE")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| (0.0..=1.0).contains(v));
-        let top_p = std::env::var("JCODE_BEDROCK_TOP_P")
+        let top_p = jcode_env::var("JCODE_BEDROCK_TOP_P")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| (0.0..=1.0).contains(v));
-        let stop_sequences = std::env::var("JCODE_BEDROCK_STOP_SEQUENCES")
+        let stop_sequences = jcode_env::var("JCODE_BEDROCK_STOP_SEQUENCES")
             .ok()
             .map(|v| {
                 v.split(',')

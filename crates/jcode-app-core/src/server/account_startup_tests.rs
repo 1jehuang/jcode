@@ -29,7 +29,7 @@ impl Home {
         ];
         let saved = keys
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         for key in &keys[..7] {
             std::fs::create_dir_all(sandbox.root().join(key)).unwrap();

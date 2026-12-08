@@ -2,7 +2,7 @@ use super::tests::{TestHome, openai_account};
 use super::*;
 
 fn saved(provider: &str, name: &str) -> String {
-    if provider == "openai" {
+    let label = if provider == "openai" {
         openai_account(name, name)
     } else {
         claude::upsert_account(claude::AnthropicAccount {
@@ -16,7 +16,9 @@ fn saved(provider: &str, name: &str) -> String {
             scopes: vec![],
         })
         .unwrap()
-    }
+    };
+    rename(provider, &label, name).unwrap();
+    name.to_owned()
 }
 fn rename(provider: &str, old: &str, new: &str) -> Result<()> {
     if provider == "openai" {

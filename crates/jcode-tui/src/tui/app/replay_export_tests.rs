@@ -149,7 +149,7 @@ async fn replay_has_no_live_startup_widgets_or_todo_completion_actions() {
 #[test]
 fn historical_frames_use_production_draw_and_never_current_todo_files() {
     const CHILD: &str = "JCODE_TEST_HISTORICAL_EXPORT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.toml"),
@@ -157,7 +157,7 @@ fn historical_frames_use_production_draw_and_never_current_todo_files() {
         )
         .unwrap();
         let name = std::thread::current().name().unwrap().to_owned();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .env("JCODE_HOME", home.path())
