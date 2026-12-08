@@ -25,7 +25,7 @@
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1307,
     "crates/jcode-tui/src/tui/app/tests.rs": 1892,
     "crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_01.rs": 1561,
-    "crates/jcode-tui/src/tui/app/tests/commands_accounts_02/part_01.rs": 1222,
+    "crates/jcode-tui/src/tui/app/tests/commands_accounts_02/part_01.rs": 1243,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3337,
     "crates/jcode-tui/src/tui/app/tests/onboarding_flow.rs": 1760,
     "crates/jcode-tui/src/tui/app/tests/remote_events_reload_01/part_01.rs": 1689,
