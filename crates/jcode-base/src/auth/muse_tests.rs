@@ -78,7 +78,7 @@ fn last_body(server: &StubServer) -> String {
 
 fn sandbox_with_opt_in() -> (crate::auth::test_sandbox::AuthTestSandbox, Option<String>) {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("sandbox");
-    let previous = std::env::var(EXPERIMENTAL_ENV_VAR).ok();
+    let previous = jcode_env::var(EXPERIMENTAL_ENV_VAR).ok();
     crate::env::set_var(EXPERIMENTAL_ENV_VAR, "1");
     (sandbox, previous)
 }
@@ -245,7 +245,7 @@ async fn begin_login_rejects_missing_codes() {
 #[tokio::test]
 async fn begin_login_requires_opt_in() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().expect("sandbox");
-    let previous = std::env::var(EXPERIMENTAL_ENV_VAR).ok();
+    let previous = jcode_env::var(EXPERIMENTAL_ENV_VAR).ok();
     crate::env::remove_var(EXPERIMENTAL_ENV_VAR);
     let client = http_client().unwrap();
 

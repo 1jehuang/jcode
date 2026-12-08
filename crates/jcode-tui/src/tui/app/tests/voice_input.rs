@@ -241,7 +241,7 @@ fn server_voice_activity_requests_redraw_and_allows_unfocused_repaint() {
 #[test]
 fn unfocused_session_id_does_not_clobber_last_focused_session() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
 

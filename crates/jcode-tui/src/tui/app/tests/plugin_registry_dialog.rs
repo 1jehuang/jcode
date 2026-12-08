@@ -4,7 +4,7 @@ use crate::plugin::{PluginManager, PluginScope};
 fn fixture(check: impl FnOnce(&std::path::Path, &PluginManager, std::path::PathBuf)) {
     with_temp_jcode_home(|| {
         let _env = EnvRestoreGuard::capture(["JCODE_GLOBAL_HOME"]);
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap());
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
         crate::env::set_var("JCODE_GLOBAL_HOME", &home);
         let project = home.join("project");
         let market = home.join("market");
@@ -31,7 +31,7 @@ fn plugin_registry_dialog_actual_input_stays_responsive_and_keeps_transaction_af
     fixture(|market, manager, project| {
         manager.add_marketplace(market.to_str().unwrap()).unwrap();
         manager.install("demo@fixture", PluginScope::User).unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap());
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -111,7 +111,7 @@ fn plugin_registry_dialog_browse_is_inert_and_actual_frame_is_interactive() {
         assert!(app.dialog.is_some());
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.dialog.is_none());
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap());
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
         assert!(
             !home.join("plugin-catalogs").exists(),
             "browse must not install a suggested source"
@@ -170,10 +170,13 @@ fn plugin_registry_dialog_ssh_never_reads_or_mutates_laptop_registry() {
     ) {
         return;
     }
-    crate::env::set_var("JCODE_GLOBAL_HOME", std::env::var_os("JCODE_HOME").unwrap());
+    crate::env::set_var(
+        "JCODE_GLOBAL_HOME",
+        jcode_env::var_os("JCODE_HOME").unwrap(),
+    );
     fixture(|market, manager, project| {
         manager.add_marketplace(market.to_str().unwrap()).unwrap();
-        let home = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap());
+        let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
         let registry = home.join("plugin-catalogs/registry.json");
         let before = std::fs::read(&registry).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()

@@ -21,14 +21,6 @@ impl RegisteredCommand {
         }
     }
 
-    const fn remote(name: &'static str, help: &'static str) -> Self {
-        Self {
-            name,
-            help,
-            hidden: false,
-        }
-    }
-
     const fn hidden(name: &'static str, help: &'static str) -> Self {
         Self {
             name,
@@ -248,13 +240,13 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/screenshot-mode", "Toggle screenshot capture mode"),
     RegisteredCommand::public("/screenshot", "Capture a screenshot debug state"),
     RegisteredCommand::public("/record", "Record a demo capture"),
-    RegisteredCommand::remote("/client-reload", "Force reload client binary"),
-    RegisteredCommand::remote("/server-reload", "Force reload server binary"),
-    RegisteredCommand::remote(
+    RegisteredCommand::public("/client-reload", "Force reload client binary"),
+    RegisteredCommand::public("/server-reload", "Force reload server binary"),
+    RegisteredCommand::public(
         "/continue",
         "Continue every interrupted live session that would auto-resume",
     ),
-    RegisteredCommand::remote("/resumeall", "Alias for /continue"),
+    RegisteredCommand::public("/resumeall", "Alias for /continue"),
     RegisteredCommand::hidden("/resume-all", "Alias for /continue"),
     RegisteredCommand::hidden("/z", "Secret premium-mode command"),
     RegisteredCommand::hidden("/zz", "Secret premium-mode command"),

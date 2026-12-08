@@ -22,6 +22,7 @@ pub(crate) use copy_pane_drag::*;
 #[path = "ui_frame_rendering.rs"]
 mod frame_rendering;
 pub use frame_rendering::draw;
+use frame_rendering::find_oauth_sign_in_label_span;
 pub(crate) use frame_rendering::link_target_from_screen_with_state;
 
 use super::info_widget;
@@ -2443,22 +2444,6 @@ pub(crate) fn link_target_from_screen(column: u16, row: u16) -> Option<String> {
     }
     let snapshot = copy_snapshot_for_pane(point.pane)?;
     link_target_from_snapshot(&snapshot, point)
-}
-
-fn find_oauth_sign_in_label_span(text: &str) -> Option<(usize, usize)> {
-    let mut search_from = 0;
-    while let Some(rel_start) = text[search_from..].find("Open ") {
-        let start_byte = search_from + rel_start;
-        let after_open = &text[start_byte + "Open ".len()..];
-        if let Some(rel_end) = after_open.find(" sign-in") {
-            let end_byte = start_byte + "Open ".len() + rel_end + " sign-in".len();
-            let start_col = line_display_width(&text[..start_byte]);
-            let label_width = line_display_width(&text[start_byte..end_byte]);
-            return Some((start_col, start_col + label_width));
-        }
-        search_from = start_byte + "Open ".len();
-    }
-    None
 }
 
 /// Short OAuth link labels resolve against the source card, not a printed URL.

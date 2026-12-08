@@ -1,4 +1,60 @@
 #[test]
+fn test_new_for_remote_restores_split_view_from_reload_state() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let session_id = "test-remote-splitview";
+
+        app.set_split_view_enabled(true, true);
+        app.save_input_for_reload(session_id);
+
+        let restored = App::new_for_remote(Some(session_id.to_string()));
+        assert!(restored.split_view_enabled());
+        let page = restored
+            .side_panel()
+            .focused_page()
+            .expect("split view page should be focused");
+        assert_eq!(page.id, "split_view");
+        assert!(page.content.contains("Split View"));
+    });
+}
+
+#[test]
+fn test_restore_reload_state_supports_legacy_input_format() {
+    let session_id = format!("test-reload-legacy-{}", std::process::id());
+    let jcode_dir = crate::storage::jcode_dir().unwrap();
+    let path = jcode_dir.join(format!("client-input-{}", session_id));
+    std::fs::write(&path, "2\nhello").unwrap();
+
+    let restored =
+        App::restore_input_for_reload(&session_id).expect("legacy reload state should restore");
+    assert_eq!(restored.input, "hello");
+    assert_eq!(restored.cursor, 2);
+    assert!(restored.queued_messages.is_empty());
+}
+
+#[test]
+fn test_new_for_remote_requeues_restored_pending_soft_interrupts() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let session_id = "test-remote-restore";
+
+        app.interleave_message = Some("local interleave".to_string());
+        app.pending_soft_interrupts = vec!["sent one".to_string(), "sent two".to_string()];
+        app.pending_soft_interrupt_requests =
+            vec![(101, "sent one".to_string()), (102, "sent two".to_string())];
+        app.queued_messages.push("queued later".to_string());
+        app.save_input_for_reload(session_id);
+
+        let restored = App::new_for_remote(Some(session_id.to_string()));
+        assert!(restored.interleave_message.is_none());
+        assert_eq!(
+            restored.queued_messages(),
+            &["local interleave", "sent one", "sent two", "queued later"]
+        );
+    });
+}
+
+#[test]
 fn test_new_for_remote_restored_interleave_triggers_dispatch_state() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();

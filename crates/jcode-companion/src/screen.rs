@@ -241,7 +241,7 @@ async fn query(path: &std::path::Path, kind: &str) -> Result<Value> {
 #[cfg(unix)]
 pub async fn run(sender: watch::Sender<Option<ScreenSnapshot>>) -> Result<()> {
     let path =
-        std::env::var_os("NIRI_SOCKET").context("Screen context requires a local NIRI_SOCKET")?;
+        jcode_env::var_os("NIRI_SOCKET").context("Screen context requires a local NIRI_SOCKET")?;
     run_at(sender, std::path::PathBuf::from(path)).await
 }
 
