@@ -7,7 +7,6 @@ use tokio::sync::Mutex;
 #[derive(Clone)]
 pub(super) struct GrantLifecycle {
     gateway_url: String,
-    provider: String,
     tenant_id: String,
     current: Arc<Mutex<HashMap<String, CurrentGrant>>>,
 }
@@ -44,14 +43,9 @@ impl GrantLifecycle {
         );
         Self {
             gateway_url,
-            provider,
             tenant_id,
             current: Arc::new(Mutex::new(current)),
         }
-    }
-
-    pub(super) async fn grant(&self) -> Result<String> {
-        self.grant_for(&self.provider).await
     }
 
     /// Grants are bound to one provider, so a model switch that lands on a
