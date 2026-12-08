@@ -933,9 +933,9 @@ impl Config {
         }
 
         if let Ok(v) = jcode_env::var("JCODE_RISK_GATE_ENABLED") {
-            if let Some(enabled) = risk_gate::env_override(&v) {
-                self.provider.risk_gate_enabled = enabled;
-            }
+            // Match the bash gate (env_allows_gate): only explicit falsy
+            // spellings disable; truthy and unrecognized values keep it on.
+            self.provider.risk_gate_enabled = risk_gate::env_allows_gate(&v);
         }
         if let Ok(v) = jcode_env::var("JCODE_AUTO_RETRY_BASE_DELAY_SECS") {
             if let Ok(parsed) = v.trim().parse::<u64>() {
@@ -1025,7 +1025,8 @@ pub mod risk_gate {
     }
 
     /// `Some(enabled)` when the raw env value is a recognized spelling, else
-    /// `None`. Convenience alias of [`parse_env_value`] for override reading.
+    /// `None`. Kept for callers that need strict parsing; the gate decision
+    /// itself uses [`env_allows_gate`] so config and the bash gate agree.
     pub fn env_override(raw: &str) -> Option<bool> {
         parse_env_value(raw)
     }

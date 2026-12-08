@@ -252,11 +252,23 @@ impl App {
 /// instead of dropping it. `restore_failed_input_to_box` keeps any draft the
 /// user started meanwhile.
 pub(super) fn drop_pending_remote_retry(app: &mut App) -> bool {
-    app.rate_limit_pending_message = None;
+    if app
+        .rate_limit_pending_message
+        .as_ref()
+        .is_some_and(|pending| pending.is_system)
+    {
+        app.rate_limit_pending_message = None;
+    } else {
+        // Full restore: `restore_terminal_remote_retry_input` puts the text
+        // and the consumed image attachments back so the user can resend.
+        app.restore_terminal_remote_retry_input();
+    }
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
         app.status = ProcessingStatus::Idle;
         app.status_detail = None;
     }
+    // `restore_terminal_remote_retry_input` already put the failed input
+    // back; this catches the system-message path and keeps any new draft.
     app.restore_failed_input_to_box();
     app.push_display_message(DisplayMessage::system(
         "Auto-retry disabled; not resending pending remote message.".to_string(),
