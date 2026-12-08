@@ -3,6 +3,18 @@
 use super::*;
 
 impl RemoteConnection {
+    /// Split the current session - ask server to clone conversation into a new session
+    pub async fn split(&mut self, feedback_role: Option<&str>) -> Result<u64> {
+        let id = self.next_request_id;
+        let request = Request::Split {
+            id,
+            feedback_role: feedback_role.map(str::to_owned),
+        };
+        self.next_request_id += 1;
+        self.send_request(request).await?;
+        Ok(id)
+    }
+
     /// Decide what a single decoded protocol line means: a real event, a line
     /// to skip (blank/stray), or a fatal protocol/transport error.
     pub(super) fn classify_protocol_line(

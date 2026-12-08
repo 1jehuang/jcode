@@ -163,7 +163,7 @@ pub(in crate::tui::app) async fn handle_command(
             let request_id = if command == "/transfer" {
                 remote.transfer().await?
             } else {
-                remote.split().await?
+                remote.split(None).await?
             };
             app.ssh_sessions.child = Some(Child {
                 request_id,
