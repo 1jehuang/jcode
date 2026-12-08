@@ -617,21 +617,27 @@ async fn post_token(
 
 async fn refresh(target: Target<'_>, reason: RefreshReason) -> Result<Option<String>> {
     let url = target.url;
-    // Refresh whichever entry the target currently resolves to, including a
-    // shared URL entry written before per-server credentials.
-    let Some((key, _)) = checked_entry(target)? else {
-        return Ok(None);
-    };
     let path = store_path()?;
-    // Only async refreshers take this per-resource lock. Sync logout never
-    // waits on it, and the transaction lock is not held over network I/O.
-    let _refresh_guard = lock_refresh(&path, &key).await?;
-    let (mut entry, revision) = {
-        let _transaction = lock_store(&path).await?;
-        let store = load_store_at(&path)?;
-        let Some(entry) = store.servers.get(&key).cloned() else {
+    let (key, mut entry, revision, _refresh_guard) = loop {
+        let Some((key, _)) = checked_entry(target)? else {
             return Ok(None);
         };
+        // Sync logout never waits on the refresh lock. The transaction lock
+        // is not held over network I/O.
+        let refresh_guard = lock_refresh(&path, &key).await?;
+        let _transaction = lock_store(&path).await?;
+        let store = load_store_at(&path)?;
+        let Some((current_key, entry)) = target
+            .keys()
+            .into_iter()
+            .find_map(|key| store.servers.get(&key).cloned().map(|entry| (key, entry)))
+        else {
+            return Ok(None);
+        };
+        // A server login can supersede the shared fallback while we wait.
+        if current_key != key {
+            continue;
+        }
         let reuse = match &reason {
             RefreshReason::Expired => is_fresh(&entry),
             RefreshReason::Rejected(failed) => entry.access_token != *failed && is_fresh(&entry),
@@ -639,7 +645,8 @@ async fn refresh(target: Target<'_>, reason: RefreshReason) -> Result<Option<Str
         if reuse {
             return Ok(entry.access_token);
         }
-        (entry, generation(&store, &key))
+        let revision = generation(&store, &key);
+        break (key, entry, revision, refresh_guard);
     };
     let Some(refresh_token) = entry.refresh_token.clone() else {
         return Ok(None);
@@ -657,11 +664,17 @@ async fn refresh(target: Target<'_>, reason: RefreshReason) -> Result<Option<Str
     apply_token(&mut entry, token)?;
     let _transaction = lock_store(&path).await?;
     let mut store = load_store_at(&path)?;
-    if generation(&store, &key) != revision || store.servers.get(&key) != Some(&snapshot) {
+    let current_key = target
+        .keys()
+        .into_iter()
+        .find(|key| store.servers.contains_key(key));
+    if current_key.as_deref() != Some(key.as_str())
+        || generation(&store, &key) != revision
+        || store.servers.get(&key) != Some(&snapshot)
+    {
         // Logout or a newer login won while the grant was in flight.
-        return Ok(store
-            .servers
-            .get(&key)
+        return Ok(current_key
+            .and_then(|key| store.servers.get(&key))
             .filter(|current| is_fresh(current))
             .and_then(|current| current.access_token.clone())
             .filter(|current| match &reason {

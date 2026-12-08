@@ -108,6 +108,7 @@ struct Options {
     same_access_token: bool,
     no_metadata: bool,
     delay_refresh: bool,
+    refresh_barrier: Option<Arc<tokio::sync::Barrier>>,
     metadata_trailing_slash: bool,
     /// MCP 2025-03-26 server: no protected-resource metadata, the issuer is
     /// the origin and only `/.well-known/oauth-authorization-server` exists.
@@ -278,6 +279,14 @@ async fn serve(
         && body.contains("grant_type=refresh_token")
     {
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if let Some(barrier) = options.refresh_barrier
+        && method == "POST"
+        && target == "/token"
+        && body.contains("grant_type=refresh_token")
+    {
+        barrier.wait().await;
+        barrier.wait().await;
     }
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
