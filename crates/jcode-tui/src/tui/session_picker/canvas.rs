@@ -79,7 +79,7 @@ impl SessionPicker {
             height: u16::from(panel.height > banner_rows),
             ..panel
         };
-        let (query, continuation): (Line, Vec<String>) =
+        let (query, _no_continuation_rows): (Line, Vec<String>) =
             if self.search_query.is_empty() && !self.search_active {
                 (
                     Line::from(vec![
@@ -91,9 +91,9 @@ impl SessionPicker {
             } else {
                 // Qualifier keys are advertised in this card: discoverability for
                 // `model:`/`saved:`/etc. beats a blank tail. The card is bounded
-                // (30-52 cols), so the key list wraps onto continuation rows below
-                // the query instead of clipping; a long query shrinks the first
-                // row's budget and the wrap absorbs the rest (Ctrl+U clears).
+                // (30-52 cols), so the key list is packed onto one cell-fitted
+                // row: it truncates with an ellipsis at whatever fits, never
+                // wrapping onto continuation rows that steal list height.
                 let qualifier_keys = [
                     "filters:",
                     "model:",
@@ -112,43 +112,21 @@ impl SessionPicker {
                     "  / to edit"
                 };
                 let used_cells = 4
-                    + self.search_query.chars().count()
+                    + unicode_width::UnicodeWidthStr::width(self.search_query.as_str())
                     + usize::from(self.search_active)
-                    + state_suffix.chars().count();
+                    + unicode_width::UnicodeWidthStr::width(state_suffix);
                 let first_budget = (search.width as usize).saturating_sub(used_cells);
-                let mut hint_lines: Vec<String> = Vec::new();
-                let mut current = String::new();
-                let mut budget = first_budget;
+                let mut hint = String::new();
                 for key in qualifier_keys {
-                    let piece_len = key.chars().count() + usize::from(!current.is_empty());
-                    if piece_len <= budget {
-                        if !current.is_empty() {
-                            current.push(' ');
-                        }
-                        current.push_str(key);
-                        budget -= piece_len;
-                    } else {
-                        if !current.is_empty() {
-                            hint_lines.push(std::mem::take(&mut current));
-                            budget = search.width as usize;
-                        }
-                        current = key.to_string();
-                        budget = budget.saturating_sub(key.chars().count());
+                    let piece_len = key.chars().count() + usize::from(!hint.is_empty());
+                    if piece_len > first_budget.saturating_sub(hint.chars().count()) {
+                        break;
                     }
+                    if !hint.is_empty() {
+                        hint.push(' ');
+                    }
+                    hint.push_str(key);
                 }
-                if !current.is_empty() {
-                    hint_lines.push(current);
-                }
-                let search_row_hint = if first_budget > 0 {
-                    hint_lines.first().cloned().unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                let continuation: Vec<String> = if first_budget > 0 {
-                    hint_lines.iter().skip(1).cloned().collect()
-                } else {
-                    hint_lines.clone()
-                };
                 let query_line = Line::from(vec![
                     Span::styled(" 🔍 ", Style::default().fg(rgb(186, 139, 255))),
                     Span::styled(
@@ -162,9 +140,9 @@ impl SessionPicker {
                         Style::default().fg(rgb(186, 139, 255)),
                     ),
                     Span::styled(state_suffix, Style::default().fg(rgb(60, 60, 60))),
-                    Span::styled(search_row_hint, Style::default().fg(rgb(60, 60, 60))),
+                    Span::styled(hint, Style::default().fg(rgb(60, 60, 60))),
                 ]);
-                (query_line, continuation)
+                (query_line, Vec::new())
             };
         let query =
             jcode_tui_render::truncate_line_with_ellipsis_to_width(&query, search.width as usize);
@@ -172,32 +150,7 @@ impl SessionPicker {
             Paragraph::new(query).style(Style::default().bg(rgb(25, 25, 30))),
             search,
         );
-        let mut hint_rows = 0u16;
-        if panel.height > banner_rows + 1 {
-            for (i, hint_line) in continuation.iter().enumerate() {
-                let row = Rect {
-                    y: search.y + 1 + i as u16,
-                    height: 1,
-                    ..search
-                };
-                if row.y >= panel.bottom() {
-                    break;
-                }
-                let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
-                    &Line::from(Span::styled(
-                        hint_line.clone(),
-                        Style::default().fg(rgb(60, 60, 60)),
-                    )),
-                    search.width as usize,
-                );
-                frame.render_widget(
-                    Paragraph::new(line).style(Style::default().bg(rgb(25, 25, 30))),
-                    row,
-                );
-                hint_rows += 1;
-            }
-        }
-        let controls_height = banner_rows + search.height + hint_rows;
+        let controls_height = banner_rows + search.height;
         let list = Rect {
             y: panel.y + controls_height,
             height: panel.height.saturating_sub(controls_height),
