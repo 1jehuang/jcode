@@ -1,6 +1,8 @@
 #[tokio::test]
 async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
+    #[cfg(unix)]
+    let fixture = session_mcp::Fixture::new();
     let (_runtime, prev_runtime) = setup_runtime_dir()?;
 
     let target_session_id = "session_existing_live_busy";
@@ -22,9 +24,18 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let existing_registry = Registry::new(provider.clone()).await;
+    #[cfg(unix)]
+    {
+        fixture.snapshot(target_session_id, Some("server_a"));
+        fixture
+            .register(&existing_registry, target_session_id)
+            .await;
+        session_mcp::Fixture::call(&existing_registry, target_session_id, "server_a").await;
+        fixture.snapshot(target_session_id, Some("server_b"));
+    }
     let existing_agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
-        existing_registry,
+        existing_registry.clone(),
         target_session_id,
         vec![persisted_message],
     )));
@@ -253,6 +264,19 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         other => panic!("expected history event, got {other:?}"),
     }
 
+    drop(_busy_guard);
+    #[cfg(unix)]
+    {
+        session_mcp::Fixture::call(&existing_registry, target_session_id, "server_b").await;
+        assert!(
+            !existing_registry
+                .tool_names()
+                .await
+                .iter()
+                .any(|name| name.starts_with("mcp__server_a__"))
+        );
+    }
+    crate::session_env::remove_session_env(target_session_id);
     restore_runtime_dir(prev_runtime);
     Ok(())
 }

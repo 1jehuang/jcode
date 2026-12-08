@@ -1285,23 +1285,18 @@ impl Registry {
         fresh: Vec<(String, Arc<dyn Tool>)>,
         refreshed_servers: &[String],
     ) {
-        self.refresh_mcp_tools_inner(fresh, refreshed_servers, false)
+        self.refresh_mcp_tools_inner(fresh, refreshed_servers, false, None)
             .await;
     }
 
-    /// Like [`Self::refresh_mcp_tools`], for a single newly connected server.
-    /// The cached proxies advertised at spawn usually match the live catalog
-    /// exactly, and rebuilding every alias across ~400 tools for each of ~13
-    /// connections per session was most of a reload storm's CPU. When the
-    /// server's tools are already registered with identical identities and
-    /// definitions, nothing about the combined surface (and so no alias) can
-    /// change, so skip the rebuild. Removals still go through the full path.
+    /// Refresh one connected server, skipping identical cached definitions.
+    /// Rebuilding every alias for every server made reload storms CPU-bound.
     pub async fn refresh_connected_mcp_server(
         &self,
         fresh: Vec<(String, Arc<dyn Tool>)>,
         server: &str,
     ) {
-        self.refresh_mcp_tools_inner(fresh, std::slice::from_ref(&server.to_string()), true)
+        self.refresh_mcp_tools_inner(fresh, std::slice::from_ref(&server.to_string()), true, None)
             .await;
     }
 
@@ -1310,8 +1305,16 @@ impl Registry {
         fresh: Vec<(String, Arc<dyn Tool>)>,
         refreshed_servers: &[String],
         skip_if_unchanged: bool,
-    ) {
+        registration: Option<&Arc<dyn Tool>>,
+    ) -> bool {
         let mut tools = self.tools.write().await;
+        if registration.is_some_and(|expected| {
+            tools
+                .get("mcp")
+                .is_none_or(|current| !Arc::ptr_eq(current, expected))
+        }) {
+            return false;
+        }
         if skip_if_unchanged {
             let mut existing: Vec<(&str, &str)> = tools
                 .values()
@@ -1325,7 +1328,7 @@ impl Registry {
             existing.sort_unstable();
             incoming.sort_unstable();
             if existing == incoming && Self::mcp_tools_match(&tools, &fresh) {
-                return;
+                return true;
             }
         }
         let mut proxies: Vec<Arc<dyn Tool>> = tools
@@ -1355,6 +1358,7 @@ impl Registry {
         tools.retain(|_, tool| tool.mcp_identity().is_none());
         tools.extend(names.into_iter().zip(proxies));
         self.record_mcp_surface(&tools);
+        true
     }
 
     /// Atomically replace the MCP surface. Aliases depend on the complete set,
@@ -1425,10 +1429,12 @@ impl Registry {
         ));
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
-        let mcp_tool =
-            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone());
-        self.register("mcp".to_string(), Arc::new(mcp_tool) as Arc<dyn Tool>)
+        let mcp_tool: Arc<dyn Tool> = Arc::new(
+            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()),
+        );
+        self.register("mcp".to_string(), Arc::clone(&mcp_tool))
             .await;
+        self.reconcile_mcp_tools(Vec::new()).await;
         self.register(
             "mcp_search".to_string(),
             Arc::new(mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()))
@@ -1442,9 +1448,7 @@ impl Registry {
         )
         .await;
 
-        // Check if we have enabled servers to connect to. Disabled servers stay
-        // configured (visible to the mcp management tool, connectable by name)
-        // but are not spawned, advertised, or shown as connecting (issue #436).
+        // Disabled servers remain configurable, but are not spawned or advertised (#436).
         let (enabled_count, disabled_count) = {
             let manager = mcp_manager.read().await;
             let enabled = manager
@@ -1484,13 +1488,8 @@ impl Registry {
                 });
             }
 
-            // Advertise-early: register proxy tools for each configured server
-            // from the on-disk schema cache *before* connections settle, so the
-            // first locked tool snapshot already contains MCP tools and we avoid
-            // the intentional prompt-cache miss entirely (#206 Phase 2). The
-            // proxies connect-on-first-call. Servers with no cached schemas yet
-            // (cold start, or reconfigured) fall back to the post-connect
-            // registration + one-shot late-register rebuild below.
+            // Advertise cached proxies before connecting to avoid a prompt-cache
+            // miss (#206). Uncached servers register after their handshake.
             let schema_cache = crate::mcp::McpSchemaCache::load();
             let mut advertised_servers: std::collections::BTreeSet<String> =
                 std::collections::BTreeSet::new();
@@ -1546,8 +1545,7 @@ impl Registry {
                 }
             }
 
-            // Publish each completed connection independently. A slow handshake
-            // must not hide an already-connected peer until an entire batch ends.
+            // Publish each handshake independently so a slow server cannot hide its peers.
             let registry = self.clone();
             tokio::spawn(async move {
                 use futures::StreamExt;
@@ -1600,10 +1598,7 @@ impl Registry {
                     }
                     crate::logging::info(&format!("MCP: Connected to '{name}'"));
 
-                    // Only this server changed. Rebuilding every server's
-                    // proxies and re-reconciling the whole schema cache on each
-                    // of ~13 connections per session made a reload storm spend
-                    // most of its CPU here.
+                    // Rebuild only this server's proxies to keep reload CPU bounded.
                     let handler_cpu = crate::server::thread_cpu_ms();
                     let handler_start = std::time::Instant::now();
                     let Some(defs) = mcp_manager.read().await.server_tools(&name).await else {
@@ -1615,22 +1610,29 @@ impl Registry {
                         &defs,
                         Arc::clone(&mcp_manager),
                     );
-                    // Servers with no tools are not listed, matching the
-                    // previous count-by-tool-identity status.
+                    // Status omits servers without tools.
                     if tools.is_empty() {
                         server_counts.remove(&name);
                     } else {
                         server_counts.insert(name.clone(), tools.len());
                     }
                     let build_cpu = crate::server::thread_cpu_ms() - handler_cpu;
-                    registry.refresh_connected_mcp_server(tools, &name).await;
+                    // A replaced registration must never republish removed tools.
+                    if !registry
+                        .refresh_mcp_tools_inner(
+                            tools,
+                            std::slice::from_ref(&name),
+                            true,
+                            Some(&mcp_tool),
+                        )
+                        .await
+                    {
+                        return;
+                    }
                     let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
 
                     let refresh_ms = handler_start.elapsed().as_millis();
-                    // Keep the on-disk schema cache in sync so the next spawn can
-                    // advertise up-to-date tools with zero cache miss (#206).
-                    // A connected server with zero tools is still cached so a
-                    // later startup cannot advertise removed tools.
+                    // Cache empty catalogs too, so startup cannot advertise removed tools.
                     let config = mcp_manager
                         .read()
                         .await
@@ -1657,7 +1659,6 @@ impl Registry {
                         build_cpu,
                         refresh_cpu,
                     ));
-                    // Notify client of MCP status
                     if let Some(ref tx) = event_tx {
                         let servers: Vec<String> = server_counts
                             .iter()

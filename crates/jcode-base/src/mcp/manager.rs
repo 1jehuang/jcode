@@ -183,15 +183,15 @@ impl McpManager {
         servers: std::collections::BTreeMap<String, McpServerConfig>,
     ) -> Self {
         self.session_servers = servers;
-        self.apply_session_servers();
+        Self::apply_session_servers(&mut self.config, &self.session_servers);
         self
     }
 
-    fn apply_session_servers(&mut self) {
-        for (name, config) in &self.session_servers {
-            let mut config = config.clone();
-            config.shared = false;
-            self.config.servers.insert(name.clone(), config);
+    fn apply_session_servers(config: &mut McpConfig, servers: &BTreeMap<String, McpServerConfig>) {
+        for (name, server) in servers {
+            let mut server = server.clone();
+            server.shared = false;
+            config.servers.insert(name.clone(), server);
         }
     }
 
@@ -640,8 +640,7 @@ impl McpManager {
         self.disconnect_all().await;
 
         // Reload config
-        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
-        self.apply_session_servers();
+        self.config = self.load_fresh_config();
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
@@ -657,10 +656,11 @@ impl McpManager {
         &self.config
     }
 
-    /// Load a fresh copy of the config from disk, resolved against this
-    /// manager's project directory (or the process cwd when unset).
+    /// Load disk config for this project, overlaid with the client's servers.
     pub fn load_fresh_config(&self) -> McpConfig {
-        McpConfig::load_for_dir(self.project_dir.as_deref())
+        let mut config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        Self::apply_session_servers(&mut config, &self.session_servers);
+        config
     }
 
     pub fn debug_memory_profile(&self) -> McpManagerMemoryProfile {

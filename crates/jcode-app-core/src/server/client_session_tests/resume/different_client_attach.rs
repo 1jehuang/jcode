@@ -1,6 +1,10 @@
 #[tokio::test]
 async fn handle_resume_session_allows_attach_from_different_client_instance() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
+    #[cfg(unix)]
+    let fixture = session_mcp::Fixture::new();
+    #[cfg(unix)]
+    fixture.disk_server();
     let (_runtime, prev_runtime) = setup_runtime_dir()?;
 
     let target_session_id = "session_existing_live_local_history_rejected";
@@ -15,9 +19,17 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let existing_registry = Registry::new(provider.clone()).await;
+    #[cfg(unix)]
+    {
+        fixture.snapshot(target_session_id, Some("server_a"));
+        fixture
+            .register(&existing_registry, target_session_id)
+            .await;
+        session_mcp::Fixture::call(&existing_registry, target_session_id, "server_a").await;
+    }
     let existing_agent = Arc::new(Mutex::new(build_test_agent_with_id(
         provider.clone(),
-        existing_registry,
+        existing_registry.clone(),
         target_session_id,
         Vec::new(),
     )));
@@ -97,45 +109,62 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
     let mut client_selfdev = false;
     let mut client_session_id = temp_session_id.to_string();
 
-    handle_resume_session(
-        45,
-        target_session_id.to_string(),
-        None,
-        Some("client_instance_new"),
-        true,
-        None,
-        true,
-        &mut client_selfdev,
-        &mut client_session_id,
-        "conn_new",
-        &new_agent,
-        &provider,
-        &new_registry,
-        &sessions,
-        &shutdown_signals,
-        &soft_interrupt_queues,
-        &client_connections,
-        &client_debug_state,
-        &swarm_members,
-        &swarms_by_id,
-        &file_touch,
-        &channel_subscriptions,
-        &channel_subscriptions_by_session,
-        &swarm_plans,
-        &swarm_coordinators,
-        &client_count,
-        &writer,
-        "test-server",
-        "🌿",
-        &client_event_tx,
-        &mcp_pool,
-        &event_history,
-        &event_counter,
-        &swarm_event_tx,
-        false,
-        false,
-    )
-    .await?;
+    for _snapshot in [Some("server_b"), None] {
+        #[cfg(unix)]
+        fixture.snapshot(target_session_id, _snapshot);
+        handle_resume_session(
+            45,
+            target_session_id.to_string(),
+            None,
+            Some("client_instance_new"),
+            true,
+            None,
+            true,
+            &mut client_selfdev,
+            &mut client_session_id,
+            "conn_new",
+            &new_agent,
+            &provider,
+            &new_registry,
+            &sessions,
+            &shutdown_signals,
+            &soft_interrupt_queues,
+            &client_connections,
+            &client_debug_state,
+            &swarm_members,
+            &swarms_by_id,
+            &file_touch,
+            &channel_subscriptions,
+            &channel_subscriptions_by_session,
+            &swarm_plans,
+            &swarm_coordinators,
+            &client_count,
+            &writer,
+            "test-server",
+            "🌿",
+            &client_event_tx,
+            &mcp_pool,
+            &event_history,
+            &event_counter,
+            &swarm_event_tx,
+            false,
+            false,
+        )
+        .await?;
+
+        #[cfg(unix)]
+        {
+            if let Some(server) = _snapshot {
+                session_mcp::Fixture::call(&existing_registry, target_session_id, server).await;
+            }
+            let names = existing_registry.tool_names().await;
+            assert!(!names.iter().any(|name| name.starts_with("mcp__server_a__")));
+            if _snapshot.is_none() {
+                assert!(!names.iter().any(|name| name.starts_with("mcp__server_b__")));
+            }
+            session_mcp::Fixture::call(&existing_registry, target_session_id, "disk").await;
+        }
+    }
 
     let events = collect_events_until_done(&mut client_event_rx, 45).await;
     assert!(
@@ -174,6 +203,7 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
     ));
     assert!(!sessions_guard.contains_key(temp_session_id));
 
+    crate::session_env::remove_session_env(target_session_id);
     restore_runtime_dir(prev_runtime);
     Ok(())
 }
