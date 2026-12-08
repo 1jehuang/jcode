@@ -471,20 +471,58 @@ mod tests {
     /// must not rebuild a chain of their own.
     #[test]
     fn both_entry_points_use_the_shared_dispatch_table() {
-        for (path, source) in [
-            ("input.rs", include_str!("input.rs")),
-            ("remote.rs", include_str!("remote.rs")),
+        let remote = include_str!("remote.rs");
+        for wiring in [
+            "#[path = \"remote_disconnected_commands.rs\"]\nmod disconnected_commands;",
+            "use disconnected_commands::handle_disconnected_local_command;",
+            "handle_disconnected_local_command(app, &trimmed)",
+            "mod key_handling;",
+            "key_handling::submit_remote_enter_input(app, remote).await",
         ] {
+            assert!(remote.contains(wiring), "remote.rs must wire {wiring}");
+        }
+        let entry_points = [
+            ("input.rs", include_str!("input.rs")),
+            (
+                "remote/key_handling.rs",
+                include_str!("remote/key_handling.rs"),
+            ),
+            (
+                "remote_disconnected_commands.rs",
+                include_str!("remote_disconnected_commands.rs"),
+            ),
+        ];
+        for (path, source) in entry_points {
             assert!(
                 source.contains("commands_dispatch::dispatch_local_command"),
                 "{path} should dispatch slash commands through the shared table"
             );
+        }
+        let copied_handler = |line: &str| {
+            line.trim_start().starts_with("|| ")
+                && line.contains("handle_")
+                && line.contains("_command(")
+        };
+        assert!(copied_handler(
+            "|| commands::handle_model_command(app, text)"
+        ));
+        assert!(!copied_handler(
+            "|| commands_dispatch::ssh_presentation_command(text)"
+        ));
+        for (path, source) in entry_points.into_iter().chain([
+            ("remote.rs", remote),
+            (
+                "remote/input_dispatch.rs",
+                include_str!("remote/input_dispatch.rs"),
+            ),
+            (
+                "remote/key_handling/key_events.rs",
+                include_str!("remote/key_handling/key_events.rs"),
+            ),
+        ]) {
             // A local `||`-chain of `handle_*_command` calls is how the two
             // copies drifted before; catching it here keeps the table single.
-            let chained = source
-                .lines()
-                .filter(|line| line.trim_start().starts_with("|| ") && line.contains("_command("))
-                .count();
+            let chained = source.lines().filter(|line| copied_handler(line)).count();
             assert_eq!(
                 chained, 0,
                 "{path} rebuilds its own slash-command chain; extend \
