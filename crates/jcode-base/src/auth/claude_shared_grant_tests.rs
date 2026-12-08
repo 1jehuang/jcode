@@ -435,3 +435,100 @@ async fn shared_grant_all_approved_members_keep_the_saved_successor_after_reorde
     .unwrap();
     assert_eq!(joined.refresh_token, "rotated-refresh");
 }
+
+#[tokio::test]
+async fn shared_access_with_distinct_grants_keeps_import_and_refresh_authority_separate() {
+    use crate::auth::external::ExternalAuthSource;
+    for prepare_saved in [false, true] {
+        let fixture = ExternalFixture::new();
+        let mut original = claude::load_claude_code_credentials().unwrap();
+        original.expires_at = 0;
+        let external = ExternalAuthSource::OpenClaw;
+        let path = external.path().unwrap();
+        assert!(path.starts_with(fixture.sandbox.root()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({"profiles": {
+            "anthropic:b": {"type":"oauth", "access":original.access_token,
+                "refresh":"independent-b-refresh", "expires":0}
+        }}))
+        .unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        crate::config::Config::allow_external_auth_source_for_path(external.source_id(), &path)
+            .unwrap();
+        let foreign = std::fs::read(&fixture.external).unwrap();
+        let a = claude::import_native_credentials_into_account_from(original.clone()).unwrap();
+        let pin_a = crate::auth::account_pins::claude_pin(&a).unwrap();
+        let a_grant = if prepare_saved {
+            refresh_claude_tokens_for_account_with(&original.refresh_token, &a, |grant| {
+                assert_eq!(grant, original.refresh_token);
+                async {
+                    let mut tokens = fresh_rotation();
+                    tokens.refresh_token = "independent-a-initial".into();
+                    Ok(tokens)
+                }
+            })
+            .await
+            .unwrap();
+            "independent-a-initial"
+        } else {
+            original.refresh_token.as_str()
+        };
+        let b = claude::ExternalClaudeRefreshSource::capture_tokens(
+            &original.access_token,
+            "independent-b-refresh",
+        )
+        .unwrap();
+        let seen = std::cell::RefCell::new(None);
+        let refreshed = refresh_external_with("independent-b-refresh", &b, |grant| {
+            *seen.borrow_mut() = Some(grant);
+            async { Ok(fresh_rotation()) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.borrow().as_deref(), Some("independent-b-refresh"));
+        assert_eq!(refreshed.refresh_token, "rotated-refresh");
+        assert!(b.saved_pin().is_none());
+        assert_eq!(b.reload().unwrap().refresh_token, "rotated-refresh");
+        assert_eq!(
+            crate::auth::account_pins::load_claude(&pin_a)
+                .unwrap()
+                .0
+                .refresh_token,
+            a_grant
+        );
+        let b = claude::import_native_credentials_into_account_from(claude::ClaudeCredentials {
+            access_token: original.access_token.clone(),
+            refresh_token: "independent-b-refresh".into(),
+            ..original.clone()
+        })
+        .unwrap();
+        let pin_b = crate::auth::account_pins::claude_pin(&b).unwrap();
+        assert_ne!(pin_a.record_id, pin_b.record_id);
+        refresh_claude_tokens_for_account_with(a_grant, &a, |grant| {
+            assert_eq!(grant, a_grant);
+            async {
+                let mut tokens = fresh_rotation();
+                tokens.refresh_token = "independent-a-successor".into();
+                Ok(tokens)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::auth::account_pins::load_claude(&pin_a)
+                .unwrap()
+                .0
+                .refresh_token,
+            "independent-a-successor"
+        );
+        assert_eq!(
+            crate::auth::account_pins::load_claude(&pin_b)
+                .unwrap()
+                .0
+                .refresh_token,
+            "rotated-refresh"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&fixture.external).unwrap(), foreign);
+    }
+}
