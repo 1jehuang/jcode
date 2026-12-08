@@ -853,3 +853,93 @@ fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
         assert!(!target_accepts_api_key(provider.target), "{id}");
     }
 }
+
+/// Fake daemon socket: accepts one client, records the first request line, and
+/// acks it like `handle_notify_auth_changed` does. Lets a test observe whether
+/// `jcode login` told the daemon about the renewed credentials.
+struct FakeDaemonSocket {
+    _temp: tempfile::TempDir,
+    marker: std::path::PathBuf,
+    _prev_socket: Option<std::ffi::OsString>,
+}
+
+impl FakeDaemonSocket {
+    async fn start() -> Self {
+        let temp = tempfile::TempDir::new().unwrap();
+        let socket = temp.path().join("fake.sock");
+        let marker = temp.path().join("notify.seen");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let marker_task = marker.clone();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut line = String::new();
+            use tokio::io::AsyncBufReadExt as _;
+            let mut reader = tokio::io::BufReader::new(&mut stream);
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return;
+            }
+            if line.contains("notify_auth_changed") {
+                let _ = std::fs::write(&marker_task, &line);
+            }
+            let id: u64 = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|i| i.as_u64()))
+                .unwrap_or(0);
+            let ack = format!(r#"{{"type":"ack","id":{id}}}"#) + "\n";
+            use tokio::io::AsyncWriteExt as _;
+            let _ = stream.write_all(ack.as_bytes()).await;
+            // Keep the peer open until the client is done so the ack is read.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        });
+        let prev_socket = jcode_env::var_os("JCODE_SOCKET");
+        crate::env::set_var("JCODE_SOCKET", &socket);
+        Self {
+            _temp: temp,
+            marker,
+            _prev_socket: prev_socket,
+        }
+    }
+
+    fn notified(&self) -> bool {
+        self.marker.exists()
+    }
+}
+
+impl Drop for FakeDaemonSocket {
+    fn drop(&mut self) {
+        set_or_clear_env("JCODE_SOCKET", self._prev_socket.take());
+    }
+}
+
+/// Gap D.5(b): post-login validation can fail *after* credentials were already
+/// saved. The daemon must still hear about the renewed login (so it clears the
+/// runtime cooldown), and the CLI must still surface the validation error.
+#[tokio::test]
+async fn direct_key_login_notifies_daemon_even_when_validation_fails() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let fake = FakeDaemonSocket::start().await;
+
+    // A provider whose validation cannot succeed inside the test (no
+    // endpoint), so `run_post_login_validation_quiet` returns `Err`.
+    let provider = crate::provider_catalog::resolve_login_provider("openai-compatible")
+        .expect("resolve openai-compatible");
+    let options = LoginOptions {
+        json: true,
+        ..Default::default()
+    };
+
+    let outcome = finish_direct_key_login(provider, &options, Ok(())).await;
+
+    assert!(
+        outcome.is_err(),
+        "validation failure must still be reported to the caller"
+    );
+    assert!(
+        fake.notified(),
+        "daemon must be told about the saved credentials before validation runs"
+    );
+}

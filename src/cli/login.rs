@@ -471,6 +471,11 @@ pub async fn run_login_provider(
         return Ok(());
     }
     auth::AuthStatus::invalidate_cache();
+    // The credentials are already on disk. Tell the running daemon now, before
+    // validation can bail: a renewed login must clear the runtime cooldown even
+    // if the endpoint cannot be reached from this machine yet.
+    notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
+    maybe_persist_default_provider_after_login(provider, &options);
     if options.no_validate {
         eprintln!("Skipping post-login provider validation (--no-validate).");
         crate::logging::auth_event(
@@ -478,8 +483,6 @@ pub async fn run_login_provider(
             provider.id,
             &[("reason", "no_validate")],
         );
-        maybe_persist_default_provider_after_login(provider, &options);
-        notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
         return Ok(());
     }
     // Scriptable callers require exactly one JSON object on stdout. The human
@@ -518,8 +521,6 @@ pub async fn run_login_provider(
             ("validated", "true"),
         ],
     );
-    maybe_persist_default_provider_after_login(provider, &options);
-    notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
     Ok(())
 }
 
@@ -547,6 +548,10 @@ async fn finish_direct_key_login(
 ) -> Result<()> {
     result?;
     auth::AuthStatus::invalidate_cache();
+    // Same ordering as `run_login_provider`: announce the saved credentials to
+    // the daemon before validation, so a validation failure (unreachable
+    // endpoint, `--json` quiet mode) cannot leave the daemon on a stale cooldown.
+    notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
     if !options.no_validate {
         if options.json {
             super::auth_test::run_post_login_validation_quiet(provider).await?;
@@ -555,7 +560,6 @@ async fn finish_direct_key_login(
         }
     }
     maybe_persist_default_provider_after_login(provider, options);
-    notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
     Ok(())
 }
 
