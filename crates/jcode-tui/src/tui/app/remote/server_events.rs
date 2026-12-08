@@ -1,5 +1,11 @@
 use super::auto_reload_loop_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use super::*;
+#[path = "server_events_reload_guard.rs"]
+mod reload_guard;
+use reload_guard::{
+    auto_reload_loop_guard_tripped_at, clear_auto_reload_loop_guard,
+    format_next_auto_reload_loop_guard,
+};
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
 pub(in crate::tui::app) use event_dispatch::handle_server_event;
