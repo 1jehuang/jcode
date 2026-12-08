@@ -66,7 +66,7 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     let mut snap = demo_snapshot();
     snap.closed_sessions[0].closed_at_unix_s = Some(100);
     snap.recent_turns[0].session_id = "legacy_session".into();
-    let rows: Vec<_> = session_lines(&snap, 90, 40, 0, true, 225)
+    let rows: Vec<_> = session_lines(&snap, 170, 40, 0, true, 225)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -134,7 +134,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         .unwrap();
     assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
     assert!(wide.contains("AWS Host"));
-    assert!(wide.contains("DIR / REPO"));
+    assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
     for value in [
         "TOKENS",
         "API EST $",
@@ -143,7 +143,11 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "$0.083",
         "anthropic/sonnet",
         "LAST PROMPT",
-        "CLIENT VER",
+        "CLIENT",
+        "RUNTIME",
+        "v1.2.1",
+        "PLAN TITLE",
+        "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
         "Run the tests",
@@ -195,7 +199,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
 fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
     let mut snap = demo_snapshot();
     snap.session_usage[0].tenant_id = "another-tenant".into();
-    let rows = session_lines(&snap, 80, 20, 0, false, now_unix_s());
+    let rows = session_lines(&snap, 140, 20, 0, false, now_unix_s());
     let row = rows
         .iter()
         .map(ToString::to_string)

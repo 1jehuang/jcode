@@ -2,37 +2,39 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-struct Columns([usize; 8]);
+struct Columns([usize; 10]);
 
 impl Columns {
     fn new(width: usize) -> Self {
-        // Keep the route and prompt visible even when secondary columns no longer fit.
-        let (status, email, dir) = match width {
-            110.. => (18, 21, (width / 10).min(26)),
-            86.. => (18, 17, 0),
-            65.. => (14, 11, 0),
-            _ => (12, 0, 0),
+        // Keep versions, plan, and prompt on one row at normal terminal sizes.
+        let (status, email, client, runtime, plan, dir) = match width {
+            148.. => (20, 24, 11, 11, (width / 8).min(32), (width / 12).min(30)),
+            110.. => (12, 20, 9, 9, 11, 0),
+            86.. => (14, 10, 9, 9, 10, 0),
+            72.. => (13, 0, 9, 9, 10, 0),
+            _ => (12, 0, 0, 0, 0, 0),
         };
-        let client = if width >= 72 { 10 } else { 0 };
-        let free = width.saturating_sub(
-            status
-                + email
-                + 8
-                + 9
-                + dir
-                + client
-                + 4
-                + usize::from(email > 0)
-                + usize::from(dir > 0)
-                + usize::from(client > 0),
-        );
+        let fixed = [status, email, client, runtime, 8, 9, plan, dir];
+        let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
+        let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         let route = free.div_ceil(2).min(38);
-        Self([status, email, client, 8, 9, route, free - route, dir])
+        Self([
+            status,
+            email,
+            client,
+            runtime,
+            8,
+            9,
+            route,
+            free - route,
+            plan,
+            dir,
+        ])
     }
 
     fn row(
         &self,
-        cells: [&str; 8],
+        cells: [&str; 10],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -104,11 +106,13 @@ pub(super) fn session_lines(
         [
             "SESSION STATUS",
             "TENANT EMAIL",
-            "CLIENT VER",
+            "CLIENT",
+            "RUNTIME",
             "TOKENS",
             "API EST $",
             "PROVIDER/MODEL",
             "LAST PROMPT",
+            "PLAN TITLE",
             "DIR / REPO",
         ],
         width,
@@ -205,10 +209,14 @@ pub(super) fn session_lines(
                 usage
                     .and_then(|u| u.client_version.as_deref())
                     .unwrap_or("-"),
+                usage
+                    .and_then(|u| u.runtime_version.as_deref())
+                    .unwrap_or("-"),
                 tokens.as_deref().unwrap_or("-"),
                 cost.as_deref().unwrap_or("-"),
                 &route,
                 usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),
+                usage.and_then(|u| u.plan_title.as_deref()).unwrap_or("-"),
                 dir,
             ],
             width,
