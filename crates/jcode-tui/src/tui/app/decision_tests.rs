@@ -392,22 +392,29 @@ fn chooser_renders_your_answer_row_and_locked_input() {
     app.cursor_pos = app.input.len();
 
     let frame = render_frame_text(&app, 100, 30);
-    assert!(
-        frame.contains("Deploy now or stage first?"),
-        "question missing from frame:\n{}",
-        frame
-    );
+    assert!(frame.contains("Deploy now or stage first?"));
     assert!(frame.contains("1. Deploy"));
     assert!(frame.contains("2. Stage"));
     assert!(frame.contains("3. Your answer"));
 
-    // The main input box is disabled: no stale composer text leaks through
-    // and the locked hint renders instead.
-    assert!(
-        !frame.contains("stale draft"),
-        "disabled input box must not render the stale draft"
-    );
+    // Disabled input box: no stale composer text leaks; the hint renders.
+    assert!(!frame.contains("stale draft"));
     assert!(frame.contains("input locked while a decision is pending"));
+}
+
+/// Narrow terminals clip the locked hint with an ellipsis (AGENTS.md chrome rule).
+#[test]
+fn chooser_locked_hint_truncates_with_ellipsis_in_narrow_width() {
+    let mut app = create_test_app_for_decision();
+    app.pending_decision = Some(make_decision());
+    let frame = render_frame_text(&app, 24, 30);
+    let clipped = frame
+        .lines()
+        .find(|l| l.contains("input locked"))
+        .unwrap()
+        .trim_end();
+    assert_eq!(clipped.chars().count(), 24);
+    assert!(clipped.ends_with('…'), "ellipsis missing: {clipped:?}");
 }
 
 #[test]
@@ -1174,9 +1181,8 @@ fn enter_with_out_of_range_selection_records_index_fallback() {
 }
 
 /// Retiring the visible chooser by request id clears it and promotes the next
-/// queued question, exactly like a user-sent answer does (finding: a nested
-/// ask_user inside batch times out server-side but never gets its own
-/// ToolDone, leaving a locked input that swallows keys).
+/// queued question, like a user-sent answer (a nested ask_user inside batch
+/// times out server-side without its own ToolDone, leaving a locked input).
 #[test]
 fn retire_visible_decision_promotes_queued_question() {
     let mut app = create_test_app_for_decision();
@@ -1191,12 +1197,11 @@ fn retire_visible_decision_promotes_queued_question() {
 
     assert!(
         app.pending_decision
-            .is_some_and(|d| d.request_id == second.request_id),
-        "retiring the visible chooser must promote the next queued question"
+            .is_some_and(|d| d.request_id == second.request_id)
     );
     assert!(
         app.pending_decision_queue.is_empty(),
-        "the promoted question must leave the queue"
+        "promoted question leaves queue"
     );
 }
 
@@ -1215,12 +1220,11 @@ fn retire_queued_decision_leaves_visible_chooser_alone() {
 
     assert!(
         app.pending_decision
-            .is_some_and(|d| d.request_id == "decision-call-1"),
-        "retiring a queued question must not touch the visible chooser"
+            .is_some_and(|d| d.request_id == "decision-call-1")
     );
     assert!(
         app.pending_decision_queue.is_empty(),
-        "the retired question must leave the queue"
+        "retired question leaves queue"
     );
 }
 
@@ -1235,8 +1239,7 @@ fn retire_unknown_request_id_is_noop() {
 
     assert!(
         app.pending_decision
-            .is_some_and(|d| d.request_id == "decision-call-1"),
-        "an unknown request id must not retire the visible chooser"
+            .is_some_and(|d| d.request_id == "decision-call-1")
     );
 }
 
@@ -1252,12 +1255,9 @@ fn retire_last_decision_clears_pending_state() {
 
     assert!(
         app.pending_decision.is_none(),
-        "retiring the only chooser must clear pending state"
+        "retire clears pending state"
     );
-    assert!(
-        app.pending_decision_queue.is_empty(),
-        "the queue stays empty"
-    );
+    assert!(app.pending_decision_queue.is_empty(), "queue stays empty");
 }
 
 /// A cancelled/finished/failed turn kills every question it asked: the
