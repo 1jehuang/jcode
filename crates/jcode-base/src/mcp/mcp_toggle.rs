@@ -12,6 +12,8 @@
 //! Registry access goes through [`ToolRegistrar`], implemented by the
 //! app-core tool registry, so this module stays independent of that type.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,7 +29,9 @@ use super::protocol::{McpConfig, McpServerConfig};
 #[async_trait]
 pub trait ToolRegistrar: Send + Sync {
     async fn register_tool(&self, name: String, tool: Arc<dyn Tool>);
-    async fn unregister_tools_for(&self, server_prefix: &str);
+    /// Remove every tool owned by `server_name`. Exact MCP identity, never a
+    /// lossy normalized prefix.
+    async fn unregister_tools_for(&self, server_name: &str);
 }
 
 /// Result of persisting the toggled config, so callers can phrase their
@@ -78,6 +82,10 @@ pub(crate) struct McpConfigLock {
     /// Held for its flock; dropping it closes the fd and releases the lock.
     #[allow(dead_code)]
     file: std::fs::File,
+    #[cfg(windows)]
+    /// Held for its LockFileEx range; dropping closes the handle.
+    #[allow(dead_code)]
+    file: std::fs::File,
 }
 
 impl McpConfigLock {
@@ -97,11 +105,43 @@ impl McpConfigLock {
     }
 
     #[cfg(not(unix))]
-    fn acquire(_jcode_dir: &std::path::Path) -> anyhow::Result<Self> {
-        // No advisory file locking here; the write stays unsynchronized, as
-        // it was before this lock existed.
-        Ok(McpConfigLock {})
+    fn acquire(jcode_dir: &std::path::Path) -> anyhow::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        let lock_path = jcode_dir.join("mcp.json.lock");
+        std::fs::create_dir_all(jcode_dir)?;
+        // LockFileEx blocks in the kernel until the range is free, so a
+        // competing process waits instead of silently racing the save. The
+        // handle close releases the lock, including on a crashed holder.
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)?;
+        unsafe {
+            let handle = file.as_raw_handle();
+            // Whole-file range (0..u64::MAX split per the API's two u32s).
+            let mut overlapped = std::mem::zeroed();
+            windows_sys::Win32::Storage::FileSystem::LockFileEx(
+                handle as _,
+                windows_sys::Win32::Storage::FileSystem::LOCKFILE_EXCLUSIVE_LOCK
+                    | windows_sys::Win32::Storage::FileSystem::LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                u32::MAX,
+                u32::MAX,
+                &mut overlapped,
+            );
+        }
+        Ok(McpConfigLock { file })
     }
+}
+
+/// Take the same cross-process lock [`persist_toggle`] uses, for the first-run
+/// Codex import: the import re-checks the file's existence under this lock, so
+/// a concurrent toggle save cannot be overwritten by the imported snapshot.
+/// (Greptile 4835634496)
+pub(crate) fn lock_for_import(jcode_dir: &std::path::Path) -> anyhow::Result<McpConfigLock> {
+    McpConfigLock::acquire(jcode_dir)
 }
 
 /// Flip a server's enabled flag and persist the new config to
@@ -209,13 +249,54 @@ pub async fn connect_and_register(
     drop(mgr);
 
     if let Some(registrar) = registrar {
-        let mcp_tools = super::create_mcp_tools_for_server(Arc::clone(manager), server_name).await;
-        for (name, tool) in mcp_tools {
-            registrar.register_tool(name, tool).await;
+        // A disable saved while this enable's connect was in flight must not
+        // be undone by the registration: re-read the saved flag and skip the
+        // registration when it is no longer enabled. (Greptile 4817607173)
+        if saved_flag_enabled(server_name).unwrap_or(true) {
+            run_exclusive(server_name, async {
+                let mcp_tools =
+                    super::create_mcp_tools_for_server(Arc::clone(manager), server_name).await;
+                for (name, tool) in mcp_tools {
+                    registrar.register_tool(name, tool).await;
+                }
+            })
+            .await;
         }
     }
 
     (tool_count, None)
+}
+
+/// Saved enabled state for `server_name` in global `~/.jcode/mcp.json`, so a
+/// connect that started before a later disable can drop its registration
+/// work. `None` keeps the current behavior when the file cannot be read.
+fn saved_flag_enabled(server_name: &str) -> Option<bool> {
+    let jcode_dir = crate::storage::jcode_dir().ok()?;
+    let disk = McpConfig::load_from_file(&jcode_dir.join("mcp.json")).ok()?;
+    disk.servers
+        .get(server_name)
+        .map(|server| server.is_enabled())
+}
+
+/// Serialize registry work per server: a disable's unregister must not run
+/// while the enable's register is still in flight, and a stale enable must
+/// not re-register after the disable's unregister. (Greptile 4817607173)
+async fn run_exclusive<F>(server_name: &str, future: F)
+where
+    F: Future<Output = ()>,
+{
+    static SLOTS: std::sync::OnceLock<
+        tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let map = SLOTS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    let mut slots = map.lock().await;
+    let slot = slots
+        .entry(server_name.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    drop(slots);
+    let _guard = slot.lock().await;
+    future.await;
 }
 
 #[cfg(test)]
@@ -248,9 +329,17 @@ pub async fn register_connected_tools(
     drop(mgr);
 
     if let Some(registrar) = registrar {
-        let mcp_tools = super::create_mcp_tools_for_server(Arc::clone(manager), server_name).await;
-        for (name, tool) in mcp_tools {
-            registrar.register_tool(name, tool).await;
+        // Same stale-enable guard as the connect path: the saved flag is
+        // authoritative once the toggle has persisted. (Greptile 4817607173)
+        if saved_flag_enabled(server_name).unwrap_or(true) {
+            run_exclusive(server_name, async {
+                let mcp_tools =
+                    super::create_mcp_tools_for_server(Arc::clone(manager), server_name).await;
+                for (name, tool) in mcp_tools {
+                    registrar.register_tool(name, tool).await;
+                }
+            })
+            .await;
         }
     }
 
@@ -281,8 +370,13 @@ pub async fn disconnect_and_unregister(
     drop(mgr);
 
     if let Some(registrar) = registrar {
-        registrar
-            .unregister_tools_for(&super::dispatch_name(server_name, ""))
-            .await;
+        // Exact MCP identity, not the lossy `mcp__<server>__` prefix:
+        // hashed dispatch names do not carry that prefix and a server name
+        // containing `__` could match another server's tools.
+        // (Greptile 4817607193)
+        run_exclusive(server_name, async {
+            registrar.unregister_tools_for(server_name).await;
+        })
+        .await;
     }
 }

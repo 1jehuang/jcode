@@ -343,6 +343,14 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     // existing single-token command handling.
     let snapshot = app.current_skills_snapshot();
     let trimmed = raw_input.trim();
+
+    // `/mcp enable|disable` must flip the daemon's live manager and registry,
+    // not the client's placeholder ones, so the running agent actually loses
+    // or gains the server's tools. (Greptile 4836202149)
+    if super::mcp_remote_toggle::try_remote_mcp_toggle(app, remote, trimmed).await? {
+        return Ok(());
+    }
+
     let is_command_shaped = trimmed == "/?"
         || (input::parse_dropped_paths(&raw_input).is_none()
             && (snapshot.resolve_invocation(&raw_input).is_some()
