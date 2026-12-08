@@ -226,7 +226,6 @@ fn open_parent(
     relative: &Path,
     create: bool,
 ) -> Result<(std::fs::File, std::ffi::CString)> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     checked_path(base, relative)?;
     // Walk from / using anchored descriptors, so directory renames and symlink
@@ -237,35 +236,20 @@ fn open_parent(
     for part in parent.components() {
         if let Component::Normal(p) = part {
             let name = std::ffi::CString::new(p.as_bytes())?;
-            let mut fd = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if fd < 0
-                && create
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let mut opened = jcode_sys::openat(&dir, &name, flags, 0);
+            if create
+                && let Err(error) = &opened
+                && error.kind() == std::io::ErrorKind::NotFound
             {
-                let rc = unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
-                if rc < 0
-                    && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
+                if let Err(error) = jcode_sys::mkdirat(&dir, &name, 0o700)
+                    && error.kind() != std::io::ErrorKind::AlreadyExists
                 {
-                    return Err(std::io::Error::last_os_error().into());
+                    return Err(error.into());
                 }
-                fd = unsafe {
-                    libc::openat(
-                        dir.as_raw_fd(),
-                        name.as_ptr(),
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    )
-                };
+                opened = jcode_sys::openat(&dir, &name, flags, 0);
             }
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            dir = unsafe { std::fs::File::from_raw_fd(fd) };
+            dir = opened?;
         }
     }
     Ok((
@@ -277,17 +261,15 @@ fn open_parent(
 pub fn read_private(base: &Path, relative: &Path) -> Result<Vec<u8>> {
     #[cfg(unix)]
     let file = {
-        use std::os::fd::{AsRawFd, FromRawFd};
         let (dir, name) = open_parent(base, relative, false)?;
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            )
-        };
-        ensure!(fd >= 0, "resource unavailable");
-        unsafe { std::fs::File::from_raw_fd(fd) }
+        let file = jcode_sys::openat(
+            &dir,
+            &name,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0,
+        );
+        ensure!(file.is_ok(), "resource unavailable");
+        file?
     };
     #[cfg(not(unix))]
     let file = std::fs::File::open(checked_path(base, relative)?)?;
@@ -305,42 +287,32 @@ pub fn publish_private(base: &Path, relative: &Path, bytes: &[u8]) -> Result<boo
     ensure!(bytes.len() <= MAX_PAYLOAD_BYTES, "resource too large");
     #[cfg(unix)]
     {
-        use std::os::fd::{AsRawFd, FromRawFd};
         let (dir, name) = open_parent(base, relative, true)?;
         let tmp = std::ffi::CString::new(format!(".jcode-env-{}", uuid::Uuid::new_v4()))?;
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                tmp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        ensure!(fd >= 0, "cannot stage resource");
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let file = jcode_sys::openat(
+            &dir,
+            &tmp,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        );
+        ensure!(file.is_ok(), "cannot stage resource");
+        let mut file = file?;
         let result = (|| -> Result<bool> {
             file.write_all(bytes)?;
             file.sync_all()?;
-            let rc = unsafe {
-                libc::linkat(
-                    dir.as_raw_fd(),
-                    tmp.as_ptr(),
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    0,
-                )
-            };
-            if rc == 0 {
-                dir.sync_all()?;
-                return Ok(true);
+            match jcode_sys::linkat(&dir, &tmp, &dir, &name) {
+                Ok(()) => {
+                    dir.sync_all()?;
+                    Ok(true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(error) => Err(error.into()),
             }
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
-                return Ok(false);
-            }
-            Err(std::io::Error::last_os_error().into())
         })();
-        unsafe {
-            libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0);
+        if let Err(error) = jcode_sys::unlinkat(&dir, &tmp, 0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn("Could not remove staged cloud metadata");
         }
         result
     }
@@ -376,29 +348,18 @@ pub fn load_manifest(root: &Path) -> Result<Manifest> {
 fn lock_private(base: &Path, relative: &Path) -> Result<std::fs::File> {
     #[cfg(unix)]
     {
-        use std::os::fd::{AsRawFd, FromRawFd};
         let (dir, name) = open_parent(base, relative, true)?;
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDWR
-                    | libc::O_CREAT
-                    | libc::O_NOFOLLOW
-                    | libc::O_CLOEXEC
-                    | libc::O_NONBLOCK,
-                0o600,
-            )
-        };
-        ensure!(fd >= 0, "cannot lock private state");
-        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let file = jcode_sys::openat(
+            &dir,
+            &name,
+            libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            0o600,
+        );
+        ensure!(file.is_ok(), "cannot lock private state");
+        let file = file?;
         ensure!(file.metadata()?.is_file(), "invalid private lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                break;
-            }
-            let error = std::io::Error::last_os_error();
+        while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             ensure!(
                 matches!(
                     error.kind(),
@@ -447,39 +408,28 @@ pub fn save_requirement(root: &Path, resource: &Resource) -> Result<()> {
 fn replace_private(base: &Path, relative: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::fd::{AsRawFd, FromRawFd};
         ensure!(bytes.len() <= MAX_PAYLOAD_BYTES, "resource too large");
         let (dir, name) = open_parent(base, relative, true)?;
         let tmp = std::ffi::CString::new(format!(".jcode-env-{}", uuid::Uuid::new_v4()))?;
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                tmp.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        ensure!(fd >= 0, "cannot stage metadata");
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let file = jcode_sys::openat(
+            &dir,
+            &tmp,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        );
+        ensure!(file.is_ok(), "cannot stage metadata");
+        let mut file = file?;
         let result = (|| -> Result<()> {
             file.write_all(bytes)?;
             file.sync_all()?;
-            let rc = unsafe {
-                libc::renameat(
-                    dir.as_raw_fd(),
-                    tmp.as_ptr(),
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                )
-            };
-            if rc < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
+            jcode_sys::renameat(&dir, &tmp, &dir, &name)?;
             dir.sync_all()?;
             Ok(())
         })();
-        unsafe {
-            libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0);
+        if let Err(error) = jcode_sys::unlinkat(&dir, &tmp, 0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn("Could not remove staged cloud metadata");
         }
         result
     }
@@ -642,7 +592,7 @@ mod tests {
     struct HomeGuard(Option<std::ffi::OsString>);
     impl HomeGuard {
         fn set(path: &Path) -> Self {
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", path);
             Self(previous)
         }
@@ -733,7 +683,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn workspace_hydration_lock_is_shared_and_released() {
-        use std::os::fd::AsRawFd;
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
         let _home = HomeGuard::set(home.path());
@@ -746,17 +695,11 @@ mod tests {
             .unwrap()
             .with_extension("hydrate.lock");
         let contender = std::fs::File::open(home.path().join(relative)).unwrap();
-        assert_ne!(
-            unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        assert!(!jcode_sys::try_lock_exclusive(&contender).unwrap());
         // Hydration does not recursively acquire the map lock.
         assert!(save_environment(&nested, "TEST_TOKEN", "test-value").unwrap());
         drop(guard);
-        assert_eq!(
-            unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        assert!(jcode_sys::try_lock_exclusive(&contender).unwrap());
     }
 
     #[test]

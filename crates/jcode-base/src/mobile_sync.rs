@@ -177,6 +177,10 @@ pub struct MobileSyncState {
     /// (`jcode mobile messages off`). Transcript sync is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub phone_messages_off: bool,
+    /// The user explicitly ran `jcode mobile disable`. The daemon never
+    /// re-enables sync automatically after this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opted_out: bool,
     /// session id -> progress
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionProgress>,
@@ -382,6 +386,7 @@ pub fn save_state(state: &MobileSyncState) -> Result<()> {
         next.generation = next.generation.wrapping_add(1);
     }
     next.enabled = state.enabled;
+    next.opted_out = state.opted_out && !state.enabled;
     if state.enabled {
         if next.generation == state.generation {
             merge_progress(&mut next, &state.sessions);
@@ -1156,16 +1161,14 @@ fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -
 
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
+    tokio::spawn(auto_enable_loop());
 }
 
-/// The two daemon mobile loops use exactly reqwest's default configuration.
-/// Share their TLS configuration and connection pool, not request credentials.
-/// Initialization stays eager at loop startup even when mobile sync is disabled.
-/// Do not substitute the provider client: its defaults are intentionally different.
-pub(crate) fn daemon_http_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new).clone()
-}
+#[path = "mobile_sync/auto_enable.rs"]
+mod auto_enable;
+use auto_enable::auto_enable_loop;
+pub(crate) use auto_enable::daemon_http_client;
+pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
 
 #[cfg(test)]
 #[path = "mobile_http_tests.rs"]

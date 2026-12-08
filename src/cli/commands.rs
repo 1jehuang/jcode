@@ -322,7 +322,7 @@ fn run_cloud_sessions_configure(
         config.api_token = Some(value);
     }
     if let Some(var) = non_empty(api_token_env) {
-        let value = std::env::var(&var)
+        let value = jcode_env::var(&var)
             .map_err(|err| anyhow::anyhow!("failed to read {var} for --api-token-env: {err}"))?;
         let value = non_empty(Some(value))
             .ok_or_else(|| anyhow::anyhow!("{var} for --api-token-env was empty"))?;
@@ -512,12 +512,12 @@ fn resolve_sync_sessions_dir(override_path: Option<&str>) -> Result<PathBuf> {
 
 fn expand_home_path(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(stripped);
     }
     if path == "~"
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home;
     }
@@ -1351,7 +1351,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         return Ok(PathBuf::from(path));
     }
 
-    if let Some(path) = std::env::var_os("JCODE_JADE_SESSIONS_HELPER")
+    if let Some(path) = jcode_env::var_os("JCODE_JADE_SESSIONS_HELPER")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
     {
@@ -1363,7 +1363,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         candidates.push(cwd.join("../jade/scripts/jade_sessions.py"));
         candidates.push(cwd.join("jade/scripts/jade_sessions.py"));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         candidates.push(home.join("jade/scripts/jade_sessions.py"));
     }
 
@@ -2437,7 +2437,7 @@ async fn run_single_message_with_agent(
 }
 
 fn run_command_auto_poke_enabled() -> bool {
-    std::env::var("JCODE_RUN_AUTO_POKE")
+    jcode_env::var("JCODE_RUN_AUTO_POKE")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2450,7 +2450,7 @@ fn run_command_auto_poke_enabled() -> bool {
 /// Enabled by default; set `JCODE_RUN_MCP=0` (or `false`/`off`/`no`) to skip MCP
 /// registration for latency-sensitive scripting. (#390)
 fn run_command_mcp_enabled() -> bool {
-    std::env::var("JCODE_RUN_MCP")
+    jcode_env::var("JCODE_RUN_MCP")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2463,7 +2463,7 @@ fn run_command_mcp_enabled() -> bool {
 /// tools before running the single turn. Override with `JCODE_RUN_MCP_WAIT_MS`
 /// (0 disables the wait).
 fn run_command_mcp_cold_wait() -> std::time::Duration {
-    let ms = std::env::var("JCODE_RUN_MCP_WAIT_MS")
+    let ms = jcode_env::var("JCODE_RUN_MCP_WAIT_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(5000);
@@ -2538,7 +2538,7 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
 }
 
 fn run_command_auto_poke_max_turns() -> Option<usize> {
-    std::env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
+    jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|value| *value > 0)
