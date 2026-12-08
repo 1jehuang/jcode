@@ -358,7 +358,10 @@ fn peer_auto_poke_is_shown_and_suppresses_duplicate_local_poke() {
         .expect("save incomplete todo");
 
         let poke = crate::todo::build_auto_poke_message(1);
-        app.handle_peer_user_message(&poke);
+        let owner = app.session.id.clone();
+        app.is_remote = true;
+        app.set_remote_prompt_history_session(&owner);
+        app.handle_peer_user_message(Some(&owner), &poke);
 
         assert!(
             app.display_messages()

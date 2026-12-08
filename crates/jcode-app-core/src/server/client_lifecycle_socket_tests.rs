@@ -408,6 +408,16 @@ async fn sdk_socket_cancel_workflow(
         )
         .await
         .unwrap();
+        if !idle_soft_interrupt {
+            let peer = until(&mut legacy_reader, |event| {
+                matches!(event, ServerEvent::PeerUserMessage { .. })
+            })
+            .await;
+            assert!(
+                matches!(peer, ServerEvent::PeerUserMessage { content, session_id:Some(owner) }
+                if content == "one shared turn" && owner == session_id)
+            );
+        }
         if idle_soft_interrupt {
             until(&mut client_reader, |event| {
                 matches!(event, ServerEvent::SoftInterruptInjected { content, point, client_ids, display_role, .. }

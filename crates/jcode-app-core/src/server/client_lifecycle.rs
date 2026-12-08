@@ -1171,7 +1171,7 @@ pub(super) async fn handle_client(
                                 point: "turn_start".into(), tools_skipped: None, client_ids: Vec::new(),
                             }
                         } else {
-                            ServerEvent::PeerUserMessage { content: peer_content }
+                            ServerEvent::PeerUserMessage { content: peer_content, session_id: Some(client_session_id.clone()) }
                         },
                     )
                     .await;

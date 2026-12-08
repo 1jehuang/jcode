@@ -3443,8 +3443,11 @@ fn handle_server_event_inner(
             app.set_status_notice("⌨ Interactive terminal detected (command will timeout)");
             false
         }
-        ServerEvent::PeerUserMessage { content } => {
-            app.handle_peer_user_message(&content);
+        ServerEvent::PeerUserMessage {
+            content,
+            session_id,
+        } => {
+            app.handle_peer_user_message(session_id.as_deref(), &content);
             true
         }
         _ => false,

@@ -93,7 +93,7 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
     let swarm_plans = Arc::new(RwLock::new(HashMap::<String, VersionedPlan>::new()));
     let swarm_coordinators = Arc::new(RwLock::new(HashMap::<String, String>::new()));
     let client_count = Arc::new(RwLock::new(1usize));
-    let (writer, _peer_stream) = test_writer()?;
+    let (writer, peer_stream) = test_writer()?;
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let event_history = Arc::new(RwLock::new(VecDeque::<SwarmEvent>::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -193,6 +193,27 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
         "resume should still be blocked on history replay while writer is locked"
     );
 
+    // Deliver through the actual phone/headless host after target registration,
+    // while History is still blocked on the connection writer.
+    let early_peer = if !recovery_turn {
+        use crate::mobile_runner::LocalSessionHost;
+        let host = crate::server::mobile_local::DaemonSessions {
+            sessions: Arc::clone(&sessions),
+            soft_interrupt_queues: Arc::clone(&soft_interrupt_queues),
+            swarm: crate::server::live_turn::LiveTurnSwarmContext::new(
+                &swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx,
+            ),
+        };
+        host.deliver(target_session_id, "peer-B").await?;
+        Some(tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let event = client_event_rx.recv().await.expect("registered stream");
+                if matches!(event, ServerEvent::PeerUserMessage { .. }) { break event; }
+            }
+        }).await?)
+    } else { None };
+    assert!(!resume_task.is_finished(), "peer was delivered before History");
+
     // Simulate a recovered/background turn taking the published agent while
     // History is held by outbound backpressure. The inbound subscribe handler
     // must still finish so the same connection can read Escape/messages.
@@ -230,6 +251,27 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
             .any(|event| matches!(event, ServerEvent::Error { .. })),
         "restore resume should not emit error events: {events:?}"
     );
+
+    if let Some(peer) = early_peer {
+        assert!(matches!(&peer, ServerEvent::PeerUserMessage { session_id:Some(owner), content }
+            if owner == target_session_id && content == "peer-B"));
+        use tokio::io::AsyncBufReadExt;
+        let mut reader = tokio::io::BufReader::new(peer_stream);
+        let history = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.expect("history wire");
+                let value: serde_json::Value = serde_json::from_str(&line).expect("wire JSON");
+                if value["type"] == "history" { break value; }
+            }
+        }).await?;
+        assert_eq!(history["session_id"], target_session_id);
+        if let Some(path) = jcode_env::var_os("JCODE_TEST_PEER_OWNER_TRACE") {
+            std::fs::write(path, serde_json::to_vec(&serde_json::json!({
+                "peer": peer, "history": history,
+            }))?)?;
+        }
+    }
 
     restore_runtime_dir(prev_runtime);
     Ok(())
