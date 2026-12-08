@@ -200,6 +200,9 @@ fn session_list_applies_journal_metadata_to_unindexed_snapshots() {
     );
 }
 
+// Absolute-path assertions assume Unix-style roots; on Windows `/work/...`
+// is not absolute and the helpers rightly reject it.
+#[cfg(unix)]
 #[test]
 fn acp_parameter_validation_keeps_trailing_spaces_in_paths() {
     // Only truly blank values are rejected; meaningful trailing spaces must
