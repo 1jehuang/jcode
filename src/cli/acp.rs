@@ -79,6 +79,11 @@ struct JsonRpcMessage {
     id: Option<Value>,
     method: Option<String>,
     params: Value,
+    /// Top-level `result` of a client's response to a request we sent.
+    result: Option<Value>,
+    /// Top-level `error` of a client's response, kept whole so the code
+    /// and message both reach the pending-request waiter.
+    error: Option<Value>,
 }
 
 impl JsonRpcMessage {
@@ -104,13 +109,56 @@ impl JsonRpcMessage {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             params: object.get("params").cloned().unwrap_or(Value::Null),
+            result: object.get("result").cloned(),
+            error: object.get("error").cloned(),
         })
+    }
+
+    /// Test-only construction from request parts, mirroring `parse` for a
+    /// request (no top-level result/error).
+    #[cfg(test)]
+    fn from_request_parts(id: Option<Value>, method: &str, params: Value) -> Self {
+        Self {
+            id,
+            method: Some(method.to_string()),
+            params,
+            result: None,
+            error: None,
+        }
+    }
+
+    /// The response half of this message, if it is a response to a request
+    /// we sent: Ok(result) or Err(code, message) from the top-level fields.
+    fn response(&self) -> Option<PendingResponse> {
+        if let Some(error) = &self.error {
+            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string();
+            return Some(Err((code, message)));
+        }
+        self.result
+            .as_ref()
+            .map(|result| Ok(result.clone()))
+            .or_else(|| {
+                // A response with neither result nor error is malformed, but
+                // resolving it as a null result still completes the waiter.
+                (self.method.is_none() && self.id.is_some()).then_some(Ok(Value::Null))
+            })
     }
 }
 
 /// Result or error half of a client's JSON-RPC response, keyed by the id we
 /// sent in the outbound request.
 type PendingResponse = Result<Value, (i64, String)>;
+
+/// Outbound JSON-RPC request entry: the owning session and the task waiting
+/// for the client's response.
+type PendingRequestEntry = (String, oneshot::Sender<PendingResponse>);
+
+type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry>>>;
 
 mod session;
 
@@ -413,7 +461,7 @@ struct AcpRuntime {
     /// Outbound JSON-RPC request ids -> the session and task waiting for the
     /// client's response. Keys live only while a response is genuinely
     /// expected, so unknown ids in incoming responses still fail loudly.
-    pending_requests: Arc<Mutex<HashMap<Value, (String, oneshot::Sender<PendingResponse>)>>>,
+    pending_requests: PendingRequestMap,
     next_request_id: Arc<AtomicU64>,
 }
 
@@ -508,15 +556,15 @@ impl AcpRuntime {
 
     async fn handle_message(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(method) = message.method.as_deref() else {
-            if let Some(id) = message.id {
-                if !self.resolve_pending_response(&id, &message.params).await {
-                    self.write_error_value(
-                        id,
-                        JSONRPC_INVALID_REQUEST,
-                        "JSON-RPC request missing method".to_string(),
-                    )
-                    .await?;
-                }
+            if let Some(id) = &message.id
+                && !self.resolve_pending_response(&message).await
+            {
+                self.write_error_value(
+                    id.clone(),
+                    JSONRPC_INVALID_REQUEST,
+                    "JSON-RPC request missing method".to_string(),
+                )
+                .await?;
             }
             return Ok(());
         };
@@ -2223,22 +2271,16 @@ impl AcpRuntime {
     /// Resolve an incoming client response against an outbound request. A
     /// missing pending entry is returned as `false` so the caller can reject
     /// the message.
-    async fn resolve_pending_response(&self, id: &Value, params: &Value) -> bool {
+    async fn resolve_pending_response(&self, message: &JsonRpcMessage) -> bool {
+        let Some(id) = &message.id else {
+            return false;
+        };
+        let Some(response) = message.response() else {
+            return false;
+        };
         let sender = self.pending_requests.lock().await.remove(id);
         let Some((_, sender)) = sender else {
             return false;
-        };
-        let response = match params.get("error") {
-            Some(error) => {
-                let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
-                let message = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error")
-                    .to_string();
-                Err((code, message))
-            }
-            None => Ok(params.get("result").cloned().unwrap_or(Value::Null)),
         };
         let _ = sender.send(response);
         true
@@ -2273,15 +2315,19 @@ impl AcpRuntime {
     /// so a client that never replies cannot hang the turn.
     async fn cancel_pending_requests(&self, session_id: &str) {
         const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
-        let senders: Vec<oneshot::Sender<PendingResponse>> = self
-            .pending_requests
-            .lock()
-            .await
-            .drain()
-            .filter(|(_, (pending_session, _))| pending_session == session_id)
-            .map(|(_, (_, sender))| sender)
-            .collect();
-        for sender in senders {
+        // Retain other sessions' entries: only the target session's
+        // elicitations are cancelled, each to its own waiter.
+        let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
+        let mut pending = self.pending_requests.lock().await;
+        pending.retain(|_, (pending_session, sender)| {
+            if pending_session == session_id {
+                cancelled.push(std::mem::replace(sender, oneshot::channel().0));
+                false
+            } else {
+                true
+            }
+        });
+        for sender in cancelled {
             let _ = sender.send(Err((
                 JSONRPC_REQUEST_CANCELLED_BY_TURN,
                 "cancelled".to_string(),
