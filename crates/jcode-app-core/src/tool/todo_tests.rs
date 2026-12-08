@@ -1,7 +1,7 @@
 #[tokio::test]
 async fn hierarchy_invalid_writes_are_atomic() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "hierarchy-atomic";

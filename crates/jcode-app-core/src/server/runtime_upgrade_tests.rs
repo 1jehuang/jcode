@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 struct TestHome(Option<std::ffi::OsString>, tempfile::TempDir);
 impl TestHome {
     fn new() -> Self {
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
         Self(old, dir)
@@ -172,7 +172,7 @@ fn changed_candidate_after_progress_refuses_exec_and_releases_idle_gate() {
         panic!("expected idle upgrade")
     };
     std::fs::write(&path, b"\x7fELFchanged-after-progress").unwrap();
-    let mut command = std::process::Command::new("/must-not-exec");
+    let mut command = jcode_env::command("/must-not-exec");
     let error = replace_after_delivery_checkpoint(&mut command, 0, &prepared).unwrap_err();
     assert!(error.to_string().contains("candidate changed"));
     drop(prepared);
@@ -192,7 +192,7 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
     let checkpoint = bus.runtime_delivery_checkpoint().unwrap();
     // Never execute a fixture or a real runtime from this unit test. A missing
     // command deterministically exercises exec's error return in this process.
-    let mut command = std::process::Command::new("/jcode-test-missing-runtime/no-exec");
+    let mut command = jcode_env::command("/jcode-test-missing-runtime/no-exec");
     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert!(bus.try_runtime_delivery_idle(checkpoint).is_some());

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Native Nari streaming and subscription-backed WAV transcription.
 //!
 //! Capability checks never open a microphone. Call `MicrophoneRecording::start` only
@@ -766,7 +767,7 @@ mod tests {
         let _restore = Restore(
             ["JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|key| (key, std::env::var(key).ok()))
+                .map(|key| (key, jcode_env::var(key).ok()))
                 .collect(),
         );
         jcode_base::env::remove_var("JCODE_API_KEY");

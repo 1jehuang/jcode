@@ -6,35 +6,10 @@ use jcode_session_types::StoredMessage;
 mod fixtures;
 #[path = "../src/tool/session_search/searchable_text.rs"]
 mod projection;
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-struct Counting;
-static ENABLE: AtomicBool = AtomicBool::new(false);
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ENABLE.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(layout.size(), Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if ENABLE.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(size, Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 // Frozen pre-change include_tools projection. All fixtures contain only ToolUse.
 fn baseline(msg: &StoredMessage) -> Cow<'_, str> {
     let mut parts: Vec<Cow<'_, str>> = msg
@@ -58,16 +33,8 @@ fn baseline(msg: &StoredMessage) -> Cow<'_, str> {
         _ => Cow::Owned(parts.join("\n")),
     }
 }
-fn cpu_ns() -> u128 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-        0
-    );
-    time.tv_sec as u128 * 1_000_000_000 + time.tv_nsec as u128
+fn cpu_ns() -> std::io::Result<u128> {
+    Ok(jcode_sys::thread_cpu_time()?.as_nanos())
 }
 fn execute(msg: &StoredMessage, new: bool) {
     if new {
@@ -138,7 +105,7 @@ fn cases() -> Vec<(&'static str, StoredMessage)> {
         ),
     ]
 }
-fn main() {
+fn main() -> std::io::Result<()> {
     for (name, msg) in cases() {
         assert_eq!(
             projection::searchable_message_text(&msg, true),
@@ -147,12 +114,10 @@ fn main() {
         );
         let mut allocations = vec![];
         for new in [false, true] {
-            CALLS.store(0, Relaxed);
-            BYTES.store(0, Relaxed);
-            ENABLE.store(true, Relaxed);
+            jcode_alloc_counter::start_global();
             execute(&msg, new);
-            ENABLE.store(false, Relaxed);
-            allocations.push((CALLS.load(Relaxed), BYTES.load(Relaxed)));
+            let c = jcode_alloc_counter::stop_global();
+            allocations.push((c.calls as usize, c.bytes as usize));
         }
         let size = baseline(&msg).len();
         let rounds = 24;
@@ -164,11 +129,11 @@ fn main() {
         }
         for round in 0..rounds {
             for index in [round % 2, 1 - round % 2] {
-                let start = cpu_ns();
+                let start = cpu_ns()?;
                 for _ in 0..iterations {
                     execute(&msg, index == 1);
                 }
-                samples[index].push((cpu_ns() - start) / iterations as u128);
+                samples[index].push((cpu_ns()? - start) / iterations as u128);
             }
         }
         for samples in &mut samples {
@@ -182,6 +147,7 @@ fn main() {
             allocations[1]
         );
     }
+    Ok(())
 }
 #[test]
 fn tool_serialization_matches_frozen_oracle() {

@@ -263,7 +263,7 @@ impl DecisionTransport for JevTransport {
             .await?;
         let decision = parse_decision(&value, request)?;
         #[cfg(test)]
-        if std::env::var_os("JCODE_BROWSER_HANDOFF_TEST_TRACE").is_some() {
+        if jcode_env::var_os("JCODE_BROWSER_HANDOFF_TEST_TRACE").is_some() {
             eprintln!(
                 "Jev decision: choice={} confidence={} probabilities={}",
                 decision.choice, decision.confidence, value["answers"]["action"]["probabilities"]
