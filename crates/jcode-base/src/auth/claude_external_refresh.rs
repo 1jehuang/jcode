@@ -399,8 +399,10 @@ impl ExternalClaudeRefreshSource {
         }
         let bindings = admission_bindings(&self.key, &self.original, pin, &current.refresh_token)?;
         source_store::save(&auth, &bindings)?;
-        if let Some(label) = recovered {
-            crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+        if let Some(labels) = recovered {
+            for label in labels {
+                crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+            }
         }
         Ok(())
     }
