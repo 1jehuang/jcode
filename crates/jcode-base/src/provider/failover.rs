@@ -68,7 +68,8 @@ impl MultiProvider {
 
     /// The label of the direct OpenAI-compatible profile currently behind the
     /// OpenRouter slot, or `None` when the active provider is anything other
-    /// than that slot or the slot is backed by the public aggregator.
+    /// than that slot or the slot is backed by the public aggregator or the
+    /// jcode subscription runtime.
     ///
     /// The slot multiplexes real OpenRouter, the jcode subscription runtime and
     /// every direct OpenAI-compatible profile, so the public `OpenRouter` label
