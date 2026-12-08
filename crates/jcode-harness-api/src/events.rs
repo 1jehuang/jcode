@@ -203,6 +203,13 @@ pub enum ApiEvent {
         message: String,
     },
 
+    /// Startup discovery settled, including failures. Counts only live tools.
+    McpReady {
+        session_id: String,
+        tool_count: usize,
+        failed_servers: Vec<String>,
+    },
+
     /// An abnormal stop, never emitted for natural completion. This precedes
     /// TurnDone (and Error for failures). Render as status, not assistant text.
     /// Transport loss alone does not establish a Crash.

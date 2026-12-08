@@ -1742,6 +1742,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TextDone { session_id, .. }
         | TextReplace { session_id, .. }
         | ReasoningDelta { session_id, .. }
+        | McpReady { session_id, .. }
         | ReasoningDone { session_id, .. }
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }

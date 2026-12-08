@@ -434,6 +434,12 @@ where
             ]
             .into_iter()
             .map(str::to_string)
+            .chain(
+                daemon_caps
+                    .iter()
+                    .filter(|cap| cap.as_str() == "mcp_ready")
+                    .cloned(),
+            )
             .chain(user_connections_supported.then(|| "session_connections".to_string()))
             .chain(runtime_commands_supported.then(|| "runtime_commands".to_string()))
             .chain(session_tools_supported.then(|| "session_tools".to_string()))

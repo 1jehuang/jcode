@@ -174,6 +174,8 @@ pub struct BridgeState {
     pending_no_reply_message_id: Option<(u64, u64)>,
     /// Legacy id of an in-flight `create/attach` subscribe.
     pending_attach_id: Option<(u64, u64, Option<String>)>,
+    /// Live discovery can finish before the attach-state reply, notably for empty configs.
+    pending_mcp_ready: BTreeMap<String, ServerFrame>,
     /// Subscribe errors can arrive before the correlated state response.
     pending_attach_subscribe_id: Option<u64>,
     /// Subscribe history may arrive before or after the correlated state reply.
@@ -563,6 +565,7 @@ impl BridgeState {
                 let requested_session = (req == "attach_session")
                     .then(|| request["session_id"].as_str().map(str::to_string))
                     .flatten();
+                self.pending_mcp_ready.clear();
                 self.pending_recovery_history = Some((id, requested_session.clone()));
                 self.pending_attach_id = Some((state_id, api_id, requested_session));
                 self.pending_attach_subscribe_id = Some(id);
@@ -1732,6 +1735,10 @@ impl BridgeState {
                             },
                         },
                     )];
+                    if let Some(frame) = self.pending_mcp_ready.remove(&session_id) {
+                        frames.push(frame);
+                    }
+                    self.pending_mcp_ready.clear();
                     if let Some(snapshot) = event.get("side_panel") {
                         frames.extend(Self::side_panel_frame(&session_id, snapshot));
                     }
@@ -1812,6 +1819,26 @@ impl BridgeState {
                 session_id: session(self),
                 duration_secs: event["duration_secs"].as_f64(),
             })],
+            "mcp_ready" => {
+                let Some(sid) = event["session_id"].as_str() else {
+                    return vec![];
+                };
+                let Ok(ready) = serde_json::from_value::<ApiEvent>(json!({
+                    "ev": "mcp_ready", "session_id": sid,
+                    "tool_count": event["tool_count"], "failed_servers": event["failed_servers"]
+                })) else {
+                    return vec![];
+                };
+                let frame = ServerFrame::event(ready);
+                if self.pending_attach_id.is_some() {
+                    self.pending_mcp_ready.insert(sid.to_string(), frame);
+                    vec![]
+                } else {
+                    // A completion queued on this connection before an attachment switch
+                    // retains its original session ID for SDK event routing.
+                    vec![frame]
+                }
+            }
             "connection_phase" => vec![ServerFrame::event(ApiEvent::ConnectionPhase {
                 session_id: session(self),
                 phase: event["phase"].as_str().unwrap_or("connecting").to_string(),
