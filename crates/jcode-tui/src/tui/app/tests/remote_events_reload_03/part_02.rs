@@ -822,3 +822,6 @@ fn test_delta_history_without_prefix_requests_full_history() {
     assert!(app.idle_hibernation.history_reload_needed);
     assert!(!remote.has_loaded_history());
 }
+
+#[path = "part_02_peer_recall.rs"]
+mod peer_recall;

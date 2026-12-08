@@ -766,8 +766,8 @@ impl App {
         (!text.is_empty() && !text.starts_with('/') && !text.starts_with('!')).then_some(text)
     }
 
-    /// Low-level recording for imports. Must not scan the transcript again.
-    fn store_prompt_history(&mut self, text: &str) {
+    /// Record in the acknowledged session, including peers received during a switch.
+    pub(super) fn store_prompt_history(&mut self, text: &str) {
         let Some(trimmed) = self.recordable_prompt(text) else {
             return;
         };
