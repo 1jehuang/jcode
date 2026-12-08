@@ -178,6 +178,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
     let exec: TurnExecutor = Arc::new(|ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 context: None,
                 response: format!(
