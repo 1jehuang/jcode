@@ -343,7 +343,8 @@ impl Registry {
                         )
                         .await
                     {
-                        return;
+                        // Drain owned handshakes so shared pool leaders still finish.
+                        continue;
                     }
                     let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
 
@@ -392,3 +393,7 @@ impl Registry {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "registry_mcp_tests.rs"]
+mod tests;
