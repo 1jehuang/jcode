@@ -29,6 +29,7 @@ async fn stdio_stream_handshake_ping_and_eof_release_daemon_connection() {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: "stdio-test".into(),
+                supports_tool_output_delta: false,
                 supports_user_response: false,
             },
         ),
@@ -105,7 +106,7 @@ async fn session_tools_negotiation_and_stream_translation() {
         let task = tokio::spawn(run_bridge_stream(bridge_read, bridge_write, socket));
         let (read, mut write) = tokio::io::split(client);
         let mut read = BufReader::new(read);
-        write_json_line(&mut write, &json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"tool-test"})).await.unwrap();
+        write_json_line(&mut write, &json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"tool-test","named_token_usage":supported})).await.unwrap();
         // Session transport is untouched by the disposable capability probe.
         let (daemon, _) = listener.accept().await.unwrap();
         let (probe, _) = listener.accept().await.unwrap();
@@ -191,6 +192,55 @@ async fn session_tools_negotiation_and_stream_translation() {
         if !supported {
             assert_eq!(reply["code"], "unknown_request");
         }
+        assert!(
+            hello["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("named_token_usage"))
+        );
+        // These published golden transcripts are consumed by downstream decoder tests.
+        let fixture = if supported {
+            include_str!("../../../docs/fixtures/bridge-v1/named.ndjson")
+        } else {
+            include_str!("../../../docs/fixtures/bridge-v1/legacy.ndjson")
+        };
+        let mut frames = fixture
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap());
+        write_json_line(&mut daemon_write, &json!({"type":"tool_done","id":"read-1","name":"read","output":"first line\nsecond line"})).await.unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        assert_eq!(
+            Some(serde_json::from_str::<Value>(&line).unwrap()),
+            frames.next()
+        );
+        write_json_line(
+            &mut daemon_write,
+            &json!({"type":"tokens","input":10,"output":3,"cache_read_input":2}),
+        )
+        .await
+        .unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(Some(&wire), frames.next().as_ref());
+        assert!(frames.next().is_none());
+        let (input, output, absent) = if supported {
+            ("input_tokens", "output_tokens", "output")
+        } else {
+            ("input", "output", "output_tokens")
+        };
+        assert_eq!(wire[input], 10);
+        assert_eq!(wire[output], 3);
+        assert!(wire.get(absent).is_none());
+        let decoded: ServerFrame = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            decoded.event,
+            ApiEvent::TokenUsage {
+                input: 10,
+                output: 3,
+                cache_read_input: Some(2),
+                ..
+            }
+        ));
         // A local rejection must not poison the old daemon session transport.
         write_json_line(&mut write, &json!({"v":1,"id":4,"req":"ping"}))
             .await

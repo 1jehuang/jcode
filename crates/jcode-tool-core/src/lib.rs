@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use async_trait::async_trait;
 use jcode_agent_runtime::InterruptSignal;

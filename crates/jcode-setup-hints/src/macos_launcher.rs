@@ -61,7 +61,7 @@ pub(super) fn remove_legacy_macos_bundles() -> Result<Vec<PathBuf>> {
 }
 
 fn user_applications_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not find home directory")?;
+    let home = jcode_env::home_dir().context("Could not find home directory")?;
     Ok(home.join("Applications"))
 }
 
@@ -69,7 +69,7 @@ fn user_applications_dir() -> Result<PathBuf> {
 /// by Spotlight and Launchpad, yet LaunchServices can still open the bundle by
 /// path. It sits beside the durable inbox the broker drains.
 pub(super) fn macos_notification_broker_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not find home directory")?;
+    let home = jcode_env::home_dir().context("Could not find home directory")?;
     Ok(macos_notification_broker_dir_in(&home))
 }
 
@@ -285,7 +285,7 @@ fn lsregister_path() -> Option<&'static Path> {
 /// not passed to `mdimport`: it is a faceless helper, not a launchable app.
 fn register_macos_bundle(app_dir: &Path) {
     if let Some(lsregister) = lsregister_path() {
-        let _ = std::process::Command::new(lsregister)
+        let _ = jcode_env::command(lsregister)
             .args(["-f", app_dir.to_string_lossy().as_ref()])
             .status();
     }
@@ -295,7 +295,7 @@ fn register_macos_bundle(app_dir: &Path) {
 /// Spotlight forget the icon immediately instead of showing a dead entry.
 fn unregister_macos_bundle(app_dir: &Path) {
     if let Some(lsregister) = lsregister_path() {
-        let _ = std::process::Command::new(lsregister)
+        let _ = jcode_env::command(lsregister)
             .args(["-u", app_dir.to_string_lossy().as_ref()])
             .status();
     }

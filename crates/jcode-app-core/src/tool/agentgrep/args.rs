@@ -46,7 +46,9 @@ pub(super) fn build_grep_args(params: &AgentGrepInput, ctx: &ToolContext) -> Res
     let query = params
         .query
         .clone()
-        .ok_or_else(|| anyhow::anyhow!("agentgrep grep requires 'query'"))?;
+        .ok_or_else(|| anyhow::anyhow!(
+            "agentgrep grep requires 'query'\n\nExample: mode: \"grep\", query: \"TODO\", path: \"src\"\n\nNo search term yet? Use mode: \"find\" (query optional) or mode: \"outline\" (needs 'file', no query) instead."
+        ))?;
     let scope = resolved_search_scope(
         ctx,
         params.path.as_deref(),
