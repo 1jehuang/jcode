@@ -250,7 +250,7 @@ fn rename_restores_exact_pool_bytes_when_credential_commit_fails() {
         super::super::account_pool::save_renamed_account("openai", "original", "new", || {
             assert_eq!(
                 super::super::account_pool::AccountPool::load().members,
-                ["openai:new"]
+                ["openai:original", "openai:new"]
             );
             anyhow::bail!("credential commit rejected")
         });
@@ -261,4 +261,121 @@ fn rename_restores_exact_pool_bytes_when_credential_commit_fails() {
             .contains("credential commit rejected")
     );
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+fn rename_interruption_cases(provider: &str) {
+    use super::super::{
+        account_pool::{AccountPool, account_key},
+        account_store,
+    };
+    const BOUNDARY: &str = "JCODE_TEST_ACCOUNT_RENAME_BOUNDARY";
+    const RENAMED: &str = "Interrupted Rename";
+    if let Ok(boundary) = jcode_env::var(BOUNDARY) {
+        let old = if provider == "claude" {
+            claude::list_accounts().unwrap()[0].label.clone()
+        } else {
+            codex::list_accounts().unwrap()[0].label.clone()
+        };
+        if boundary == "before-policy" {
+            std::process::exit(87);
+        }
+        super::super::account_pool::save_renamed_account(provider, &old, RENAMED, || {
+            if boundary == "staged" {
+                std::process::exit(87);
+            }
+            if provider == "claude" {
+                let mut auth = claude::load_auth_file()?;
+                account_store::rename_account(
+                    &mut auth.anthropic_accounts,
+                    &mut auth.active_anthropic_account,
+                    &old,
+                    RENAMED,
+                    |account| &account.label,
+                    |account, label| account.label = label,
+                )?;
+                claude::save_auth_file(&auth)?;
+            } else {
+                let mut auth = codex::load_auth_file()?;
+                account_store::rename_account(
+                    &mut auth.openai_accounts,
+                    &mut auth.active_openai_account,
+                    &old,
+                    RENAMED,
+                    |account| &account.label,
+                    |account, label| account.label = label,
+                )?;
+                codex::save_auth_file(&auth)?;
+            }
+            assert_eq!(boundary, "committed");
+            std::process::exit(87);
+        })
+        .unwrap();
+        panic!("interruption boundary was not reached");
+    }
+    for boundary in ["before-policy", "staged", "committed"] {
+        let _home = TestHome::new();
+        let original = saved(provider, "consent-source");
+        let expected = pin(provider, &original);
+        let old = account_key(provider, Some(&original));
+        let new = account_key(provider, Some(RENAMED));
+        let mut pool = AccountPool {
+            members: vec!["before".into(), old.clone(), "after".into()],
+            excluded: vec![old.clone()],
+            ..Default::default()
+        };
+        pool.set_priority(&old, 7);
+        pool.save().unwrap();
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("auth::account_pins::rename_tests::rename_interruption_{provider}"),
+                "--nocapture",
+            ])
+            .env(BOUNDARY, boundary)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(87),
+            "{boundary}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let existing = if boundary == "committed" {
+            RENAMED
+        } else {
+            &original
+        };
+        assert_eq!(resolve(provider, &expected), existing);
+        assert_eq!(pin(provider, existing).record_id, expected.record_id);
+        let key = account_key(provider, Some(existing));
+        let pool = AccountPool::load();
+        assert!(
+            !pool.is_member(&key, true),
+            "{provider}/{boundary}: excluded login became eligible"
+        );
+        assert_eq!(pool.priority(&key), 7);
+        let visible = vec![
+            ("before".into(), true),
+            (key.clone(), true),
+            ("after".into(), true),
+        ];
+        assert_eq!(
+            pool.partition(&visible),
+            (vec!["before", "after"], vec![key.as_str()])
+        );
+        if boundary == "staged" {
+            assert!(pool.excluded.contains(&old));
+            assert!(pool.excluded.contains(&new));
+        }
+    }
+}
+
+#[test]
+fn rename_interruption_claude() {
+    rename_interruption_cases("claude");
+}
+
+#[test]
+fn rename_interruption_openai() {
+    rename_interruption_cases("openai");
 }

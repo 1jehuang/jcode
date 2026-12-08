@@ -355,16 +355,26 @@ pub(super) fn save_renamed_account(
     }
     pool.priorities.remove(&new);
     if let Some(priority) = pool.priorities.remove(&old) {
-        pool.priorities.insert(new, priority);
+        pool.priorities.insert(new.clone(), priority);
     }
-    pool.save()?;
-    // Each file is replaced atomically; a rejected credential write restores the exact policy.
+    // Either credential label must retain its policy if the process stops between writes.
+    let mut staged = pool.clone();
+    for keys in [&mut staged.members, &mut staged.excluded] {
+        if let Some(index) = keys.iter().position(|key| key == &new) {
+            keys.insert(index, old.clone());
+        }
+    }
+    if let Some(priority) = pool.priorities.get(&new) {
+        staged.priorities.insert(old, *priority);
+    }
+    staged.save()?;
     if let Err(error) = save_credentials() {
         crate::storage::write_bytes(&path, &before).map_err(|rollback| {
             anyhow::anyhow!("Account rename failed: {error}; pool restoration failed: {rollback}")
         })?;
         return Err(error);
     }
+    pool.save()?;
     Ok(())
 }
 
