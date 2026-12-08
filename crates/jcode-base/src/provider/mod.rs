@@ -693,12 +693,9 @@ impl MultiProvider {
                     models::clear_provider_unavailability_after_request(key, None, attempt_started);
                     self.record_provider_activity(candidate);
                     if candidate != active {
-                        // Resolve both labels before the switch: the OpenRouter
-                        // slot only reports the profile behind it while that
-                        // profile is the active provider.
-                        let from_label = self.failover_note_label(active);
-                        let to_label = label.clone();
                         self.set_active_provider(candidate);
+                        let from_label = Self::provider_label(active);
+                        let to_label = Self::provider_label(candidate);
                         crate::logging::info(&format!(
                             "{}: switched from {} to {}",
                             mode.switch_log_prefix(),
