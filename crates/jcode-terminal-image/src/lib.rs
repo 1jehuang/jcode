@@ -8,6 +8,7 @@
 //!
 //! `display` is behind the `display` feature so only terminal clients pull in
 //! crossterm. The shared runtime uses `metadata` alone.
+#![deny(unsafe_code)]
 
 #[cfg(feature = "display")]
 pub mod display;

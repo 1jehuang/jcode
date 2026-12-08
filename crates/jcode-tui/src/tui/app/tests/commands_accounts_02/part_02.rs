@@ -1,4 +1,31 @@
 #[test]
+fn test_account_openai_compatible_settings_renders_provider_settings() {
+    let mut app = create_test_app();
+    app.input = "/account openai-compatible settings".to_string();
+    app.submit_input();
+
+    let msg = app
+        .display_messages()
+        .last()
+        .expect("missing settings output");
+    assert_eq!(msg.role, "system");
+    assert!(msg.content.contains("OpenAI-compatible"));
+    assert!(msg.content.contains("API base"));
+    assert!(msg.content.contains("default-model"));
+}
+
+#[test]
+fn test_account_default_provider_command_saves_config() {
+    let _guard = crate::storage::lock_test_env();
+    let mut app = create_test_app();
+    app.input = "/account default-provider openai".to_string();
+    app.submit_input();
+
+    let cfg = crate::config::Config::load();
+    assert_eq!(cfg.provider.default_provider.as_deref(), Some("openai"));
+}
+
+#[test]
 fn test_improve_mode_persists_in_session_file() {
     with_temp_jcode_home(|| {
         let mut session = crate::session::Session::create(None, None);
@@ -303,11 +330,11 @@ fn test_turn_error_does_not_clobber_new_input() {
 }
 
 #[test]
-fn test_account_command_combines_claude_and_openai_accounts() {
+fn test_account_command_combines_renamed_claude_and_openai_accounts() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+        let claude = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
             record_id: None,
             label: "claude-1".to_string(),
             access: "claude_acc".to_string(),
@@ -318,7 +345,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
             subscription_type: Some("pro".to_string()),
         })
         .unwrap();
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        let openai = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             record_id: None,
             label: "openai-1".to_string(),
             access_token: "acc".to_string(),
@@ -330,6 +357,8 @@ fn test_account_command_combines_claude_and_openai_accounts() {
         })
         .unwrap();
 
+        crate::auth::claude::rename_account(&claude, "claude-otter").unwrap();
+        crate::auth::codex::rename_account(&openai, "openai-otter").unwrap();
         let mut app = create_test_app();
         app.input = "/account".to_string();
         app.submit_input();

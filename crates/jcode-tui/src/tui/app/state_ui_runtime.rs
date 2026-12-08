@@ -102,7 +102,7 @@ impl App {
         )
     }
 
-    pub(super) fn build_turn_footer(&self, duration: Option<f32>) -> Option<String> {
+    pub(super) fn build_turn_footer(&mut self, duration: Option<f32>) -> Option<String> {
         if self.streaming.streaming_usage_call_reset_pending {
             return duration
                 .map(|secs| Message::format_duration((secs.max(0.0) * 1000.0).round() as u64));
@@ -127,6 +127,15 @@ impl App {
             self.streaming.streaming_cache_creation_tokens,
         ) {
             parts.push(cache);
+        }
+
+        if (self.streaming.streaming_input_tokens > 0
+            || self.streaming.streaming_output_tokens > 0
+            || self.streaming.streaming_cache_read_tokens.unwrap_or(0) > 0
+            || self.streaming.streaming_cache_creation_tokens.unwrap_or(0) > 0)
+            && let Some(cost) = self.response_api_value()
+        {
+            parts.push(format!("≈${cost:.4} at API rates"));
         }
 
         if parts.is_empty() {

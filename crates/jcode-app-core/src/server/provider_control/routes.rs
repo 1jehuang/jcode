@@ -66,20 +66,19 @@ fn apply_set_route(
     let result = {
         let ineligible = if !automatic_failover {
             None
-        } else if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
-        {
-            Some("countdown auto-switch is disabled")
-        } else if !automatic_failover_source_is_pool_member(agent) {
-            Some("source account is not in the auto-switch group")
-        } else if !crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &selection.routed_model_spec(),
-        ) {
-            Some("target account is not eligible in the auto-switch group")
         } else {
-            None
+            jcode_provider_core::AutomaticFailoverEligibility {
+                automatic_consent: crate::config::Config::load()
+                    .provider
+                    .cross_provider_failover
+                    == crate::config::CrossProviderFailoverMode::Countdown,
+                source_pool_member: automatic_failover_source_is_pool_member(agent),
+                target_pool_approved:
+                    crate::provider::MultiProvider::is_failover_route_pool_approved(
+                        &selection.routed_model_spec(),
+                    ),
+            }
+            .denial_reason()
         };
         let result = if let Some(why) = ineligible {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))

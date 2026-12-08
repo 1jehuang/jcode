@@ -199,11 +199,11 @@ pub(super) async fn login_claude_code_flow(
     let expected_selection = auth::claude::native_import_selection()?;
     let source = auth::claude::ExternalClaudeAuthSource::ClaudeCode;
     let file_path = source.path()?;
-    let configured_file = std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty());
+    let configured_file = jcode_env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty());
     let file_modified_before_login = credential_file_modified(&file_path)?;
     let file_existed_before_login = file_modified_before_login.is_some();
     eprintln!("Signing in with Claude Code on this machine (`claude auth login`)…");
-    let status = std::process::Command::new("claude")
+    let status = jcode_env::command("claude")
         .args(["auth", "login"])
         .status()
         .context("Failed to start command: claude auth login")?;

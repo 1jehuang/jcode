@@ -33,7 +33,7 @@ pub(super) fn reuse_claude_code_native_snapshot(
     if credentials.refresh_token.trim().is_empty() {
         anyhow::ensure!(
             matches!(
-                std::env::var("CLAUDE_CODE_OAUTH_TOKEN"),
+                jcode_env::var("CLAUDE_CODE_OAUTH_TOKEN"),
                 Ok(token) if !token.trim().is_empty()
             ),
             "Claude Code's Keychain credential has no refresh token and cannot be imported."

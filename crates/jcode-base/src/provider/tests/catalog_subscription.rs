@@ -104,8 +104,8 @@ fn test_openai_live_catalog_replaces_static_fallback_list() {
     // known_openai_model_ids() also merges the configured API key's catalog;
     // isolate from the developer's real OPENAI_API_KEY / openai.env.
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_key = std::env::var_os("OPENAI_API_KEY");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_key = jcode_env::var_os("OPENAI_API_KEY");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::remove_var("OPENAI_API_KEY");
     crate::auth::codex::set_active_account_override(Some("work".to_string()));
@@ -297,7 +297,7 @@ fn test_anthropic_model_catalog_hydrates_from_disk_cache() {
 fn test_same_provider_account_candidates_include_other_openai_accounts() {
     with_clean_provider_test_env(|| {
         let now_ms = chrono::Utc::now().timestamp_millis() + 60_000;
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        let first = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             record_id: None,
             label: "seed-a".to_string(),
             access_token: "acc-a".to_string(),
@@ -308,7 +308,7 @@ fn test_same_provider_account_candidates_include_other_openai_accounts() {
             email: Some("a@example.com".to_string()),
         })
         .unwrap();
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        let second = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             record_id: None,
             label: "seed-b".to_string(),
             access_token: "acc-b".to_string(),
@@ -320,6 +320,8 @@ fn test_same_provider_account_candidates_include_other_openai_accounts() {
         })
         .unwrap();
 
+        crate::auth::codex::rename_account(&first, "openai-otter").unwrap();
+        crate::auth::codex::rename_account(&second, "openai-fox").unwrap();
         crate::auth::codex::set_active_account("openai-otter").unwrap();
         let candidates = MultiProvider::same_provider_account_candidates(ActiveProvider::OpenAI);
         assert_eq!(candidates, vec!["openai-fox".to_string()]);
@@ -896,15 +898,15 @@ fn test_jcode_provider_model_switch_does_not_require_openrouter_key() {
                 provider.set_model(model).expect("managed model switch");
                 assert_eq!(provider.model(), model);
                 assert_eq!(
-                    std::env::var("JCODE_OPENROUTER_TRANSPORT_STATE").as_deref(),
+                    jcode_env::var("JCODE_OPENROUTER_TRANSPORT_STATE").as_deref(),
                     Ok("jcode-subscription")
                 );
                 assert_eq!(
-                    std::env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
+                    jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
                     Ok("JCODE_API_KEY")
                 );
             }
-            assert!(std::env::var_os("OPENROUTER_API_KEY").is_none());
+            assert!(jcode_env::var_os("OPENROUTER_API_KEY").is_none());
         });
         crate::env::remove_var("JCODE_API_KEY");
     });

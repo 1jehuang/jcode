@@ -10,6 +10,9 @@
 //! The file stores only keys and order, never credentials.
 
 use anyhow::Result;
+use jcode_provider_core::{
+    account_routing_rank, order_account_candidates, rotate_account_candidates,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -325,6 +328,46 @@ fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
 
+pub(super) fn save_renamed_account(
+    provider: &str,
+    old: &str,
+    new: &str,
+    save_credentials: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+    let path = path()?;
+    let before = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return save_credentials(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut pool: AccountPool = serde_json::from_slice(&before)?;
+    if old == new {
+        return save_credentials();
+    }
+    let old = account_key(provider, Some(old));
+    let new = account_key(provider, Some(new));
+    for keys in [&mut pool.members, &mut pool.excluded] {
+        keys.retain(|key| key != &new);
+        for key in keys.iter_mut().filter(|key| **key == old) {
+            key.clone_from(&new);
+        }
+    }
+    pool.priorities.remove(&new);
+    if let Some(priority) = pool.priorities.remove(&old) {
+        pool.priorities.insert(new, priority);
+    }
+    pool.save()?;
+    // Each file is replaced atomically; a rejected credential write restores the exact policy.
+    if let Err(error) = save_credentials() {
+        crate::storage::write_bytes(&path, &before).map_err(|rollback| {
+            anyhow::anyhow!("Account rename failed: {error}; pool restoration failed: {rollback}")
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl AccountPool {
     pub fn priority(&self, key: &str) -> u32 {
         self.priorities
@@ -343,6 +386,15 @@ impl AccountPool {
 
     /// Missing or unreadable files mean "use defaults", never an error.
     pub fn load() -> Self {
+        let lock = crate::storage::jcode_dir()
+            .and_then(|home| super::account_store::lock_store(&home, FILE_NAME));
+        let _lock = match lock {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::debug(&format!("Cannot read account pool: {error}"));
+                return Self::default();
+            }
+        };
         path()
             .ok()
             .filter(|path| path.exists())
@@ -351,6 +403,7 @@ impl AccountPool {
     }
 
     pub fn save(&self) -> Result<()> {
+        let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
         crate::storage::write_json(&path()?, self)
     }
 
@@ -398,7 +451,7 @@ impl AccountPool {
             }
         }
         members.extend(last);
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         (members, others)
     }
 
@@ -447,15 +500,11 @@ impl AccountPool {
             .into_iter()
             .map(str::to_string)
             .collect();
-        if let Some(position) = current_key
+        let current_position = current_key
             .as_ref()
-            .and_then(|key| members.iter().position(|member| member == key))
-        {
-            members.rotate_left(position + 1);
-        }
-        // Cycle only within a tier. A lower-priority metered account must not
-        // jump ahead of a ready subscription merely because it follows current.
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+            .and_then(|key| members.iter().position(|member| member == key));
+        // Cycle only within a tier, exactly as the shared serverless policy.
+        rotate_account_candidates(&mut members, current_position, |key| self.routing_rank(key));
         let prefix = format!("{provider}:");
         members
             .into_iter()
@@ -486,14 +535,14 @@ impl AccountPool {
                         .flatten()
                         .any(|ratio| ratio.is_finite() && ratio < 0.99)
             });
-        (self.priority(key), !known_available)
+        account_routing_rank(self.priority(key), known_available)
     }
 
     /// Explicit pool members in effective priority and quota-health order.
     pub fn ordered_members(&self) -> Vec<String> {
         let mut members = self.members.clone();
         members.retain(|key| !self.excluded.contains(key));
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         members
     }
 }

@@ -38,7 +38,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             AuthState::Available,
         ),
     ] {
-        claude::upsert_account(claude::AnthropicAccount {
+        let label = claude::upsert_account(claude::AnthropicAccount {
             record_id: None,
             label: "claude-otter".into(),
             access: "readiness-access".into(),
@@ -49,6 +49,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             scopes: vec!["user:inference".into()],
         })
         .unwrap();
+        claude::rename_account(&label, "claude-otter").unwrap();
         AuthStatus::invalidate_cache();
         for status in [AuthStatus::check_fast(), AuthStatus::check()] {
             assert!(status.anthropic.has_oauth, "{case}");

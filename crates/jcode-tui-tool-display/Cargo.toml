@@ -8,3 +8,6 @@ publish = false
 jcode-logging = { path = "../jcode-logging" }
 serde_json = "1"
 unicode-width = "0.2"
+
+[lints]
+workspace = true

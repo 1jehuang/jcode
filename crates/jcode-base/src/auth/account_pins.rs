@@ -228,7 +228,9 @@ pub fn rename_saved_account(
         "openai" => "openai-auth.json",
         _ => anyhow::bail!("Provider does not support saved account rename"),
     };
-    super::account_store::validate_renamed_account_label(provider, new_label.trim())?;
+    if old_label != new_label.trim() {
+        super::account_store::validate_renamed_account_label(provider, new_label.trim())?;
+    }
     let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, store)?;
     let mut pin = match provider {
         "claude" => {
