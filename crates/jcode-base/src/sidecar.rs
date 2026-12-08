@@ -210,6 +210,8 @@ pub struct Sidecar {
     forced_backend: bool,
 }
 
+mod route_restore;
+
 impl Sidecar {
     /// Create a new sidecar client, auto-selecting the best available backend.
     /// Prefers OpenAI (GPT-5.6 Luna with no reasoning) if creds exist, falls back to Claude.
@@ -218,105 +220,6 @@ impl Sidecar {
         let configured_model = cfg.memory_model.clone();
         let configured_backend = cfg.memory_sidecar_backend.clone();
         Self::with_session_memory_model(configured_model, configured_backend, None)
-    }
-
-    pub fn for_session(session: &crate::session::Session) -> Self {
-        // The Alt+M session marker wins over the `/agents memory` override and
-        // the config default; an empty marker means "nothing marked here" and
-        // falls through to the override chain unchanged.
-        let marked = session
-            .memory_model
-            .as_deref()
-            .and_then(|model| (!model.trim().is_empty()).then(|| model.to_string()));
-        let model = marked.or_else(|| {
-            session
-                .effective_agent_model("memory", crate::config::Config::load().agents.memory_model)
-        });
-        // The global TUI marker (Alt+M) is the last model-level fallback so a
-        // choice made in the picker also drives extraction here, matching
-        // `sidecar_for_memory`'s priority. Without it, sessions with no
-        // session-level marker or `/agents memory` override kept extracting on
-        // the coordinator/auto-selected model despite the picker reporting a
-        // successful mark. (Greptile 4307810523)
-        let model = model.or_else(crate::memory::load_persisted_memory_model);
-        let inherit = model.as_deref() == Some("inherit");
-        let model = if inherit {
-            session.model.clone()
-        } else {
-            model
-        };
-        // An explicit memory_sidecar_backend wins over the marked-model
-        // provider route: resolve it first so `copilot:...`-style markers
-        // cannot bypass a forced `openai`/`claude`/`provider` backend.
-        let cfg = &crate::config::config().agents;
-        let explicit_backend =
-            cfg.memory_sidecar_backend
-                .as_deref()
-                .map(str::trim)
-                .filter(|backend| {
-                    matches!(
-                        backend.to_ascii_lowercase().as_str(),
-                        "provider" | "openai" | "claude"
-                    )
-                });
-        if let Some(backend) = explicit_backend {
-            // Dedicated OpenAI/Claude clients take a bare API model, so strip
-            // the transport route prefix an Alt+M choice may carry
-            // (`openai-api:gpt-5.5`). The provider backend keeps routed
-            // names for set_model dispatch. (Greptile 4818206252)
-            let model = if backend.eq_ignore_ascii_case("provider") {
-                model
-            } else {
-                model.map(|model| {
-                    model
-                        .split_once(':')
-                        .map(|(_, id)| id.to_string())
-                        .unwrap_or(model)
-                })
-            };
-            return Self::with_session_memory_model(
-                model,
-                cfg.memory_sidecar_backend.clone(),
-                None,
-            );
-        }
-        if let Some(model) = model.as_deref()
-            && let Some(provider) = crate::provider::active_provider_fork()
-        {
-            let request = if inherit {
-                crate::provider::MultiProvider::model_switch_request_for_session_route(
-                    model,
-                    session.provider_key.as_deref(),
-                    session.route_api_method.as_deref(),
-                )
-            } else {
-                model.to_string()
-            };
-            if crate::provider::set_model_with_auth_refresh(provider.as_ref(), &request).is_ok() {
-                return Self {
-                    client: crate::provider::shared_http_client(),
-                    model: provider.model(),
-                    max_tokens: DEFAULT_MAX_TOKENS,
-                    backend: SidecarBackend::Provider,
-                    provider: Some(provider),
-                    reasoning_override: None,
-                    provider_model_override: None,
-                    dormant: false,
-                    forced_backend: false,
-                };
-            }
-        }
-        // No live routing provider: retain extraction auto-selection as fallback
-        // for unsupported coordinator models and strip transport prefixes for
-        // the dedicated OpenAI/Claude clients.
-        let model = model.map(|model| {
-            model
-                .split_once(':')
-                .map(|(_, id)| id.to_string())
-                .unwrap_or(model)
-        });
-        let cfg = &crate::config::config().agents;
-        Self::with_session_memory_model(model, cfg.memory_sidecar_backend.clone(), None)
     }
 
     /// Create a sidecar with a session-level memory model override.
@@ -337,12 +240,27 @@ impl Sidecar {
         configured_backend: Option<String>,
         session_memory_model: Option<String>,
     ) -> Self {
+        Self::with_session_memory_model_routed(
+            configured_model,
+            configured_backend,
+            session_memory_model,
+            None,
+        )
+    }
+
+    /// Resolution plus the session's route for `provider`-backend forks. (Greptile 4835853556)
+    pub fn with_session_memory_model_routed(
+        configured_model: Option<String>,
+        configured_backend: Option<String>,
+        session_memory_model: Option<String>,
+        session_route: Option<(&str, &str)>,
+    ) -> Self {
         let selection = Self::resolve_memory_sidecar_selection(
             configured_model,
             configured_backend,
             session_memory_model,
         );
-        Self::from_selection(selection)
+        Self::from_selection(selection, session_route)
     }
 
     /// Resolve the memory-sidecar selection for the given model inputs.
@@ -455,8 +373,11 @@ impl Sidecar {
         }
     }
 
-    /// Build the client from an explicit resolution outcome.
-    fn from_selection(selection: MemorySidecarSelection) -> Self {
+    /// Build the client from an explicit resolution outcome. (Greptile 4835853556)
+    fn from_selection(
+        selection: MemorySidecarSelection,
+        session_route: Option<(&str, &str)>,
+    ) -> Self {
         let (backend, model, provider_model_override, dormant, forced_backend) = match selection {
             MemorySidecarSelection::Active {
                 backend,
@@ -478,11 +399,8 @@ impl Sidecar {
         // Fork the active provider for Provider-backend dispatch. The fork is
         // snapshotted here so the sidecar keeps a stable provider even if the
         // global active provider is swapped between construction and dispatch.
-        let provider = if backend == SidecarBackend::Provider && !dormant {
-            crate::provider::active_provider_fork()
-        } else {
-            None
-        };
+        let provider = Self::fork_with_session_route(session_route)
+            .filter(|_| backend == SidecarBackend::Provider && !dormant);
 
         crate::logging::debug(&format!(
             "Sidecar backend selected: {} (model: {}, dormant: {})",

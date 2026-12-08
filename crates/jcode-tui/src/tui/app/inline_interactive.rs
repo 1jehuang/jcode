@@ -30,8 +30,8 @@ mod preview_request;
 use helpers::{
     agent_model_default_summary, agent_model_target_label, agent_model_target_slug,
     catchup_candidates, catchup_queue_position, model_entry_base_name, model_entry_saved_spec,
-    openrouter_route_model_id, picker_route_model_spec, picker_route_selection,
-    save_agent_model_override,
+    model_is_memory_model, openrouter_route_model_id, picker_route_model_spec,
+    picker_route_selection, refresh_open_picker_memory_badges, save_agent_model_override,
 };
 
 pub(super) fn subagent_picker_model_spec(entry: &PickerEntry) -> String {
@@ -110,51 +110,6 @@ fn model_picker_favorites_path() -> Option<std::path::PathBuf> {
     crate::storage::app_config_dir()
         .ok()
         .map(|dir| dir.join(MODEL_PICKER_FAVORITES_FILE))
-}
-
-/// Check whether a model entry matches the persisted memory model.
-/// The marker is stored as the routed spec (`copilot:gpt-5.6-luna`), but
-/// plain entries can match a legacy bare-name marker too.
-fn model_is_memory_model(
-    store: &MemoryModelStore,
-    name: &str,
-    effort: Option<&str>,
-    route: Option<&PickerOption>,
-) -> bool {
-    let Some(memory_model) = store.model() else {
-        return false;
-    };
-    let base_name = name.trim();
-    // The Alt+M marker is saved as the routed spec (`copilot:gpt-5.6-luna`),
-    // so the badge comparison must use the same routed form. Plain entries
-    // without a route fall back to the legacy bare-name match.
-    if let Some(route) = route {
-        let entry = PickerEntry {
-            name: name.to_string(),
-            options: vec![route.clone()],
-            action: PickerAction::Model,
-            selected_option: 0,
-            is_current: false,
-            is_default: false,
-            is_favorite: false,
-            is_memory_model: false,
-            recommended: false,
-            recommendation_rank: usize::MAX,
-            usage_score: 0,
-            old: false,
-            created_date: None,
-            effort: effort.map(str::to_string),
-        };
-        if memory_model == model_entry_saved_spec(&entry) {
-            return true;
-        }
-    }
-    if let Some(eff) = effort {
-        let display_with_effort = format!("{} ({})", base_name, eff);
-        memory_model == base_name || memory_model == display_with_effort.as_str()
-    } else {
-        memory_model == base_name
-    }
 }
 
 #[path = "inline_interactive_placeholder_routes.rs"]
@@ -3277,6 +3232,7 @@ impl App {
             )));
             return;
         }
+        refresh_open_picker_memory_badges(self); // Greptile 4835005690
         self.invalidate_model_picker_cache();
         let action = if is_memory_model {
             "Marked as memory model"
