@@ -334,7 +334,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+        let claude_label = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
             record_id: None,
             label: "claude-1".to_string(),
             access: "claude_acc".to_string(),
@@ -345,7 +345,9 @@ fn test_account_command_combines_claude_and_openai_accounts() {
             subscription_type: Some("pro".to_string()),
         })
         .unwrap();
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        crate::auth::account_pins::rename_saved_account("claude", &claude_label, "claude-otter")
+            .unwrap();
+        let openai_label = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             record_id: None,
             label: "openai-1".to_string(),
             access_token: "acc".to_string(),
@@ -356,6 +358,9 @@ fn test_account_command_combines_claude_and_openai_accounts() {
             email: Some("openai@example.com".to_string()),
         })
         .unwrap();
+
+        crate::auth::account_pins::rename_saved_account("openai", &openai_label, "openai-otter")
+            .unwrap();
 
         let mut app = create_test_app();
         app.input = "/account".to_string();
