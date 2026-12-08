@@ -118,8 +118,14 @@ impl SessionPicker {
                 let first_budget = (search.width as usize).saturating_sub(used_cells);
                 let mut hint = String::new();
                 for key in qualifier_keys {
-                    let piece_len = key.chars().count() + usize::from(!hint.is_empty());
-                    if piece_len > first_budget.saturating_sub(hint.chars().count()) {
+                    // Cell-aware budget: the keys are ASCII here, but the row
+                    // shares the card with the query and cursor, and a wide
+                    // query would otherwise let the hint overflow into the
+                    // truncated tail. (4837096699)
+                    let piece_cells =
+                        unicode_width::UnicodeWidthStr::width(key) + usize::from(!hint.is_empty());
+                    let hint_cells = unicode_width::UnicodeWidthStr::width(hint.as_str());
+                    if piece_cells > first_budget.saturating_sub(hint_cells) {
                         break;
                     }
                     if !hint.is_empty() {
