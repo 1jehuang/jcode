@@ -158,9 +158,103 @@ pub struct DisplayConfig {
     /// float in the transcript margins like the other info widgets.
     #[serde(default = "default_true")]
     pub overview_pinned: bool,
-            show_tps: true,        }
+    /// Show the streaming tokens/sec row in the info panel and status line
+    /// (default: true). Set false to hide live throughput everywhere.
+    #[serde(default = "default_true")]
+    pub show_tps: bool,
+}
+
+/// Resume behavior for a session another local client window already shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeOpenElsewhere {
+    /// Attach a second client and leave the other window alone (default).
+    #[default]
+    #[serde(alias = "none", alias = "duplicate")]
+    Off,
+    /// Bring the existing window to the current workspace and focus it instead
+    /// of attaching again. Needs compositor support (niri); otherwise behaves
+    /// like `replace`.
+    #[serde(alias = "bring")]
+    Move,
+    /// Resume as usual and close the other window's client.
+    #[serde(alias = "close")]
+    Replace,
+}
+
+impl ResumeOpenElsewhere {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "duplicate" => Some(Self::Off),
+            "move" | "bring" => Some(Self::Move),
+            "replace" | "close" => Some(Self::Replace),
+            _ => None,
+        }
     }
 }
+
+impl DisplayConfig {
+    pub fn apply_legacy_compat(&mut self) {
+        if let Some(show) = self.show_diffs.take() {
+            self.diff_mode = if show {
+                DiffDisplayMode::Inline
+            } else {
+                DiffDisplayMode::Off
+            };
+        }
+    }
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            diff_mode: DiffDisplayMode::default(),
+            show_diffs: None,
+            pin_images: true,
+            pin_todos: true,
+            queue_mode: false,
+            auto_server_reload: true,
+            mouse_capture: true,
+            debug_socket: false,
+            emoji: true,
+            centered: false,
+            show_thinking: true,
+            compact_thinking: false,
+            reasoning_display: Some(ReasoningDisplayMode::Full),
+            diagram_mode: DiagramDisplayMode::default(),
+            markdown_spacing: MarkdownSpacingMode::default(),
+            show_link_urls: false,
+            latex_rendering: LatexRenderingMode::default(),
+            idle_animation: false,
+            prompt_entry_animation: true,
+            disabled_animations: Vec::new(),
+            performance: String::new(),
+            animation_fps: 60,
+            redraw_fps: 60,
+            prompt_preview: true,
+            compact_notifications: false,
+            copy_badge_alt_label: String::new(),
+            show_agentgrep_output: false,
+            show_bash_output: false,
+            tool_call_details: false,
+            native_scrollbars: NativeScrollbarConfig::default(),
+            keybinding_hints: true,
+            theme: String::new(),
+            colors: std::collections::BTreeMap::new(),
+            active_sessions_manager: false,
+            external_sessions: true,
+            resume_project_scope: false,
+            resume_recent_close_seconds: 30,
+            resume_time: ResumeTimeMode::default(),
+            resume_open_elsewhere: ResumeOpenElsewhere::default(),
+            usage_display: "left".to_string(),
+            single_overview: true,
+            overview_pinned: true,
+            show_tps: true,
+        }
+    }
+}
+
 impl DisplayConfig {
     pub fn apply_legacy_compat(&mut self) {
         if let Some(show) = self.show_diffs.take() {

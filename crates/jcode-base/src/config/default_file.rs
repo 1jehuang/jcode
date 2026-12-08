@@ -213,19 +213,16 @@ emoji = true
 # Usage percentage wording: "left" (default) or "used".
 usage_display = "left"
 
-<<<<<<< HEAD
 # Show the consolidated single Overview panel in the transcript margins
 # instead of the separate per-section info widgets (default: true).
 # Set false for the classic layout: Swarm, Background, Compaction,
 # Runtime, Usage, KV cache, Git and Commits each dock on their own.
 # Env override: JCODE_SINGLE_OVERVIEW.
 single_overview = true
-||||||| parent of ffadd298c (feat(tui): display.show_tps config to hide streaming tokens/sec rows)
-=======
+
 # Show the streaming tokens/sec row in the info panel and status line
 # (default: true). Set false to hide live throughput everywhere.
 show_tps = true
->>>>>>> ffadd298c (feat(tui): display.show_tps config to hide streaming tokens/sec rows)
 
 # Show thinking/reasoning content (default: true)
 show_thinking = true
