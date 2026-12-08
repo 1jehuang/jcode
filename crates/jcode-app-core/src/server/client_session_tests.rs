@@ -518,7 +518,7 @@ fn effective_subscribe_working_dir_binds_all_consumers_to_one_directory() {
 /// decision; this covers the wiring that applies it.
 #[tokio::test]
 async fn apply_subscribe_working_dir_keeps_project_when_client_reports_home() {
-    let home = dirs::home_dir().expect("home directory");
+    let home = jcode_env::home_dir().expect("home directory");
     let home_str = home.to_string_lossy().to_string();
     let project = home.join("jcode-481-project");
     let project_str = project.to_string_lossy().to_string();

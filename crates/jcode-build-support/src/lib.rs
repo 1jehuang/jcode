@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod linux_prerelease;
 mod paths;
 mod platform_support;
@@ -44,7 +45,6 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -265,7 +265,7 @@ pub fn write_current_dev_binary_source_metadata(
 }
 
 fn read_binary_version_report(binary: &Path) -> Result<BinaryVersionReport> {
-    let output = Command::new(binary)
+    let output = jcode_env::command(binary)
         .args(["version", "--json"])
         .env("JCODE_NON_INTERACTIVE", "1")
         .output()?;
@@ -325,7 +325,7 @@ fn validate_binary_version_matches_source_report(
 }
 
 fn dirty_status_paths(repo_dir: &Path) -> Result<Vec<(PathBuf, bool)>> {
-    let output = Command::new("git")
+    let output = jcode_env::command("git")
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
         .current_dir(repo_dir)
         .output()?;
@@ -567,7 +567,7 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
     let stderr_path = temp.path().join("jcode-smoke.stderr.log");
     let stderr = File::create(&stderr_path)?;
 
-    let mut child = Command::new(binary)
+    let mut child = jcode_env::command(binary)
         .arg("serve")
         .arg("--socket")
         .arg(&socket_path)

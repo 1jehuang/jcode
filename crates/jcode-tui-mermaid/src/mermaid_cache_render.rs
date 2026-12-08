@@ -53,7 +53,7 @@ pub(super) struct CachedDiagram {
 
 impl MermaidCache {
     pub(super) fn new() -> Self {
-        let cache_dir = dirs::cache_dir()
+        let cache_dir = jcode_env::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("jcode")
             .join("mermaid");

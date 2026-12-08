@@ -44,6 +44,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) testing_build: Option<String>,
     #[serde(default)]
+    pub(super) runtime: Option<String>,
+    #[serde(default)]
     pub(super) working_dir: Option<String>,
     #[serde(default)]
     pub(super) original_working_dir: Option<String>,
