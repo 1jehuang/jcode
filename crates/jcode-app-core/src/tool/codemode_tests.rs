@@ -220,6 +220,33 @@ async fn session_policy_applies_inside_scripts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ask_user_is_not_reachable_from_scripts() {
+    // The foreground limit can hand a waiting codemode call to the
+    // background while the chooser is unanswered, so scripts must not see
+    // the tool at all. (4837659725)
+    let registry = registry().await;
+    let registry = {
+        let mut tools = registry.tools.write().await;
+        tools.insert(
+            "ask_user".to_string(),
+            Arc::new(crate::tool::ask_user::AskUserTool),
+        );
+        drop(tools);
+        registry
+    };
+    let out = registry
+        .execute(
+            "codemode",
+            json!({ "code": "return [listTools().map((t) => t.name), 'ask_user' in tools];" }),
+            ctx("codemode-ask-user-test"),
+        )
+        .await
+        .expect("codemode runs");
+    assert!(!out.output.contains("ask_user"), "{}", out.output);
+    assert!(out.output.contains("false"), "{}", out.output);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn uncaught_errors_without_side_effects_are_tool_errors() {
     let registry = registry().await;
     let err = registry
