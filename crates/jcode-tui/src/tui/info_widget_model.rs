@@ -32,24 +32,22 @@ fn overview_model_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         .collect()
 }
 
-/// Overview Models section: model rows only, no border, wrapped not
-/// truncated.
+/// Overview Models section: model rows only, no border. Repo TUI style
+/// keeps UI chrome one row per visual row, so long routes truncate with an
+/// ellipsis instead of wrapping into continuation rows that would push
+/// later facts out of short panels.
 pub(super) fn render_model_info_overview(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
     let max_len = inner.width.saturating_sub(2) as usize;
     overview_model_rows(data)
         .into_iter()
-        .flat_map(|row| row.into_wrapped_lines(max_len))
+        .map(|row| row.into_line(max_len))
         .collect()
 }
 
 /// Overview rows used by the Models section, mirroring
-/// [`render_model_info_overview`]. Width-aware for wrapped rows.
-pub(crate) fn overview_models_height(data: &InfoWidgetData, width: u16) -> u16 {
-    let max_len = width.saturating_sub(2) as usize;
-    overview_model_rows(data)
-        .into_iter()
-        .map(|row| row.into_wrapped_lines(max_len).len() as u16)
-        .sum()
+/// [`render_model_info_overview`]. One display row per fact (truncated).
+pub(crate) fn overview_models_height(data: &InfoWidgetData, _width: u16) -> u16 {
+    overview_model_rows(data).len() as u16
 }
 
 pub(super) fn runtime_has_data(data: &InfoWidgetData) -> bool {
@@ -110,6 +108,10 @@ fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, RuntimeRow) {
         icon_color: rgb(140, 180, 255),
         text: if has_tps {
             "transport n/a".into()
+        } else if data.hide_tps {
+            // Throughput hidden by `display.show_tps`: the placeholder is a
+            // throughput row too, so it must not render.
+            "".into()
         } else if data.startup_runtime_pending {
             "tok/s pending".into()
         } else {

@@ -85,11 +85,16 @@ fn pinned_overview_placement(
 /// (width, height) the pinned Overview occupies this frame, or None.
 /// Mirrors `pinned_overview_placement` exactly (same width + height
 /// computation) so the reserve the transcript wraps around and the rect
-/// the render pass draws can never drift.
+/// the render pass draws can never drift. The eligibility checks mirror the
+/// placement pass too (`overview_pinned` + Overview available): a reserve
+/// for a panel that will not pin would narrow the transcript for nothing.
 pub(crate) fn pinned_overview_band(
     messages_area: Rect,
     data: &InfoWidgetData,
 ) -> Option<(u16, u16)> {
+    if !data.overview_pinned || !data.has_data_for(WidgetKind::Overview) {
+        return None;
+    }
     let width = pinned_overview_width(messages_area)?;
     let height = calculate_widget_height(WidgetKind::Overview, data, width, messages_area.height);
     (height > 0).then_some((width, height))
