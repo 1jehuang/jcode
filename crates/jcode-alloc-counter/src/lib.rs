@@ -133,7 +133,7 @@ pub fn count_thread<R>(f: impl FnOnce() -> R) -> (R, Counts) {
         fn drop(&mut self) {
             let outer = self.0;
             THREAD.with(|cell| {
-                let inner = cell.get().expect("active thread allocation measurement");
+                let inner = cell.get().unwrap_or_default();
                 cell.set(outer.map(|o| Counts {
                     calls: o.calls + inner.calls,
                     bytes: o.bytes + inner.bytes,
@@ -143,9 +143,7 @@ pub fn count_thread<R>(f: impl FnOnce() -> R) -> (R, Counts) {
     }
     let restore = Restore(THREAD.with(|cell| cell.replace(Some(Counts::default()))));
     let result = f();
-    let counts = THREAD
-        .with(Cell::get)
-        .expect("active thread allocation measurement");
+    let counts = THREAD.with(Cell::get).unwrap_or_default();
     drop(restore);
     (result, counts)
 }
@@ -238,6 +236,25 @@ mod tests {
                 bytes: 20
             }
         );
+    }
+
+    #[test]
+    fn nested_unwind_restores_outer_measurement() {
+        let payload = Box::new(());
+        let ((), outer) = count_thread(|| {
+            drop(std::hint::black_box(Box::new([0u8; 16])));
+            let result = std::panic::catch_unwind(|| {
+                count_thread(|| {
+                    drop(std::hint::black_box(Box::new([0u8; 4])));
+                    std::panic::resume_unwind(payload);
+                });
+            });
+            assert!(result.is_err());
+            drop(std::hint::black_box(Box::new([0u8; 8])));
+        });
+        // The unwinder may allocate as well.
+        assert!(outer.calls >= 3 && outer.bytes >= 28);
+        assert_eq!(THREAD.with(Cell::get), None);
     }
 
     #[test]
