@@ -146,10 +146,15 @@ pub struct DisplayConfig {
     pub resume_open_elsewhere: ResumeOpenElsewhere,
     /// Usage percentage wording: "left" (default) or "used".
     pub usage_display: String,
+    /// Show the streaming tokens/sec row in the info panel and status line
+    /// (default: true). Set false to hide live throughput everywhere.
+    #[serde(default = "default_true")]
+    pub show_tps: bool,
     /// Show the consolidated single Overview panel in the transcript margins
     /// instead of the separate per-section info widgets (default: true).
     /// Set false for the classic layout: Swarm, Background, Compaction,
     /// Runtime, Usage, KV cache, Git and Commits each dock on their own.
+    /// Env override: JCODE_SINGLE_OVERVIEW.
     #[serde(default = "default_true")]
     pub single_overview: bool,
     /// Pin the Overview panel to the top-right corner of the transcript as a
@@ -158,10 +163,6 @@ pub struct DisplayConfig {
     /// float in the transcript margins like the other info widgets.
     #[serde(default = "default_true")]
     pub overview_pinned: bool,
-    /// Show the streaming tokens/sec row in the info panel and status line
-    /// (default: true). Set false to hide live throughput everywhere.
-    #[serde(default = "default_true")]
-    pub show_tps: bool,
 }
 
 /// Resume behavior for a session another local client window already shows.
@@ -193,18 +194,35 @@ impl ResumeOpenElsewhere {
     }
 }
 
-impl DisplayConfig {
-    pub fn apply_legacy_compat(&mut self) {
-        if let Some(show) = self.show_diffs.take() {
-            self.diff_mode = if show {
-                DiffDisplayMode::Inline
-            } else {
-                DiffDisplayMode::Off
-            };
+/// Timestamp used for Resume's "x ago" label and recency ordering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeTimeMode {
+    /// Newest conversation message of any role: prompts, replies, tool
+    /// results (default). Opening a session without working does not count.
+    #[default]
+    #[serde(alias = "messages", alias = "last_message")]
+    Message,
+    /// Newest of the last message and the last open/resume.
+    Activity,
+    /// Last time the session was opened, resumed, or attached.
+    #[serde(alias = "active", alias = "resumed")]
+    Opened,
+    /// When the session was created.
+    Created,
+}
+
+impl ResumeTimeMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "message" | "messages" | "last_message" => Some(Self::Message),
+            "activity" => Some(Self::Activity),
+            "opened" | "active" | "resumed" => Some(Self::Opened),
+            "created" => Some(Self::Created),
+            _ => None,
         }
     }
 }
-
 impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
@@ -248,13 +266,12 @@ impl Default for DisplayConfig {
             resume_time: ResumeTimeMode::default(),
             resume_open_elsewhere: ResumeOpenElsewhere::default(),
             usage_display: "left".to_string(),
+            show_tps: true,
             single_overview: true,
             overview_pinned: true,
-            show_tps: true,
         }
     }
 }
-
 impl DisplayConfig {
     pub fn apply_legacy_compat(&mut self) {
         if let Some(show) = self.show_diffs.take() {
