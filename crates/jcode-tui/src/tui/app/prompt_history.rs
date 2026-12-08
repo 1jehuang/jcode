@@ -401,20 +401,11 @@ impl App {
                     .take()
                     .map(|history| (history, self.prompt_history_scope.loaded_revision))
             })
-            .unwrap_or_else(|| {
-                if let Some(path) = &path {
-                    self.prompt_history_scope.writer.load(path)
-                } else {
-                    (Vec::new(), revision)
-                }
-            });
-        let (history, loaded_revision) = if loaded_revision < revision {
-            if let Some(path) = &path {
-                let (latest, covered) = self.prompt_history_scope.writer.load(path);
-                (backfill_history(&latest, history), covered)
-            } else {
-                (history, loaded_revision)
-            }
+            .unwrap_or_else(|| (Vec::new(), revision));
+        // Another process can save prompts without advancing this writer's revision.
+        let (history, loaded_revision) = if let Some(path) = &path {
+            let (latest, covered) = self.prompt_history_scope.writer.load(path);
+            (backfill_history(&latest, history), covered)
         } else {
             (history, loaded_revision)
         };
