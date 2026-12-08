@@ -374,7 +374,19 @@ pub(super) fn save_renamed_account(
         })?;
         return Err(error);
     }
-    pool.save()?;
+    #[cfg(all(test, unix))]
+    if jcode_env::var_os("JCODE_TEST_ACCOUNT_RENAME_CLEANUP_FAILURE").is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            crate::storage::jcode_dir()?,
+            std::fs::Permissions::from_mode(0o500),
+        )?;
+    }
+    if let Err(error) = pool.save() {
+        crate::logging::warn(&format!(
+            "Saved {provider} account was renamed; old account-pool alias cleanup deferred: {error}"
+        ));
+    }
     Ok(())
 }
 

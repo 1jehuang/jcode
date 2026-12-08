@@ -379,3 +379,63 @@ fn rename_interruption_claude() {
 fn rename_interruption_openai() {
     rename_interruption_cases("openai");
 }
+
+#[cfg(unix)]
+fn post_commit_cleanup_failure_keeps_selection(provider: &'static str) {
+    use super::super::{
+        account_pool::{AccountPool, account_key},
+        account_store,
+    };
+    let _home = TestHome::new();
+    let original = saved(provider, "cleanup-source");
+    let expected = pin(provider, &original);
+    account_store::set_runtime_active_override(provider, Some(original.clone()));
+    let old = account_key(provider, Some(&original));
+    let new = account_key(provider, Some("Cleanup Deferred"));
+    let mut pool = AccountPool {
+        excluded: vec![old.clone()],
+        ..Default::default()
+    };
+    pool.set_priority(&old, 7);
+    pool.save().unwrap();
+    let home = crate::storage::jcode_dir().unwrap();
+    let permissions = std::fs::metadata(&home).unwrap().permissions();
+    let fault = jcode_env::EnvVarGuard::set("JCODE_TEST_ACCOUNT_RENAME_CLEANUP_FAILURE", "1");
+    let result = rename(provider, &original, "Cleanup Deferred");
+    std::fs::set_permissions(&home, permissions).unwrap();
+    drop(fault);
+    assert_eq!(resolve(provider, &expected), "Cleanup Deferred");
+    assert_eq!(
+        pin(provider, "Cleanup Deferred").record_id,
+        expected.record_id
+    );
+    let pool = AccountPool::load();
+    assert!(
+        pool.excluded.contains(&old),
+        "cleanup must actually have failed"
+    );
+    assert!(pool.excluded.contains(&new));
+    assert!(!pool.is_member(&new, true));
+    assert_eq!(pool.priority(&new), 7);
+    assert!(
+        result.is_ok(),
+        "credential commit succeeded but rename returned {result:?}; selected={:?}",
+        account_store::runtime_active_override(provider)
+    );
+    assert_eq!(
+        account_store::runtime_active_override(provider).as_deref(),
+        Some("Cleanup Deferred")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn post_commit_pool_cleanup_failure_keeps_claude_selection() {
+    post_commit_cleanup_failure_keeps_selection("claude");
+}
+
+#[cfg(unix)]
+#[test]
+fn post_commit_pool_cleanup_failure_keeps_openai_selection() {
+    post_commit_cleanup_failure_keeps_selection("openai");
+}
