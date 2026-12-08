@@ -9,6 +9,7 @@
 //!   drives (models fetch, chat, streaming, tool-call smokes).
 //! - `lifecycle_driver` (test-only): the auth-lifecycle contract driver and
 //!   its provider matrices.
+#![deny(unsafe_code)]
 
 pub mod live_provider_probes;
 pub mod provider_e2e;
