@@ -336,7 +336,7 @@ fn opencode_db_public_importers_propagate_committed_wal_error_without_saving() {
             }
         }
     }
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", dir.path());
     let snapshot = committed_wal_without_shm(&dir);
     let path = db_path().unwrap();
@@ -369,7 +369,7 @@ fn opencode_db_public_importers_propagate_committed_wal_error_without_saving() {
 #[test]
 #[ignore]
 fn opencode_db_live_snapshot() {
-    let Some(path) = std::env::var_os("OPENCODE_DB_LIVE").map(PathBuf::from) else {
+    let Some(path) = jcode_env::var_os("OPENCODE_DB_LIVE").map(PathBuf::from) else {
         return;
     };
     let start = std::time::Instant::now();
@@ -574,4 +574,102 @@ fn opencode_db_search_preserves_escaped_paths_and_quotes() {
                 .is_empty()
         );
     }
+}
+
+fn text_type_fixture(path: &Path) {
+    let memory = fixture::Fixture(Connection::open_in_memory().unwrap());
+    memory.0.execute_batch(fixture::SCHEMA).unwrap();
+    for id in ["mixed", "control"] {
+        memory
+            .session(id, None, "Text types", "/fixture", "p", "m", 3000, None)
+            .message(id, id, "user", 100)
+            .text(id, id, &format!("a_{id}"), "healthy text");
+    }
+    for (index, value) in [
+        serde_json::json!(17),
+        serde_json::json!(true),
+        serde_json::json!({}),
+        serde_json::json!([]),
+        serde_json::Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        memory.part(
+            "mixed",
+            "mixed",
+            &format!("z_{index}"),
+            serde_json::json!({"type":"text","text":value}),
+        );
+    }
+    memory.message("mixed", "bad_only", "assistant", 50).part(
+        "mixed",
+        "bad_only",
+        "bad_only",
+        serde_json::json!({"type":"text","text":17}),
+    );
+    // Export the in-memory fixture so the actual read-only path API is exercised.
+    memory
+        .0
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+        .unwrap();
+}
+
+#[test]
+fn opencode_db_nonstring_text_does_not_abort_preview_or_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    text_type_fixture(&path);
+    let before = std::fs::read(&path).unwrap();
+    let mut reads = vec![
+        load_messages(&path, "mixed", None),
+        load_messages(&path, "mixed", Some(1)),
+    ];
+    for include_tools in [false, true] {
+        let ids = sessions_matching_terms(
+            &path,
+            &["mixed".into(), "control".into()],
+            &["healthy".into()],
+            1,
+            include_tools,
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 2);
+        reads.push(load_search_messages(&path, "mixed", include_tools));
+    }
+    for read in reads {
+        let messages = read.expect("a non-string text part must not hide healthy history");
+        let text: Vec<_> = messages
+            .iter()
+            .filter(|message| !message.text.is_empty())
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(text, ["healthy text"]);
+    }
+    assert_eq!(
+        load_messages(&path, "control", Some(1)).unwrap()[0].text,
+        "healthy text"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn opencode_db_nonstring_text_is_not_coerced_into_imported_history() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let path = home.root().join("opencode.db");
+    text_type_fixture(&path);
+    let before = std::fs::read(&path).unwrap();
+    let retained = load_import_messages(&path, "mixed", 1, 512, 128).unwrap();
+    assert_eq!(retained.messages.len(), 1);
+    assert_eq!(retained.messages[0].text, "healthy text");
+    assert_eq!(
+        retained.omitted, 0,
+        "bad-only turns must not consume retention budgets"
+    );
+    let imported = crate::import::import_opencode_db_session(&path, "mixed").unwrap();
+    assert_eq!(imported.messages.len(), 1);
+    assert!(
+        matches!(&imported.messages[0].content[0], crate::message::ContentBlock::Text { text, .. } if text == "healthy text")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

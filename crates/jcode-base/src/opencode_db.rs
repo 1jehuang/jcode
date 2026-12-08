@@ -43,8 +43,8 @@ pub struct OpenCodeDbMessage {
 /// `user_home_path`, and `XDG_DATA_HOME` (OpenCode uses xdg-basedir) when not
 /// sandboxed.
 pub fn db_path() -> Option<PathBuf> {
-    if std::env::var_os("JCODE_HOME").is_none()
-        && let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+    if jcode_env::var_os("JCODE_HOME").is_none()
+        && let Some(xdg) = jcode_env::var_os("XDG_DATA_HOME")
         && Path::new(&xdg).is_absolute()
     {
         return Some(PathBuf::from(xdg).join("opencode").join(DB_FILE_NAME));
@@ -252,7 +252,7 @@ pub(crate) fn load_import_messages(
          AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 END ORDER BY id",
     )?;
     let mut chunk = db.prepare(
-        "SELECT CASE WHEN json_valid(data) THEN CAST(json_extract(data, '$.text') AS BLOB) END \
+        "SELECT CASE WHEN json_valid(data) THEN CASE WHEN json_type(data, '$.text') = 'text' THEN CAST(json_extract(data, '$.text') AS BLOB) END END \
          FROM part WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![session_id])?;
@@ -424,7 +424,7 @@ fn load_messages_with(
                 CASE WHEN json_type(m.data, '$.modelID') = 'text' THEN json_extract(m.data, '$.modelID') END, \
                 json_extract(p.data, '$.type'), \
                 CASE WHEN json_extract(p.data, '$.type') = 'text' \
-                     THEN json_extract(p.data, '$.text') ELSE p.data END \
+                     THEN CASE WHEN json_type(p.data, '$.text') = 'text' THEN json_extract(p.data, '$.text') END ELSE p.data END \
          FROM (SELECT id, time_created, data FROM message \
                WHERE session_id = ?1 \
                  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END \
