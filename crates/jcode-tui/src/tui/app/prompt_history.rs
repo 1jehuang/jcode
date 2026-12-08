@@ -52,6 +52,7 @@ pub(super) struct PromptHistoryScope {
     switch_pending: bool,
     pub(super) switch_request: Option<u64>,
     pending_submissions: Vec<String>,
+    pub(super) pending_peer_messages: Vec<(String, String)>,
     writer: PromptHistoryWriter,
     #[cfg(test)]
     pub(super) persistence_test_path: Option<PathBuf>,
@@ -428,6 +429,23 @@ impl App {
             self.record_peer_prompt_history(owner, text);
             if visible {
                 self.push_display_message(DisplayMessage::user(text.to_string()));
+            } else if self.prompt_history_scope.switch_pending
+                && self.remote_session_id.as_deref() == Some(owner)
+                && self.prompt_history_scope.display_session_id.as_deref() == Some(owner)
+                && owner.len().saturating_add(text.len()) <= MAX_CACHED_HISTORY_BYTES
+            {
+                // A failed switch keeps this source transcript; successful History replaces it.
+                let pending = &mut self.prompt_history_scope.pending_peer_messages;
+                pending.push((owner.to_string(), text.to_string()));
+                while pending.len() > MAX_PERSISTED_PROMPTS
+                    || pending
+                        .iter()
+                        .map(|(owner, text)| owner.len() + text.len())
+                        .sum::<usize>()
+                        > MAX_CACHED_HISTORY_BYTES
+                {
+                    drop(pending.remove(0));
+                }
             }
             return;
         }
@@ -534,6 +552,7 @@ impl App {
     /// The first server id names the provisional startup session. Subsequent
     /// ids are real switches, even when the old transcript is still on screen.
     pub(super) fn set_remote_prompt_history_session(&mut self, session_id: &str) {
+        self.prompt_history_scope.pending_peer_messages.clear();
         self.capture_visible_prompt_history();
         let adopting_startup = self.remote_session_id.is_none() && self.resume_session_id.is_none();
         let startup_prompts = match (adopting_startup, &self.persisted_prompt_history) {
@@ -569,6 +588,12 @@ impl App {
         self.prompt_history_scope.switch_request = None;
         for prompt in std::mem::take(&mut self.prompt_history_scope.pending_submissions) {
             self.store_prompt_history(&prompt);
+        }
+        for (owner, prompt) in std::mem::take(&mut self.prompt_history_scope.pending_peer_messages)
+        {
+            if self.peer_prompt_owner_is_visible(&owner) {
+                self.push_display_message(DisplayMessage::user(prompt));
+            }
         }
     }
 
@@ -712,6 +737,7 @@ impl App {
 
     /// Called only after the old transcript has been cleared/replaced.
     pub(super) fn adopt_prompt_history_display(&mut self) {
+        self.prompt_history_scope.pending_peer_messages.clear();
         self.ensure_persisted_prompt_history_loaded();
         self.prompt_history_scope.display_session_id = self.prompt_history_scope.session_id.clone();
         self.prompt_history_scope.display_is_backfill = true;

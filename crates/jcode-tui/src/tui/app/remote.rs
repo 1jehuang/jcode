@@ -1266,6 +1266,7 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.prompt_history_scope.pending_peer_messages.clear();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1306,7 +1307,6 @@ pub(super) fn handle_disconnect(
     // The cancel answer cannot arrive on a dead connection. Ask again later.
     app.soft_interrupt_recovery = None;
     state.last_disconnect_reason = Some(detail.clone());
-
     let scheduled_retry =
         app.schedule_pending_remote_retry(&format!("⚡ Connection lost ({detail})."));
     if !scheduled_retry {
