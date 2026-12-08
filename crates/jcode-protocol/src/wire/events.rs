@@ -566,7 +566,12 @@ pub enum ServerEvent {
     /// message. Sent to every other live attachment so each window shows the
     /// prompt (or the auto-poke notice) instead of only the sender seeing it.
     #[serde(rename = "peer_user_message")]
-    PeerUserMessage { content: String },
+    PeerUserMessage {
+        content: String,
+        /// Captured owner: a target can publish before its History is delivered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
 
     /// Error occurred
     #[serde(rename = "error")]
