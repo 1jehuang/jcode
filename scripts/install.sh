@@ -577,6 +577,34 @@ if [ "$IS_TERMUX" = true ] && [ "$IS_WINDOWS" = false ]; then
 fi
 
 stable_prev=""
+
+# Serialize concurrent installs: the stable-channel update below and the
+# manifest write at the end must not interleave, or a second install can
+# observe a half-updated builds dir and leave stale metadata behind.
+# mkdir is an atomic lock primitive on every POSIX platform this script
+# targets (flock(1) is not shipped on macOS), so use it for the lock.
+acquire_builds_lock() {
+  lock_dir="$builds_dir/.install.lock"
+  lock_waits=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    if [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    lock_waits=$((lock_waits + 1))
+    if [ "$lock_waits" -ge 120 ]; then
+      err "Timed out waiting for another jcode install to finish (stale lock: $lock_dir)"
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lock_dir/pid"
+}
+
+release_builds_lock() {
+  rm -rf "$builds_dir/.install.lock" 2>/dev/null || true
+}
+
+acquire_builds_lock
 [ -f "$builds_dir/stable-version" ] && stable_prev=$(tr -d '\r\n' < "$builds_dir/stable-version" 2>/dev/null || true)
 shared_prev=""
 [ -f "$builds_dir/shared-server-version" ] && shared_prev=$(tr -d '\r\n' < "$builds_dir/shared-server-version" 2>/dev/null || true)
@@ -683,6 +711,8 @@ if [ "$EXPLICIT_CHANNEL" = true ]; then
 fi
 
 sync_manifest_stable "$builds_dir/manifest.json" "$version"
+
+release_builds_lock
 
 if [ "$(uname -s)" = "Darwin" ]; then
   xattr -d com.apple.quarantine "$dest_version_dir/$bin_name" 2>/dev/null || true
