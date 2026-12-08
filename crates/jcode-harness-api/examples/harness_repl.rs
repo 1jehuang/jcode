@@ -151,6 +151,8 @@ fn run_demo() {
                         session_id: "demo-1".into(),
                         pending_soft_interrupts: None,
                     }));
+                        success: None,
+                        stop_reason: None,
                     return;
                 }
                 _ => reply(&ServerFrame::reply(id, ApiEvent::Ok)),

@@ -127,6 +127,8 @@ static NEXT_TEXT_ID: AtomicU64 = AtomicU64::new(1);
 pub struct BridgeState {
     turn_fence: turn_identity::TurnFence,
     /// Refreshed from an authoritative source-daemon Ping before each list.
+    /// Cleared before every redirect so EOF can never target a borrowed session.
+    owns_attachment: bool,
     pub user_connected_sessions: std::collections::HashSet<String>,
     pub user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub runtime_commands_supported: bool,
@@ -158,7 +160,7 @@ pub struct BridgeState {
     /// A turn can belong to another attachment or a server-initiated wake.
     observed_turn_active: bool,
     /// Deduplicate specific limit/cancel notices from the subsequent failure.
-    turn_stop_reported: bool,
+    turn_stop_reason: Option<jcode_harness_api::TurnStopReason>,
     activity_version: u64,
     pending_activity_snapshots: std::collections::HashMap<u64, u64>,
     /// Control requests also emit done, sometimes after their richer reply.
@@ -314,6 +316,27 @@ pub fn legacy_event_may_block(event: &Value) -> bool {
 impl BridgeState {
     fn legacy_id(&mut self) -> u64 {
         NEXT_LEGACY_ID.fetch_add(1, Ordering::Relaxed)
+    pub(super) fn eof_cleanup(&mut self) -> Option<(String, Option<Value>)> {
+        if !self.owns_attachment || self.pending_attach_id.is_some() {
+            return None;
+        }
+        let session = self.session_id.clone()?;
+        let cancel = (self.observed_turn_active
+            || self.pending_message_id.is_some()
+            || !self.pending_soft_interrupt_ids.is_empty())
+        .then(|| json!({"type": "cancel", "id": self.legacy_id()}));
+        Some((session, cancel))
+    }
+
+    pub(super) fn archive_owned_session(session: &str) -> Result<(), String> {
+        // A new session may not have a transcript yet. The confirmed daemon ID
+        // is sufficient for this reversible archive marker.
+        let _guard = Self::state_write_guard();
+        let mut archive = Self::load_archive_state();
+        archive.sessions.insert(session.to_owned(), Self::now_ms());
+        Self::save_archive_state(&archive)
+    }
+
     }
 
     /// Translate one API request (raw JSON) into outbound actions.
@@ -566,6 +589,9 @@ impl BridgeState {
                     .then(|| request["session_id"].as_str().map(str::to_string))
                     .flatten();
                 self.pending_mcp_ready.clear();
+                self.owns_attachment = req == "create_session"
+                    && self.session_id.is_none()
+                    && self.pending_attach_id.is_none();
                 self.pending_recovery_history = Some((id, requested_session.clone()));
                 self.pending_attach_id = Some((state_id, api_id, requested_session));
                 self.pending_attach_subscribe_id = Some(id);
@@ -677,11 +703,13 @@ impl BridgeState {
                 self.pending_fork_id = Some((id, api_id));
                 vec![Outbound::Legacy(json!({"type": "transfer", "id": id}))]
             }
+                self.owns_attachment = false;
             "cancel" => {
                 let id = self.legacy_id();
                 self.pending_simple.push((id, api_id, SimpleKind::Ok));
                 vec![Outbound::Legacy(json!({"type": "cancel", "id": id}))]
             }
+                self.owns_attachment = false;
             "soft_interrupt" => {
                 let id = self.legacy_id();
                 self.pending_simple.push((id, api_id, SimpleKind::Ok));
@@ -1365,6 +1393,7 @@ impl BridgeState {
                 )]
             }
             "permission_response" => {
+                self.owns_attachment = false;
                 // The legacy protocol does not surface permission prompts on
                 // this path, so the bridge never emits `permission_request`
                 // and there is nothing for a response to answer. Say that,
@@ -1656,6 +1685,7 @@ impl BridgeState {
                     // make its next command fail with a wrong-session error.
                     if !session_id.is_empty() {
                         if self
+                    self.owns_attachment &= !session_id.is_empty();
                             .session_id
                             .as_ref()
                             .is_some_and(|old| old != &session_id)
@@ -1679,6 +1709,7 @@ impl BridgeState {
                         self.pending_activity_snapshots.remove(&id) == Some(self.activity_version);
                     if fresh_activity {
                         self.observed_turn_active =
+                            self.turn_stop_reason = None;
                             event["is_processing"].as_bool().unwrap_or(false);
                     }
                     let metadata = Self::resolve_session_metadata(&session_id);
@@ -1949,7 +1980,7 @@ impl BridgeState {
                 if let Some(api_id) = self.take_simple(id, SimpleKind::Detach) {
                     self.pending_control_done_ids.remove(&id);
                     self.session_id = None;
-                    self.turn_stop_reported = false;
+                    let stop_reason = self.turn_stop_reason.take();
                     self.observed_turn_active = false;
                     self.text_message_id = None;
                     self.text_attempt.clear();
@@ -1965,7 +1996,7 @@ impl BridgeState {
                     self.observed_turn_active && !control_done && self.session_id.is_some();
                 if completed_message || completed_idle_interrupt || observed_done {
                     self.observed_turn_active = false;
-                    self.turn_stop_reported = false;
+                    self.turn_stop_reason = None;
                     self.activity_version += 1;
                     self.pending_message_id = None;
                     // Any other retained soft interrupts were queued into the
@@ -1983,10 +2014,11 @@ impl BridgeState {
                 }
             }
             "turn_stopped" | "provider_guardrail" => {
-                if self.session_id.is_none() || self.turn_stop_reported {
+                if self.session_id.is_none() || self.turn_stop_reason.is_some() {
+                        success: Some(stop_reason.is_none()),
+                        stop_reason,
                     return vec![];
                 }
-                self.turn_stop_reported = true;
                 self.observed_turn_active = true;
                 let reason = if kind == "provider_guardrail" {
                     jcode_harness_api::TurnStopReason::ProviderGuardrail
@@ -2003,6 +2035,7 @@ impl BridgeState {
                         .to_string(),
                     provider_stop_reason: event["provider_stop_reason"]
                         .as_str()
+                self.turn_stop_reason = Some(reason);
                         .or_else(|| event["stop_reason"].as_str())
                         .map(str::to_string),
                 })]
@@ -2013,10 +2046,10 @@ impl BridgeState {
                 // Older runtimes may only emit Interrupted. An idle cancel is
                 // not an abnormal turn, and a late notice after Done is not a
                 // second stop. Keep observed activity until Done for observers.
-                if !self.turn_stop_reported
+                if self.turn_stop_reason.is_none()
                     && (self.observed_turn_active || self.pending_message_id.is_some())
                 {
-                    self.turn_stop_reported = true;
+                    self.turn_stop_reason = Some(jcode_harness_api::TurnStopReason::Interrupted);
                     frames.push(ServerFrame::event(ApiEvent::TurnStopped {
                         session_id: session(self),
                         reason: jcode_harness_api::TurnStopReason::Interrupted,
@@ -2508,6 +2541,7 @@ impl BridgeState {
                             message: event["message"].as_str().unwrap_or("").to_string(),
                         },
                     )];
+                    self.owns_attachment = false;
                 }
                 self.pending_soft_interrupt_ids
                     .retain(|pending_id| *pending_id != id);
@@ -2516,7 +2550,8 @@ impl BridgeState {
                 // the turn is over: forget the pending message, or a later
                 // unrelated `done` carrying the same id would be reported as
                 // this turn finishing.
-                if self.pending_message_id == Some(id) {
+                let failed_message = self.pending_message_id == Some(id);
+                if failed_message {
                     self.pending_message_id = None;
                 }
                 let no_reply_api_id = self
@@ -2548,8 +2583,11 @@ impl BridgeState {
                     Some(api_id) => ServerFrame::reply(api_id, frame_event),
                     None => ServerFrame::event(frame_event),
                 }];
-                if reply_to.is_none() && self.turn_stop_reported {
-                    self.turn_stop_reported = false;
+                if reply_to.is_none() && (self.turn_stop_reason.is_some() || failed_message) {
+                    let stop_reason = self
+                        .turn_stop_reason
+                        .take()
+                        .or(Some(jcode_harness_api::TurnStopReason::Failure));
                     self.pending_message_id = None;
                     self.pending_soft_interrupt_ids.clear();
                     frames.extend(self.finish_text());
@@ -2565,6 +2603,8 @@ impl BridgeState {
                 // Daemon-originated injections (background task results,
                 // system notes) are also turn boundaries an embedder may care
                 // about, so forward every injection, not only id-bearing ones.
+                        success: Some(stop_reason.is_none()),
+                        stop_reason,
                 let client_ids = event["client_ids"]
                     .as_array()
                     .map(|ids| {

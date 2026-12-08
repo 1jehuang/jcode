@@ -325,6 +325,14 @@ async fn handle_api_client(stream: Stream, legacy_socket: PathBuf) -> Result<()>
 /// while SSH still holds stdin open. This entrypoint is for a CLI process only.
 #[cfg(unix)]
 pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
+    run_bridge_stdio_with_cleanup(legacy_socket, false).await
+}
+
+#[cfg(unix)]
+pub async fn run_bridge_stdio_with_cleanup(
+    legacy_socket: PathBuf,
+    cleanup_on_eof: bool,
+) -> Result<()> {
     let (input, mut writer) = std::os::unix::net::UnixStream::pair()?;
     input.set_nonblocking(true)?;
     let input = tokio::net::UnixStream::from_std(input)?;
@@ -334,15 +342,28 @@ pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut writer);
             let _ = writer.shutdown(std::net::Shutdown::Write);
         })?;
-    run_bridge_stream(input, tokio::io::stdout(), legacy_socket).await
+    run_bridge_stream_inner(input, tokio::io::stdout(), legacy_socket, cleanup_on_eof).await
 }
 
 /// Serve one stable API connection over a duplex byte stream, including SSH
 /// stdio. No API listener or filesystem socket is created for this connection.
 pub async fn run_bridge_stream<R, W>(
     read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_inner(read_half, write_half, legacy_socket, false).await
+}
+
+async fn run_bridge_stream_inner<R, W>(
+    read_half: R,
     mut write_half: W,
     legacy_socket: PathBuf,
+    cleanup_on_eof: bool,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -419,6 +440,7 @@ where
                 "text_framing",
                 "tool_output_delta",
                 "turn_stop_reasons",
+                "turn_outcome",
                 "side_panel",
                 "persisted_session_discovery",
                 "runtime_info",
@@ -493,7 +515,15 @@ where
                         return Ok(());
                     }
                 };
-                if n == 0 { return Ok(()); }
+                if n == 0 {
+                    if cleanup_on_eof && let Some((session, cancel)) = state.eof_cleanup() {
+                        if let Some(cancel) = cancel {
+                            tokio::time::timeout(std::time::Duration::from_secs(2), write_json_line(&mut legacy_write, &cancel)).await.context("EOF cancellation timed out")??;
+                        }
+                        tokio::task::block_in_place(|| translate::BridgeState::archive_owned_session(&session)).map_err(anyhow::Error::msg)?;
+                    }
+                    return Ok(());
+                }
                 if api_frame.iter().all(u8::is_ascii_whitespace) {
                     api_frame.clear();
                     continue;

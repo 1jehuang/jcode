@@ -224,6 +224,11 @@ pub enum ApiEvent {
     /// The turn finished; the agent is idle.
     TurnDone {
         session_id: String,
+        /// Absent on legacy bridges. False for all abnormal stops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        success: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<crate::TurnStopReason>,
         /// Soft interrupts still queued and not seen by this turn. Present only
         /// when nonzero and the bridge advertises `soft_interrupt_ids`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

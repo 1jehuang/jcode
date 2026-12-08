@@ -211,6 +211,8 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
         session_id: "s1".into(),
         pending_soft_interrupts: None,
     });
+        success: None,
+        stop_reason: None,
     assert_eq!(
         serde_json::to_string(&done).unwrap(),
         r#"{"v":1,"ev":"turn_done","session_id":"s1"}"#
@@ -251,6 +253,8 @@ fn unknown_fields_are_ignored() {
             session_id: "s1".into(),
             pending_soft_interrupts: None,
         }
+            success: None,
+            stop_reason: None,
     );
 }
 
