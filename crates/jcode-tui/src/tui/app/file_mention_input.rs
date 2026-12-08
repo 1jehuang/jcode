@@ -187,10 +187,19 @@ impl App {
         }
 
         // Step 1: longest common prefix (if it's longer than the current query).
+        // A shared prefix shorter than every candidate is not a file: committing
+        // it (e.g. `my no` for `my notes.md`/`my novel.md`) would attach a
+        // nonexistent path, so only a full candidate or a directory prefix
+        // (trailing '/') may commit as a chip. (4837426172)
         if let Some(common) = common_prefix(&paths)
             && common.len() > query.len()
             && common.starts_with(&query)
             && common.chars().any(|c| c.is_whitespace())
+            && paths.iter().any(|p| {
+                *p == common.as_str()
+                    || (common.ends_with('/')
+                        && paths.iter().any(|p| p.starts_with(common.as_str())))
+            })
         {
             // A path with whitespace cannot stay a mention token (the query
             // ends at the first space), so commit it as an attachment right
