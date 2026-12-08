@@ -1249,7 +1249,9 @@ impl App {
             let text = pending.content.clone();
             let images = pending.images.clone();
             self.last_submitted_input = None;
+            let restore_to_input = self.input.is_empty() && self.pending_images.is_empty();
             self.restore_rejected_image_prompt(text, images);
+            self.restored_failed_input = restore_to_input.then(|| self.input_draft_snapshot());
             return;
         }
         let Some(prompt) = self.last_submitted_input.take() else {
@@ -1271,9 +1273,31 @@ impl App {
             self.input = prompt;
             self.cursor_pos = self.input.len();
         }
+        self.ensure_input_image_markers();
+        self.restored_failed_input = Some(self.input_draft_snapshot());
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        let current = self.input_draft_snapshot();
+        if current.0 == restored.0
+            && current.2 == restored.2
+            && current.3 == restored.3
+            && current.4 == restored.4
+        {
+            self.last_submitted_input = Some(restored.0);
+            self.take_input_draft();
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {

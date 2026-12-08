@@ -6,7 +6,6 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
-use std::process::Command;
 
 /// A worktree reported by Git. Branches are full refs (e.g. `refs/heads/main`).
 /// Bare repositories have an empty `head`. Flag-only lock/prune reasons are
@@ -23,7 +22,7 @@ pub struct Worktree {
 }
 
 fn git(working_dir: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let output = crate::process::no_console_window(&mut Command::new("git"))
+    let output = crate::process::no_console_window(&mut jcode_env::command("git"))
         .current_dir(working_dir)
         .args(args)
         .output()

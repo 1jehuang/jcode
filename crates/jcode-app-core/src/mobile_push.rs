@@ -182,7 +182,7 @@ pub(crate) fn origin_label() -> &'static str {
         };
         machine_label(
             read("/sys/devices/virtual/dmi/id/product_name").as_deref(),
-            match std::env::var("HOSTNAME") {
+            match jcode_env::var("HOSTNAME") {
                 Ok(hostname) => Some(hostname),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(error) => {
@@ -239,7 +239,7 @@ fn machine_label(product_name: Option<&str>, host_name: Option<&str>) -> String 
 /// The home directory and filesystem root identify nothing, so they are
 /// left unlabeled.
 fn repo_label(dir: &std::path::Path) -> Option<String> {
-    let home = dirs::home_dir();
+    let home = jcode_env::home_dir();
     let root = dir
         .ancestors()
         .take_while(|p| Some(*p) != home.as_deref())
@@ -516,7 +516,7 @@ fn env_opted_out(value: Option<&str>) -> bool {
 }
 
 pub(crate) fn enabled() -> bool {
-    let opt_out = match std::env::var(OPT_OUT_ENV) {
+    let opt_out = match jcode_env::var(OPT_OUT_ENV) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => {
@@ -791,7 +791,7 @@ fn record(
             None => String::new(),
         }
     ));
-    let Some(dir) = dirs::home_dir().map(|h| h.join(".jcode").join("logs")) else {
+    let Some(dir) = jcode_env::home_dir().map(|h| h.join(".jcode").join("logs")) else {
         return;
     };
     if let Err(error) = std::fs::create_dir_all(&dir) {

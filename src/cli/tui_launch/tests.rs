@@ -32,13 +32,13 @@ struct EnvVarGuard {
 #[cfg(unix)]
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn set_value(key: &'static str, value: &str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -95,7 +95,7 @@ fn spawn_resume_in_new_terminal_uses_handterm_exec_mode() {
     let path = format!(
         "{}:{}",
         temp.path().display(),
-        std::env::var("PATH").unwrap_or_default()
+        jcode_env::var("PATH").unwrap_or_default()
     );
     let _path_guard = EnvVarGuard::set_value("PATH", &path);
     let _term_guard = EnvVarGuard::set_value("JCODE_TERMINAL", "handterm");
@@ -171,7 +171,7 @@ fn spawn_selfdev_in_new_terminal_uses_handterm_exec_mode() {
     let path = format!(
         "{}:{}",
         temp.path().display(),
-        std::env::var("PATH").unwrap_or_default()
+        jcode_env::var("PATH").unwrap_or_default()
     );
     let _path_guard = EnvVarGuard::set_value("PATH", &path);
     let _term_guard = EnvVarGuard::set_value("JCODE_TERMINAL", "handterm");

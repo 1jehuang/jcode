@@ -2,6 +2,74 @@ fn queued_recovery_image() -> (String, String) {
     ("image/png".into(), "aGk=".into())
 }
 
+#[test]
+fn image_followup_recovery_resumed_turn_withdraws_complete_failed_draft() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for pending in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        super::input_images::attach_image(&mut app, "image/png".into(), "aGk=".into());
+        super::input::insert_input_text(&mut app, "describe this");
+        let prepared = super::input::take_prepared_input(&mut app);
+        app.last_submitted_input = Some(prepared.raw_input.clone());
+        if pending {
+            app.rate_limit_pending_message = Some(PendingRemoteMessage {
+                jarvis_voice: false,
+                content: prepared.expanded.clone(),
+                images: prepared.images.clone(),
+                is_system: false,
+                system_reminder: None,
+                auto_retry: false,
+                retry_attempts: 0,
+                retry_at: None,
+            });
+        }
+        app.last_submitted_draft = Some((None, prepared));
+        app.restore_failed_input_to_box();
+        assert_eq!(app.pending_images, vec![queued_recovery_image()]);
+        app.cursor_pos = 0;
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.handle_server_event(
+            crate::protocol::ServerEvent::ToolStart {
+                id: "resumed".into(),
+                name: "bash".into(),
+            },
+            &mut remote,
+        );
+        assert!(app.input.is_empty(), "pending={pending}");
+        assert!(app.pending_images.is_empty(), "pending={pending}");
+        assert!(app.pasted_contents.is_empty());
+    }
+}
+
+#[test]
+fn image_followup_recovery_resumed_turn_keeps_new_attachment_or_paste() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for image in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.last_submitted_input = Some("same text".into());
+        app.restore_failed_input_to_box();
+        if image {
+            app.pending_images.push(queued_recovery_image());
+        } else {
+            app.pasted_contents.push("new paste".into());
+        }
+        let newer = app.input_draft_snapshot();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.handle_server_event(
+            crate::protocol::ServerEvent::ToolStart {
+                id: "resumed".into(),
+                name: "bash".into(),
+            },
+            &mut remote,
+        );
+        assert_eq!(app.input_draft_snapshot(), newer, "image={image}");
+    }
+}
+
 fn reload_image_followup(app: &App) -> App {
     app.save_input_for_reload("image-followup-recovery");
     let saved = App::restore_input_for_reload("image-followup-recovery").unwrap();
