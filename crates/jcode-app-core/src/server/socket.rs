@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub fn socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_SOCKET") {
+    if let Ok(custom) = jcode_env::var("JCODE_SOCKET") {
         return PathBuf::from(custom);
     }
     default_socket_path()
@@ -283,7 +283,6 @@ impl Drop for DaemonLockGuard {
 #[cfg(unix)]
 pub(super) fn try_acquire_daemon_lock(path: &std::path::Path) -> Result<Option<DaemonLockGuard>> {
     use std::fs::OpenOptions;
-    use std::os::fd::AsRawFd;
 
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -294,9 +293,7 @@ pub(super) fn try_acquire_daemon_lock(path: &std::path::Path) -> Result<Option<D
         .write(true)
         .truncate(false)
         .open(path)?;
-    let fd = file.as_raw_fd();
-    let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-    if ret == 0 {
+    if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
         Ok(Some(DaemonLockGuard {
             _file: file,
             path: path.to_path_buf(),
@@ -320,12 +317,8 @@ pub(super) fn acquire_daemon_lock_for(socket: &std::path::Path) -> Result<Daemon
 }
 
 #[cfg(unix)]
-pub(super) fn mark_close_on_exec<T: std::os::fd::AsRawFd>(io: &T) {
-    let fd = io.as_raw_fd();
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags >= 0 {
-        let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
-    }
+pub(super) fn mark_close_on_exec<T: std::os::fd::AsFd>(io: &T) -> std::io::Result<()> {
+    jcode_sys::set_cloexec(io, true)
 }
 
 pub fn set_socket_path(path: &str) {
@@ -343,37 +336,27 @@ pub fn set_socket_path(path: &str) {
 /// built without ready-fd support, or crash before bind).
 #[cfg(unix)]
 pub async fn spawn_server_notify(cmd: &mut std::process::Command) -> Result<std::process::Child> {
-    use std::os::unix::io::FromRawFd;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
     // Create a pipe: fds[0] = read end, fds[1] = write end.
     // Use pipe2 with O_CLOEXEC on the read end (parent keeps it).
     // The write end needs CLOEXEC cleared so it survives exec in the child.
-    let mut fds = [0i32; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        anyhow::bail!("pipe() failed: {}", std::io::Error::last_os_error());
-    }
-    let read_fd = fds[0];
-    let write_fd = fds[1];
+    let (read_end, write_end) =
+        jcode_sys::pipe().map_err(|err| anyhow::anyhow!("pipe() failed: {err}"))?;
+    let write_fd = write_end.as_raw_fd();
 
     // Set CLOEXEC on the read end (parent only)
-    unsafe {
-        let flags = libc::fcntl(read_fd, libc::F_GETFD);
-        if flags >= 0 {
-            libc::fcntl(read_fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-        }
-    }
+    jcode_sys::set_cloexec(&read_end, true)?;
 
     // Pass the write-end fd to the child and tell it the fd number.
+    // SAFETY: the hook only makes async-signal-safe fcntl and setsid calls on
+    // a descriptor that the parent keeps open until spawn returns.
     unsafe {
         cmd.pre_exec(move || {
             // Clear CLOEXEC on the write end so it survives exec
-            let flags = libc::fcntl(write_fd, libc::F_GETFD);
-            if flags >= 0 {
-                libc::fcntl(write_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-            }
-            libc::setsid();
-            Ok(())
+            jcode_sys::set_cloexec_raw(write_fd, false)?;
+            jcode_sys::setsid()
         });
     }
     cmd.env("JCODE_READY_FD", write_fd.to_string());
@@ -381,10 +364,10 @@ pub async fn spawn_server_notify(cmd: &mut std::process::Command) -> Result<std:
     let mut child = cmd.spawn()?;
 
     // Close our copy of the write end so we get EOF if the child dies.
-    unsafe { libc::close(write_fd) };
+    drop(write_end);
 
     // Wait for the ready signal (or timeout / child death).
-    let read_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
+    let read_file = std::fs::File::from(read_end);
     let mut async_file = tokio::fs::File::from_std(read_file);
     let mut buf = [0u8; 1];
     match tokio::time::timeout(
@@ -550,9 +533,12 @@ pub(super) fn signal_ready_fd() {
     {
         use std::os::unix::io::FromRawFd;
 
-        if let Ok(fd_str) = std::env::var("JCODE_READY_FD") {
+        if let Ok(fd_str) = jcode_env::var("JCODE_READY_FD") {
             crate::env::remove_var("JCODE_READY_FD");
             if let Ok(fd) = fd_str.parse::<i32>() {
+                // SAFETY: JCODE_READY_FD names a pipe write end that the spawning parent
+                // handed only to this process. The variable is removed above, so this is
+                // the only place that takes ownership and closes it.
                 let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
                 let _ = std::io::Write::write_all(&mut file, b"R");
                 // file is dropped here which closes the fd
