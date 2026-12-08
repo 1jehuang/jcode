@@ -260,13 +260,23 @@ pub async fn create_mcp_tools_for_server(
     let server_tools = mgr.tools_for_server(target_server).await;
     drop(mgr);
 
-    let mut tools = Vec::new();
-    for tool_def in server_tools {
-        let prefixed_name = dispatch_name(target_server, &tool_def.name);
-        let mcp_tool = McpTool::new(target_server.to_string(), tool_def, Arc::clone(&manager));
-        tools.push((prefixed_name, Arc::new(mcp_tool) as Arc<dyn Tool>));
-    }
-    tools
+    let all_tools: Vec<(String, McpToolDef)> = server_tools
+        .into_iter()
+        .map(|tool_def| (target_server.to_string(), tool_def))
+        .collect();
+    // Collision-aware naming across the server's whole tool set, matching
+    // the connect path: `dispatch_name` alone would map distinct tool names
+    // such as `query-docs` and `query_docs` onto the same key.
+    // (Greptile 4817607189)
+    let names = dispatch_names(&all_tools);
+    all_tools
+        .into_iter()
+        .zip(names)
+        .map(|((server_name, tool_def), prefixed_name)| {
+            let mcp_tool = McpTool::new(server_name, tool_def, Arc::clone(&manager));
+            (prefixed_name, Arc::new(mcp_tool) as Arc<dyn Tool>)
+        })
+        .collect()
 }
 
 /// Build proxy tools for a single server from cached schemas, without requiring

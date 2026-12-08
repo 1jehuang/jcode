@@ -438,39 +438,56 @@ impl McpConfig {
     /// concurrent reader never sees a truncated file. The temp name is unique
     /// per writer (process id + in-process counter) because this save runs
     /// from both the toggle path, which holds [`McpConfigLock`], and the
-    /// first-run Codex import, which does not; a shared `.tmp-save` name let
-    /// an unlocked import interleave with a locked toggle write.
+    /// first-run Codex import, which takes the same lock.
+    ///
+    /// An existing symlink is preserved by following it to its target:
+    /// replacing the link with a regular file would silently detach a
+    /// dotfiles-managed config. A failed write or rename removes the temp
+    /// file instead of leaving a stray sibling behind.
     pub fn save_to_file(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
+        // Follow a symlinked config to its real file. (Greptile 4817607201)
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut temp_path = path.as_os_str().to_owned();
         temp_path.push(format!(".tmp-save-{}-{}", std::process::id(), seq));
         let temp_path = std::path::PathBuf::from(temp_path);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        // Drop the temp file on any failure after it is created.
+        // (Greptile 4817607207)
+        let mut temp = std::fs::OpenOptions::new();
+        temp.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            temp.mode(0o600);
         }
-        {
+        let mut file = match temp.open(&temp_path) {
+            Ok(file) => file,
+            Err(e) => return Err(e.into()),
+        };
+        let result = (|| -> anyhow::Result<()> {
             use std::io::Write;
-            options.open(&temp_path)?.write_all(json.as_bytes())?;
+            file.write_all(json.as_bytes())?;
+            drop(file);
+            #[cfg(unix)]
+            if let Ok(existing) = std::fs::metadata(&path) {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    &temp_path,
+                    std::fs::Permissions::from_mode(existing.permissions().mode()),
+                )?;
+            }
+            std::fs::rename(&temp_path, &path)?;
+            Ok(())
+        })();
+        if result.is_err() && temp_path.exists() {
+            let _ = std::fs::remove_file(&temp_path);
         }
-        #[cfg(unix)]
-        if let Ok(existing) = std::fs::metadata(path) {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                &temp_path,
-                std::fs::Permissions::from_mode(existing.permissions().mode()),
-            )?;
-        }
-        std::fs::rename(&temp_path, path)?;
-        Ok(())
+        result
     }
 
     /// Expand environment references only after all config sources have been
@@ -539,8 +556,20 @@ impl McpConfig {
             Err(_) => return,
         };
 
+        // Lock the import against a concurrent toggle write and re-check the
+        // missing-file condition inside the lock, so a toggle saved after the
+        // outer check is never overwritten by the imported snapshot.
+        // (Greptile 4835634496)
+        let jcode_dir = match crate::storage::jcode_dir() {
+            Ok(dir) => dir,
+            Err(_) => return,
+        };
+        let _lock = match super::mcp_toggle::lock_for_import(&jcode_dir) {
+            Ok(lock) => lock,
+            Err(_) => return,
+        };
         if jcode_mcp.exists() {
-            return; // Not first run
+            return; // A toggle created the file while we were locking.
         }
 
         let Ok(codex_config) = crate::storage::user_home_path(".codex/config.toml") else {
@@ -828,13 +857,11 @@ impl McpConfig {
     }
 
     /// Merge `incoming` over `existing`, except that a remote (HTTP/SSE) entry
-    /// never displaces a local stdio entry for the same name.
-    ///
-    /// Issue #653: a `type: http` entry in `~/.claude.json` used to overwrite a
-    /// working stdio server from `~/.jcode/mcp.json`. Remote servers are now
-    /// runnable, but a remote twin of a working local server typically needs a
-    /// separate login, so the local server keeps winning to avoid surprising
-    /// existing setups.
+    /// never displaces a local stdio entry for the same name (issue #653), and
+    /// a saved enabled/disabled toggle on the existing entry survives the
+    /// merge: live and project-local sources carry no toggle state, so their
+    /// definitions would otherwise silently re-enable a disabled server at
+    /// every load. (Greptile 4817607165)
     fn merge_servers_preferring_runnable(
         existing: &mut std::collections::HashMap<String, McpServerConfig>,
         incoming: std::collections::HashMap<String, McpServerConfig>,
@@ -849,6 +876,24 @@ impl McpConfig {
                     name,
                     cfg.transport.as_deref().unwrap_or("http")
                 ));
+                continue;
+            }
+            if let Some(current) = existing.get(&name)
+                && current.enabled.is_none()
+                && current.disabled.is_none()
+                && (cfg.enabled.is_some() || cfg.disabled.is_some())
+            {
+                existing.insert(name, cfg);
+                continue;
+            }
+            if let Some(current) = existing.get_mut(&name)
+                && (current.enabled.is_some() || current.disabled.is_some())
+            {
+                // Keep the jcode-saved toggle flags on the incoming definition.
+                let mut fresh = cfg;
+                fresh.enabled = current.enabled;
+                fresh.disabled = current.disabled;
+                *current = fresh;
                 continue;
             }
             existing.insert(name, cfg);

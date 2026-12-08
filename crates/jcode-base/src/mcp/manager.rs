@@ -418,13 +418,18 @@ impl McpManager {
     }
 
     /// Sync snapshot of connected server names and their tools, for callers
-    /// that cannot await (e.g. a TUI bus event handler). Must be called from
-    /// outside any async runtime worker, since tokio RwLock reads block the
-    /// thread when contended. Locks are held only long enough to clone names
-    /// and tool defs.
+    /// that cannot await (e.g. a TUI bus event handler). Uses `try_read` on
+    /// both inner maps so it is safe from inside an async runtime worker
+    /// (tokio's `blocking_read` panics there); when a map is momentarily
+    /// contended the snapshot simply omits it, and the next refresh catches
+    /// the state up. (Greptile 4817607161)
     pub fn snapshot_connected_state(&self) -> (Vec<String>, Vec<(String, McpToolDef)>) {
-        let pool_handles = self.pool_handles.blocking_read();
-        let owned_clients = self.owned_clients.blocking_read();
+        let Ok(pool_handles) = self.pool_handles.try_read() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(owned_clients) = self.owned_clients.try_read() else {
+            return (Vec::new(), Vec::new());
+        };
 
         let servers: Vec<String> = pool_handles
             .keys()
