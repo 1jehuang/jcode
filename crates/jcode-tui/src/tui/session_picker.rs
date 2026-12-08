@@ -134,14 +134,14 @@ fn safe_truncate(s: &str, max_chars: usize) -> &str {
         .unwrap_or(s)
 }
 
-/// Fit a fixed render string into `width` display cells, appending an
-/// ellipsis when it had to be cut. Rows rendered into the narrow picker
-/// columns used to clip silently instead.
+/// Fit a fixed render string into `width` display cells (Unicode cells,
+/// not chars), appending an ellipsis when cut.
 pub(super) fn fit_to_width(s: &str, width: usize) -> String {
-    if s.chars().count() <= width {
-        return s.to_string();
-    }
-    format!("{}…", safe_truncate(s, width.saturating_sub(1)))
+    jcode_tui_render::truncate_line_with_ellipsis_to_width(&Line::from(s.to_string()), width)
+        .spans
+        .into_iter()
+        .map(|span| span.content.into_owned())
+        .collect()
 }
 
 /// Normalize a working directory string for equality comparison: trim trailing

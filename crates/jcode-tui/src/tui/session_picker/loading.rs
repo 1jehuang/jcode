@@ -683,6 +683,16 @@ impl ParsedSearchQuery {
         }
         true
     }
+
+    /// Match only the structured qualifiers, ignoring free-text tokens:
+    /// the picker's worker path ANDs these on top of transcript evidence.
+    pub fn qualifiers_match(&self, session: &SessionInfo) -> bool {
+        ParsedSearchQuery {
+            free_tokens: Vec::new(),
+            ..self.clone()
+        }
+        .matches(session)
+    }
 }
 
 /// Split a raw query into free-text tokens and `key:value` qualifiers.
@@ -1150,7 +1160,15 @@ fn collect_files_recursive(root: &Path, extension: &str) -> Vec<PathBuf> {
 }
 
 fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) -> Vec<PathBuf> {
-    fn modified_sort_key(path: &Path) -> u64 {
+    // Walk budget: without a traversal ceiling the walk stats every record
+    // in a session directory (readdir + metadata for tens of thousands of
+    // files before the first result comes back). read_dir order is
+    // arbitrary, so entries are sorted newest-first before `limit` is
+    // taken: the budget spends itself on the newest sessions first and the
+    // newest-file guarantee holds even in huge stores.
+    const VISIT_BUDGET: usize = 500;
+
+    fn mtime_key(path: &Path) -> u64 {
         path.metadata()
             .and_then(|meta| meta.modified())
             .ok()
@@ -1159,21 +1177,7 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
             .unwrap_or(0)
     }
 
-    // Walk budget: the heap already caps the retained set at `limit`, but
-    // without a traversal ceiling the walk still stats every record in a
-    // session directory (readdir + metadata for tens of thousands of files
-    // before the first result comes back). Sessions are ordered by
-    // recency top-down in practice, so a generous multiple of `limit` keeps
-    // the newest-file guarantee for real workloads while bounding the IO.
-    const VISIT_BUDGET: usize = 500;
-
-    fn walk(
-        dir: &Path,
-        extension: &str,
-        limit: usize,
-        budget: &mut usize,
-        out: &mut BinaryHeap<Reverse<(u64, PathBuf)>>,
-    ) {
+    fn walk(dir: &Path, extension: &str, budget: &mut usize, out: &mut Vec<(u64, PathBuf)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -1184,20 +1188,14 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
             *budget -= 1;
             let path = entry.path();
             if path.is_dir() {
-                walk(&path, extension, limit, budget, out);
+                walk(&path, extension, budget, out);
             } else if path
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .map(|ext| ext.eq_ignore_ascii_case(extension))
                 .unwrap_or(false)
             {
-                let key = (modified_sort_key(&path), path);
-                if out.len() < limit {
-                    out.push(Reverse(key));
-                } else if out.peek().map(|smallest| key > smallest.0).unwrap_or(true) {
-                    out.pop();
-                    out.push(Reverse(key));
-                }
+                out.push((mtime_key(&path), path));
             }
         }
     }
@@ -1206,12 +1204,12 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
         return Vec::new();
     }
 
-    let mut heap: BinaryHeap<Reverse<(u64, PathBuf)>> = BinaryHeap::new();
+    let mut entries: Vec<(u64, PathBuf)> = Vec::new();
     let mut budget = VISIT_BUDGET * limit.max(1);
-    walk(root, extension, limit, &mut budget, &mut heap);
-    let mut files: Vec<(u64, PathBuf)> = heap.into_iter().map(|entry| entry.0).collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    files.into_iter().map(|(_, path)| path).collect()
+    walk(root, extension, &mut budget, &mut entries);
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    entries.truncate(limit);
+    entries.into_iter().map(|(_, path)| path).collect()
 }
 
 /// Maximum number of bytes we read from the *tail* of an external transcript
