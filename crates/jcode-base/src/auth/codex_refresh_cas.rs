@@ -62,42 +62,58 @@ fn apply_refresh(
     expected: &RefreshAccount,
     tokens: &crate::auth::oauth::OAuthTokens,
 ) -> Result<()> {
-    // A label is presentation, not identity. Follow a rename only when exactly
-    // one record still has the original refresh token and no conflicting identity.
-    let mut matches = auth
+    let matches = |account: &OpenAiAccount| {
+        account.refresh_token == expected.refresh_token && identity_matches(expected, account)
+    };
+    let first = auth
         .openai_accounts
         .iter()
-        .enumerate()
-        .filter(|(_, account)| {
-            account.refresh_token == expected.refresh_token && identity_matches(expected, account)
-        });
-    let index = matches.next().map(|(index, _)| index).context(
-        "OpenAI login changed while token refresh was pending; refreshed tokens were not saved",
-    )?;
-    if matches.next().is_some() {
+        .find(|account| matches(account))
+        .context(
+            "OpenAI login changed while token refresh was pending; refreshed tokens were not saved",
+        )?;
+    // The initiating UUID must survive; compatible aliases share only its grant.
+    let mut initiators = auth
+        .openai_accounts
+        .iter()
+        .filter(|account| account.record_id == expected.record_id && matches(account));
+    let account = initiators.next().unwrap_or(first);
+    if initiators.next().is_some() {
         anyhow::bail!("OpenAI refresh login is ambiguous; refreshed tokens were not saved");
     }
-    let account = &mut auth.openai_accounts[index];
     anyhow::ensure!(
         account.record_id == expected.record_id,
         "OpenAI refresh record was replaced; refreshed tokens were not saved"
     );
-    // Do not attach claims from a different workspace to the original login.
-    let (original_account_id, _) = identity_claims(account);
-    if let Some(id) = tokens.id_token.as_deref().and_then(extract_account_id)
-        && original_account_id.as_deref().is_some_and(|old| old != id)
+    let returned_id = tokens.id_token.as_deref().and_then(extract_account_id);
+    for account in auth
+        .openai_accounts
+        .iter()
+        .filter(|account| matches(account))
     {
-        anyhow::bail!(
+        let (original_id, _) = identity_claims(account);
+        anyhow::ensure!(
+            !original_id
+                .as_ref()
+                .zip(returned_id.as_ref())
+                .is_some_and(|(old, new)| old != new),
             "OpenAI refresh returned a different account identity; tokens were not saved"
         );
     }
-    account.access_token = tokens.access_token.clone();
-    account.refresh_token = tokens.refresh_token.clone();
-    account.expires_at = Some(tokens.expires_at);
-    if let Some(id_token) = tokens.id_token.as_ref() {
-        account.account_id = extract_account_id(id_token).or_else(|| account.account_id.clone());
-        account.email = extract_email(id_token).or_else(|| account.email.clone());
-        account.id_token = Some(id_token.clone());
+    for account in auth
+        .openai_accounts
+        .iter_mut()
+        .filter(|account| matches(account))
+    {
+        account.access_token = tokens.access_token.clone();
+        account.refresh_token = tokens.refresh_token.clone();
+        account.expires_at = Some(tokens.expires_at);
+        if let Some(id_token) = tokens.id_token.as_ref() {
+            account.account_id =
+                extract_account_id(id_token).or_else(|| account.account_id.clone());
+            account.email = extract_email(id_token).or_else(|| account.email.clone());
+            account.id_token = Some(id_token.clone());
+        }
     }
     Ok(())
 }

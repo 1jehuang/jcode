@@ -392,16 +392,17 @@ impl ExternalClaudeRefreshSource {
                     id_token: None,
                     scopes: successor.scopes,
                 };
-                let (label, previous_access) =
-                    refresh_cas::apply_refresh_account(&mut auth, &expected, &tokens)?;
-                recovered = Some((label, previous_access, tokens.access_token));
+                let updated = refresh_cas::apply_refresh_account(&mut auth, &expected, &tokens)?;
+                recovered = Some((updated, tokens.access_token));
             }
         }
         let bindings = admission_bindings(&self.key, &self.original, pin, &current.refresh_token)?;
         source_store::save(&auth, &bindings)?;
-        if let Some((label, previous_access, access)) = recovered {
-            crate::usage::carry_anthropic_usage_across_token_refresh(&previous_access, &access);
-            crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+        if let Some((updated, access)) = recovered {
+            for (label, previous_access) in updated {
+                crate::usage::carry_anthropic_usage_across_token_refresh(&previous_access, &access);
+                crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+            }
         }
         Ok(())
     }
