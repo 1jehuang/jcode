@@ -1208,8 +1208,10 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
     let mut entries = Newest::new();
     let mut budget = VISIT_BUDGET * limit.max(1);
     walk(root, extension, &mut budget, &mut entries, limit);
+    // into_sorted_vec() already yields newest-first here; keep that order for
+    // first-wins consumers like scan_opencode_model_provider. (4838153818)
     let sorted = entries.into_sorted_vec();
-    sorted.into_iter().rev().map(|Reverse((_, p))| p).collect()
+    sorted.into_iter().map(|Reverse((_, p))| p).collect()
 }
 
 /// Maximum number of bytes we read from the *tail* of an external transcript

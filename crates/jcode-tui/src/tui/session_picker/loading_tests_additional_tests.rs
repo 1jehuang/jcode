@@ -437,3 +437,39 @@ fn cached_grouped_sessions_round_trip_from_disk_borrows_inventories() {
     assert_eq!(orphans[0].id, "session_cache_test_1770000000000");
     assert_eq!(orphans[0].title, "Cache test");
 }
+
+#[test]
+fn collect_recent_files_recursive_keeps_newest_first_order() {
+    // into_sorted_vec() on the Reverse max-heap already yields newest-first;
+    // a stray .rev() flipped this to oldest-first, which made first-wins
+    // consumers (scan_opencode_model_provider) pick stale model/provider
+    // values for sessions that switched models. (4838153818)
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |name: &str, offset: u64| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    let old = write("old.jsonl", 0).into_os_string();
+    let mid = write("mid.jsonl", 60).into_os_string();
+    let new = write("new.jsonl", 120).into_os_string();
+
+    let full = collect_recent_files_recursive(temp.path(), "jsonl", 10);
+    assert_eq!(
+        full.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
+        vec![new.as_os_str(), mid.as_os_str(), old.as_os_str()],
+        "newest file must come first"
+    );
+
+    let capped = collect_recent_files_recursive(temp.path(), "jsonl", 2);
+    assert_eq!(
+        capped.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
+        vec![new.as_os_str(), mid.as_os_str()],
+        "limit must retain the newest files, still newest-first"
+    );
+}
