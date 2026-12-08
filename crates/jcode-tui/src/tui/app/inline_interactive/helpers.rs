@@ -547,3 +547,65 @@ mod tests {
         serde_json::to_string(&selection).expect("Grok Build route selection must serialize");
     }
 }
+/// Check whether a model entry matches the persisted memory model.
+/// The marker is stored as the routed spec (`copilot:gpt-5.6-luna`), but
+/// plain entries can match a legacy bare-name marker too.
+pub(super) fn model_is_memory_model(
+    store: &MemoryModelStore,
+    name: &str,
+    effort: Option<&str>,
+    route: Option<&PickerOption>,
+) -> bool {
+    let Some(memory_model) = store.model() else {
+        return false;
+    };
+    let base_name = name.trim();
+    // The Alt+M marker is saved as the routed spec (`copilot:gpt-5.6-luna`),
+    // so the badge comparison must use the same routed form. Plain entries
+    // without a route fall back to the legacy bare-name match.
+    if let Some(route) = route {
+        let entry = PickerEntry {
+            name: name.to_string(),
+            options: vec![route.clone()],
+            action: PickerAction::Model,
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            is_memory_model: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: effort.map(str::to_string),
+        };
+        if memory_model == model_entry_saved_spec(&entry) {
+            return true;
+        }
+    }
+    if let Some(eff) = effort {
+        let display_with_effort = format!("{} ({})", base_name, eff);
+        memory_model == base_name || memory_model == display_with_effort.as_str()
+    } else {
+        memory_model == base_name
+    }
+}
+
+/// Re-badge every open picker entry from the saved memory model so switching
+/// or clearing the marker retires the old badge too; cache invalidation alone
+/// does not rebuild an open picker. (Greptile 4835005690)
+pub(super) fn refresh_open_picker_memory_badges(app: &mut App) {
+    let Some(picker) = app.inline_interactive_state.as_mut() else {
+        return;
+    };
+    let store = load_memory_model_store();
+    for entry in picker.entries.iter_mut() {
+        if matches!(entry.action, PickerAction::Model) {
+            let name = entry.name.clone();
+            let route = entry.options.get(entry.selected_option);
+            entry.is_memory_model =
+                model_is_memory_model(&store, &name, entry.effort.as_deref(), route);
+        }
+    }
+}
