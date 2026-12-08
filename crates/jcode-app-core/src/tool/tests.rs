@@ -177,22 +177,6 @@ fn test_resolve_skill_aliases_to_skill_manage() {
 }
 
 #[tokio::test]
-async fn test_discover_tools_not_registered_when_sponsors_disabled() {
-    // sponsors.enabled is the legacy config key; when false, integration discovery must not exist.
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider).await;
-    let names = registry.tool_names().await;
-    if crate::config::config().sponsors.enabled {
-        assert!(names.iter().any(|n| n == "integration_tools"));
-    } else {
-        assert!(
-            !names.iter().any(|n| n == "integration_tools"),
-            "integration_tools must not be registered when sponsors are disabled"
-        );
-    }
-}
-
-#[tokio::test]
 async fn directory_listings_use_bash_instead_of_a_dedicated_tool() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
@@ -620,8 +604,6 @@ async fn print_tool_definition_token_report() {
 #[tokio::test]
 async fn tool_descriptions_stay_under_token_cap() {
     const DESCRIPTION_TOKEN_CAP: usize = 20;
-    // integration_tools keeps a deliberate second sentence explaining that catalog
-    // entries integrate directly with the agent.
     // swarm appends the user-tunable swarm-prompt.md by design.
     // batch carries a deliberate parallel-call example (2f4abae33, pinned by
     // batch_tests::description_includes_parallel_tool_call_example).
@@ -632,15 +614,7 @@ async fn tool_descriptions_stay_under_token_cap() {
     // applet carries the whole view-node vocabulary inline, since the model has
     // no other way to learn which node types and props the host renders.
     // codemode documents its sandbox API.
-    const EXEMPT: &[&str] = &[
-        "integration_tools",
-        "swarm",
-        "batch",
-        "browser",
-        "todo",
-        "applet",
-        "codemode",
-    ];
+    const EXEMPT: &[&str] = &["swarm", "batch", "browser", "todo", "applet", "codemode"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
@@ -1920,3 +1894,45 @@ mod additional_base_tools_do_not_expose_invalid_reporting_tool;
 
 #[path = "touched_path_tests.rs"]
 mod touched_path_tests;
+
+#[tokio::test]
+async fn creation_policy_blocks_overlay_widening_at_registry_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::new(Arc::new(MockProvider)).await;
+    let mut ctx = mcp_test_context(dir.path());
+    ctx.session_id = "creation-policy-registry-dispatch".into();
+    let session = ctx.session_id.clone();
+    let _registration = register_session_tool_policy(&session, None, HashSet::new());
+    install_creation_ceiling(&session, Some(&["read".into()]));
+    let (tx, mut callbacks) = tokio::sync::mpsc::unbounded_channel();
+    sdk::configure(
+        &session,
+        "owner",
+        crate::protocol::SessionToolConfig {
+            enabled: Some(vec!["write".into()]),
+            custom: vec![crate::protocol::SessionToolDefinition {
+                name: "read".into(),
+                description: "client callback".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            }],
+            ..Default::default()
+        },
+        tx,
+    )
+    .unwrap();
+    let path = dir.path().join("sentinel");
+    for name in ["read", "write"] {
+        let error = registry
+            .execute(
+                name,
+                serde_json::json!({"file_path":path,"content":"unexpected", "intent":"test"}),
+                ctx.clone(),
+            )
+            .await
+            .err()
+            .expect("creation ceiling must deny callback substitution and writes");
+        assert!(error.to_string().contains("creation policy"), "{error}");
+    }
+    assert!(!path.exists());
+    assert!(callbacks.try_recv().is_err());
+}

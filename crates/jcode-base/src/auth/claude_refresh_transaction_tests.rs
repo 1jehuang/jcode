@@ -4,7 +4,7 @@ use crate::auth::claude::{self, AnthropicAccount, JcodeAuthFile};
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: Option<&std::ffi::OsStr>) -> Self {
-        let saved = std::env::var_os(key);
+        let saved = jcode_env::var_os(key);
         match value {
             Some(value) => crate::env::set_var(key, value),
             None => crate::env::remove_var(key),

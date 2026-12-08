@@ -1,0 +1,347 @@
+//! Snapshot local routing without changing the credential-to-slot mapping.
+use super::*;
+use crate::auth::account_pool::{AccountPool, default_member};
+use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
+
+pub(super) fn collect(
+    credentials: &HashMap<String, String>,
+    vault_keys: &[String],
+    api_slots: &std::collections::HashSet<String>,
+) -> VaultRoutingManifest {
+    let pool = AccountPool::load();
+    let mut slots: Vec<_> = credentials.keys().cloned().collect();
+    slots.sort_by_key(|slot| slot_order(slot));
+    let accounts: Vec<_> = slots
+        .into_iter()
+        .zip(vault_keys)
+        .map(|(slot, key)| {
+            let is_api = api_slots.contains(&slot);
+            (slot, key.clone(), is_api)
+        })
+        .collect();
+    build(
+        &pool,
+        &accounts,
+        crate::config::config()
+            .provider
+            .same_provider_account_failover,
+        account_status,
+    )
+}
+
+pub(super) fn account_status(key: &str) -> (bool, bool, Option<u64>) {
+    let cooldown = crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key);
+    let Some((provider, label)) = key.split_once(':') else {
+        return (false, false, cooldown);
+    };
+    let kind = match provider {
+        "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
+        "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
+        _ => return (false, false, cooldown),
+    };
+    let exhausted = crate::usage::account_known_exhausted(kind, label);
+    let available = crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
+        !usage.exhausted
+            && [usage.five_hour_ratio, usage.seven_day_ratio]
+                .into_iter()
+                .flatten()
+                .any(|ratio| ratio.is_finite() && ratio < 0.99)
+    });
+    (exhausted, available, cooldown)
+}
+
+fn build(
+    pool: &AccountPool,
+    accounts: &[(String, String, bool)],
+    failover_enabled: bool,
+    status: impl Fn(&str) -> (bool, bool, Option<u64>),
+) -> VaultRoutingManifest {
+    let keyed: Vec<_> = accounts
+        .iter()
+        .map(|(_, key, is_api)| (key.clone(), default_member(key, *is_api)))
+        .collect();
+    let (members, manual) = pool.partition(&keyed);
+    // Vector order is the exact local partition order. Priority remains the
+    // user's tier, with ties resolved by this stable order, not slot numbers.
+    let mut seen = std::collections::HashSet::new();
+    let routes = members
+        .into_iter()
+        .chain(manual)
+        .filter(|key| seen.insert(*key))
+        .flat_map(|key| {
+            accounts
+                .iter()
+                .filter(move |(_, candidate, _)| candidate == key)
+        })
+        .map(|(slot, key, is_api)| {
+            let (known_exhausted, known_available, unavailable_until_unix_ms) = status(key);
+            VaultAccountRoute {
+                slot: slot.clone(),
+                account_key: key.to_owned(),
+                provider: slot.split('#').next().unwrap_or(slot).to_owned(),
+                priority: pool.priority(key),
+                auto_switch: pool.is_member(key, default_member(key, *is_api)),
+                known_exhausted,
+                known_available,
+                unavailable_until_unix_ms,
+            }
+        })
+        .collect();
+    VaultRoutingManifest {
+        version: 1,
+        failover_enabled,
+        routes,
+    }
+}
+
+pub(super) fn fingerprint(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    credentials: &HashMap<String, String>,
+    routing: &VaultRoutingManifest,
+) -> serde_json::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    // Separate namespace guarantees grants cached before policy support miss.
+    hash.update(b"serverless-routing-v2-oauth-lifecycle\0");
+    hash.update(grant_cache_fingerprint(
+        gateway_url,
+        account_token,
+        provider,
+        credentials,
+    ));
+    hash.update(serde_json::to_vec(routing)?);
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accounts() -> Vec<(String, String, bool)> {
+        vec![
+            ("anthropic".into(), "claude:a".into(), false),
+            ("anthropic#2".into(), "claude:b".into(), false),
+            ("anthropic#3".into(), "anthropic-api".into(), true),
+        ]
+    }
+
+    #[test]
+    fn metered_keys_stay_manual_unless_explicitly_opted_in() {
+        let mut pool = AccountPool::default();
+        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        assert!(
+            !manifest
+                .routes
+                .iter()
+                .find(|r| r.account_key == "anthropic-api")
+                .unwrap()
+                .auto_switch
+        );
+        pool.members.push("anthropic-api".into());
+        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        assert!(
+            manifest
+                .routes
+                .iter()
+                .find(|r| r.account_key == "anthropic-api")
+                .unwrap()
+                .auto_switch
+        );
+        pool.excluded.push("anthropic-api".into());
+        pool.excluded.push("claude:a".into());
+        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        assert!(
+            manifest
+                .routes
+                .iter()
+                .filter(|r| r.account_key != "claude:b")
+                .all(|r| !r.auto_switch)
+        );
+    }
+
+    #[test]
+    fn manifest_preserves_partition_priority_order_and_slot_identity() {
+        let mut pool = AccountPool::default();
+        pool.members = vec!["claude:b".into(), "claude:a".into()];
+        pool.set_priority("claude:a", 4);
+        pool.set_priority("claude:b", 4);
+        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        assert_eq!(manifest.routes[0].account_key, "claude:b");
+        assert_eq!(manifest.routes[0].slot, "anthropic#2");
+        assert_eq!(manifest.routes[0].priority, 4);
+        pool.set_priority("claude:a", 0);
+        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        assert_eq!(manifest.routes[0].account_key, "claude:a");
+        assert_eq!(manifest.routes[0].slot, "anthropic");
+    }
+
+    #[test]
+    fn snapshot_carries_disabled_failover_quota_and_absolute_cooldown() {
+        let manifest = build(&AccountPool::default(), &accounts(), false, |key| {
+            if key == "claude:a" {
+                (true, false, Some(123456789))
+            } else {
+                (false, true, None)
+            }
+        });
+        assert!(!manifest.failover_enabled);
+        let route = manifest
+            .routes
+            .iter()
+            .find(|r| r.account_key == "claude:a")
+            .unwrap();
+        assert!(route.known_exhausted);
+        assert!(!route.known_available);
+        assert_eq!(route.unavailable_until_unix_ms, Some(123456789));
+    }
+
+    #[test]
+    fn shared_pool_key_keeps_oauth_and_metered_slots_distinct() {
+        let accounts = vec![
+            ("gemini".into(), "gemini".into(), false),
+            ("gemini#2".into(), "gemini".into(), true),
+        ];
+        let manifest = build(&AccountPool::default(), &accounts, true, |_| {
+            (false, false, None)
+        });
+        assert_eq!(manifest.routes.len(), 2);
+        assert!(manifest.routes[0].auto_switch);
+        assert!(!manifest.routes[1].auto_switch);
+        assert_eq!(manifest.routes[1].slot, "gemini#2");
+    }
+
+    #[tokio::test]
+    async fn auth_exchange_uploads_routing_and_legacy_omits_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for include_routing in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                if include_routing {
+                    let (mut health_socket, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let mut buffer = [0; 4096];
+                        let n = health_socket.read(&mut buffer).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&buffer[..n]);
+                    }
+                    assert!(request.starts_with(b"GET /health "));
+                    let health = r#"{"capabilities":["account_routing.v1"]}"#;
+                    health_socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{health}", health.len()).as_bytes()).await.unwrap();
+                }
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let body = loop {
+                    let mut buffer = [0; 4096];
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buffer[..n]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&request[..end]);
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().unwrap())
+                            })
+                            .unwrap();
+                        if request.len() >= end + 4 + length {
+                            break serde_json::from_slice::<serde_json::Value>(
+                                &request[end + 4..end + 4 + length],
+                            )
+                            .unwrap();
+                        }
+                    }
+                };
+                let response = r#"{"tenant_id":"tenant","provider":"anthropic","grant":"test-grant","expires_in":3600}"#;
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+                body
+            });
+            let manifest = build(&AccountPool::default(), &accounts(), false, |_| {
+                (false, false, None)
+            });
+            if include_routing {
+                exchange_grant_with_routing(
+                    &url,
+                    "account",
+                    "anthropic",
+                    HashMap::new(),
+                    Some(manifest.clone()),
+                )
+                .await
+                .unwrap();
+            } else {
+                exchange_grant(&url, "account", "anthropic", HashMap::new())
+                    .await
+                    .unwrap();
+            }
+            let body = server.await.unwrap();
+            assert_eq!(body["account_token"], "account");
+            if include_routing {
+                assert_eq!(body["routing"], serde_json::to_value(manifest).unwrap());
+            } else {
+                assert!(body.get("routing").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn every_routing_policy_change_invalidates_cached_grant() {
+        let accounts = accounts();
+        let manifest = build(&AccountPool::default(), &accounts, true, |_| {
+            (false, false, None)
+        });
+        let credentials = HashMap::from([("anthropic".into(), "unchanged-secret".into())]);
+        let fingerprint = |routing: &VaultRoutingManifest| {
+            super::fingerprint("https://x", "account", "anthropic", &credentials, routing).unwrap()
+        };
+        let before = fingerprint(&manifest);
+        assert_ne!(
+            before,
+            grant_cache_fingerprint("https://x", "account", "anthropic", &credentials)
+        );
+        let mut changes = Vec::new();
+        let mut changed = manifest.clone();
+        changed.failover_enabled = false;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].auto_switch = false;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes.swap(0, 1);
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].priority += 1;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].known_exhausted = true;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].known_available = true;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].unavailable_until_unix_ms = Some(1234);
+        changes.push(changed);
+        for changed in changes {
+            let changed_fingerprint = fingerprint(&changed);
+            assert_ne!(before, changed_fingerprint);
+            let cached = CachedGrant {
+                fingerprint: before.clone(),
+                expires_at: 99999,
+                exchange: GrantExchange {
+                    tenant_id: "tenant".into(),
+                    provider: "anthropic".into(),
+                    grant: "cached".into(),
+                    expires_in: 3600,
+                    imported_providers: 0,
+                    stored_providers: vec![],
+                },
+            };
+            assert!(cached_grant_if_fresh(cached, &changed_fingerprint, 0).is_none());
+        }
+    }
+}

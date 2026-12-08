@@ -4,6 +4,7 @@
 mod control_replies;
 mod credentials;
 mod metadata;
+mod text_frames;
 mod turn_identity;
 #[cfg(test)]
 mod turn_identity_tests;
@@ -140,6 +141,7 @@ pub struct BridgeState {
     pub crash_on_disconnect: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub supports_user_response: bool,
+    pub supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
     pub client_name: Option<String>,
     /// Session id assigned by the daemon for this connection.
@@ -1391,113 +1393,6 @@ impl BridgeState {
 mod attachment_frames;
 
 impl BridgeState {
-    fn text_message_id(&mut self) -> String {
-        if let Some(id) = &self.text_message_id {
-            return id.clone();
-        }
-        let id = format!("text-{}", NEXT_TEXT_ID.fetch_add(1, Ordering::Relaxed));
-        self.text_message_id = Some(id.clone());
-        self.text_attempt.push((id.clone(), String::new(), false));
-        id
-    }
-
-    fn finish_text(&mut self) -> Vec<ServerFrame> {
-        let Some(id) = self.text_message_id.take() else {
-            return vec![];
-        };
-        let Some((_, text, done)) = self.text_attempt.iter_mut().find(|(key, _, _)| key == &id)
-        else {
-            return vec![];
-        };
-        if text.is_empty() || *done {
-            return vec![];
-        }
-        *done = true;
-        vec![ServerFrame::event(ApiEvent::TextDone {
-            session_id: self.session_id.clone().unwrap_or_default(),
-            message_id: Some(id),
-        })]
-    }
-
-    fn replace_text_suffix(&mut self, old_text: &str, new_text: &str) -> Vec<ServerFrame> {
-        if old_text.is_empty() {
-            return vec![];
-        }
-        // Citation annotations arrive at output_item.done, immediately before
-        // TextDone. Correct only the active message, never redistribute text
-        // across earlier messages using their pre-correction byte lengths.
-        let Some(id) = self.text_message_id.as_ref() else {
-            return vec![];
-        };
-        let Some((_, text, _)) = self.text_attempt.iter_mut().find(|(key, _, _)| key == id) else {
-            return vec![];
-        };
-        let Some(prefix) = text.strip_suffix(old_text) else {
-            return vec![];
-        };
-        if old_text == new_text {
-            return vec![];
-        }
-        let prefix_len = prefix.len();
-        text.truncate(prefix_len);
-        text.push_str(new_text);
-        vec![ServerFrame::event(ApiEvent::TextReplace {
-            session_id: self.session_id.clone().unwrap_or_default(),
-            message_id: Some(id.clone()),
-            text: text.clone(),
-        })]
-    }
-
-    fn replace_text(&mut self, replacement: &str) -> Vec<ServerFrame> {
-        // Legacy replacements cover the entire provider response, including
-        // text messages already closed by output_item.done. Distribute the
-        // replacement over those boundaries, retracting truncated messages.
-        if self.text_attempt.is_empty() && !replacement.is_empty() {
-            self.text_message_id();
-        }
-        let count = self.text_attempt.len();
-        let mut remaining = replacement;
-        let mut frames = Vec::new();
-        for (index, (id, text, done)) in self.text_attempt.iter_mut().enumerate() {
-            let mut len = if index + 1 == count {
-                remaining.len()
-            } else {
-                text.len().min(remaining.len())
-            };
-            while !remaining.is_char_boundary(len) {
-                len -= 1;
-            }
-            let next = &remaining[..len];
-            remaining = &remaining[len..];
-            if text != next {
-                *text = next.to_string();
-                frames.push(ServerFrame::event(ApiEvent::TextReplace {
-                    session_id: self.session_id.clone().unwrap_or_default(),
-                    message_id: Some(id.clone()),
-                    text: text.clone(),
-                }));
-            }
-            // Wrapped-tool recovery can restore a suffix after MessageEnd,
-            // including text that was empty (and therefore never framed) at
-            // its original boundary. Complete it without duplicating markers
-            // for previously completed messages corrected in place.
-            if !text.is_empty()
-                && !*done
-                && (self.text_response_ended || self.text_message_id.as_ref() != Some(id))
-            {
-                *done = true;
-                frames.push(ServerFrame::event(ApiEvent::TextDone {
-                    session_id: self.session_id.clone().unwrap_or_default(),
-                    message_id: Some(id.clone()),
-                }));
-            }
-        }
-        if self.text_response_ended {
-            self.text_message_id = None;
-        }
-        frames
-    }
-
     /// Translate one legacy server event (raw JSON) into API frames.
     pub fn legacy_event_to_api(&mut self, event: &Value) -> Vec<ServerFrame> {
         match event["type"].as_str().unwrap_or("") {
@@ -1941,13 +1836,31 @@ impl BridgeState {
                 }));
                 frames
             }
-            "tool_done" => vec![ServerFrame::event(ApiEvent::ToolDone {
-                session_id: session(self),
-                call_id: event["id"].as_str().unwrap_or("").to_string(),
-                name: event["name"].as_str().unwrap_or("").to_string(),
-                output: event["output"].as_str().unwrap_or("").to_string(),
-                error: event["error"].as_str().map(str::to_string),
-            })],
+            "tool_done" => {
+                let mut output = event["output"].as_str().unwrap_or("");
+                let call_id = event["id"].as_str().unwrap_or("");
+                let mut frames = Vec::new();
+                // 8 KiB of UTF-8 stays below 48 KiB even if every byte needs
+                // six-byte JSON escaping. Never split a Unicode scalar.
+                const LIMIT: usize = 8192;
+                while self.supports_tool_output_delta && output.len() > LIMIT {
+                    let (prefix, rest) = output.split_at(output.floor_char_boundary(LIMIT));
+                    frames.push(ServerFrame::event(ApiEvent::ToolOutputDelta {
+                        session_id: session(self),
+                        call_id: call_id.into(),
+                        delta: prefix.into(),
+                    }));
+                    output = rest;
+                }
+                frames.push(ServerFrame::event(ApiEvent::ToolDone {
+                    session_id: session(self),
+                    call_id: call_id.into(),
+                    name: event["name"].as_str().unwrap_or("").to_string(),
+                    output: output.into(),
+                    error: event["error"].as_str().map(str::to_string),
+                }));
+                frames
+            }
             "side_panel_state" => {
                 let session_id = event["session_id"].as_str().or(self.session_id.as_deref());
                 match (session_id, event.get("snapshot")) {
@@ -2851,9 +2764,9 @@ impl BridgeState {
         {
             return None;
         }
-        let home = match std::env::var_os("JCODE_HOME") {
+        let home = match jcode_env::var_os("JCODE_HOME") {
             Some(home) => std::path::PathBuf::from(home),
-            None => std::path::Path::new(&std::env::var_os("HOME")?).join(".jcode"),
+            None => std::path::Path::new(&jcode_env::var_os("HOME")?).join(".jcode"),
         };
         Some(home.join("sessions").join(format!("{session_id}.json")))
     }
@@ -2976,10 +2889,10 @@ impl BridgeState {
     }
 
     fn jcode_home() -> Option<std::path::PathBuf> {
-        std::env::var_os("JCODE_HOME")
+        jcode_env::var_os("JCODE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
+                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
             })
     }
 
