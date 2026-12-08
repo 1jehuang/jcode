@@ -178,26 +178,30 @@ pub(super) async fn run_stream_with_retries(
                     // classifies the HTTP 400 as a deterministic client error:
                     // here that is true for the pixel data, not for the request
                     // shape. Replay the same request once with images replaced
-                    // by text markers. Errors after partial output skip this path
-                    // on purpose: the consumer already rendered the tokens, a
-                    // silent rewrite would duplicate them.
+                    // by text markers, rolling back any metadata-only events
+                    // (ResolvedModel) so the replayed request re-emits them.
                     if image_modality_retry_available
-                        && !saw_output
                         && jcode_provider_core::image_capability::error_indicates_image_rejection(
                             &error_str,
                         )
                     {
                         image_modality_retry_available = false;
-                        // Record under the exact (capability-scope, model)
-                        // pair that `MultiProvider::supports_image_input` and
-                        // this runtime's own `supports_image_input` look up, so
-                        // the NEXT request filters images at build time instead
-                        // of paying another rejected call. The scope is the
-                        // profile id or endpoint base, so a rejection on one
-                        // OpenAI-compatible profile never suppresses images for
-                        // another profile serving the same model name. The model
-                        // here is the same raw string `Provider::model()`
-                        // returns (the runtime's model id).
+                        // ResolvedModel (emitted for `response.created` on
+                        // Responses routes) counts as replay-visible, so a
+                        // rejection that arrives after it still must take this
+                        // path: nothing rendered, and metadata alone must not
+                        // block the image-free replay or the rejection record.
+                        // Replay consumers discard events up to the attempt
+                        // boundary via RetryRollback, so the metadata is
+                        // re-emitted by the replayed request. (4837668191)
+                        if saw_output {
+                            let _ = tx
+                                .send(Ok(StreamEvent::RetryRollback {
+                                    attempt: attempt + 2,
+                                    max: max_retries,
+                                }))
+                                .await;
+                        }
                         jcode_provider_core::image_capability::record_image_input_rejection(
                             Some(&capability_scope_key),
                             &model,
@@ -215,6 +219,9 @@ pub(super) async fn run_stream_with_retries(
                         // attempt consumed.
                         continue;
                     }
+                    // Errors after partial output skip the image-rejection
+                    // path on purpose: the consumer already rendered the
+                    // tokens, a silent rewrite would duplicate them.
                     last_attempt_failure = Some((e, saw_output, error_str));
                     break;
                 }
