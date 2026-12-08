@@ -1154,86 +1154,8 @@ fn onboarding_repair_brief_commands_are_valid_cli() {
 /// and the bridge listened on, and dialled, the same path: it came up looking
 /// healthy and every SDK client got ECONNREFUSED. Keep the names distinct.
 #[cfg(unix)]
-#[test]
-fn api_bridge_socket_flags_do_not_collide() {
-    let args = Args::try_parse_from([
-        "jcode",
-        "--socket",
-        "/tmp/daemon.sock",
-        "api-bridge",
-        "--api-socket",
-        "/tmp/api.sock",
-    ])
-    .expect("api-bridge should accept both socket flags");
-    assert_eq!(args.socket.as_deref(), Some("/tmp/daemon.sock"));
-    assert!(matches!(
-        args.command,
-        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false }) if path == "/tmp/api.sock"
-    ));
-
-    // The bare form must resolve both paths from the environment.
-    let bare = Args::try_parse_from(["jcode", "api-bridge"]).expect("bare api-bridge should parse");
-    assert!(matches!(
-        bare.command,
-        Some(Command::ApiBridge {
-            api_socket: None,
-            stdio: false
-        })
-    ));
-
-    // `--socket` after the subcommand must not be silently accepted as the
-    // API socket, which is the exact confusion this test exists to prevent.
-    let ambiguous = Args::try_parse_from(["jcode", "api-bridge", "--socket", "/tmp/x.sock"]).ok();
-    assert!(
-        matches!(
-            ambiguous.map(|args| (args.socket, args.command)),
-            None | Some((
-                Some(_),
-                Some(Command::ApiBridge {
-                    api_socket: None,
-                    stdio: false
-                })
-            ))
-        ),
-        "`--socket` after api-bridge must bind the daemon socket, never the API socket"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
-    for command in ["api", "api-bridge"] {
-        let args = Args::try_parse_from([
-            "jcode",
-            "--no-update",
-            "--socket",
-            "/isolated/daemon.sock",
-            command,
-            "--stdio",
-        ])
-        .expect("stdio bridge must accept the API alias and daemon override");
-        assert_eq!(args.socket.as_deref(), Some("/isolated/daemon.sock"));
-        assert!(args.no_update);
-        assert!(matches!(
-            args.command,
-            Some(Command::ApiBridge {
-                api_socket: None,
-                stdio: true
-            })
-        ));
-        assert!(
-            Args::try_parse_from([
-                "jcode",
-                command,
-                "--stdio",
-                "--api-socket",
-                "/isolated/api.sock",
-            ])
-            .is_err(),
-            "stdio must not silently ignore an API socket override"
-        );
-    }
-}
+#[path = "api_socket_tests.rs"]
+mod api_socket_tests;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_cloud_lifecycle_commands_parse_their_contracts;

@@ -326,6 +326,21 @@ impl SessionPicker {
                 Style::default().fg(rgb(120, 210, 255)),
             ));
         }
+        if let Some(runtime) = session
+            .server_name
+            .as_deref()
+            .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
+        {
+            // Same palette as the overscroll line's serverless badge.
+            line1_spans.push(Span::styled(
+                "  ☁ ",
+                Style::default().fg(rgb(142, 134, 178)),
+            ));
+            line1_spans.push(Span::styled(
+                runtime.to_string(),
+                Style::default().fg(rgb(162, 154, 194)),
+            ));
+        }
         if in_batch_restore {
             line1_spans.push(Span::styled(
                 "  [BATCH]",
@@ -994,7 +1009,7 @@ impl SessionPicker {
 pub(super) fn compact_dir(dir: &str) -> String {
     const MAX: usize = 28;
     let dir = dir.trim_end_matches('/');
-    let dir = match dirs::home_dir() {
+    let dir = match jcode_env::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
             match dir.strip_prefix(home.as_ref()) {

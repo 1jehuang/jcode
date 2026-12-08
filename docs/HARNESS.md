@@ -122,6 +122,21 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+### Reading bridge usage events
+
+`token_usage` is a snapshot of the latest **provider request**, not a delta or a
+running turn total. One turn can make several requests as it uses tools. Replace
+live counters rather than summing events: providers may revise their counts while
+streaming. Older daemons may also repeat the last snapshot at completion.
+
+By default v1 uses numeric `input` and `output` on `token_usage`, whereas
+`tool_done.output` is text. Dispatch on `ev` before decoding event-specific
+fields. Raw JSON clients that need distinct field names can send
+`"named_token_usage":true` in `hello`. If `hello_ok.capabilities` includes
+`named_token_usage`, usage frames use `input_tokens` and `output_tokens`
+**instead of** `input` and `output`. Tool events remain unchanged. With an
+older bridge, fall back to decoding by `ev`.
+
 ## Token optimization
 
 `agentgrep` is jcode's grep tool, built for agents. Matches include file structure, such as functions and their locations, so an agent can understand the surrounding code without reading an entire file. Results are adaptively trimmed based on what the agent has already seen to reduce repeated context.
