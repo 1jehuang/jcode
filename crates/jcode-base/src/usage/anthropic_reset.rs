@@ -309,9 +309,10 @@ async fn prepare_with_token(
         .context("This Claude login has no organization, so its limits cannot be reset.")?;
     let email = profile.account.and_then(|account| account.email);
     let account_display = match (account_label.as_deref(), email) {
-        (Some(label), Some(email)) => format!("{} ({})", display_text(label), display_text(&email)),
-        (Some(label), None) => display_text(label),
-        (None, Some(email)) => display_text(&email),
+        (_, Some(email)) => display_text(&crate::auth::account_store::mask_email(&email)),
+        (Some(label), None) => {
+            display_text(&crate::auth::account_store::account_display_name(label))
+        }
         (None, None) => "current Claude login".to_string(),
     };
     Ok(Ok(PendingAnthropicLimitReset {

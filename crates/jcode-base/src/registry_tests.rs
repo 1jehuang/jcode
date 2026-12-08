@@ -39,7 +39,7 @@ fn test_registry_find_by_name() {
 fn find_server_by_socket_sync_returns_matching_server() {
     let _guard = lock_test_env();
     let temp_home = tempfile::tempdir().expect("temp home");
-    let prev_home: Option<OsString> = std::env::var_os("JCODE_HOME");
+    let prev_home: Option<OsString> = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let socket = PathBuf::from("/tmp/blazing.sock");
@@ -70,7 +70,7 @@ fn find_server_by_socket_sync_returns_matching_server() {
 async fn cleanup_stale_preserves_live_socket_paths() {
     let _guard = lock_test_env();
     let temp_home = tempfile::tempdir().expect("temp home");
-    let prev_home: Option<OsString> = std::env::var_os("JCODE_HOME");
+    let prev_home: Option<OsString> = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let temp_runtime = tempfile::tempdir().expect("temp runtime");
@@ -79,7 +79,7 @@ async fn cleanup_stale_preserves_live_socket_paths() {
     let _listener = Listener::bind(&socket).expect("bind live socket");
     let _debug_listener = Listener::bind(&debug_socket).expect("bind live debug socket");
     let dead_pid = {
-        let mut child = std::process::Command::new("sh")
+        let mut child = jcode_env::command("sh")
             .args(["-c", "exit 0"])
             .spawn()
             .expect("spawn short-lived child");

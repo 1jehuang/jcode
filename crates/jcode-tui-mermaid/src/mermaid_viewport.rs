@@ -123,8 +123,8 @@ pub(super) fn kitty_viewport_unique_id(hash: u64) -> u32 {
 }
 
 fn kitty_is_tmux() -> bool {
-    std::env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
-        || std::env::var("TERM_PROGRAM").is_ok_and(|term_program| term_program == "tmux")
+    jcode_env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
+        || jcode_env::var("TERM_PROGRAM").is_ok_and(|term_program| term_program == "tmux")
 }
 
 fn kitty_transmit_payload(bytes: &[u8], id: u32, format: &str) -> String {

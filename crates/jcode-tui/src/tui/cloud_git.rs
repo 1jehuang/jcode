@@ -85,7 +85,7 @@ fn script_command_inner(
     compressed: bool,
 ) -> tokio::process::Command {
     let mut cmd = if let Some(host) = host {
-        let mut cmd = tokio::process::Command::new("ssh");
+        let mut cmd = jcode_env::tokio_command("ssh");
         let managed_config = host == "jcode-cloud"
             && config.is_some_and(|path| {
                 crate::storage::jcode_dir().is_ok_and(|home| path == home.join("cloud/ssh_config"))
@@ -139,7 +139,7 @@ fn script_command_inner(
             .arg(format!("sh -c {} sh {}", quote(script), quote(dir)));
         cmd
     } else {
-        let mut cmd = tokio::process::Command::new("sh");
+        let mut cmd = jcode_env::tokio_command("sh");
         cmd.args(["-c", script, "sh", dir]);
         cmd
     };
@@ -226,13 +226,13 @@ pub(crate) async fn bounded_output_for(
         {
             let parent = std::process::id();
             // Kill SSH and git even when the UI exits without running Drop.
+            // SAFETY: the hook only calls async-signal-safe jcode_sys wrappers.
             unsafe {
                 command.as_std_mut().pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() as u32 != parent {
-                        libc::raise(libc::SIGKILL);
+                    jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
+                    if jcode_sys::getppid() as u32 != parent {
+                        jcode_sys::raise(libc::SIGKILL);
+                        return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
                     }
                     Ok(())
                 });
@@ -284,8 +284,12 @@ pub(crate) async fn bounded_output_for(
             #[cfg(unix)]
             if let Some(pid) = child.id() {
                 // Own process group only, including ProxyCommand descendants.
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
+                if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn(&format!(
+                        "Failed to stop cloud git process group: {error}"
+                    ));
                 }
             }
             if let Err(error) = child.kill().await {
@@ -419,12 +423,12 @@ pub(crate) fn gather() -> Option<DualGitInfo> {
     static CACHE: OnceLock<Arc<Mutex<DualGitInfo>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| {
         let cache = Arc::new(Mutex::new(DualGitInfo {
-            local_is_source: std::env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() == Ok("1"),
+            local_is_source: jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() == Ok("1"),
             ..Default::default()
         }));
-        let local = std::env::var("JCODE_SSH_LOCAL_WORKING_DIR").ok();
-        let remote = std::env::var("JCODE_SSH_WORKING_DIR").ok();
-        let config = std::env::var_os("JCODE_SSH_CONFIG").map(PathBuf::from);
+        let local = jcode_env::var("JCODE_SSH_LOCAL_WORKING_DIR").ok();
+        let remote = jcode_env::var("JCODE_SSH_WORKING_DIR").ok();
+        let config = jcode_env::var_os("JCODE_SSH_CONFIG").map(PathBuf::from);
         for (is_cloud, dir) in [(false, local), (true, remote)] {
             let cache = cache.clone();
             let host = host.clone();
@@ -507,7 +511,7 @@ mod tests {
         let cloud = tempfile::tempdir().unwrap();
         for dir in [local.path(), cloud.path()] {
             assert!(
-                std::process::Command::new("git")
+                jcode_env::command("git")
                     .args(["init", "-q"])
                     .arg(dir)
                     .status()
@@ -548,7 +552,7 @@ mod tests {
     }
     #[tokio::test]
     async fn failed_or_oversized_probes_never_look_clean_and_timeout_is_bounded() {
-        let mut failed = tokio::process::Command::new("sh");
+        let mut failed = jcode_env::tokio_command("sh");
         failed
             .args([
                 "-c",
@@ -556,12 +560,12 @@ mod tests {
             ])
             .stdout(std::process::Stdio::piped());
         assert_eq!(probe(failed).await, RepoState::Unavailable);
-        let mut oversized = tokio::process::Command::new("sh");
+        let mut oversized = jcode_env::tokio_command("sh");
         oversized
             .args(["-c", "head -c 1048577 /dev/zero"])
             .stdout(std::process::Stdio::piped());
         assert_eq!(probe(oversized).await, RepoState::Unavailable);
-        let mut stalled = tokio::process::Command::new("sh");
+        let mut stalled = jcode_env::tokio_command("sh");
         stalled
             .args(["-c", "sleep 30"])
             .stdout(std::process::Stdio::piped());

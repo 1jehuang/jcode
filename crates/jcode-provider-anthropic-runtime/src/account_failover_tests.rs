@@ -138,7 +138,7 @@ fn http_retry_decision_with_policy(
     ];
     let _environment = RestoreEnvironment(
         keys.into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
     );
     for key in keys {
@@ -362,8 +362,8 @@ fn http_retry_decision_with_policy(
     let _runtime_guard = runtime.enter();
     let router = if through_router {
         restore_initial_provider = Some(RestoreRouterEnv(
-            std::env::var_os("JCODE_ACTIVE_PROVIDER"),
-            std::env::var_os("JCODE_ANTHROPIC_MODEL"),
+            jcode_env::var_os("JCODE_ACTIVE_PROVIDER"),
+            jcode_env::var_os("JCODE_ANTHROPIC_MODEL"),
         ));
         jcode_base::env::set_var("JCODE_ACTIVE_PROVIDER", "openai");
         jcode_base::env::set_var("JCODE_INITIAL_PROVIDER_EXPLICIT", "1");
