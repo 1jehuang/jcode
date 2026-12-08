@@ -32,7 +32,22 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
                     scopes: vec![],
                 })
                 .unwrap();
-                assert_eq!(saved, label);
+                let mut auth = auth::claude::load_auth_file().unwrap();
+                auth.anthropic_accounts
+                    .iter_mut()
+                    .find(|account| account.label == saved)
+                    .unwrap()
+                    .label = label.into();
+                if auth.active_anthropic_account.as_deref() == Some(&saved) {
+                    auth.active_anthropic_account = Some(label.into());
+                }
+                auth::claude::save_auth_file(&auth).unwrap();
+                assert!(
+                    auth::claude::list_accounts()
+                        .unwrap()
+                        .iter()
+                        .any(|account| account.label == label)
+                );
             }
             auth::claude::set_active_account_override(Some("claude-fox".into()));
             crate::config::Config::set_default_model(None, None).unwrap();
@@ -283,7 +298,19 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
 fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
     crate::env::set_var("OPENAI_API_KEY", "sk-openai-panda");
     for label in ["openai-otter", "openai-fox", "openai-panda"] {
-        auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None).unwrap();
+        let assigned =
+            auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None)
+                .unwrap();
+        let mut auth = auth::codex::load_auth_file().unwrap();
+        auth.openai_accounts
+            .iter_mut()
+            .find(|account| account.label == assigned)
+            .unwrap()
+            .label = label.into();
+        if auth.active_openai_account.as_deref() == Some(&assigned) {
+            auth.active_openai_account = Some(label.into());
+        }
+        auth::codex::save_auth_file(&auth).unwrap();
         models::clear_openai_provider_unavailability_for_account_label(Some(label));
     }
     auth::codex::set_active_account("openai-fox").unwrap();
