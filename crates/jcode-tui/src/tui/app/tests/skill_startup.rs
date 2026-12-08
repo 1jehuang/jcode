@@ -23,7 +23,7 @@ fn with_skill_startup_home(f: impl FnOnce(&std::path::Path)) {
             "JCODE_RELOAD_FAST_START",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     crate::env::set_var("HOME", home.path());

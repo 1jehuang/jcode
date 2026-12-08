@@ -630,11 +630,14 @@ mod image_recovery_tests {
         // provider cache and disk before entering the real public turn API.
         let png = png_data();
         agent.add_message(Role::User, vec![image("image/png", &png)]);
+        let earlier_index = agent.session.messages.len() - 1;
         agent.add_message(Role::User, rejected);
         let before = images(&agent.session.messages_for_provider());
         agent.session.save().unwrap();
         let id = agent.session.id.clone();
         agent.session = Session::load(&id).unwrap();
+        let earlier_content = agent.session.messages[earlier_index].content.clone();
+        earlier_content.serialized_json_bytes();
         let result = if streaming {
             let (tx, _rx) = mpsc::unbounded_channel();
             agent
@@ -647,6 +650,11 @@ mod image_recovery_tests {
         assert_eq!(images(&requests[0]), before);
         let mut reopened = Session::load(&id).unwrap();
         let persisted = images(&reopened.messages_for_provider());
+        assert!(
+            agent.session.messages[earlier_index]
+                .content
+                .shares_storage_with(&earlier_content)
+        );
         assert_eq!(persisted.first(), Some(&("image/png".into(), png)));
         if let Some(count) = expected {
             result.unwrap();
