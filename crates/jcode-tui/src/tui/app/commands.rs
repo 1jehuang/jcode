@@ -3238,7 +3238,11 @@ fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
                 _ => crate::tui::theme_detect::refresh_theme_mode_now(),
             };
             // Runtime choice: a forced mode must survive background reports.
-            crate::tui::theme_detect::set_runtime_theme_mode(mode);
+            // /theme system re-enables auto detection above, so only light/dark
+            // pin the mode; auto must keep following terminal reports.
+            if matches!(theme_value.as_str(), "light" | "dark") {
+                crate::tui::theme_detect::set_runtime_theme_mode(mode);
+            }
             // Re-apply the palette for the just-saved preference; the explicit
             // value matters when JCODE_THEME is set, since it is still preferred
             // over the saved config (Greptile 4307637330).
