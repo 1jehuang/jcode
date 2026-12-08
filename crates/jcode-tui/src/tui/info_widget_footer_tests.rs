@@ -143,7 +143,7 @@ fn footer_probe(kind: WidgetKind, data: &InfoWidgetData, width: u16) -> (String,
 }
 
 #[test]
-fn public_runtime_footer_omits_throughput_without_wrapping() {
+fn public_runtime_footer_carries_throughput_without_wrapping() {
     let data = InfoWidgetData {
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),
@@ -153,11 +153,14 @@ fn public_runtime_footer_omits_throughput_without_wrapping() {
     };
     for width in [8, 12, 24, 44] {
         let (above, footer) = footer_probe(WidgetKind::ModelInfo, &data, width);
+        // Throughput rides the footer as the one moved fact; the body never
+        // duplicates it, and narrow widths truncate instead of wrapping.
         assert!(!above.contains("tok/s"));
         assert!(!footer.contains("Runtime"));
-        assert!(!footer.contains("tok/s"));
         if width == 44 {
-            assert!(footer.contains("fast tier") && above.contains("via fireworks"));
+            assert!(footer.contains("62 tok/s"));
+            assert!(above.contains("via fireworks"));
+            assert!(above.contains("fast tier"));
         }
     }
 }

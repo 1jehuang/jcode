@@ -134,12 +134,10 @@ const TAIL_CATCHUP_MIN_JUMP: usize = 4;
 /// settles within a few hundred milliseconds.
 const TAIL_CATCHUP_MAX_STEP: usize = 3;
 
-/// Resolve the scroll position while following the live tail. Normally this is
-/// just `max_scroll`, but when a large block lands at once (committed message,
-/// tool result) the bottom-anchored viewport would teleport everything upward
-/// in a single frame - the "big pop". Instead, advance from the previous
-/// frame's resolved position by a bounded step so the new content slides into
-/// view. Disabled on tiers without decorative animations.
+/// Resolve the scroll while following the live tail. Normally `max_scroll`,
+/// but a large block landing at once (committed message, tool result) would
+/// teleport everything upward in one frame ("big pop"), so advance from the
+/// previous resolved position by a bounded step. Disabled without animations.
 fn resolve_tail_follow_scroll(max_scroll: usize, viewport_height: usize) -> usize {
     if super::take_tail_follow_snap_request() {
         super::set_tail_catchup_active(false);
@@ -194,11 +192,10 @@ pub(super) fn draw_messages(
     let (render_area, scrollbar_area) =
         super::split_native_scrollbar_area(area, show_native_scrollbar);
     let left_inset = super::left_aligned_content_inset(render_area.width, app.centered_mode());
-    // The pinned Overview HUD overlays the viewport's top-right corner. The
-    // transcript is prepared full width; rows inside the band re-wrap at the
-    // narrower band width at render time, and rows below the band render at
-    // the full width. Video export needs the plain un-band frame, so it turns
-    // the band off entirely.
+    // The pinned Overview HUD overlays the top-right corner. The transcript
+    // is prepared full width; band rows re-wrap at the narrower band width at
+    // render time, rows below render full width. Video export needs the plain
+    // un-band frame and turns the band off.
     let pinned_band = pinned_band
         .filter(|_| !crate::tui::mermaid::is_video_export_mode())
         .filter(|band| band.content_rows(0) > 0);
@@ -221,10 +218,16 @@ pub(super) fn draw_messages(
 
     let total_lines = prepared.total_wrapped_lines();
     let viewport_height = render_area.height as usize;
-    // Pinned todo band (display.pin_todos): the full todo card rendered beneath
-    // the sticky previous-prompt preview, including at the top of the transcript.
-    let (pinned_todo_band, pinned_todo_more_line) =
-        pinned_todo_band_lines(app, text_render_area.width, render_area.height);
+    // Pinned todo band (display.pin_todos): the full todo card beneath the
+    // sticky prompt preview. Wraps at the width it renders at: with the
+    // pinned Overview on, band rows lose `band.reserve` columns, and a full
+    // width wrap would let the panel cover card text.
+    let top_reserve = pinned_band.map(|band| band.reserve).unwrap_or(0);
+    let (pinned_todo_band, pinned_todo_more_line) = pinned_todo_band_lines(
+        app,
+        text_render_area.width.saturating_sub(top_reserve),
+        render_area.height,
+    );
     let pinned_todo_band_rows = pinned_todo_band.len() as u16;
     let naive_max_scroll = compute_max_scroll_with_prompt_preview(
         total_lines,
@@ -235,12 +238,10 @@ pub(super) fn draw_messages(
         preview_start + app.compacted_hidden_user_prompts(),
     );
 
-    // The band re-wraps the top content rows narrow, so fewer wide rows fit
-    // and the no-band max would park the tail too low, cutting the last line.
-    // Grow the max against the band's own accounting: the fixpoint only moves
-    // up, an overshoot just pads blank rows below. Preview rows shift the
-    // content area, so re-resolve them against the grown scroll until both
-    // stabilize.
+    // The band re-wraps top rows narrow, so fewer wide rows fit and the
+    // no-band max would park the tail too low. Grow the max against the band's
+    // accounting (overshoot only pads blanks); re-resolve preview rows against
+    // the grown scroll until both stabilize.
     let max_scroll = if let Some(band) = pinned_band {
         let materialize = |start: usize, end: usize| prepared.materialize_line_slice(start, end);
         let mut resolved = naive_max_scroll;
@@ -279,11 +280,10 @@ pub(super) fn draw_messages(
 
     super::set_last_max_scroll(max_scroll);
 
-    // When older compacted history is being loaded in, the app hands us the
-    // reader's distance-from-bottom instead of an absolute offset. Distance from
-    // the bottom is invariant under a top-side prepend, so resolving it against
-    // the *current* total keeps the same content under the reader and the load
-    // is seamless (no jump to the new absolute top).
+    // Compacted-history load hands us distance-from-bottom, not an absolute
+    // offset. Distance from the bottom is invariant under a top-side prepend,
+    // so resolving against the current total keeps the same content under the
+    // reader: seamless load, no jump to the new top.
     let anchored_scroll = app
         .pending_history_anchor_lines_from_bottom()
         .map(|lines_from_bottom| {
@@ -332,12 +332,16 @@ pub(super) fn draw_messages(
     // handlers outside `draw` resolve anchors against it.
     super::set_last_chat_frame(prepared.clone());
 
+    // The Overview HUD reserves its width on the top rows too: the todo band,
+    // its "more" line, and the prompt preview live exactly where the panel
+    // draws, so keeping them full-width let the panel cover todo text, cut
+    // the preview, and claim overlapping click rects.
     let prompt_preview_lines = if crate::config::config().display.prompt_preview && scroll > 0 {
         compute_prompt_preview_line_count(
             wrapped_user_prompt_starts,
             user_prompt_texts,
             scroll,
-            text_render_area.width,
+            text_render_area.width.saturating_sub(top_reserve),
             preview_start + app.compacted_hidden_user_prompts(),
         )
     } else {
@@ -347,7 +351,7 @@ pub(super) fn draw_messages(
     publish_pinned_todo_scroll((pinned_todo_band_rows > 0).then(|| Rect {
         x: text_render_area.x,
         y: render_area.y.saturating_add(prompt_preview_lines),
-        width: text_render_area.width,
+        width: text_render_area.width.saturating_sub(top_reserve),
         height: pinned_todo_band_rows,
     }));
     set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
@@ -357,7 +361,7 @@ pub(super) fn draw_messages(
                 .y
                 .saturating_add(prompt_preview_lines)
                 .saturating_add(line as u16),
-            width: text_render_area.width,
+            width: text_render_area.width.saturating_sub(top_reserve),
             height: 1,
         }
     }));
@@ -386,11 +390,9 @@ pub(super) fn draw_messages(
     let active_inline_edit_context =
         active_file_diff_context(prepared.as_ref(), scroll, visible_height);
 
-    // The band re-wraps its top rows at the narrower width, so more wide rows
-    // can share the viewport than the naive `scroll + height` window. Resolve
-    // the tail-follow anchor against that accounting so the tail is never cut;
-    // an undershooting scroll would hide the last line while an overshoot only
-    // pads blank rows below.
+    // The band re-wraps top rows narrow, so more wide rows share the viewport
+    // than the naive `scroll + height` window. Resolve the tail anchor against
+    // that accounting: undershoot hides the last line, overshoot only pads.
     let visible_end_pre_band = (scroll + visible_height).min(total_lines);
     // The band's narrow re-wrap decides the window at every scroll: near the
     // tail the plain window would materialize more wide rows than the band's
@@ -452,12 +454,9 @@ pub(super) fn draw_messages(
         right_widths: vec![0; top_band_lines as usize],
         left_widths: vec![0; top_band_lines as usize],
         centered: content_margins.centered,
-        // Bind row `r` of the margin to transcript line `scroll_top + r` so info
-        // widgets are residents of the transcript: they ride with the content they
-        // were placed next to, whether the user is scrolling or new lines are
-        // appending while pinned at the bottom. The top band (pinned todos +
-        // prompt preview) is synthetic (not part of the scrolled transcript), so
-        // offset by it to keep the content rows aligned.
+        // Bind margin row `r` to transcript line `scroll_top + r` so widgets
+        // ride with their content while scrolling or appending. The top band
+        // (pinned todos + prompt preview) is synthetic, so offset by it.
         scroll_top: scroll.saturating_sub(top_band_lines as usize),
         content_churning: app.is_processing()
             || !app.streaming_text().is_empty()
@@ -477,11 +476,9 @@ pub(super) fn draw_messages(
         margins.left_widths.push(0);
     }
 
-    // Image placeholders are blank lines, so the margin scan above sees their
-    // rows as fully free and would happily dock an info widget on top of the
-    // picture. Carve every visible image region (and its label line) out of
-    // the free-width profile. A region with unknown width (mermaid crop = 0)
-    // occupies the full row.
+    // Image placeholders are blank, so the margin scan would dock a widget on
+    // the picture. Carve every visible image region (and label line) out of the
+    // free-width profile; unknown width (mermaid crop = 0) takes the full row.
     {
         let img_start = prepared
             .image_regions
@@ -804,16 +801,12 @@ pub(super) fn draw_messages(
         }
     }
 
-    // Never draw image-placeholder marker text to the terminal. The marker
-    // row only exists to carry `(hash, rows, cols)` into the prepare step,
-    // which has already turned it into `prepared.image_regions`. Historically
-    // it was drawn styled black-on-black and relied on staying invisible, but
-    // terminal features can defeat that (kitty's translucent background /
-    // contrast compositing, selection highlighting), leaking raw
-    // "IIMG:<hash>:..." junk into the transcript whenever the image itself
-    // is not painted over it (cold cache after a reload, prewarm in flight,
-    // pinned mode). Video export is the one consumer that intentionally
-    // scans printable markers out of the buffer, so it keeps them.
+    // Never draw image-placeholder marker text: the row only carries
+    // `(hash, rows, cols)` into the prepare step (already
+    // `prepared.image_regions`). The old black-on-black styling could be
+    // defeated by terminal features (kitty translucency, selection),
+    // leaking "IIMG:<hash>:..." junk when the image is not painted over it.
+    // Video export intentionally scans printable markers, so it keeps them.
     if !crate::tui::mermaid::is_video_export_mode() {
         let marker_start = prepared
             .image_regions
@@ -882,13 +875,10 @@ pub(super) fn draw_messages(
             let max_content_width = (content_area.width as usize).saturating_sub(reserved);
             truncate_line_for_copy_badge(line, max_content_width);
 
-            // Reserve the badge's width in the info-widget margin profile so a
-            // floating widget (e.g. the KV cache panel) docks far enough left to
-            // clear the appended `[Alt⇧E] expand` block instead of being
-            // squeezed into a too-narrow slot that wraps/collides with it. The
-            // margin row for the mutated wide line is offset by the synthetic
-            // top band (pinned todos + prompt preview), matching the
-            // image-region carve above.
+            // Reserve the badge's width in the margin profile so a floating
+            // widget docks left of the `[Alt⇧E] expand` block instead of
+            // wrapping/colliding. The margin row is offset by the synthetic
+            // top band, matching the image-region carve.
             let margin_row = top_band_lines as usize + (badge_line - scroll);
             if let Some(width) = margins.right_widths.get_mut(margin_row) {
                 *width = (*width).saturating_sub(reserved as u16);
@@ -1122,16 +1112,12 @@ pub(super) fn draw_messages(
             let total_height = region.height;
             let image_end = region.end_line;
             let is_fit = region.render == jcode_tui_messages::ImageRegionRender::Fit;
-            // Scale fit images into the exact box layout reserved for them
-            // (`region.width` cols x `region.height` rows). Fitting into the
-            // full content width instead let the rounded-up row count upscale
-            // the picture a few cells wider than the margin carve assumed, so
-            // it drew over info widgets docked beside it.
-            // Band rows sit under the pinned HUD, so an image whose visible
-            // portion starts there rescales to the band width until its start
-            // row clears the band; below it renders full width. The fit cache
-            // keys on the scaled size, so crossing the boundary re-preps once
-            // instead of thrashing per frame.
+            // Scale into the exact reserved box (`region.width` x
+            // `region.height`); fitting the full content width let the
+            // rounded-up row count upscale the picture over docked widgets.
+            // Images starting under the pinned HUD rescale to the band width
+            // until their start row clears it. The fit cache keys on the
+            // scaled size, so the boundary crossing re-preps once.
             let visible_start_wide = abs_idx.max(scroll);
             let band_scoped =
                 display_row_of_wide(visible_start_wide).is_some_and(|row| row < split_band_rows);
@@ -1311,13 +1297,11 @@ pub(super) fn draw_messages(
             }
         }
 
-        // Look-ahead prefetch: warm inline raster images within a margin band
-        // above/below the viewport so they are already decoded+scaled by the
-        // time they scroll into view, killing the first-scroll "blank then
-        // pop" hitch. Cheap and non-blocking: prefetch dedups against in-flight
-        // and already-warm state, and only the background worker does real
-        // work. Margin scales with viewport height so faster scrolls (which
-        // cover more rows per frame) get a deeper warm band.
+        // Look-ahead prefetch: warm raster images within a margin band around
+        // the viewport so they are decoded+scaled before scrolling into view,
+        // killing the first-scroll hitch. Dedups against in-flight and warm
+        // state; only the background worker works. Margin scales with viewport
+        // height, so faster scrolls get a deeper warm band.
         if content_area.height > 0 {
             const PREFETCH_VIEWPORTS: usize = 2;
             let margin_lines = (content_area.height as usize)
@@ -1398,12 +1382,17 @@ pub(super) fn draw_messages(
         let band_area = Rect {
             x: content_area.x,
             y: render_area.y.saturating_add(prompt_preview_lines),
-            width: content_area.width,
+            width: content_area.width.saturating_sub(top_reserve),
             height: pinned_todo_lines.min(render_area.height),
         };
         clear_area(frame, band_area);
         frame.render_widget(Paragraph::new(pinned_todo_band), band_area);
     }
+
+    let content_width = content_area
+        .width
+        .saturating_sub(1)
+        .saturating_sub(top_reserve);
 
     if crate::config::config().display.prompt_preview && scroll > 0 && prompt_history_expanded() {
         let items = expanded_prompt_preview_items(
@@ -1414,7 +1403,7 @@ pub(super) fn draw_messages(
         );
         if !items.is_empty() {
             let dim_style = Style::default().dim();
-            let width = content_area.width.saturating_sub(1) as usize;
+            let width = content_width as usize;
             let lines: Vec<Line<'static>> = items
                 .into_iter()
                 .map(|(num, text)| {
@@ -1434,7 +1423,7 @@ pub(super) fn draw_messages(
             let preview_area = Rect {
                 x: content_area.x,
                 y: render_area.y,
-                width: content_area.width.saturating_sub(1),
+                width: content_width,
                 height: lines.len() as u16,
             };
             clear_area(frame, preview_area);
@@ -1459,7 +1448,7 @@ pub(super) fn draw_messages(
                 let preview_lines = self::prompt_preview_lines(
                     prompt_num,
                     prompt_text,
-                    text_render_area.width,
+                    text_render_area.width.saturating_sub(top_reserve),
                     align,
                 );
 
@@ -1467,7 +1456,7 @@ pub(super) fn draw_messages(
                 let preview_area = Rect {
                     x: content_area.x,
                     y: render_area.y,
-                    width: content_area.width.saturating_sub(1),
+                    width: content_width,
                     height: line_count,
                 };
                 clear_area(frame, preview_area);
@@ -1504,12 +1493,11 @@ pub(super) fn draw_messages(
         scrollbar.render(frame);
     }
 
-    // Derive the dock-gating "reliable" width profile for *new* info widgets:
-    // the intersection of a small look-ahead windowed minimum (so a fresh widget
-    // won't be covered by a wide line one scroll line later) and the settlement
-    // profile (only transcript lines whose negative space has stopped changing
-    // may host a new widget - never the streaming tail or a re-rendering
-    // region). Pinned residents still size to the instantaneous widths.
+    // Dock-gating "reliable" width profile for *new* widgets: intersection of
+    // a small look-ahead windowed minimum (so a fresh widget won't be covered
+    // one scroll line later) and the settlement profile (only lines whose
+    // negative space stopped changing - never the streaming tail). Pinned
+    // residents still size to instantaneous widths.
     margins.right_reliable = windowed_min(&margins.right_widths, INFO_WIDGET_LOOKAHEAD_ROWS);
     if margins.centered {
         margins.left_reliable = windowed_min(&margins.left_widths, INFO_WIDGET_LOOKAHEAD_ROWS);
