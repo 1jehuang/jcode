@@ -466,16 +466,7 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = match jcode_env::var("JCODE_RUNTIME_VERSION") {
-            Ok(value) if !value.trim().is_empty() => value,
-            Ok(_) | Err(std::env::VarError::NotPresent) => {
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-            Err(error) => {
-                eprintln!("gateway runtime version unavailable: {error}");
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-        };
+        let version = runtime_version();
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
@@ -578,5 +569,18 @@ mod closure_tests {
                 .closed_sessions
                 .is_empty()
         );
+    }
+}
+
+pub(super) fn runtime_version() -> String {
+    match jcode_env::var("JCODE_RUNTIME_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) => {
+            eprintln!("gateway runtime version unavailable: {error}");
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
     }
 }

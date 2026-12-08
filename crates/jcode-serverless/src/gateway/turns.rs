@@ -110,6 +110,7 @@ pub(super) async fn resume_checkpoint(
             ctx.clone(),
             checkpoint.session_id.clone(),
             TurnRequest {
+                plan_title: None,
                 context: checkpoint.context.clone(),
                 prompt: checkpoint.prompt.clone(),
                 provider: checkpoint.provider.clone(),
@@ -222,6 +223,7 @@ pub(super) async fn handle_live_turn(
             session_id,
             &req.prompt,
             client_version,
+            req.plan_title.as_deref(),
         );
         m.active_turns += 1;
         m.total_turns += 1;

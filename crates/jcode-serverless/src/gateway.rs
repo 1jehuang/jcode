@@ -156,6 +156,8 @@ pub struct TurnContext {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TurnContext>,

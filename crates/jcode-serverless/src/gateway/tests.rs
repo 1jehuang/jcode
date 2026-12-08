@@ -399,7 +399,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         "POST",
         "/v1/sessions/s1/turn",
         Some(grant.expose()),
-        r#"{"prompt":"2"}"#,
+        r#"{"prompt":"2","plan_title":"A plan","runtime_version":"impersonated"}"#,
         Some("v1.2.3-dev+abc"),
     )
     .await;
@@ -425,6 +425,8 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         status.session_usage,
         vec![SessionUsageSnapshot {
             last_prompt: Some("2".into()),
+            runtime_version: Some(metrics::runtime_version()),
+            plan_title: Some("A plan".into()),
             client_version: Some("v1.2.3-dev+abc".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),

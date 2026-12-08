@@ -25,6 +25,10 @@ pub struct SessionUsageSnapshot {
     /// Self-reported by the latest accepted turn. Absent for legacy clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
     /// Route for the most recently completed turn, not a billing attribution.
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -61,7 +65,7 @@ fn record_name(tenant: &str, session: &str) -> String {
 }
 
 /// UTF-8 byte cap. Never split a scalar or emit leading/trailing separators.
-fn preview(input: &str) -> Option<String> {
+fn preview(input: &str, max: usize) -> Option<String> {
     use unicode_general_category::{GeneralCategory, get_general_category};
     let mut out = String::new();
     let mut separator = false;
@@ -71,7 +75,7 @@ fn preview(input: &str) -> Option<String> {
             separator = !out.is_empty();
             continue;
         }
-        if out.len() + usize::from(separator) + c.len_utf8() > 160 {
+        if out.len() + usize::from(separator) + c.len_utf8() > max {
             break;
         }
         if separator {
@@ -119,6 +123,7 @@ impl UsageRecords {
                 let mut row = r.row.clone();
                 if !authenticated_admin {
                     row.last_prompt = None;
+                    row.plan_title = None;
                 }
                 row
             })
@@ -130,6 +135,7 @@ impl UsageRecords {
         session: &str,
         prompt: &str,
         client_version: Option<&str>,
+        plan_title: Option<&str>,
     ) {
         let key = (tenant.to_owned(), session.to_owned());
         let mut record = self.rows.remove(&key).unwrap_or_else(|| Record {
@@ -138,6 +144,8 @@ impl UsageRecords {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
                 last_prompt: None,
+                runtime_version: None,
+                plan_title: None,
                 client_version: None,
                 provider: None,
                 model: None,
@@ -145,7 +153,9 @@ impl UsageRecords {
                 api_cost_usd: None,
             },
         });
-        record.row.last_prompt = preview(prompt);
+        record.row.last_prompt = preview(prompt, 160);
+        record.row.runtime_version = Some(super::metrics::runtime_version());
+        record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
         record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
     }
@@ -165,6 +175,8 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
+            runtime_version: previous.and_then(|p| p.row.runtime_version.clone()),
+            plan_title: previous.and_then(|p| p.row.plan_title.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
@@ -210,6 +222,7 @@ mod tests {
             serde_json::from_str(r#"{"tenant_id":"a","session_id":"s"}"#).unwrap();
         assert_eq!(legacy.last_prompt, None);
         assert_eq!(legacy.client_version, None);
+        assert_eq!((legacy.plan_title, legacy.runtime_version), (None, None));
         let dir = tempfile::tempdir().unwrap();
         let mut records = UsageRecords::load(dir.path());
         records.submitted(
@@ -217,20 +230,28 @@ mod tests {
             "s",
             "  one\n\r\t\u{202e}\u{2069}two\u{2028}three\x1b ",
             Some("1.2.3"),
+            Some(&format!("  {}\n😀", "字".repeat(85))),
         );
-        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)), None);
+        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)), None, None);
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
+        assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
+        assert_eq!(
+            rows[0].runtime_version,
+            Some(super::super::metrics::runtime_version())
+        );
+        assert_eq!(records.snapshot(false)[0].plan_title, None);
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
         assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
-        records.submitted("a", "s", "\u{200f}\n", None);
+        records.submitted("a", "s", "\u{200f}\n", None, None);
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_version,
             None
         );
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
+        assert_eq!(records.snapshot(true)[0].plan_title, None);
     }
     #[test]
     fn scoped_totals_survive_restart_and_missing_data_is_not_zero() {
