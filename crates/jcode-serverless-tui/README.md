@@ -10,6 +10,8 @@ On replacement the dashboard leaves raw mode and the alternate screen, then exec
 
 `LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session. On small terminals the directory and then the email column are hidden to keep the prompt and route visible.
 
+`LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session. On small terminals the directory and then the email column are hidden to keep the prompt and route visible.
+
 ## Historical billing in Runtime → Cost
 
 To opt into Cost Explorer API requests (standard API charges may apply), set all four `JCODE_SERVERLESS_BILLING_` environment variables: `ACCOUNT` (12-digit linked account), `TAG_KEY` and `TAG_VALUE` (exact, case-sensitive, unique deployment allocation tag), and `START` (known service inception, `YYYY-MM-DD`). The dashboard uses existing AWS CLI credentials and `ce:GetCostAndUsage`. It never enables billing features or retries without filters.
