@@ -1253,18 +1253,36 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
-        if let Some(draft) = draft
-            .filter(|(_, draft)| draft.raw_input == prompt)
-            .map(|(_, draft)| draft)
-        {
-            super::remote::input_dispatch::restore_prepared_remote_input(self, draft);
+        if let Some((id, draft)) = draft.filter(|(_, draft)| draft.raw_input == prompt) {
+            super::remote::input_dispatch::restore_prepared_remote_input(self, draft.clone());
+            self.last_submitted_draft = Some((id, draft));
         } else {
             self.input = prompt;
             self.cursor_pos = self.input.len();
         }
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
+        self.restored_failed_input = Some(self.input_draft_snapshot());
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input_draft_snapshot() == restored {
+            self.last_submitted_input = Some(restored.0);
+            self.take_input_draft();
+            self.clear_input_undo_history();
+            if let Some((id, _)) = self.last_submitted_draft.as_mut() {
+                *id = self.current_message_id;
+            }
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {

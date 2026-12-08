@@ -147,15 +147,17 @@ fn saved_login_entry(
     use crate::tui::{AccountPickerAction, PickerAction, PickerEntry, PickerOption};
     PickerEntry {
         name: format!(
-            "{provider_name} · {label} · {}",
-            email.unwrap_or("email unknown")
+            "{provider_name} · {}",
+            email
+                .map(crate::auth::account_store::mask_email)
+                .unwrap_or_else(|| "email unknown".to_string())
         ),
         options: vec![PickerOption {
             provider: provider_id.to_string(),
             api_method: "sign in again".to_string(),
             available: true,
             detail: format!(
-                "Sign in again to {label} · {account_use} · {}{}",
+                "Sign in again · {account_use} · {}{}",
                 if expired { "expired" } else { "valid" },
                 if active { " · active saved login" } else { "" }
             ),
@@ -464,30 +466,26 @@ pub(super) fn account_display_name(provider: &str, label: &str, account_count: u
     if account_count <= 1 {
         return provider.to_string();
     }
-    let animal = label
-        .rsplit_once('-')
-        .map(|(_, animal)| animal)
-        .unwrap_or(label);
-    let mut chars = animal.chars();
-    let animal = chars
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-        .unwrap_or_else(|| "Account".to_string());
-    format!("{provider} {animal}")
+    format!(
+        "{provider} {}",
+        crate::auth::account_store::account_display_name(label)
+    )
 }
 
-/// Show the full login identity in the local picker so similarly named accounts
-/// can be distinguished without opening provider settings.
+/// Identify logins in the local picker by masked email so similar accounts can
+/// be distinguished without exposing the full address.
 pub(super) fn account_picker_display_name(
     provider: &str,
-    label: &str,
-    account_count: usize,
+    _label: &str,
+    _account_count: usize,
     email: Option<&str>,
 ) -> String {
-    let name = account_display_name(provider, label, account_count);
     match email.map(str::trim).filter(|email| !email.is_empty()) {
-        Some(email) => format!("{name} · {email}"),
-        None => format!("{name} · email unknown"),
+        Some(email) => format!(
+            "{provider} · {}",
+            crate::auth::account_store::mask_email(email)
+        ),
+        None => format!("{provider} · email unknown"),
     }
 }
 
@@ -575,8 +573,8 @@ mod account_display_tests {
                     false,
                     true,
                 );
-                assert!(entry.name.contains(label));
-                assert!(entry.name.contains("me@example.com"));
+                assert!(!entry.name.contains(label));
+                assert!(entry.name.contains("m*@example.com"));
                 assert!(entry.is_current);
                 assert_eq!(entry.options[0].api_method, "sign in again");
                 assert!(entry.options[0].detail.contains("Sign in again"));
@@ -612,7 +610,7 @@ mod account_display_tests {
             ];
             assert_eq!(entries.iter().filter(|entry| entry.is_current).count(), 1);
             assert!(entries[0].options[0].detail.contains("active saved login"));
-            assert!(entries[1].name.contains("work@example.com"));
+            assert!(entries[1].name.contains("w***k@example.com"));
             assert!(matches!(&entries[1].action,
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace { provider_id, label })
                 if provider_id == provider && label == "work"));
@@ -632,38 +630,18 @@ mod account_display_tests {
     }
 
     #[test]
-    fn picker_names_show_full_email_for_single_and_multiple_accounts() {
+    fn picker_names_show_masked_email() {
         assert_eq!(
-            account_picker_display_name("Claude", "claude-otter", 1, Some("personal@example.com")),
-            "Claude · personal@example.com"
+            account_picker_display_name("Claude", "claude-1", 1, Some("personal@example.com")),
+            "Claude · p***l@example.com"
         );
-        assert_eq!(
-            account_picker_display_name("OpenAI", "openai-fox", 2, Some("work@example.com")),
-            "OpenAI Fox · work@example.com"
-        );
-    }
-
-    #[test]
-    fn picker_names_handle_missing_and_blank_emails() {
         for email in [None, Some(""), Some("  ")] {
             assert_eq!(
-                account_picker_display_name("Claude", "claude-otter", 2, email),
-                "Claude Otter · email unknown"
+                account_picker_display_name("Claude", "claude-1", 2, email),
+                "Claude · email unknown"
             );
         }
-    }
-
-    #[test]
-    fn animals_only_distinguish_duplicate_provider_logins() {
-        assert_eq!(account_display_name("Claude", "claude-otter", 1), "Claude");
-        assert_eq!(
-            account_display_name("Claude", "claude-otter", 2),
-            "Claude Otter"
-        );
-        assert_eq!(
-            account_display_name("Claude", "claude-fox", 2),
-            "Claude Fox"
-        );
+        assert_eq!(account_display_name("Claude", "claude-1", 1), "Claude");
     }
 
     #[test]

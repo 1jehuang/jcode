@@ -234,7 +234,7 @@ struct ScopedJcodeHome {
 impl ScopedJcodeHome {
     fn new(label: &str) -> Self {
         let guard = jcode_home_test_lock();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -246,7 +246,7 @@ impl ScopedJcodeHome {
         std::fs::create_dir_all(&path).expect("create isolated JCODE_HOME");
         // SAFETY: all tests in this module that mutate JCODE_HOME share `LOCK`,
         // and this guard restores the prior value before it is released.
-        unsafe { std::env::set_var("JCODE_HOME", &path) };
+        jcode_env::set_var("JCODE_HOME", &path);
         Self {
             path,
             previous,
@@ -258,8 +258,8 @@ impl ScopedJcodeHome {
 impl Drop for ScopedJcodeHome {
     fn drop(&mut self) {
         match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-            None => unsafe { std::env::remove_var("JCODE_HOME") },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         let _ = std::fs::remove_dir_all(&self.path);
     }
@@ -3138,19 +3138,19 @@ fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
     // Keep the runtime override isolated as well, including under test runners
     // that already set JCODE_RUNTIME_DIR.
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_RUNTIME_DIR", value) },
-                None => unsafe { std::env::remove_var("JCODE_RUNTIME_DIR") },
+                Some(value) => jcode_env::set_var("JCODE_RUNTIME_DIR", value),
+                None => jcode_env::remove_var("JCODE_RUNTIME_DIR"),
             }
         }
     }
     let _runtime = RuntimeGuard(previous_runtime);
     let runtime = home.path.join("runtime");
-    unsafe { std::env::set_var("JCODE_RUNTIME_DIR", &runtime) };
+    jcode_env::set_var("JCODE_RUNTIME_DIR", &runtime);
     let swarm_dir = runtime.join("durable-state/swarm");
     std::fs::create_dir_all(&swarm_dir).unwrap();
     let snapshot_path = swarm_dir.join("swarm.json");
@@ -3771,8 +3771,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         r#"[{"kind":"closed_feedback_loop"}]"#,
     )
     .unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
-    unsafe { std::env::set_var("JCODE_HOME", &home) };
+    let previous = jcode_env::var_os("JCODE_HOME");
+    jcode_env::set_var("JCODE_HOME", &home);
 
     let mut state = state_with_session();
     let event = only_reply_event(state.api_request_to_legacy(&json!({
@@ -3806,8 +3806,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     ));
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-        None => unsafe { std::env::remove_var("JCODE_HOME") },
+        Some(value) => jcode_env::set_var("JCODE_HOME", value),
+        None => jcode_env::remove_var("JCODE_HOME"),
     }
     let _ = std::fs::remove_dir_all(&home);
 }

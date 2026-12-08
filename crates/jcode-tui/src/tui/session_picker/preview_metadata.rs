@@ -58,7 +58,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let run = |args: &[&str]| {
             assert!(
-                std::process::Command::new("git")
+                jcode_env::command("git")
                     .args(args)
                     .current_dir(repo.path())
                     .output()

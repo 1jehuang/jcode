@@ -1,6 +1,75 @@
 type RetryDraftSnapshot = (super::input_images::InputUndoSnapshot, String, String);
 const RETRY_DRAFT_PASTE: &str = "first\nsecond\nthird\nfourth\nfifth\nsixth";
 
+#[test]
+fn restored_attachment_draft_resume_keeps_payload_ownership() {
+    with_temp_jcode_home(|| {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        for replace_image in [false, true] {
+            let mut app = retry_draft_test_app();
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            app.current_message_id = Some(7);
+            super::input::insert_input_text(&mut app, "问题 literal [image 1] ");
+            super::input::handle_text_paste(&mut app, RETRY_DRAFT_PASTE.into());
+            super::input_images::attach_image(&mut app, "image/png".into(), "original".into());
+            let original = app.input_draft_snapshot();
+            let prepared = super::input::take_prepared_input(&mut app);
+            let expanded = prepared.expanded.clone();
+            app.last_submitted_input = Some(prepared.raw_input.clone());
+            app.last_submitted_draft = Some((Some(7), prepared));
+            app.restore_failed_input_to_box();
+            assert_eq!(app.input_draft_snapshot(), original);
+            if replace_image {
+                app.handle_key(KeyCode::Backspace, KeyModifiers::NONE)
+                    .unwrap();
+                super::input_images::attach_image(&mut app, "image/png".into(), "newer".into());
+                assert_eq!(
+                    app.input, original.0,
+                    "replacement keeps the same marker text"
+                );
+            }
+            app.current_message_id = None;
+            let before_resume = app.input_draft_snapshot();
+            app.handle_server_event(
+                crate::protocol::ServerEvent::ToolStart {
+                    id: "resumed".into(),
+                    name: "bash".into(),
+                },
+                &mut remote,
+            );
+            if replace_image {
+                assert_eq!(
+                    app.input_draft_snapshot(),
+                    before_resume,
+                    "newer payload must remain"
+                );
+            } else {
+                assert!(app.input.is_empty());
+                assert!(
+                    app.pending_images.is_empty(),
+                    "resumed payload must leave the composer"
+                );
+                assert!(app.pasted_contents.is_empty());
+                assert_eq!(
+                    app.last_submitted_draft.as_ref().map(|(id, _)| *id),
+                    Some(app.current_message_id)
+                );
+                app.restore_failed_input_to_box();
+                assert_eq!(
+                    app.input_draft_snapshot(),
+                    original,
+                    "another failure restores the complete draft"
+                );
+                assert_eq!(
+                    super::input::take_prepared_input(&mut app).expanded,
+                    expanded
+                );
+            }
+        }
+    });
+}
+
 fn retry_draft_test_app() -> App {
     let mut app = create_test_app();
     app.is_remote = true;
