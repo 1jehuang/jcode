@@ -126,7 +126,15 @@ pub(super) async fn fetch_models_from_api(
             Some(&headers_fp),
         );
     } else {
-        save_disk_cache_with_source(&models, Some(&api_base));
+        // Namespace-less saves (built-in compatible runtimes) still honor
+        // global header overrides, so the fingerprint must be persisted here
+        // too: without it a changed Authorization or routing header reuses the
+        // previous account's catalog after restart (greptile F14).
+        jcode_provider_openrouter::save_disk_cache_with_source_with_headers(
+            &models,
+            Some(&api_base),
+            Some(&headers_fp),
+        );
     }
 
     if let Some(now) = current_unix_secs() {

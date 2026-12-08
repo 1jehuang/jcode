@@ -75,6 +75,7 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
 pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
 
+<<<<<<< HEAD
 /// Effort a provider runs with when the caller has not selected one.
 ///
 /// Clients that must display a concrete effort (for example the ACP
@@ -122,6 +123,8 @@ pub fn default_reasoning_effort(
     None
 }
 
+=======
+>>>>>>> a97050334c (cursor-acp delegation follows active_external, own process group for yolo-mode shutdown, per-model effort ladder, raw id stays in named-profile route model, persist header fingerprint on namespace-less saves, shared UA resolver for anthropic fallback, empty effort list disables remote controls, responses path keeps mapped none effort, accept saved cursor-acp model before discovery)
 /// Ordered Antigravity effort suffixes encoded on sibling model IDs
 /// (for example `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`,
 /// `gemini-4-neon-xhigh`).
@@ -242,6 +245,29 @@ fn inferred_antigravity_efforts(model: &str) -> Vec<&'static str> {
     vec!["low", "medium", "high", "swarm"]
 }
 
+/// Cursor ACP effort levels, matched to the Cursor ACP runtime's
+/// `ACP_REASONING_EFFORTS`. Unlike OpenAI/OpenRouter, Cursor ACP does not
+/// support `minimal`, `xhigh`, or the Jcode swarm sentinels.
+pub const CURSOR_ACP_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
+
+/// Effort ladder for a Cursor ACP model when the live catalog is not yet
+/// available (remote clients). Parse the `... [effort=high]` suffix the
+/// runtime's catalog also reads; without a bracket the fixed ladder applies.
+fn cursor_acp_efforts_for_model(model: &str) -> Vec<&'static str> {
+    let ladder = CURSOR_ACP_SELECTABLE_EFFORTS;
+    for marker in ["[effort=", "[reasoning="] {
+        if let Some(start) = model.find(marker)
+            && let Some(end) = model[start + marker.len()..].find(']')
+        {
+            let value = &model[start + marker.len()..start + marker.len() + end];
+            if let Some(index) = ladder.iter().position(|e| e.eq_ignore_ascii_case(value)) {
+                return ladder[..=index].to_vec();
+            }
+        }
+    }
+    ladder.to_vec()
+}
+
 /// Convert a provider-advertised OpenAI/OpenRouter effort into the canonical
 /// static value used by the provider trait.
 pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
@@ -265,6 +291,10 @@ pub fn inferred_reasoning_efforts(
 ) -> Vec<&'static str> {
     let provider = provider_name.unwrap_or_default().to_ascii_lowercase();
     let model = model_name.unwrap_or_default().to_ascii_lowercase();
+
+    if provider.contains("cursor acp") || provider.contains("cursor-acp") {
+        return cursor_acp_efforts_for_model(&model);
+    }
 
     if provider.contains("antigravity") {
         return inferred_antigravity_efforts(&model);
@@ -365,6 +395,22 @@ mod tests {
             None
         );
         assert_eq!(default_reasoning_effort(None, None), None);
+    }
+
+    #[test]
+    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
+            vec!["none", "low", "medium", "high"]
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
+            vec!["none", "low"]
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future-a-2099[]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
     }
 
     #[test]
