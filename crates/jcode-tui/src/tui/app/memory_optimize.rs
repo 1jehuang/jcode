@@ -106,6 +106,14 @@ impl App {
         if !memory_optimize_should_fire(self, &cfg, now, utc) {
             return false;
         }
+        // A draft with attachments must not be displaced: staging the
+        // maintenance turn consumes or drops the pending image payloads.
+        // Skip this poll; the cooldown stamp has not moved, so the pass
+        // runs on a later poll once the draft is sent or cleared.
+        // (Greptile 4835853564)
+        if !self.pending_images.is_empty() {
+            return false;
+        }
         // Cooldown stamp first: a failed save still counts as attempted, so a
         // read-only home cannot loop-queue passes every tick. Retain the
         // attempt in memory too, so a persistently failing save does not
