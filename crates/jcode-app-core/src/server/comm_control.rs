@@ -297,8 +297,7 @@ async fn next_runnable_task_id_reclaiming_stranded(
     }
 
     // Snapshot member liveness first so the plans write lock is not held
-    // across the members read lock (avoids lock-order inversions with paths
-    // that lock members before plans).
+    // across the members read lock (avoids lock-order inversions).
     let member_statuses: HashMap<String, String> = {
         let members = swarm_members.read().await;
         members
@@ -423,15 +422,16 @@ fn spawn_assigned_task_run(
             Ok(lease) => lease,
             Err(error) => {
                 crate::logging::warn(&format!(
-                    "Assigned task {task_id} could not reserve {target_session}: {error}"
+                    "Task {task_id} could not reserve {target_session}: {error}"
                 ));
-                // No retry path exists; leaving the member `queued` strands it
-                // because nothing else will ever claim this assignment.
+                // No retry path: leaving the member `queued` strands it.
                 let now_ms = now_unix_ms();
                 {
                     let mut plans = swarm_plans.write().await;
                     if let Some(plan) = plans.get_mut(&swarm_id)
+                        // Reassign may have moved the task; only fail it if still ours.
                         && let Some(item) = plan.items.iter_mut().find(|item| item.id == task_id)
+                        && item.assigned_to.as_deref() == Some(target_session.as_str())
                     {
                         item.status = "failed".to_string();
                         let progress = plan.task_progress.entry(task_id.clone()).or_default();
