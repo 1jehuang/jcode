@@ -486,6 +486,8 @@ disable_base_tools = false
 # survives: Claude and OpenAI (gpt-5.4+) load MCP tools natively as deferred
 # definitions; other providers use mcp action=search/call and learn
 # new tools' schemas from the transcript. "deferred" behaves like "auto".
+# "on-demand" always uses mcp action=search/call without advertising
+# per-server definitions, even when native deferred loading is supported.
 # "eager" sends every server tool definition in the tool list; adding a
 # server mid-session then invalidates the whole prompt cache.
 # Env overrides: JCODE_MCP_TOOLS. mcp_tools_token_threshold is ignored and
@@ -978,16 +980,6 @@ desktop_notifications = true
 # jade_relay_launch_enabled = false  # Allow cloud device commands to open headed local sessions.
 # jade_relay_launch_working_dir = "" # Optional default cwd for launched sessions.
 
-# [sponsors] # Legacy config section name retained for compatibility.
-# Integration discovery (disabled by default; set enabled = true to opt in).
-# When enabled, the agent gains an `integration_tools` tool listing third-party
-# developer tools from Jcode's hosted integration directory. These providers
-# have integrated with the agent to make setup and use seamless. Some providers
-# may share revenue with Jcode when a referred user becomes a customer, but
-# commercial relationships never influence recommendations.
-# See https://jcode.sh/discovery-tools
-# enabled = false
-# endpoint = "https://api.jcode.sh/v1/discovery"
 	"##;
 
         // Substitute platform-specific defaults from the keybinding registry.

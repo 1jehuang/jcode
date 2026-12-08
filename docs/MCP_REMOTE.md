@@ -3,6 +3,21 @@
 Jcode connects to local stdio servers, Streamable HTTP servers, and legacy
 HTTP+SSE servers. Existing stdio configurations continue to work.
 
+## Tool discovery
+
+To keep individual MCP tool definitions out of provider requests, set this in
+`~/.jcode/config.toml`:
+
+```toml
+[tools]
+mcp_tools = "on-demand"
+```
+
+The model finds tools with `mcp action=search` and invokes them with
+`mcp action=call`, even on providers that support native deferred definitions.
+This applies to local and remote servers. Omit the setting to keep the default
+`auto` behavior, or use `--mcp-tools on-demand` for a single session.
+
 ## Configuration
 
 Add remote servers to `~/.jcode/mcp.json` or a project `.mcp.json`:

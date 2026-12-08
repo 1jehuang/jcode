@@ -75,7 +75,7 @@ pub fn parse_hook_command(raw: &str) -> Result<Vec<String>> {
 /// since the hook is executed directly (no shell) and would otherwise fail.
 pub fn expand_home(program: &str) -> PathBuf {
     if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(rest);
     }

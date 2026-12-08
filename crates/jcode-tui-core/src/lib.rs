@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod copy_selection;
 pub mod graph_topology;
 pub use copy_selection::{
