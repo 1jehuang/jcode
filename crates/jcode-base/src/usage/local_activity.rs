@@ -48,7 +48,7 @@ mod tests {
             }
         }
         let _restore = Restore {
-            home: std::env::var_os("JCODE_HOME"),
+            home: jcode_env::var_os("JCODE_HOME"),
             cache: std::mem::take(&mut *cache.lock().unwrap()),
         };
         crate::env::set_var("JCODE_HOME", home.path());

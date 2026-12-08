@@ -4,7 +4,7 @@ use jcode_base::auth::{codex, test_sandbox::AuthTestSandbox};
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self(key, previous)
     }
@@ -689,7 +689,7 @@ async fn window_default_and_unpin_follow_saved_default_without_moving_legacy_or_
         OpenAICredentialMode::ApiKey
     );
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").unwrap(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").unwrap(),
         "openai-oauth",
         "a window's billing choice must not change startup preferences"
     );

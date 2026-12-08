@@ -247,6 +247,10 @@ impl Agent {
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
+        // Relay sessions retain the explicit upstream route and inference guard.
+        if self.provider.name() == "serverless" {
+            return Some("serverless".to_string());
+        }
         if let Some((method, label)) =
             crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
         {

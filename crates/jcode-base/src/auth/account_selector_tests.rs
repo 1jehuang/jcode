@@ -83,6 +83,8 @@ fn selectors_reject_unknown_empty_duplicate_and_ambiguous_workspace_email() {
 fn selector_pin_survives_rename_and_refresh_but_rejects_reused_label() {
     let _home = Home::new();
     let selected = claude_account("selected", "selected@example.test");
+    claude::rename_account(&selected, "Selected Account").unwrap();
+    let selected = "Selected Account".to_string();
     let pin = resolve(&[selected.clone()])
         .unwrap()
         .remove("claude")

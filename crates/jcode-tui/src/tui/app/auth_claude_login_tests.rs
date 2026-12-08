@@ -16,7 +16,7 @@ impl TestHome {
             ("CLAUDE_CONFIG_DIR", sandbox.root().join("claude")),
             ("XDG_CONFIG_HOME", sandbox.root().join("xdg")),
         ] {
-            guards.push((key, std::env::var_os(key)));
+            guards.push((key, jcode_env::var_os(key)));
             crate::env::set_var(key, value);
         }
         for (key, value) in [
@@ -26,7 +26,7 @@ impl TestHome {
             ("JCODE_SSH_REMOTE", ""),
             ("JCODE_CLAUDE_LOGIN_METHOD", "cli"),
         ] {
-            guards.push((key, std::env::var_os(key)));
+            guards.push((key, jcode_env::var_os(key)));
             crate::env::set_var(key, value);
         }
         crate::env::remove_var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");

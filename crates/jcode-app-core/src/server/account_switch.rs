@@ -166,33 +166,77 @@ pub(super) async fn spawn_account_switch_refresh(
 pub(in crate::server) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     let name = provider.name().to_ascii_lowercase();
+    let is_gateway = name == "serverless";
+    // A relay's display name is not an account identity. Only an explicit
+    // session route can authorize leaving an account through this path.
+    let gateway_method = is_gateway
+        .then(|| agent.session_route_api_method())
+        .flatten();
+    if is_gateway {
+        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
+        let expected = match gateway_method.as_deref().map(ModelRouteApiMethod::parse) {
+            Some(ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey) => {
+                Some(ResolvedCredential::ApiKey)
+            }
+            _ => return false,
+        };
+        if provider.active_resolved_credential() != expected {
+            return false;
+        }
+    }
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        "serverless" => match gateway_method
+            .as_deref()
+            .map(jcode_provider_core::ModelRouteApiMethod::parse)
+        {
+            Some(jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey) => "claude",
+            Some(jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey) => "openai",
+            _ => return false,
+        },
         _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
         ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-            let label = match crate::provider::account_routes::resolve_serving_oauth_account(
-                provider.as_ref(),
-            ) {
-                Ok(label) => label.or_else(|| {
-                    // A default follower may be using an approved external grant.
-                    if provider.oauth_account_scope() != jcode_provider_core::AccountScope::Legacy {
-                        return None;
+            // Unpinned sessions run on the global active login, which is
+            // exactly the account the router just proposed leaving.
+            let label = if is_gateway {
+                provider.oauth_account_label().or_else(|| {
+                    gateway_method
+                        .as_deref()
+                        .and_then(jcode_provider_core::oauth_account_label)
+                        .map(str::to_owned)
+                })
+            } else {
+                match crate::provider::account_routes::resolve_serving_oauth_account(
+                    provider.as_ref(),
+                ) {
+                    Ok(label) => label.or_else(|| {
+                        // A default follower may be using an approved external grant.
+                        if provider.oauth_account_scope()
+                            != jcode_provider_core::AccountScope::Legacy
+                        {
+                            return None;
+                        }
+                        if name == "openai" {
+                            crate::auth::codex::active_account_label()
+                        } else {
+                            crate::auth::claude::active_account_label()
+                        }
+                    }),
+                    Err(error) => {
+                        crate::logging::debug(&format!(
+                            "Auto-switch source identity is unavailable: {error:#}"
+                        ));
+                        None
                     }
-                    if name == "openai" {
-                        crate::auth::codex::active_account_label()
-                    } else {
-                        crate::auth::claude::active_account_label()
-                    }
-                }),
-                Err(error) => {
-                    crate::logging::debug(&format!(
-                        "Auto-switch source identity is unavailable: {error:#}"
-                    ));
-                    None
                 }
             };
             let Some(label) = label else {

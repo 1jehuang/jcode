@@ -103,7 +103,7 @@ impl MultiProvider {
             runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Default;
         if runtime.oauth_account_scope() == jcode_provider_core::AccountScope::Legacy
             && target == ActiveProvider::Claude
-            && std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
+            && jcode_env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
         {
             return Ok(());
         }

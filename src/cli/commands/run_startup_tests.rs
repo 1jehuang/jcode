@@ -24,7 +24,7 @@ impl Home {
             "JCODE_TEST_SESSION",
             "TMPDIR",
         ] {
-            saved.push((key, std::env::var_os(key)));
+            saved.push((key, jcode_env::var_os(key)));
             crate::env::remove_var(key);
         }
         for key in [

@@ -2,7 +2,7 @@ use super::*;
 use crate::auth::{account_pins, claude, codex};
 
 fn saved(provider: &str, name: &str) -> String {
-    if provider == "openai" {
+    let label = if provider == "openai" {
         account_pins::tests::openai_account(name, name)
     } else {
         claude::upsert_account(claude::AnthropicAccount {
@@ -16,7 +16,9 @@ fn saved(provider: &str, name: &str) -> String {
             scopes: vec![],
         })
         .unwrap()
-    }
+    };
+    rename(provider, &label, name).unwrap();
+    name.into()
 }
 
 fn rename(provider: &str, old: &str, new: &str) -> Result<()> {
@@ -128,8 +130,8 @@ fn unplaced_renames_keep_defaults_without_inheriting_stale_destination_settings(
 
 #[test]
 fn rejected_renames_and_corrupt_pool_preserve_both_files() {
-    let _home = account_pins::tests::TestHome::new();
     for provider in ["claude", "openai"] {
+        let _home = account_pins::tests::TestHome::new();
         let label = saved(provider, "original");
         let other = saved(provider, "other");
         let pool = AccountPool {

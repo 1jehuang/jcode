@@ -592,3 +592,26 @@ fn grok_build_runtime_key_is_internally_tagged_wire_safe() {
     let decoded: RuntimeKey = serde_json::from_value(json).expect("GrokBuild must deserialize");
     assert_eq!(decoded, RuntimeKey::GrokBuild);
 }
+
+#[test]
+fn antigravity_acp_switch_preserves_runtime_for_shared_model_names() {
+    for method in ["acp", "cli", "https"] {
+        let route = ModelRoute {
+            model: "gemini-future".into(),
+            provider: "Antigravity".into(),
+            api_method: method.into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        let selection = RouteSelection::from_model_route(&route);
+        assert_eq!(selection.runtime_key, RuntimeKey::Antigravity);
+        assert_eq!(selection.routed_model_spec(), "antigravity:gemini-future");
+        assert_eq!(selection.api_method, method);
+    }
+    assert_ne!(
+        RuntimeKey::from_api_method(&ModelRouteApiMethod::parse("acp"), "Other Agent"),
+        RuntimeKey::Antigravity
+    );
+}

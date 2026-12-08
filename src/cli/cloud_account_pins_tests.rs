@@ -30,6 +30,14 @@ fn source_accounts() -> (session::Session, Vec<CloudCredentialTransfer>) {
     })
     .unwrap();
     let mut parent = session::Session::create_with_id("cloud-pin-parent".into(), None, None);
+    // Keep real archive/bundle coverage inside the auth fixture's private repository.
+    let repo_path = storage::jcode_dir().unwrap().join("account-pin-repo");
+    if !repo_path.exists() {
+        let (repo, _stage, _) = super::super::repo_tests::repository();
+        std::fs::rename(repo.path(), &repo_path).unwrap();
+    }
+    parent.working_dir = Some(repo_path.to_string_lossy().into_owned());
+    parent.original_working_dir = parent.working_dir.clone();
     parent
         .account_pins
         .insert("claude".into(), account_pins::claude_pin(&claude).unwrap());

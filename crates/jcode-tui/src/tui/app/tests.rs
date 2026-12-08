@@ -1704,7 +1704,7 @@ fn older_server_history_repairs_stale_shared_server_channel_end_to_end() {
     crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
     crate::env::set_var("JCODE_TEST_CLIENT_VERSION_OVERRIDE", "v0.22.0 (abcd1234)");
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     // Build the field state: shared-server -> OLD, stable -> NEW (newer mtime).
@@ -1888,6 +1888,3 @@ mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;
-
-#[path = "tests/window_source_failover.rs"]
-mod window_source_failover;

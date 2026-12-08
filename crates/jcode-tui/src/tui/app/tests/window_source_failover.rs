@@ -54,24 +54,24 @@ fn default_following_local_countdown_uses_serving_account_consent() {
             let selections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             app.provider = Arc::new(DefaultFollowingSource {
                 inner: app.provider.clone(),
-                serving: known.then(|| "openai-otter".into()),
+                serving: known.then(|| "openai-1".into()),
                 selections: selections.clone(),
             });
             let mut pool = crate::auth::account_pool::AccountPool::load();
-            pool.members = vec!["openai:openai-fox".into()];
+            pool.members = vec!["openai:openai-2".into()];
             pool.excluded.clear();
             if enrolled {
-                pool.members.push("openai:openai-otter".into());
+                pool.members.push("openai:openai-1".into());
             } else {
-                pool.excluded.push("openai:openai-otter".into());
+                pool.excluded.push("openai:openai-1".into());
             }
             pool.save().unwrap();
             let prompt = crate::provider::ProviderFailoverPrompt {
                 from_provider: "openai".into(),
                 from_label: "Current window".into(),
                 to_provider: "openai".into(),
-                to_label: "OpenAI fox".into(),
-                target_route: Some("openai-oauth@openai-fox:gpt-5.4".into()),
+                to_label: "OpenAI 2".into(),
+                target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
                 reason: "OAuth usage exhausted".into(),
                 estimated_input_chars: 400,
                 estimated_input_tokens: 100,
@@ -106,8 +106,8 @@ fn later_same_model_manual_choice_cancels_old_countdown_but_rejection_preserves_
                 from_provider: "openai".into(),
                 from_label: "Current window".into(),
                 to_provider: "openai".into(),
-                to_label: "OpenAI fox".into(),
-                target_route: Some("openai-oauth@openai-fox:gpt-5.4".into()),
+                to_label: "OpenAI 2".into(),
+                target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
                 reason: "OAuth usage exhausted".into(),
                 estimated_input_chars: 400,
                 estimated_input_tokens: 100,
@@ -115,7 +115,7 @@ fn later_same_model_manual_choice_cancels_old_countdown_but_rejection_preserves_
             app.handle_turn_error(failover_error_message(&prompt));
             assert!(app.pending_provider_failover.is_some());
             let command = if accepted {
-                "/model openai-oauth@openai-fox:gpt-5.4"
+                "/model openai-oauth@openai-2:gpt-5.4"
             } else {
                 "/model rejected-choice"
             };

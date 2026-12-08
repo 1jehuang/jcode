@@ -558,7 +558,7 @@ async fn external_default_request_neither_reads_nor_poisons_a_saved_accounts_coo
     })
     .unwrap();
     crate::auth::claude::set_active_account(&saved).unwrap();
-    let path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+    let path = std::path::PathBuf::from(jcode_env::var_os("CLAUDE_CONFIG_DIR").unwrap())
         .join(".credentials.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::json!({"claudeAiOauth": {

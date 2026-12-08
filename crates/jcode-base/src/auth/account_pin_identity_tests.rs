@@ -14,10 +14,13 @@ impl TestHome {
             ("XDG_CONFIG_HOME", sandbox.root().join("xdg")),
             ("CLAUDE_CONFIG_DIR", sandbox.root().join("claude")),
         ] {
-            previous.push((key, std::env::var_os(key)));
+            previous.push((key, jcode_env::var_os(key)));
             crate::env::set_var(key, value);
         }
-        previous.push(("JCODE_TEST_SESSION", std::env::var_os("JCODE_TEST_SESSION")));
+        previous.push((
+            "JCODE_TEST_SESSION",
+            jcode_env::var_os("JCODE_TEST_SESSION"),
+        ));
         crate::env::set_var("JCODE_TEST_SESSION", "1");
         Self {
             _sandbox: sandbox,

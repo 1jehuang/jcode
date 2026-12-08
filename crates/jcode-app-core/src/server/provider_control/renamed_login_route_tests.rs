@@ -8,6 +8,8 @@ async fn deferred_login_after_host_rename_matches_the_saved_record_and_keeps_gua
     ] {
         let _home = Home::new();
         let previous = save_account("rename-previous");
+        crate::auth::claude::rename_account(&previous, "previous-login").unwrap();
+        let previous = "previous-login".to_string();
         let other = save_account("rename-other");
         crate::auth::claude::trust_native_source().unwrap();
         crate::auth::claude::set_active_account(&previous).unwrap();

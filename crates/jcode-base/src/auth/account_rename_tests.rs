@@ -125,6 +125,10 @@ fn rename_validation_collision_and_missing_names_preserve_the_exact_store() {
     for provider in ["claude", "openai"] {
         let first = saved(provider, "first");
         let other = saved(provider, "other");
+        rename(provider, &first, "First").unwrap();
+        rename(provider, &other, "Other").unwrap();
+        let first = "First".to_string();
+        let other = "Other".to_string();
         let before = bytes(provider);
         for new in [
             String::new(),

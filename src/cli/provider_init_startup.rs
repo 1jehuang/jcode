@@ -32,15 +32,15 @@ pub(super) async fn init_provider_with_model_policy(
         }
     };
 
-    if let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
+    if let Ok(profile_name) = jcode_env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
     {
         crate::provider_catalog::apply_named_provider_profile_env(profile_name.trim())?;
         crate::env::set_var("JCODE_PROVIDER_PROFILE_ACTIVE", "1");
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
     {
         if let Some(profile) = profile_for_choice(choice) {
             apply_openai_compatible_profile_env(Some(profile));
@@ -73,7 +73,7 @@ pub(super) async fn init_provider_with_model_policy(
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("ANTHROPIC_API_KEY")?;
             init_notice("Using Anthropic API key as the initial provider (use /model to switch)");
-            select_initial_model_provider("claude");
+            select_initial_model_provider("claude-api");
             Arc::new(multi(false)?)
         }
         ProviderChoice::Openai => {
@@ -89,7 +89,7 @@ pub(super) async fn init_provider_with_model_policy(
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("OPENAI_API_KEY")?;
             init_notice("Using OpenAI API key as the initial provider (use /model to switch)");
-            select_initial_model_provider("openai");
+            select_initial_model_provider("openai-api");
             Arc::new(multi(true)?)
         }
         ProviderChoice::Cursor => {
@@ -365,13 +365,13 @@ pub(super) async fn init_provider_with_model_policy(
                 crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
                 Arc::new(multi)
             } else {
-                let non_interactive = std::env::var("JCODE_NON_INTERACTIVE").is_ok();
+                let non_interactive = jcode_env::var("JCODE_NON_INTERACTIVE").is_ok();
                 // Both Desktop and TUI clients authenticate through the running
                 // daemon. Keep request-time auth checks, but let the control plane
                 // start with an empty provider. Other CLI entry points retain their
                 // guard unless the interactive TUI explicitly opts in.
                 if allow_deferred_auth
-                    || std::env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some()
+                    || jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some()
                 {
                     crate::logging::info(
                         "No credentials configured; booting deferred-auth MultiProvider for client onboarding",
@@ -407,8 +407,8 @@ pub(super) async fn init_provider_with_model_policy(
         })?;
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
         && model.is_none()
         && let Some(profile) = profile_for_choice(choice)
         && let Some(default_model) = resolved_profile_default_model(profile)
