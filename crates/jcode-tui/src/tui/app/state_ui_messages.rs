@@ -142,7 +142,15 @@ impl App {
         self.status_detail = Some(detail);
     }
 
-    pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+    pub fn push_display_message(&mut self, message: DisplayMessage) {
+        self.push_display_message_with_prompt_import(message, true);
+    }
+
+    pub(super) fn push_display_message_with_prompt_import(
+        &mut self,
+        mut message: DisplayMessage,
+        import_prompt: bool,
+    ) {
         message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
             if matches!(message.role.as_str(), "user" | "system") {
@@ -155,7 +163,7 @@ impl App {
             message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
         }
         compact_display_message_tool_data(&mut message);
-        if message.role == "user" {
+        if import_prompt && message.role == "user" {
             self.import_prompt_history(&message.content);
         }
         // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
@@ -182,10 +190,7 @@ impl App {
         } else {
             self.attempt_committed_assistant_messages = 0;
         }
-        // Maintain the cached display-message counters incrementally for this
-        // single append, then bump the version without a full O(M) rescan.
-        // Appending is the hot path; rescanning every append was O(M^2) over a
-        // long session.
+        // Update cached counters per append; rescanning makes long sessions O(M^2).
         self.adjust_display_message_stats(&message, true);
         self.display_messages.push(message);
         self.bump_display_messages_version_no_stats();
