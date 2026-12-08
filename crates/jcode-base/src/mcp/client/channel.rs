@@ -1,6 +1,11 @@
 //! Session routing for the experimental stdio Claude channel capability.
 use super::*;
 
+type ProjectApproval = (
+    Option<std::path::PathBuf>,
+    super::super::trust::ProjectMcpReview,
+);
+
 pub(super) const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_PENDING_MESSAGES: usize = 16;
@@ -13,6 +18,7 @@ pub(super) struct ChannelRoute {
     ready: bool,
     pending: Vec<String>,
     bytes: usize,
+    pub(super) project_approval: Option<ProjectApproval>,
 }
 
 impl ChannelRoute {
@@ -47,7 +53,11 @@ impl ChannelRoute {
             && let Some(owner) = &self.owner
         {
             for notification in self.pending.drain(..) {
-                publish(owner, notification);
+                if let Err(error) = publish(owner, notification, self.project_approval.as_ref()) {
+                    crate::logging::warn(&format!("MCP channel notification rejected: {error:#}"));
+                    self.ready = false;
+                    break;
+                }
             }
             self.bytes = 0;
         }
@@ -77,8 +87,7 @@ impl ChannelRoute {
             && self.declared == Some(true)
             && let Some(owner) = &self.owner
         {
-            publish(owner, notification);
-            return Ok(());
+            return publish(owner, notification, self.project_approval.as_ref());
         }
         anyhow::ensure!(
             self.pending.len() < MAX_PENDING_MESSAGES
@@ -91,13 +100,18 @@ impl ChannelRoute {
     }
 }
 
-fn publish(owner: &str, notification: String) {
+fn publish(owner: &str, notification: String, approval: Option<&ProjectApproval>) -> Result<()> {
+    anyhow::ensure!(
+        approval.is_none_or(|(directory, review)| review.is_current(directory.as_deref())),
+        "MCP channel project approval changed or was revoked; review and reload its project configuration"
+    );
     crate::bus::Bus::global().publish(crate::bus::BusEvent::PeerMessageReceived(
         crate::bus::PeerMessageReceived {
             session_id: owner.to_owned(),
             notification,
         },
     ));
+    Ok(())
 }
 
 fn escape(text: &str) -> String {

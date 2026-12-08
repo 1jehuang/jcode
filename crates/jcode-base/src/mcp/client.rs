@@ -97,6 +97,25 @@ impl McpHandle {
             .is_channel_server()
     }
 
+    // Bind the connection's exact snapshot before any channel activation.
+    pub(super) fn bind_channel_project_approval(
+        &self,
+        project_dir: Option<&std::path::Path>,
+        approved: Option<&super::trust::ProjectMcpReview>,
+    ) {
+        self.channel_route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .project_approval = approved
+            .filter(|review| review.servers.iter().any(|server| server.name == self.name))
+            .map(|review| {
+                (
+                    project_dir.map(std::path::Path::to_path_buf),
+                    review.clone(),
+                )
+            });
+    }
+
     pub(super) fn activate_channel(&self) {
         if self.is_closed() {
             return;

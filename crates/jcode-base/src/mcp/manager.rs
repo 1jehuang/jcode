@@ -207,10 +207,8 @@ impl McpManager {
         else {
             return Ok(());
         };
-        let (_, current) =
-            McpConfig::load_for_dir_with_project_approval(self.project_dir.as_deref());
         anyhow::ensure!(
-            current.as_ref() == Some(approved),
+            approved.is_current(self.project_dir.as_deref()),
             "MCP server '{}' project approval changed or was revoked; review and reload its project configuration",
             crate::project_trust::safe_terminal_text(server)
         );
@@ -328,6 +326,10 @@ impl McpManager {
         let result = match connection {
             Ok(super::pool::SessionConnection::Owned(client)) => {
                 let handle = client.handle();
+                handle.bind_channel_project_approval(
+                    self.project_dir.as_deref(),
+                    self.project_approval.as_ref(),
+                );
                 let ready = if handle.is_channel_server() {
                     match &self.channel_catalog_installer {
                         Some(install) => install(name.to_owned(), handle.tools()).await,

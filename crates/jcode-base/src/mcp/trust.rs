@@ -20,6 +20,13 @@ pub struct ProjectMcpReview {
     pub servers: Vec<ProjectMcpServerReview>,
 }
 
+impl ProjectMcpReview {
+    pub(super) fn is_current(&self, project_dir: Option<&Path>) -> bool {
+        let (_, current) = McpConfig::load_for_dir_with_project_approval(project_dir);
+        current.as_ref() == Some(self)
+    }
+}
+
 #[derive(Serialize)]
 struct FingerprintServer<'a> {
     command: &'a str,

@@ -290,3 +290,97 @@ fn a_new_approved_command_does_not_reuse_the_prior_pool_process() {
         assert!(matches!(&result.content[0], super::super::protocol::ContentBlock::Text { text } if text == "configuration-two"), "wrong approved configuration: {result:?}");
     });
 }
+
+#[test]
+fn ready_project_channel_notifications_recheck_approval() {
+    check_project_channel_notifications(false);
+}
+
+#[test]
+fn buffered_project_channel_notifications_recheck_approval() {
+    check_project_channel_notifications(true);
+}
+
+fn check_project_channel_notifications(buffered: bool) {
+    let _lock = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for shared in [false, true] {
+                for change in ["approved", "revoke", "edit", "reapprove"] {
+                    let home = tempfile::tempdir().unwrap();
+                    let _environment = Environment::new(home.path());
+                    let project = tempfile::tempdir().unwrap();
+                    let mut config = super::channel_tests::configuration(project.path(), true);
+                    let server = config.servers.get_mut("peers").unwrap();
+                    server.shared = shared;
+                    server.args[1] = server.args[1].replacen(
+                        "    *'\"tools/list\"'*)",
+                        r#"    *'"fixture/channel"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"policy fixture"}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"shutdown"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      exit 0 ;;
+    *'"tools/list"'*)"#,
+                        1,
+                    );
+                    let path = project.path().join(".mcp.json");
+                    let mut document = serde_json::json!({"mcpServers":config.servers});
+                    std::fs::write(&path, document.to_string()).unwrap();
+                    let review = crate::mcp::project_mcp_review(project.path()).unwrap().unwrap();
+                    crate::mcp::trust_project_mcp(&review).unwrap();
+                    let pool = Arc::new(SharedMcpPool::new_for_dir(
+                        McpConfig::load_for_dir(Some(project.path())),
+                        Some(project.path().to_owned()),
+                    ));
+                    let owner = format!("channel-policy:{}", project.path().display());
+                    let manager = if shared {
+                        McpManager::with_shared_pool_for_dir(
+                            pool.clone(), owner.clone(), Some(project.path().to_owned()),
+                        )
+                    } else {
+                        McpManager::for_session(owner.clone(), Some(project.path().to_owned()))
+                    };
+                    let mut events = crate::bus::Bus::global().subscribe();
+                    let (_, failures) = manager.connect_all().await.unwrap();
+                    assert!(failures.is_empty(), "{failures:?}");
+                    let handle = manager.owned_clients.read().await["peers"].handle();
+                    if !buffered {
+                        manager.activate_channel("peers").await;
+                    }
+                    // The response follows the notification on the real stdio reader.
+                    handle.request("fixture/channel", None).await.unwrap();
+                    let mut received = || {
+                        std::iter::from_fn(|| events.try_recv().ok())
+                            .filter(|event| matches!(event, crate::bus::BusEvent::PeerMessageReceived(peer) if peer.session_id == owner))
+                            .count() > 0
+                    };
+                    assert_eq!(received(), !buffered, "activation barrier");
+                    if change == "revoke" {
+                        crate::mcp::revoke_project_mcp(project.path()).unwrap();
+                    } else if change != "approved" {
+                        document["mcpServers"]["peers"]["args"].as_array_mut().unwrap()
+                            .push(serde_json::json!("changed-config"));
+                        std::fs::write(&path, document.to_string()).unwrap();
+                        if change == "reapprove" {
+                            let changed = crate::mcp::project_mcp_review(project.path()).unwrap().unwrap();
+                            crate::mcp::trust_project_mcp(&changed).unwrap();
+                        }
+                    }
+                    if buffered {
+                        manager.activate_channel("peers").await;
+                    } else {
+                        // A revoked connection may close before acknowledging the trigger.
+                        let _reply = handle.request("fixture/channel", None).await;
+                    }
+                    let delivered = received();
+                    manager.disconnect_all().await;
+                    pool.disconnect_all().await;
+                    assert_eq!(delivered, change == "approved", "shared={shared}, buffered={buffered}, change={change}");
+                }
+            }
+        });
+}

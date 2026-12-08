@@ -72,10 +72,10 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 
 #[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        if let Err(error) = jcode_sys::kill_group(pid as i32, libc::SIGKILL) {
-            crate::logging::debug(&format!("Cannot stop hook process group {pid}: {error}"));
-        }
+    if let Some(pid) = pid
+        && let Err(error) = jcode_sys::kill_group(pid as i32, libc::SIGKILL)
+    {
+        crate::logging::debug(&format!("Cannot stop hook process group {pid}: {error}"));
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::{Bus, BusEvent};
 
-fn configuration(root: &std::path::Path, channel: bool) -> McpConfig {
+pub(super) fn configuration(root: &std::path::Path, channel: bool) -> McpConfig {
     let capabilities = if channel {
         r#"{"experimental":{"claude/channel":{}}}"#
     } else {
