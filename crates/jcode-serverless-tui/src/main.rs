@@ -320,6 +320,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             model: Some("sonnet".into()),
             tokens: Some(12840),
             api_cost_usd: Some(0.083),
+            last_prompt: Some("Run the tests".into()),
         }],
         recent_turns: vec![
             TurnSnapshot {

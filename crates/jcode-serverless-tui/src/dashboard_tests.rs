@@ -142,6 +142,8 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "12840",
         "$0.083",
         "anthropic/sonnet",
+        "LAST PROMPT",
+        "Run the tests",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
@@ -152,13 +154,26 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     // Narrow terminal: must still render exact line count with zero wrapping panics.
     let narrow = dump(&view, &state, 60, 24).unwrap();
     assert_eq!(narrow.lines().count(), 24);
-    for value in ["TOKENS", "API EST $", "12840", "$0.083"] {
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "12840",
+        "$0.083",
+        "LAST PROMPT",
+        "Run the tes",
+    ] {
         assert!(narrow.contains(value), "{narrow}");
     }
 
     let mut state = state;
     let snap = state.snapshot.as_mut().unwrap();
     let mut legacy = serde_json::to_value(&*snap).unwrap();
+    legacy["session_usage"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_prompt");
+    let old: GatewayStatusSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(old.session_usage[0].last_prompt.is_none());
     legacy.as_object_mut().unwrap().remove("session_usage");
     legacy["host"]
         .as_object_mut()
@@ -184,6 +199,7 @@ fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
         .find(|s| s.contains("Working"))
         .unwrap();
     assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
+    assert!(!row.contains("Run the tests"));
     assert!(!row.contains("sonnet") && !row.contains("12840") && !row.contains('$'));
     assert!(
         row.split_whitespace()

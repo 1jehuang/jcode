@@ -2,23 +2,27 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-struct Columns([usize; 6]);
+struct Columns([usize; 7]);
 
 impl Columns {
     fn new(width: usize) -> Self {
-        // Drop the directory first, then shorten status and email before clipping usage.
+        // Keep the route and prompt visible even when secondary columns no longer fit.
         let (status, email, dir) = match width {
-            105.. => (25, 24, (width / 6).min(36)),
-            72.. => (20, 18, 0),
-            _ => (12, 10, 0),
+            110.. => (20, 23, (width / 9).min(26)),
+            86.. => (18, 17, 0),
+            65.. => (14, 11, 0),
+            _ => (12, 0, 0),
         };
-        let route = width.saturating_sub(status + email + 8 + 9 + dir + 4 + usize::from(dir > 0));
-        Self([status, email, 8, 9, route, dir])
+        let free = width.saturating_sub(
+            status + email + 8 + 9 + dir + 4 + usize::from(email > 0) + usize::from(dir > 0),
+        );
+        let route = free.div_ceil(2).min(38);
+        Self([status, email, 8, 9, route, free - route, dir])
     }
 
     fn row(
         &self,
-        cells: [&str; 6],
+        cells: [&str; 7],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -93,6 +97,7 @@ pub(super) fn session_lines(
             "TOKENS",
             "API EST $",
             "PROVIDER/MODEL",
+            "LAST PROMPT",
             "DIR / REPO",
         ],
         width,
@@ -189,6 +194,7 @@ pub(super) fn session_lines(
                 tokens.as_deref().unwrap_or("-"),
                 cost.as_deref().unwrap_or("-"),
                 &route,
+                usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),
                 dir,
             ],
             width,
