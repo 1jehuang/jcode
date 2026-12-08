@@ -70,8 +70,8 @@ impl Fixture {
     fn new() -> Self {
         let guard = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_session = std::env::var_os("BROWSER_SESSION");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_session = jcode_env::var_os("BROWSER_SESSION");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::env::remove_var("BROWSER_SESSION");
         let bin = temp.path().join("browser/browser");
@@ -109,14 +109,12 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        let runtime = jcode_env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "/tmp".into());
         for start in self.lines("starts") {
             let (name, pid) = (start[0].as_str().unwrap(), start[1].as_i64().unwrap());
-            unsafe {
-                libc::kill(pid as i32, libc::SIGTERM);
-            }
+            let _ = jcode_sys::kill(pid as i32, libc::SIGTERM);
             for extension in ["pid", "sock"] {
                 let _ = std::fs::remove_file(
                     runtime.join(format!("browser-session-{name}.{extension}")),
@@ -227,7 +225,7 @@ async fn upload_works_without_a_session_daemon() {
     );
     // Direct mode (no session daemon), which used to fail with
     // "uploadFile requires 'path' param".
-    let output = tokio::process::Command::new(fixture.temp.path().join("browser/browser"))
+    let output = jcode_env::tokio_command(fixture.temp.path().join("browser/browser"))
         .arg(&action)
         .arg(params.to_string())
         .output()

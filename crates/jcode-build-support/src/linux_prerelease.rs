@@ -1,7 +1,7 @@
 use super::SourceState;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxReleaseStatus {
@@ -61,7 +61,7 @@ pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus>
 /// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
 pub fn linux_prerelease_candidate(repo: &Path, source: &SourceState) -> bool {
     let matches = |args: &[&str], expected: &str| {
-        Command::new("git")
+        jcode_env::command("git")
             .current_dir(repo)
             .args(args)
             .output()
@@ -90,7 +90,7 @@ const DISPATCH_SCRIPT: &str = include_str!("linux_prerelease.sh");
 
 /// Network I/O happens in a child process so build/reload can finish independently.
 pub fn dispatch_linux_prerelease(repo: &Path, source: &SourceState, release_notes: Option<&str>) {
-    let child = Command::new("sh")
+    let child = jcode_env::command("sh")
         .current_dir(repo)
         .args(["-c", DISPATCH_SCRIPT, "linux-prerelease", &source.full_hash])
         .args(release_notes)
@@ -143,7 +143,7 @@ mod tests {
         fs::create_dir(&repo).unwrap();
         let git = |args: &[&str]| {
             assert!(
-                Command::new("git")
+                jcode_env::command("git")
                     .current_dir(&repo)
                     .args(args)
                     .output()
@@ -179,11 +179,11 @@ mod tests {
         fs::set_permissions(mock, fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths(
             std::iter::once(dir.path().to_owned())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                .chain(std::env::split_paths(&jcode_env::var_os("PATH").unwrap())),
         )
         .unwrap();
         let dispatch = |tip: &str, notes: Option<&str>| {
-            let out = Command::new("sh")
+            let out = jcode_env::command("sh")
                 .current_dir(&repo)
                 .env("PATH", &path)
                 .env("TIP", tip)

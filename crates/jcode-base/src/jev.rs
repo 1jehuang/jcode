@@ -182,7 +182,7 @@ fn configured_model_override(purpose: JevPurpose) -> Option<String> {
             crate::config::config().agents.voice_jev_model.clone(),
         ),
     };
-    resolve_model_override(std::env::var(env).ok(), configured)
+    resolve_model_override(jcode_env::var(env).ok(), configured)
 }
 
 fn resolve_model_override(
@@ -275,7 +275,7 @@ impl JevClient {
 
     fn resolve(purpose: JevPurpose) -> Result<(JevProvider, String, String, Option<String>)> {
         let selector = purpose.selector_with(
-            |key| std::env::var(key),
+            |key| jcode_env::var(key),
             || crate::config::config().agents.memory_jev_provider.clone(),
         )?;
         // Unlike the API-key helper, this does not consult registered

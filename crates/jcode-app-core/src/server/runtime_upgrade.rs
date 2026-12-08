@@ -27,7 +27,7 @@ fn identity(path: &Path) -> Result<FileIdentity> {
     {
         use std::os::unix::fs::MetadataExt;
         // This is a local, same-user operation, not an arbitrary shell command.
-        let uid = unsafe { libc::geteuid() };
+        let uid = jcode_sys::geteuid();
         ensure!(
             meta.uid() == uid || meta.uid() == 0,
             "candidate has a different owner"
@@ -98,7 +98,7 @@ fn remove_runtime_identity(command: &mut std::process::Command) {
 }
 
 async fn probe_version(path: &Path) -> Result<String> {
-    let mut command = std::process::Command::new(path);
+    let mut command = jcode_env::command(path);
     remove_runtime_identity(&mut command);
     command
         .args(["--no-update", "version", "--json"])
@@ -283,7 +283,7 @@ pub(super) async fn handle(
         .await??;
         let request_id = crate::id::new_id("packaged_upgrade");
         super::write_reload_state(&request_id, "packaged", super::ReloadPhase::Starting, None);
-        let mut command = std::process::Command::new(&prepared.path);
+        let mut command = jcode_env::command(&prepared.path);
         command
             .args(["--no-update", "serve", "--socket"])
             .arg(super::socket_path());
