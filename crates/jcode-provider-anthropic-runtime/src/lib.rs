@@ -90,26 +90,19 @@ fn configured_direct_headers() -> Result<HeaderMap> {
     // headers into JCODE_ANTHROPIC_HEADERS). Otherwise fall back to the global
     // `[provider].user_agent` and `[provider.headers]` config.
     let config_fallback = || -> HeaderMap {
-        let mut result = HeaderMap::new();
         let config = jcode_base::config::config();
-        if let Some(user_agent) = config.provider.user_agent.as_deref()
-            && let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(b"User-Agent"),
-                HeaderValue::from_str(user_agent),
-            )
-        {
-            result.insert(name, value);
-        }
-        for (name, value) in &config.provider.headers {
-            let (Ok(name), Ok(value)) = (
-                HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(value),
-            ) else {
-                continue;
-            };
-            result.insert(name, value);
-        }
-        result
+        // Reuse the shared resolver so `provider.user_agent` keeps priority
+        // over `provider.headers["User-Agent"]`, matching named profiles and
+        // the other compatible runtimes (greptile F15).
+        jcode_base::provider_catalog::merged_provider_header_overrides(&config.provider, None)
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((
+                    HeaderName::from_bytes(name.as_bytes()).ok()?,
+                    HeaderValue::from_str(value).ok()?,
+                ))
+            })
+            .collect()
     };
     let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()

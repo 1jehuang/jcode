@@ -535,9 +535,11 @@ fn profile_reasoning_efforts_for_model(
         .find(|entry| entry.id.trim().to_ascii_lowercase() == *model_lower)?;
     // `reasoning = false` is the force-off switch even when a saved map
     // remains in config: the runtime rejects every effort change, so the
-    // client must not advertise choices that always fail (greptile F11).
+    // client must not advertise choices that always fail. An explicit empty
+    // list stops the remote UI's family-based inference from re-offering a
+    // ladder the runtime will reject (greptile F11).
     if model_config.reasoning == Some(false) {
-        return None;
+        return Some(Vec::new());
     }
     let map = model_config.reasoning_map.as_ref();
     if let Some(map) = map.filter(|map| !map.is_empty()) {
