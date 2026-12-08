@@ -142,8 +142,14 @@ fn account_routing_fixture(
 ) {
     let provider = test_multi_provider_with_openai();
     for label in ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"] {
-        auth::codex::upsert_account_from_tokens(label, "fake-access", "fake-refresh", None, None)
+        let assigned = auth::codex::upsert_account_from_tokens(label, "fake-access", "fake-refresh", None, None)
             .expect("save fixture login");
+        let mut auth = auth::codex::load_auth_file().unwrap();
+        auth.openai_accounts.iter_mut().find(|account| account.label == assigned).unwrap().label = label.into();
+        if auth.active_openai_account.as_deref() == Some(&assigned) {
+            auth.active_openai_account = Some(label.into());
+        }
+        auth::codex::save_auth_file(&auth).unwrap();
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
     }
