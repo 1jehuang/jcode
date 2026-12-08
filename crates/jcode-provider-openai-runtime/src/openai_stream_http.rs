@@ -9,13 +9,13 @@ pub(crate) async fn stream_response(
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<(), OpenAIStreamFailure> {
+    emit_status_detail(&tx, initial_status_detail).await;
     stream_response_explicit(
         credential_mode,
         client,
         credentials,
         account_label,
         request,
-        initial_status_detail,
         tx,
         None,
     )
@@ -30,7 +30,6 @@ pub(crate) async fn stream_response_explicit(
     credentials: Arc<RwLock<CachedCredentials>>,
     account_label: jcode_provider_core::AccountScope,
     request: &Value,
-    initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
     tenant_endpoint: Option<&str>,
 ) -> Result<(), OpenAIStreamFailure> {
@@ -58,7 +57,6 @@ pub(crate) async fn stream_response_explicit(
     jcode_base::logging::info(&format!(
         "OpenAI limit diag: starting fresh HTTPS request usage=({usage_diag})"
     ));
-    emit_status_detail(&tx, initial_status_detail).await;
     emit_connection_phase(&tx, ConnectionPhase::Authenticating).await;
     if tx.is_closed() {
         return Ok(());

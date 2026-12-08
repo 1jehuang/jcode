@@ -136,13 +136,13 @@ impl Provider for TenantOpenAIProvider {
         let client = self.client.clone();
         let (tx, rx) = mpsc::channel(100);
         tokio::spawn(async move {
+            emit_status_detail(&tx, "tenant native HTTPS").await;
             let result = openai_stream_runtime::stream_response_explicit(
                 credential_mode,
                 client,
                 credentials,
                 jcode_provider_core::AccountScope::Legacy,
                 &request,
-                "tenant native HTTPS".to_string(),
                 tx.clone(),
                 Some(&endpoint),
             )
