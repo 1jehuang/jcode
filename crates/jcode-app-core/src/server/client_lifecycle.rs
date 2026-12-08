@@ -327,7 +327,6 @@ pub(super) async fn handle_client(
     let mut last_available_models_snapshot: Option<Arc<str>> = None;
     let mut model_catalog_retry = ModelCatalogRetry::default();
 
-    // Create a new session for this client
     let t0 = std::time::Instant::now();
     let mut new_agent =
         crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async {
@@ -996,7 +995,6 @@ pub(super) async fn handle_client(
             continue;
         }
 
-        // Send ack
         let ack = ServerEvent::Ack { id: request.id() };
         let json = encode_event(&ack);
         {
