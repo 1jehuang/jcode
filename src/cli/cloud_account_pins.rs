@@ -2,7 +2,9 @@ use super::*;
 use crate::auth::account_pins;
 
 /// Never infer OAuth from a bare provider name: it may actually use an API key.
-fn oauth_selection(sess: &session::Session) -> Result<Option<(TransferProvider, Option<&str>)>> {
+pub(super) fn oauth_selection(
+    sess: &session::Session,
+) -> Result<Option<(TransferProvider, Option<&str>)>> {
     let route = sess.route_api_method.as_deref().or_else(|| {
         sess.model
             .as_deref()
@@ -285,6 +287,111 @@ pub(super) fn prepare_return_session(
         .collect::<Vec<_>>();
     rebind_account_pins(&mut sess, &proofs)?;
     Ok(sess)
+}
+
+#[derive(Serialize, Deserialize)]
+struct TransferredAccount {
+    #[serde(flatten)]
+    account: CloudAccount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_id: Option<String>,
+}
+
+pub(super) fn record_transferred_accounts(
+    sess: &session::Session,
+    accounts: &[CloudAccount],
+) -> Result<()> {
+    let records = accounts
+        .iter()
+        .map(|account| TransferredAccount {
+            account: account.clone(),
+            record_id: sess
+                .account_pins
+                .get(account.provider.as_str())
+                .filter(|pin| pin.label == account.label)
+                .and_then(|pin| pin.record_id.clone()),
+        })
+        .collect::<Vec<_>>();
+    storage::write_json_secret(&transferred_accounts_path(&sess.id)?, &records)
+}
+
+/// Rewrite only the exported copy; live cloud labels and defaults stay local.
+pub(super) fn return_pin_proofs(
+    sess: &mut session::Session,
+) -> Result<(Vec<CloudAccount>, Vec<CloudAuthBaseline>)> {
+    let path = transferred_accounts_path(&sess.id)?;
+    let records: Vec<TransferredAccount> = if path.exists() {
+        read_json(&path)?
+    } else {
+        Vec::new()
+    };
+    let active = oauth_selection(sess)?.and_then(|(provider, label)| label.map(|_| provider));
+    let mut proofs = account_pin_proofs(sess)?;
+    let mut unavailable = Vec::new();
+    for proof in &mut proofs {
+        let family = proof.account.provider.as_str();
+        let pin = sess
+            .account_pins
+            .get(family)
+            .context("returned account proof lost its pin")?;
+        let mut matches = records.iter().filter(|record| {
+            record.account.provider == proof.account.provider
+                && record
+                    .record_id
+                    .as_ref()
+                    .zip(pin.record_id.as_ref())
+                    .is_some_and(|(saved, current)| saved == current)
+        });
+        if let Some(record) = matches.next() {
+            anyhow::ensure!(
+                matches.next().is_none(),
+                "ambiguous transferred account record"
+            );
+            if proof.account != record.account {
+                let payload = account_pins::export_cloud_pin(proof.account.provider, pin)?
+                    .with_label(&record.account.label)?;
+                proof.fingerprint = credential_fingerprint(&payload);
+                proof.account = record.account.clone();
+            }
+            sess.account_pins
+                .get_mut(family)
+                .context("returned account pin disappeared")?
+                .label = record.account.label.clone();
+        } else {
+            let mut departed = records
+                .iter()
+                .filter(|record| record.account == proof.account && record.record_id.is_some());
+            if let Some(record) = departed.next() {
+                anyhow::ensure!(
+                    departed.next().is_none(),
+                    "ambiguous transferred account record"
+                );
+                // Guard credential export with the departed record; transcript-only returns need no grant.
+                sess.account_pins
+                    .get_mut(family)
+                    .context("returned account pin disappeared")?
+                    .record_id = record.record_id.clone();
+                unavailable.push(proof.account.provider);
+            }
+        }
+    }
+    proofs.retain(|proof| !unavailable.contains(&proof.account.provider));
+    if let Some(provider) = active
+        && let Some(pin) = sess.account_pins.get(provider.as_str())
+    {
+        let route = format!("{}-oauth@{}", provider.as_str(), pin.label);
+        if let Some(model) = &sess.model
+            && model.starts_with(&format!("{}-oauth@", provider.as_str()))
+            && let Some((_, id)) = model.split_once(':')
+        {
+            sess.model = Some(format!("{route}:{id}"));
+        }
+        sess.route_api_method = Some(route);
+    }
+    Ok((
+        records.into_iter().map(|record| record.account).collect(),
+        proofs,
+    ))
 }
 
 #[cfg(test)]

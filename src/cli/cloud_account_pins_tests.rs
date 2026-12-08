@@ -30,6 +30,7 @@ fn source_accounts() -> (session::Session, Vec<CloudCredentialTransfer>) {
     })
     .unwrap();
     let mut parent = session::Session::create_with_id("cloud-pin-parent".into(), None, None);
+    parent.working_dir = None;
     parent
         .account_pins
         .insert("claude".into(), account_pins::claude_pin(&claude).unwrap());
@@ -840,3 +841,5 @@ fn old_credential_exporter_is_rejected_before_return_pauses_the_cloud_session() 
     assert!(calls.lines().any(|line| line == "export"));
     assert!(!calls.lines().any(|line| line == "credentials"));
 }
+
+include!("cloud_account_pins_return_tests.rs");

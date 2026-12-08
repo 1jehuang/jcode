@@ -39,8 +39,9 @@ mod cloud_pins;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 use cloud_pins::{
-    account_pin_proofs, capture_credentials, prepare_return_session, rebind_account_pins,
-    send_credentials, session_credentials, set_pin_proofs,
+    capture_credentials, oauth_selection, prepare_return_session, rebind_account_pins,
+    record_transferred_accounts, return_pin_proofs, send_credentials, session_credentials,
+    set_pin_proofs,
 };
 
 mod transport;
@@ -308,11 +309,7 @@ fn run_credentials(
                     pin.record_id.is_some(),
                     "cloud export requires a saved account record"
                 );
-                anyhow::ensure!(
-                    payload.label() == account,
-                    "pinned cloud account was renamed"
-                );
-                payload
+                payload.with_label(account)?
             }
             None => transfer::export_cloud_account_at(&home, provider, Some(account))?,
         };
@@ -1178,10 +1175,7 @@ pub(crate) fn run_activate(session_id: &str, epoch: u64) -> Result<()> {
             bail!("staged OAuth account does not match the session route");
         }
     }
-    storage::write_json_secret(
-        &transferred_accounts_path(session_id)?,
-        &manifest.auth_accounts,
-    )?;
+    record_transferred_accounts(&sess, &manifest.auth_accounts)?;
     install_session(&sess, &dir)?;
     storage::write_session_lease(&storage::SessionLease {
         session_id: session_id.to_string(),
@@ -1257,7 +1251,7 @@ fn export_return_archive(
         ..lease.clone()
     })?;
     let result = (|| -> Result<Vec<u8>> {
-        let sess = session::Session::load(session_id).context("load cloud return session")?;
+        let mut sess = session::Session::load(session_id).context("load cloud return session")?;
         let staging = tempfile::Builder::new()
             .prefix("jcode-cloud-export-")
             .tempdir()?;
@@ -1294,7 +1288,8 @@ fn export_return_archive(
             }
             None => None,
         };
-        let manifest = MoveManifest {
+        let (auth_accounts, auth_pin_proofs) = return_pin_proofs(&mut sess)?;
+        let mut manifest = MoveManifest {
             format_version: FORMAT_VERSION,
             session_id: session_id.to_string(),
             epoch,
@@ -1306,18 +1301,16 @@ fn export_return_archive(
             toolchain_hints: Vec::new(),
             not_transferred: describe_local_only_state(session_id),
             mcp_servers: Vec::new(),
-            auth_account: session_credentials(&sess)?
-                .as_ref()
-                .map(|credentials| CloudAccount {
-                    provider: credentials.provider(),
-                    label: credentials.label().to_string(),
-                }),
-            auth_pin_proofs: account_pin_proofs(&sess)?,
-            auth_accounts: match transferred_accounts_path(session_id)? {
-                path if path.exists() => read_json(&path)?,
-                _ => Vec::new(),
-            },
+            auth_account: oauth_selection(&sess)?.and_then(|(provider, _)| {
+                auth_pin_proofs
+                    .iter()
+                    .find(|proof| proof.account.provider == provider)
+                    .map(|proof| proof.account.clone())
+            }),
+            auth_pin_proofs: Vec::new(),
+            auth_accounts,
         };
+        set_pin_proofs(&mut manifest, auth_pin_proofs);
         std::fs::write(stage.join("session.json"), serde_json::to_vec(&sess)?)?;
         std::fs::write(
             stage.join("manifest.json"),

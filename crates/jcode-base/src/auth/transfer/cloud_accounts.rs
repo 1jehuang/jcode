@@ -78,3 +78,101 @@ pub(super) fn cloud_record_lineage_proven(
         .as_str()
         .is_some_and(|identity| !identity.trim().is_empty() && new[key].as_str() == Some(identity))
 }
+
+impl CloudCredentialTransfer {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn provider(&self) -> TransferProvider {
+        self.provider
+    }
+
+    /// Bind an identity-verified cloud return to its source-side display label.
+    pub fn with_label(self, label: &str) -> Result<Self, TransferError> {
+        if !valid_cloud_label(label) {
+            return Err(TransferError::LabelMismatch);
+        }
+        let mut envelope = parse_cloud(self.provider, &self.label, &self.bytes)?;
+        envelope.label = label.into();
+        envelope.credential["label"] = label.into();
+        let bytes = serde_json::to_vec(&envelope).map_err(|_| TransferError::InvalidPayload)?;
+        if bytes.len() > MAX_TRANSFER_BYTES {
+            return Err(TransferError::TooLarge);
+        }
+        Ok(Self {
+            bytes,
+            label: label.into(),
+            provider: self.provider,
+        })
+    }
+}
+
+#[cfg(test)]
+mod return_label_tests {
+    use super::*;
+
+    fn payload(provider: TransferProvider) -> CloudCredentialTransfer {
+        let credential = match provider {
+            TransferProvider::Claude => {
+                serde_json::json!({"label":"remote-new","access":"dummy-access","refresh":"dummy-refresh","expires":i64::MAX,"scopes":[]})
+            }
+            TransferProvider::OpenAi => {
+                serde_json::json!({"label":"remote-new","access_token":"dummy-access","refresh_token":"dummy-refresh","expires_at":i64::MAX})
+            }
+        };
+        let bytes = serde_json::to_vec(&CloudEnvelope {
+            version: 2,
+            provider,
+            label: "remote-new".into(),
+            credential,
+        })
+        .unwrap();
+        CloudCredentialTransfer {
+            bytes,
+            label: "remote-new".into(),
+            provider,
+        }
+    }
+
+    #[test]
+    fn cloud_return_label_preserves_validated_credentials_for_both_providers() {
+        for provider in [TransferProvider::Claude, TransferProvider::OpenAi] {
+            let old = payload(provider);
+            let mut expected = parse_cloud(provider, "remote-new", old.as_bytes())
+                .unwrap()
+                .credential;
+            expected["label"] = "source-old".into();
+            let returned = old.with_label("source-old").unwrap();
+            assert_eq!(returned.label(), "source-old");
+            assert_eq!(
+                parse_cloud(provider, "source-old", returned.as_bytes())
+                    .unwrap()
+                    .credential,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_return_label_rejects_invalid_labels_and_inconsistent_envelopes() {
+        for provider in [TransferProvider::Claude, TransferProvider::OpenAi] {
+            for label in ["".to_string(), "bad\nlabel".into(), "x".repeat(257)] {
+                assert!(matches!(
+                    payload(provider).with_label(&label),
+                    Err(TransferError::LabelMismatch)
+                ));
+            }
+            let mut corrupt = payload(provider);
+            let mut envelope = parse_cloud(provider, "remote-new", corrupt.as_bytes()).unwrap();
+            envelope.credential["label"] = "different-record".into();
+            corrupt.bytes = serde_json::to_vec(&envelope).unwrap();
+            assert!(matches!(
+                corrupt.with_label("source-old"),
+                Err(TransferError::LabelMismatch)
+            ));
+        }
+    }
+}

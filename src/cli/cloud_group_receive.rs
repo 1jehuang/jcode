@@ -133,10 +133,7 @@ pub(super) fn activate(coordinator: &str, epoch: u64) -> Result<()> {
                 }
             }
             install_session(sess, &stage)?;
-            storage::write_json_secret(
-                &transferred_accounts_path(&sess.id)?,
-                &member.manifest.auth_accounts,
-            )?;
+            record_transferred_accounts(sess, &member.manifest.auth_accounts)?;
         }
         if let Ok(limits) = std::fs::read(directory.join("limits.json")) {
             crate::usage::import_limits_snapshot(&limits);
