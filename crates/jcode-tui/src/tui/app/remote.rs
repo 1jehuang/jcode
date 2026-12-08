@@ -1247,6 +1247,8 @@ pub(super) fn handle_disconnect(
     reason: Option<RemoteDisconnectReason>,
 ) {
     app.fail_claude_cli_route_on_disconnect();
+    app.account_controls.pending_switch = None;
+    app.pending_account_switch_target = None;
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {

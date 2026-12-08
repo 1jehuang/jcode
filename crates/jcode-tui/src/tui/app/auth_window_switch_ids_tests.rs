@@ -81,3 +81,85 @@ fn remote_switch_ids_follow_renames_preserve_newer_targets_and_surface_control_e
         assert_eq!(app.input,"keep active draft");
     });
 }
+
+#[test]
+fn remote_manual_account_switch_disconnect_accepts_fresh_state_without_replay() {
+    use crate::protocol::Request;
+    use crate::tui::backend::RemoteRead;
+    use tokio::io::AsyncBufReadExt;
+
+    let _home = TestHome::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for applied_before_disconnect in [false, true] {
+        let mut app = crate::tui::app::tests::create_test_app();
+        runtime.block_on(async {
+            app.is_remote = true;
+            app.remote_session_id = Some("host-window".into());
+            app.remote_provider_name = Some("OpenAI".into());
+            app.remote_provider_model = Some("gpt-5.4".into());
+            app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+            app.remote_provider_oauth_account_label = Some("initial".into());
+            app.input = "keep draft".into();
+            let choose = |label: &str| AccountCommand::Switch { provider_id: "openai".into(), label: label.into() };
+            let mut remote = RemoteConnection::dummy();
+            let peer = remote.take_dummy_peer().unwrap();
+            let mut reader = tokio::io::BufReader::new(peer);
+            crate::tui::app::auth::auth_account_commands::execute_account_command_remote(&mut app, choose("requested"), &mut remote).await.unwrap();
+            let old_switch = app.account_controls.pending_switch.unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str::<Request>(&line).unwrap(), Request::SwitchOpenAiAccount { id, label } if id == old_switch && label == "requested"));
+            app.request_window_accounts(&mut remote);
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let Request::RuntimeCommand { id: old_snapshot, .. } = serde_json::from_str(&line).unwrap() else { panic!("expected window snapshot request") };
+            drop(reader);
+            let disconnected = tokio::time::timeout(std::time::Duration::from_secs(2), remote.next_event()).await.unwrap();
+            assert!(matches!(disconnected, RemoteRead::Disconnected(_)));
+            let mut state = crate::tui::app::remote::RemoteRunState::default();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            crate::tui::app::remote::handle_remote_event(&mut app, &mut terminal, &mut remote, &mut state, disconnected).await.unwrap();
+            assert!(app.account_controls.pending_switch.is_none());
+            assert!(app.pending_account_switch_target.is_none());
+            assert!(app.pending_account_picker_action.is_none());
+            assert!(!app.claude_cli_selection_pending());
+            assert_eq!(app.remote_provider_oauth_account_label.as_deref(), Some("initial"));
+            assert_eq!(app.input, "keep draft");
+
+            let mut reconnected = RemoteConnection::dummy();
+            let peer = reconnected.take_dummy_peer().unwrap();
+            let mut reader = tokio::io::BufReader::new(peer);
+            app.request_window_accounts(&mut reconnected);
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let Request::RuntimeCommand { id: fresh_snapshot, command, args } = serde_json::from_str(&line).unwrap() else { panic!("reconnect must request state, not replay a switch") };
+            assert_eq!(command, "ssh_account");
+            assert_eq!(args, ["window"]);
+            assert_ne!(fresh_snapshot, old_snapshot);
+            let current = if applied_before_disconnect { "requested" } else { "initial" };
+            let snapshot = crate::provider::account_routes::AccountWindowSnapshot {
+                session_id: "host-window".into(), model: "gpt-5.4".into(), provider: "OpenAI".into(),
+                credential: Some(jcode_provider_core::ResolvedCredential::Oauth), active_label: Some(current.into()),
+                route_api_method: Some(format!("openai-oauth@{current}")), provider_key: Some("openai-oauth".into()), accounts: Default::default(),
+            };
+            let data = serde_json::json!({"account_window": snapshot});
+            assert!(!app.apply_window_accounts(old_snapshot, Some(&data)), "old connection snapshot cannot apply");
+            assert!(app.apply_window_accounts(fresh_snapshot, Some(&data)));
+            assert_eq!(app.remote_provider_oauth_account_label.as_deref(), Some(current));
+            assert!(!app.claude_cli_selection_pending());
+            crate::tui::app::auth::auth_account_commands::execute_account_command_remote(&mut app, choose("new-choice"), &mut reconnected).await.unwrap();
+            let new_switch = app.account_controls.pending_switch.unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str::<Request>(&line).unwrap(), Request::SwitchOpenAiAccount { id, label } if id == new_switch && label == "new-choice"));
+            assert!(!app.finish_account_switch(old_switch), "old acknowledgement cannot finish the new selection");
+            assert_eq!(app.account_controls.pending_switch, Some(new_switch));
+            app.handle_server_event(confirmed(new_switch, Some("new-choice")), &mut reconnected);
+            assert!(app.account_controls.pending_switch.is_none());
+            assert!(app.pending_account_switch_target.is_none());
+        });
+    }
+}
