@@ -146,7 +146,7 @@ fn approved_external_credential_usage_is_not_hidden_by_saved_account_selection()
     let _guard = crate::storage::lock_test_env();
     let _home = Home::new();
     seed("saved-quota-a", "saved-quota-b");
-    let path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+    let path = std::path::PathBuf::from(jcode_env::var_os("CLAUDE_CONFIG_DIR").unwrap())
         .join(".credentials.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     crate::storage::write_json_secret(
@@ -225,7 +225,7 @@ fn cross_process_replacement_discards_active_and_persisted_quota() {
             }
         }
         let mut child = Child(
-            std::process::Command::new(std::env::current_exe().unwrap())
+            jcode_env::command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "usage::credential_cache_tests::usage_credential_replacement_process",

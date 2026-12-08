@@ -15,7 +15,7 @@ impl Fixture {
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         ]
         .into_iter()
-        .map(|k| (k, std::env::var_os(k)))
+        .map(|k| (k, jcode_env::var_os(k)))
         .collect();
         let dir = sandbox.root().join("approved");
         std::fs::create_dir_all(&dir).unwrap();

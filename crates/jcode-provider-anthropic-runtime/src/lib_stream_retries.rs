@@ -89,7 +89,11 @@ pub(super) async fn run_stream_with_retries(
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
 ) {
-    let usage_label = usage_recording::credential_label(is_oauth, &initial_token);
+    let usage_label = if direct_transport.tenant {
+        None
+    } else {
+        usage_recording::credential_label(is_oauth, &initial_token)
+    };
     let mut token = initial_token;
     let mut last_error = None;
     let mut next_retry_delay = None;
@@ -173,7 +177,11 @@ pub(super) async fn run_stream_with_retries(
             &oauth_session_id,
             &direct_transport,
             attempt_compression(
-                jcode_base::provider::request_compression_mode(),
+                if direct_transport.tenant {
+                    CompressionMode::Off
+                } else {
+                    jcode_base::provider::request_compression_mode()
+                },
                 retry_http1,
             ),
             &mut response_accepted,
@@ -182,19 +190,33 @@ pub(super) async fn run_stream_with_retries(
         .await
         {
             Ok(()) => {
-                let _ = attempt_guard.finish().await;
+                attempt_guard.finish().await;
                 return; // Success
             }
             Err(e) => {
                 let saw_output = attempt_guard.finish().await;
+                // Tenant inference is exactly one attempt. Never roll back or
+                // replay streamed tools/text, and never log an upstream body
+                // before the tenant facade can redact it.
+                if direct_transport.tenant {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
                 // Use the full anyhow source chain ({:#}) rather than just the top
                 // context. The underlying cause (e.g. the HTTP/2 "stream error" or
                 // a connection reset) lives deeper than "Failed to send request to
                 // Anthropic API", and the retry classifier needs to see it.
                 let error_str = format!("{e:#}").to_lowercase();
 
+                // The cloud router owns request-local account selection and
+                // refresh. Never retry against or consult the host's saved pool
+                // before exposing an initial tenant auth/quota failure.
                 // OAuth auth failures: force refresh and retry once immediately.
-                if is_oauth && is_oauth_auth_error(&error_str) && !attempted_forced_refresh {
+                if !direct_transport.tenant
+                    && is_oauth
+                    && is_oauth_auth_error(&error_str)
+                    && !attempted_forced_refresh
+                {
                     attempted_forced_refresh = true;
                     jcode_base::logging::info(
                         "Anthropic OAuth authentication failed, forcing token refresh...",
@@ -237,7 +259,8 @@ pub(super) async fn run_stream_with_retries(
                 // recommendation, then the curated flagship-first quality order,
                 // and never downgrades to a cheaper tier when a stronger model is
                 // available (see `anthropic_fallback_model`).
-                if is_model_not_found_error(&error_str)
+                if !direct_transport.tenant
+                    && is_model_not_found_error(&error_str)
                     && !saw_output
                     && let Some(fallback) = anthropic_fallback_model(&tried_models, &error_str)
                 {
@@ -269,7 +292,8 @@ pub(super) async fn run_stream_with_retries(
                 // Anthropic OAuth can reject Fable with a model-scoped weekly
                 // quota error before the usage cache observes the exhausted
                 // window. This is terminal for Fable, not a transient 429.
-                if is_oauth
+                if !direct_transport.tenant
+                    && is_oauth
                     && !saw_output
                     && is_fable_scoped_limit_error(&model_name, &error_str)
                     && let Some(fallback) =
@@ -425,12 +449,16 @@ pub(super) async fn run_stream_with_retries(
                             "Transient error after partial output; rolling back partial attempt and retrying: {}",
                             e
                         ));
-                        let _ = tx
+                        if tx
                             .send(Ok(StreamEvent::RetryRollback {
                                 attempt: attempt + 2,
                                 max: retry_max,
                             }))
-                            .await;
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
                     } else {
                         jcode_base::logging::info(&format!("Transient error, will retry: {}", e));
                     }
@@ -440,7 +468,7 @@ pub(super) async fn run_stream_with_retries(
                 }
 
                 // Non-retryable or final attempt
-                if is_oauth && is_oauth_auth_error(&error_str) {
+                if !direct_transport.tenant && is_oauth && is_oauth_auth_error(&error_str) {
                     let _ = tx
                         .send(Err(anyhow::anyhow!(
                             "{}\n\nClaude OAuth authentication failed. Run `jcode login --provider claude` (preferred) or `claude`, then retry.",

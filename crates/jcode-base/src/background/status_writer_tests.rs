@@ -265,7 +265,7 @@ fn explicit_cancel_waits_for_initial_publication_before_finishing_status() -> Re
 async fn cancellation_preserves_finished_result_while_output_is_being_read() -> Result<()> {
     use crate::background::TaskResult;
     use crate::bus::{Bus, BusEvent};
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+    use std::{io::Write, time::Duration};
 
     for result in [
         TaskResult::completed(Some(0)),
@@ -284,11 +284,11 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
                 true,
                 true,
                 |output| async move {
-                    let path = CString::new(output.as_os_str().as_bytes())?;
-                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
+                    let status = jcode_env::command("mkfifo")
+                        .args(["-m", "600"])
+                        .arg(&output)
+                        .status()?;
+                    anyhow::ensure!(status.success(), "could not create fixture FIFO");
                     let _ = ready_tx.send(());
                     Ok(result)
                 },
