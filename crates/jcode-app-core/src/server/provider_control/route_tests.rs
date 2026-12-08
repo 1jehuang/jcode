@@ -19,7 +19,7 @@ impl Home {
             "JCODE_RUNTIME_DIR",
             "CLAUDE_CONFIG_DIR",
         ] {
-            saved.push((key, std::env::var_os(key)));
+            saved.push((key, jcode_env::var_os(key)));
             crate::env::set_var(key, sandbox.root().join(key));
         }
         for key in [
@@ -27,7 +27,7 @@ impl Home {
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
             "CLAUDE_CODE_OAUTH_TOKEN",
         ] {
-            saved.push((key, std::env::var_os(key)));
+            saved.push((key, jcode_env::var_os(key)));
             crate::env::remove_var(key);
         }
         crate::env::set_var("JCODE_TEST_SESSION", "1");

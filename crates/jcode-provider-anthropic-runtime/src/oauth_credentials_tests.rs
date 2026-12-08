@@ -259,7 +259,7 @@ async fn default_external_refresh_joins_its_saved_grant_instead_of_another_defau
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self(key, previous)
     }

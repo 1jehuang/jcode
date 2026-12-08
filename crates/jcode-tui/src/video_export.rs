@@ -17,7 +17,7 @@ fn find_command(name: &str) -> Option<PathBuf> {
         } else {
             format!("{}.exe", name)
         };
-        std::process::Command::new("where")
+        jcode_env::command("where")
             .arg(&exe_name)
             .output()
             .ok()
@@ -32,7 +32,7 @@ fn find_command(name: &str) -> Option<PathBuf> {
     };
 
     #[cfg(not(windows))]
-    let path_lookup = std::process::Command::new("which")
+    let path_lookup = jcode_env::command("which")
         .arg(name)
         .output()
         .ok()
@@ -40,7 +40,7 @@ fn find_command(name: &str) -> Option<PathBuf> {
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim().to_string()));
 
     path_lookup.or_else(|| {
-        let cargo_bin = dirs::home_dir()?.join(".cargo/bin");
+        let cargo_bin = jcode_env::home_dir()?.join(".cargo/bin");
         let direct = cargo_bin.join(name);
         if direct.exists() {
             return Some(direct);
@@ -64,7 +64,7 @@ fn get_terminal_font() -> (String, f64) {
 #[cfg(not(windows))]
 fn get_terminal_font() -> (String, f64) {
     if let Ok(conf) = std::fs::read_to_string(
-        dirs::home_dir()
+        jcode_env::home_dir()
             .unwrap_or_default()
             .join(".config/kitty/kitty.conf"),
     ) {
@@ -312,7 +312,7 @@ async fn render_svg_pipeline(
             let rsvg = rsvg.clone();
             handles.push(tokio::spawn(async move {
                 use tokio::io::AsyncWriteExt;
-                let mut child = tokio::process::Command::new(&rsvg)
+                let mut child = jcode_env::tokio_command(&rsvg)
                     .arg("--width")
                     .arg(img_w.to_string())
                     .arg("--height")
@@ -354,7 +354,7 @@ async fn render_svg_pipeline(
     }
 
     eprintln!("  Encoding video with ffmpeg...");
-    let status = tokio::process::Command::new(&ffmpeg)
+    let status = jcode_env::tokio_command(&ffmpeg)
         .arg("-y")
         .arg("-framerate")
         .arg(fps.to_string())

@@ -5,6 +5,7 @@ impl AnthropicProvider {
         &self,
         pin: Option<jcode_provider_core::AccountPin>,
     ) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
         let pin = pin
             .as_ref()
             .map(auth::account_pins::normalize_claude_pin)

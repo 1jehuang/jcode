@@ -22,7 +22,7 @@ fn approved_external_proactive_and_401_refresh_keep_the_captured_source() {
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     let config_dir = sandbox._home.path().join("approved-external");

@@ -153,7 +153,10 @@ pub(crate) async fn run_mobile(action: super::args::MobileCommand) -> Result<()>
             println!("Sign in to the jcode iOS app with the same email to see them.");
         }
         MobileCommand::Disable => {
-            mobile_sync::save_state(&mobile_sync::MobileSyncState::default())?;
+            mobile_sync::save_state(&mobile_sync::MobileSyncState {
+                opted_out: true,
+                ..Default::default()
+            })?;
             match mobile_sync::wipe_remote(&client).await {
                 Ok(()) => println!("Mobile sync is off and stored transcripts were deleted."),
                 Err(err) => println!(

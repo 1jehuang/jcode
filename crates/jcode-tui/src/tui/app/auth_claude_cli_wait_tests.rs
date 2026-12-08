@@ -106,13 +106,13 @@ async fn cli_wait_stops_when_cancelled_or_its_pending_attempt_is_dropped() {
 
 #[test]
 fn cli_completion_process_helper() {
-    let Ok(path) = std::env::var("JCODE_TEST_CLAUDE_COMPLETION") else {
+    let Ok(path) = jcode_env::var("JCODE_TEST_CLAUDE_COMPLETION") else {
         return;
     };
-    let root = std::env::var_os("JCODE_TEST_COMPLETION_ROOT").unwrap();
-    assert_eq!(std::env::var_os("JCODE_HOME"), Some(root));
-    assert_eq!(std::env::var("JCODE_TEST_SESSION").unwrap(), "1");
-    let label = std::env::var("JCODE_TEST_COMPLETION_ACCOUNT").unwrap();
+    let root = jcode_env::var_os("JCODE_TEST_COMPLETION_ROOT").unwrap();
+    assert_eq!(jcode_env::var_os("JCODE_HOME"), Some(root));
+    assert_eq!(jcode_env::var("JCODE_TEST_SESSION").unwrap(), "1");
+    let label = jcode_env::var("JCODE_TEST_COMPLETION_ACCOUNT").unwrap();
     let attempt = completion::claim(std::path::Path::new(&path)).unwrap();
     crate::auth::claude::set_active_account(&label).unwrap();
     let selected = crate::auth::claude::load_credentials_for_account(&label).unwrap();
@@ -137,7 +137,7 @@ fn separate_cli_process_completes_onboarding_and_replaces_the_stale_tui_override
         let mut receiver = Bus::global().subscribe();
         app.start_claude_code_cli_login();
         let receipt = flow(&app);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "tui::app::auth::claude_login::tests::completion::cli_completion_process_helper",

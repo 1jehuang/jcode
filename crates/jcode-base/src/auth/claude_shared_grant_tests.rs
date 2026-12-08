@@ -334,7 +334,7 @@ async fn shared_grant_native_environment_keeps_saved_and_source_on_one_rotation(
         "rotated-refresh"
     );
     assert_eq!(fixture.source().0.refresh_token, "rotated-refresh");
-    assert_eq!(std::env::var("CLAUDE_CODE_OAUTH_TOKEN").unwrap(), original);
+    assert_eq!(jcode_env::var("CLAUDE_CODE_OAUTH_TOKEN").unwrap(), original);
     assert_eq!(
         claude::load_auth_file().unwrap().active_anthropic_account,
         Some(default)

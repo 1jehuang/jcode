@@ -100,7 +100,7 @@ mod tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_CLAUDE_LOGIN_METHOD"));
+        let _restore = Restore(jcode_env::var_os("JCODE_CLAUDE_LOGIN_METHOD"));
         crate::env::set_var("JCODE_CLAUDE_LOGIN_METHOD", "cli");
         let options = LoginOptions::default();
         assert!(
@@ -184,7 +184,7 @@ mod tests {
         );
         crate::env::set_var("JCODE_CLAUDE_LOGIN_METHOD", "cli");
         for key in ["NO_BROWSER", "JCODE_NO_BROWSER"] {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, "1");
             let browserless = auth::browser_suppressed(false);
             match previous {

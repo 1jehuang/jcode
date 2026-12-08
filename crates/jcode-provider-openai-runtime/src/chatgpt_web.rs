@@ -405,7 +405,7 @@ return { length: text.length, hash: hash >>> 0, submitDisabled: !submit || submi
 }
 
 async fn poll_for_response(tab_id: u64, tx: &mpsc::Sender<Result<StreamEvent>>) -> Result<String> {
-    let timeout_secs = std::env::var("JCODE_CHATGPT_WEB_TIMEOUT_SECS")
+    let timeout_secs = jcode_env::var("JCODE_CHATGPT_WEB_TIMEOUT_SECS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .unwrap_or(900)
@@ -762,7 +762,7 @@ async fn bridge_command(action: &str, params: Value) -> Result<Value> {
     }
 
     let params = serde_json::to_string(&params)?;
-    let mut command = tokio::process::Command::new(binary);
+    let mut command = jcode_env::tokio_command(binary);
     command
         .arg(action)
         .arg(params)
