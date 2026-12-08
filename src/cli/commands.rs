@@ -2322,6 +2322,7 @@ pub async fn run_single_message_command(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
     resume_session: Option<&str>,
+    effort: Option<&str>,
     message: &str,
     emit_json: bool,
     emit_ndjson: bool,
@@ -2363,6 +2364,13 @@ pub async fn run_single_message_command(
     if let Err(error) = restore_agent_session_if_requested(&mut agent, resume_session) {
         agent.mark_closed();
         return Err(error);
+    }
+
+    if let Some(effort) = effort
+        && let Err(error) = agent.set_reasoning_effort(effort)
+    {
+        agent.mark_closed();
+        return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
     run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await

@@ -518,6 +518,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             }
         },
         Some(Command::Run {
+            effort,
             message,
             json,
             ndjson,
@@ -531,6 +532,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 &args.provider,
                 args.model.as_deref(),
                 args.resume.as_deref(),
+                effort.as_deref(),
                 &message,
                 json,
                 ndjson,
