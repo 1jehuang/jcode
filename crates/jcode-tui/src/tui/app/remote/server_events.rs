@@ -449,11 +449,10 @@ fn handle_server_event_inner(
             revised_prompt,
         ),
         ServerEvent::BatchProgress { progress } => {
-            // A `batch` parent swallows its sub-calls' `ToolDone` events (the
-            // parent call emits those), so a timed-out ask_user otherwise
-            // leaves its dead chooser open, locking the input until the whole
-            // turn ends. Retire the chooser for that sub-call's request id;
-            // the server already auto-picked the answer server-side.
+            // A `batch` parent swallows its sub-calls' `ToolDone` events, so
+            // a timed-out ask_user otherwise leaves its dead chooser open
+            // locking the input until the turn ends; retire it by request id
+            // (the server already auto-picked the answer).
             for subcall in progress.subcalls.iter().filter(|subcall| {
                 matches!(
                     subcall.state,
@@ -462,8 +461,13 @@ fn handle_server_event_inner(
                 )
             }) {
                 if subcall.tool_call.name == "ask_user" {
+                    // ask_user request ids embed the subcall's full
+                    // ToolContext id (length-prefixed parent + subcall id);
+                    // compose the same id or this lookup never matches.
                     app.retire_decision_by_request_id(&format!(
-                        "decision-{}",
+                        "decision-{}:{}:{}",
+                        progress.tool_call_id.len(),
+                        progress.tool_call_id,
                         subcall.tool_call.id
                     ));
                 }
@@ -3504,12 +3508,9 @@ fn handle_server_event_inner(
         } => {
             if !app.is_processing {
                 // The turn that raised this question already ended on this
-                // client (cancel, timeout auto-pick, or fatal error). The
-                // event only arrives now because decision forwarding runs
-                // through its own task, which can lag the turn-end event.
-                // The server-side reply channel is gone with the turn, so
-                // showing the chooser would lock the input box on a question
-                // whose answer goes nowhere.
+                // client; decision forwarding lags the turn-end event, and
+                // the reply channel is gone, so showing the chooser would
+                // lock the input on a question whose answer goes nowhere.
                 crate::logging::warn(&format!(
                     "Ignoring stale DecisionRequest {request_id}: the turn already stopped"
                 ));
@@ -3532,19 +3533,16 @@ fn handle_server_event_inner(
                 answer_draft: String::new(),
             };
             if app.pending_decision.is_some() {
-                // A second ask_user while the first chooser is still open (e.g.
-                // two calls inside one batch): queue it instead of dropping the
-                // first question's reply channel. Answered in order once the
-                // visible chooser resolves.
+                // A second ask_user while the chooser is open: queue it
+                // instead of dropping the first reply channel; answered in
+                // order once the visible chooser resolves.
                 app.pending_decision_queue.push_back(new_decision);
                 app.set_status_notice("Another question is queued after the current one");
                 return true;
             }
-            // The chooser owns the keyboard from here on. Close any open
-            // inline picker (e.g. the /model preview) so its floating overlay
-            // does not sit on top of the chooser and hide keys that now
-            // belong to the question. The composer draft is untouched, so
-            // editing the input after the answer reopens the picker.
+            // The chooser owns the keyboard from here on; close any inline
+            // picker preview so it cannot sit atop the chooser. The draft is
+            // untouched, so editing the input after the answer reopens it.
             if app
                 .inline_interactive_state
                 .as_ref()
@@ -3552,19 +3550,21 @@ fn handle_server_event_inner(
             {
                 app.inline_interactive_state = None;
             }
-            // Scroll overlays (/help, changelog, model status, commit log,
-            // image preview) render instead of the chooser, so a hidden
-            // question would silently swallow Enter and auto-answer while
-            // the user believes they are reading the overlay. Close them so
-            // the question is visible before the chooser takes the keys.
+            // Scroll overlays and fullscreen pickers (/help, changelog, model
+            // status, commit log, image preview, session/login/account/usage)
+            // render instead of the chooser, hiding the question while it
+            // swallows Enter; close them all so it is visible and owns keys.
+            app.session_picker_overlay = None;
+            app.login_picker_overlay = None;
+            app.account_picker_overlay = None;
+            app.usage_overlay = None;
             app.panel_image_preview = None;
             app.commit_log_overlay = None;
             app.changelog_scroll = None;
             app.help_scroll = None;
             app.model_status_scroll = None;
             app.pending_decision = Some(new_decision);
-            // The turn now blocks on the human: publish `blocked` over OSC 9
-            // so herdr/herdr-webui surface the pane as needing attention.
+            // Turn blocked on the human: publish `blocked` via OSC 9 for herdr.
             crate::tui::app::decision_osc9::emit_decision_osc9(true);
             app.set_status_notice("Decision needed: pick a number, or type your own answer");
             true
