@@ -924,6 +924,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
             .create_session_with_options(CreateSessionOptions {
                 working_dir: Some("/project".into()),
                 system_prompt: prompt.clone(),
+                ..Default::default()
             })
             .expect("create session");
         assert_eq!(created.session_id, "created");
@@ -1080,9 +1081,9 @@ fn run_retains_abnormal_stop_and_filters_other_sessions() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
-                    pending_soft_interrupts: None,
                     success: None,
                     stop_reason: None,
+                    pending_soft_interrupts: None,
                 },
                 writer,
             );
@@ -1126,9 +1127,9 @@ fn failure_callback_receives_structured_stop_before_error() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
-                    pending_soft_interrupts: None,
                     success: None,
                     stop_reason: None,
+                    pending_soft_interrupts: None,
                 },
                 writer,
             );
