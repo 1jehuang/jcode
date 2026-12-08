@@ -347,11 +347,12 @@ fn draw_inline_decision(
             ]));
         }
         if decision.answer_draft.is_empty() {
+            let placeholder = format!(
+                "{}Type your own answer, then Enter",
+                ANSWER_CONTINUATION_INDENT
+            );
             lines.push(Line::from(Span::styled(
-                format!(
-                    "{}Type your own answer, then Enter",
-                    ANSWER_CONTINUATION_INDENT
-                ),
+                decision_truncate_display(&placeholder, inner.width as usize),
                 Style::default().fg(dim_color()),
             )));
         }
@@ -372,7 +373,7 @@ fn draw_inline_decision(
         DECISION_HINT_OPTIONS_ROW
     };
     let hint_line = Line::from(Span::styled(
-        hint,
+        decision_truncate_display(hint, inner.width as usize),
         Style::default().fg(rgb(120, 120, 150)).italic(),
     ));
     lines.push(hint_line);
