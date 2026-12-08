@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::journal::{PersistVectorMode, SessionJournalEntry, metadata_requires_snapshot};
 use super::reload_handoff::remove_reload_handoff;
 use super::storage_paths::{file_len_or_zero, session_journal_path_from_snapshot, session_path};
-use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub};
+use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub, SessionStatus};
 use crate::storage;
 
 /// Outcome of replaying one session journal file.
@@ -634,32 +634,32 @@ impl Session {
     }
 
     /// Permanently delete this session's persisted snapshot, journal, and any
-    /// reload handoff. Returns an error if the session cannot be resolved to a
-    /// snapshot path. Best-effort removals that fail are logged rather than
-    /// aborting, so a partial delete still surfaces as success when the primary
-    /// snapshot was removed.
+    /// reload handoff. Refuses to delete while the session is active (open in
+    /// the server) so that open sessions do not outlive deletion. Returns an
+    /// error if the session cannot be resolved to a snapshot path, or if any
+    /// persisted file cannot be removed (other than `NotFound`), so partial
+    /// deletion never surfaces as success.
     pub fn delete(&self) -> Result<()> {
+        if matches!(self.status, SessionStatus::Active) {
+            anyhow::bail!("Cannot delete session {}: it is currently active", self.id);
+        }
+
         let path = session_path(&self.id)?;
         let journal_path = session_journal_path_from_snapshot(&path);
         remove_reload_handoff(&self.id);
 
-        let mut removed = false;
         for candidate in [&path, &journal_path] {
             match std::fs::remove_file(candidate) {
-                Ok(()) => removed = true,
+                Ok(()) => {},
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    crate::logging::warn(&format!(
+                    anyhow::bail!(
                         "Cannot delete session {} file {}: {error}",
                         self.id,
                         candidate.display()
-                    ));
+                    );
                 }
             }
-        }
-
-        if !removed {
-            anyhow::bail!("No persisted session file found for {}", self.id);
         }
 
         crate::logging::info(&format!(
@@ -1085,7 +1085,7 @@ mod tests {
         session.persist_state.messages_len = 1;
 
         // Redirect JCODE_HOME into the temp dir so session_path lands there.
-        jcode_env::set_var("JCODE_HOME", dir.path());
+        let _home = jcode_env::EnvVarGuard::set_path("JCODE_HOME", dir.path());
 
         session.delete()?;
         assert!(!snapshot_path.exists(), "snapshot should be removed");
@@ -1103,7 +1103,7 @@ mod tests {
 
         let session = Session::create_with_id("session_missing".into(), None, None);
 
-        jcode_env::set_var("JCODE_HOME", dir.path());
+        let _home = jcode_env::EnvVarGuard::set_path("JCODE_HOME", dir.path());
 
         let error = session.delete().unwrap_err();
         assert!(
@@ -1127,7 +1127,7 @@ mod tests {
         let mut session = Session::create_with_id("session_handoff".into(), None, None);
         session.persist_state.snapshot_exists = true;
 
-        jcode_env::set_var("JCODE_HOME", dir.path());
+        let _home = jcode_env::EnvVarGuard::set_path("JCODE_HOME", dir.path());
 
         // Stash a fake reload-handoff next to the session.
         let handoff_dir = dir.path().join("reload-sessions");

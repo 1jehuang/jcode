@@ -995,6 +995,13 @@ impl SessionPicker {
             self.copy_notice = Some("No session selected".to_string());
             return Ok(OverlayAction::Continue);
         };
+        // External sessions (Claude Code, Codex, Pi, etc.) don't have local
+        // Jcode snapshots, so deletion is not available for them.
+        if session.source != SessionSource::Jcode {
+            self.pending_delete_session = None;
+            self.copy_notice = Some("Deletion unavailable for external session".to_string());
+            return Ok(OverlayAction::Continue);
+        }
         if self.pending_delete_session.as_ref()
             .map(|pending| pending.id == session.id)
             .unwrap_or(false)
@@ -1554,6 +1561,14 @@ impl SessionPicker {
     /// Release events must not trigger navigation, editing, or selection.
     fn handle_key_event(&mut self, key: event::KeyEvent) -> Result<OverlayAction> {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return Ok(OverlayAction::Continue);
+        }
+        // Destructive session delete requires a fresh press after release,
+        // not a key repeat. Holding Ctrl+W must not arm or confirm deletion.
+        if key.kind == KeyEventKind::Repeat
+            && key.code == KeyCode::Char('w')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
             return Ok(OverlayAction::Continue);
         }
         let key = jcode_tui_core::korean_input::normalize_key_event(key);
