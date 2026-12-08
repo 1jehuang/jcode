@@ -27,7 +27,7 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
     app.is_remote = true;
     app.remote_provider_name = Some("Anthropic".into());
     app.remote_provider_model = Some("claude-sonnet-4".into());
-    app.session.route_api_method = Some("claude-oauth@claude-1".into());
+    app.session.route_api_method = Some("claude-oauth@claude-otter".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     let mut target = openai_oauth_route("gpt-5.4");
     target.api_method = "openai-oauth@openai-2".into();
@@ -48,7 +48,7 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
         from_provider: "claude".into(),
         from_label: "Anthropic".into(),
         to_provider: "openai".into(),
-        to_label: "OpenAI secondary".into(),
+        to_label: "OpenAI fox".into(),
         target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
         reason: "OAuth usage exhausted".into(),
         estimated_input_chars: 400,
@@ -124,7 +124,10 @@ fn test_remote_definitive_exhaustion_immediately_stages_exact_route_not_resend()
             .pending_automatic_failover_route
             .as_ref()
             .expect("immediate route switch");
-        assert_eq!(target.routed_model_spec(), "openai-oauth@openai-2:gpt-5.4");
+        assert_eq!(
+            target.routed_model_spec(),
+            "openai-oauth@openai-2:gpt-5.4"
+        );
         assert!(app.pending_fallback_resend.is_some());
         assert!(app.pending_fallback_offer.is_none());
         assert_eq!(app.remote_provider_name.as_deref(), Some("Anthropic"));
@@ -268,7 +271,7 @@ fn test_remote_generic_auth_error_arms_countdown_for_exact_pool_route() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_accounts();
+        seed_failover_openai_fox();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -300,7 +303,7 @@ fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
                 provider_name: Some("Anthropic".into()),
                 error: None,
                 provider_oauth_email: None,
-                provider_oauth_account_label: Some("claude-1".into()),
+                provider_oauth_account_label: Some("claude-otter".into()),
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
                 context_window: None,
@@ -339,7 +342,7 @@ fn test_remote_failover_stops_when_cross_route_retry_budget_is_spent() {
             from_provider: "claude".into(),
             from_label: "Anthropic".into(),
             to_provider: "openai".into(),
-            to_label: "OpenAI secondary".into(),
+            to_label: "OpenAI fox".into(),
             target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
             reason: "OAuth usage exhausted".into(),
             estimated_input_chars: 0,
@@ -378,7 +381,7 @@ fn test_remote_manual_fallback_waits_for_request_dispatch() {
         assert!(app.pending_route_selection.is_some());
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-1")
+            Some("claude-oauth@claude-otter")
         );
         rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
         assert!(!app.is_processing);
@@ -544,7 +547,7 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_accounts();
+        seed_failover_openai_fox();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -554,11 +557,11 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
         app.session.route_api_method = Some("claude-api".into());
         app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
         let mut preferred = claude_oauth_route("claude-sonnet-4");
-        preferred.api_method = "claude-oauth@claude-1".into();
+        preferred.api_method = "claude-oauth@claude-otter".into();
         app.remote_model_options.insert(0, preferred);
         let mut pool = crate::auth::account_pool::AccountPool {
             members: vec!["anthropic-api".into(), "openai:openai-2".into()],
-            excluded: vec!["claude:claude-1".into()],
+            excluded: vec!["claude:claude-otter".into()],
             ..Default::default()
         };
         pool.save().unwrap();
@@ -604,7 +607,7 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_accounts();
+        seed_failover_openai_fox();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -640,7 +643,7 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_accounts();
+        seed_failover_openai_fox();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -685,13 +688,13 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, mut remote) = remote_exact_failover_fixture();
-        app.session.route_api_method = Some("claude-oauth@claude-1".into());
+        app.session.route_api_method = Some("claude-oauth@claude-otter".into());
         app.pending_provider_failover.as_mut().unwrap().deadline =
             Instant::now() - Duration::from_secs(1);
         app.maybe_progress_provider_failover_countdown();
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-1")
+            Some("claude-oauth@claude-otter")
         );
         app.remote_model_switch_in_flight = true;
         app.pending_automatic_failover_request_id = Some(22);
@@ -734,7 +737,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
         );
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-1")
+            Some("claude-oauth@claude-otter")
         );
         assert_eq!(
             app.remote_provider_model.as_deref(),

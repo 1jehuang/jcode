@@ -47,7 +47,7 @@ fn test_local_failover_revalidates_pool_after_countdown() {
             from_provider: "claude".into(),
             from_label: "Anthropic".into(),
             to_provider: "openai".into(),
-            to_label: "OpenAI secondary".into(),
+            to_label: "OpenAI fox".into(),
             target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
             reason: "OAuth usage exhausted".into(),
             estimated_input_chars: 400,
@@ -211,8 +211,10 @@ fn test_provider_failure_extracts_json_message_and_retains_full_diagnostics() {
 #[test]
 fn test_local_quota_failure_records_only_exhausted_account_cooldown() {
     with_temp_jcode_home(|| {
-        seed_failover_openai_accounts();
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some("openai-1"));
+        seed_failover_openai_fox();
+        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
+            "openai-1",
+        ));
         let mut app = create_test_app();
         app.session.route_api_method = Some("openai-oauth@openai-1".into());
         app.offer_fallback_after_error("429 usage limit reached; quota exhausted");
@@ -224,7 +226,9 @@ fn test_local_quota_failure_records_only_exhausted_account_cooldown() {
             "openai",
             Some("openai-2"),
         );
-        crate::provider::clear_openai_provider_unavailability_for_account_label(Some("openai-1"));
+        crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
+            "openai-1",
+        ));
         assert!(exhausted.is_some());
         assert!(sibling.is_none());
     });
@@ -332,7 +336,8 @@ impl Provider for SwitchableMockProvider {
     }
 
     fn oauth_account_label(&self) -> Option<String> {
-        (self.active_provider.lock().unwrap().as_str() == "openai").then(|| "openai-1".to_string())
+        (self.active_provider.lock().unwrap().as_str() == "openai")
+            .then(|| "openai-1".to_string())
     }
 
     fn model(&self) -> String {
@@ -360,7 +365,7 @@ impl Provider for SwitchableMockProvider {
     }
 }
 
-fn seed_failover_openai_accounts() {
+fn seed_failover_openai_fox() {
     for label in ["openai-1", "openai-2"] {
         let refresh = format!("tui-failover-fixture-refresh-{label}");
         let saved = crate::auth::codex::upsert_account_from_tokens(
@@ -383,7 +388,7 @@ fn seed_failover_openai_accounts() {
 
 fn create_switchable_test_app(initial_provider: &str) -> (App, StdArc<StdMutex<String>>) {
     ensure_test_jcode_home_if_unset();
-    seed_failover_openai_accounts();
+    seed_failover_openai_fox();
     // The Claude test source is explicitly enrolled as a metered API route.
     let mut pool = crate::auth::account_pool::AccountPool::load();
     pool.members.push("anthropic-api".into());
@@ -1129,8 +1134,8 @@ fn test_local_failover_revalidates_runtime_source_pool_at_expiry() {
                 from_provider: "stale-provider".into(),
                 from_label: "Previous account".into(),
                 to_provider: "openai".into(),
-                to_label: "OpenAI secondary".into(),
-                target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
+                to_label: "OpenAI fox".into(),
+            target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
                 reason: "OAuth usage exhausted".into(),
                 estimated_input_chars: 400,
                 estimated_input_tokens: 100,
