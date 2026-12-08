@@ -69,9 +69,6 @@ pub(super) fn apply_cycle_model(
             &agent.provider_name(),
             None,
         );
-        super::provider_control::persist_confirmed_model_default(
-            &next_model,
-            provider_key.as_deref(),
-        );
+        super::persist_confirmed_model_default(&next_model, provider_key.as_deref());
     }
 }
