@@ -89,8 +89,13 @@ async fn call(
     };
     let line = serde_json::to_string(&frame).unwrap() + "\n";
     to_worker.write_all(line.as_bytes()).await.unwrap();
-    let line = from_worker.next_line().await.unwrap().unwrap();
-    serde_json::from_str(&line).unwrap()
+    loop {
+        let line = from_worker.next_line().await.unwrap().unwrap();
+        match serde_json::from_str(&line).unwrap() {
+            Frame::HandoffRequest { id: requested } => assert_eq!(requested, id),
+            result => return result,
+        }
+    }
 }
 
 /// The worker performs file and shell work in its own directory, and

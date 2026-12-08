@@ -94,6 +94,9 @@ enum Frame {
     Cancel {
         id: u64,
     },
+    HandoffRequest {
+        id: u64,
+    },
     ProbeEnv {
         id: u64,
         working_dir: Option<PathBuf>,
@@ -474,7 +477,8 @@ pub fn has_remote_worker(session_id: &str) -> bool {
     session_worker_config(session_id).is_some()
 }
 
-type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<ToolOutput>>>>>;
+// None relays the worker's deadline; Some carries its final result.
+type Pending = Arc<StdMutex<HashMap<u64, mpsc::UnboundedSender<Result<Option<ToolOutput>>>>>>;
 type PendingEnv = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<WorkerEnvInfo>>>>>;
 type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOutcome>>>>>;
 
@@ -567,7 +571,7 @@ where
                         && tx
                             .send(match error {
                                 Some(error) => Err(anyhow::anyhow!("{error}")),
-                                None => Ok(ToolOutput {
+                                None => Ok(Some(ToolOutput {
                                     output,
                                     title,
                                     metadata,
@@ -579,13 +583,23 @@ where
                                             label: image.label,
                                         })
                                         .collect(),
-                                }),
+                                })),
                             })
                             .is_err()
                     {
                         crate::logging::debug(&format!(
                             "Execution result receiver dropped for call {id}"
                         ));
+                    }
+                }
+                Ok(Frame::HandoffRequest { id }) => {
+                    if let Some(tx) = reader_pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&id)
+                        && tx.send(Ok(None)).is_err()
+                    {
+                        crate::logging::debug("Execution handoff receiver dropped");
                     }
                 }
                 Ok(Frame::EnvInfo { id, info }) => {
@@ -778,7 +792,7 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
 async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let (client, configured_dir) = client_for(&ctx.session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = oneshot::channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     client
         .pending
         .lock()
@@ -808,12 +822,21 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
                 env_hint(&ctx.session_id)
             )
         })?;
-    let result = rx.await.map_err(|_| {
-        anyhow::anyhow!(
-            "execution worker disconnected.{}",
-            env_hint(&ctx.session_id)
-        )
-    })?;
+    let result = loop {
+        match rx.recv().await {
+            Some(Ok(None)) => {
+                super::handoff::request_handoff();
+            }
+            Some(Ok(Some(output))) => break Ok(output),
+            Some(Err(error)) => break Err(error),
+            None => {
+                return Err(anyhow::anyhow!(
+                    "execution worker disconnected.{}",
+                    env_hint(&ctx.session_id)
+                ));
+            }
+        }
+    };
     guard.armed = false;
     result.map_err(|e| {
         let text = e.to_string();

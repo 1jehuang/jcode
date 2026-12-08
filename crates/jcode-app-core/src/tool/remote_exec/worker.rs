@@ -115,7 +115,18 @@ where
                         };
                         let call = registry.execute_local(&name, input, ctx);
                         if outer_handoff {
-                            super::super::handoff::scope(call).await
+                            let handoff = jcode_agent_runtime::InterruptSignal::new();
+                            let (_owner, call) =
+                                super::super::handoff::scope_with_task(call, handoff.clone());
+                            tokio::pin!(call);
+                            tokio::select! {
+                                biased;
+                                result = &mut call => result,
+                                _ = handoff.notified() => {
+                                    if results.send(Frame::HandoffRequest { id }).is_err() { return; }
+                                    call.await
+                                }
+                            }
                         } else {
                             call.await
                         }
@@ -207,6 +218,7 @@ where
                 Frame::Result { .. }
                 | Frame::EnvInfo { .. }
                 | Frame::HookResult { .. }
+                | Frame::HandoffRequest { .. }
                 | Frame::OutputChunk { .. },
             )
             | Err(_) => {}

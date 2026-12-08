@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(unix)]
+#[path = "handoff_deadline_cleanup_tests.rs"]
+mod deadline_cleanup;
+
 #[tokio::test(start_paused = true)]
 async fn configured_streaming_budget_and_disabled_handoff() {
     for budget in [Duration::from_millis(25), Duration::from_secs(12)] {
@@ -907,7 +911,7 @@ mod bash_completion {
         );
     }
 
-    struct NoRequestProvider;
+    pub(super) struct NoRequestProvider;
 
     #[async_trait::async_trait]
     impl Provider for NoRequestProvider {
