@@ -34,7 +34,7 @@ fn remote_app() -> App {
 
 fn laptop_settings() -> (std::path::PathBuf, Vec<u8>) {
     // Both roots stay inside the house helper's disposable child-process home.
-    let home = std::env::var_os("JCODE_HOME").unwrap();
+    let home = jcode_env::var_os("JCODE_HOME").unwrap();
     crate::env::set_var("JCODE_GLOBAL_HOME", &home);
     let path = std::path::PathBuf::from(home).join("config.toml");
     let bytes = b"[autoreview]\nmodel = \"laptop-review-only\"\n[agents]\nswarm_model = \"laptop-swarm-only\"\n";

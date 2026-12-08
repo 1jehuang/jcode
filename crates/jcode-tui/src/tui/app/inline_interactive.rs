@@ -27,6 +27,7 @@ mod openers;
 mod preview;
 #[path = "inline_interactive/preview_request.rs"]
 mod preview_request;
+pub(crate) use helpers::{AgentModelsPickerView, agent_models_picker_view};
 use helpers::{
     agent_model_default_summary, agent_model_target_label, agent_model_target_slug,
     catchup_candidates, catchup_queue_position, model_entry_base_name, model_entry_saved_spec,
@@ -337,32 +338,6 @@ fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
             .entries
             .iter()
             .any(|entry| matches!(entry.action, PickerAction::Model))
-}
-
-/// Which `/agents` view is open, if any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AgentModelsPickerView {
-    /// The role list (swarm, review, judge, memory, ambient).
-    Targets,
-    /// The model list for one role.
-    Models(crate::tui::AgentModelTarget),
-}
-
-pub(crate) fn agent_models_picker_view(
-    picker: &InlineInteractiveState,
-) -> Option<AgentModelsPickerView> {
-    if picker.kind != PickerKind::Model {
-        return None;
-    }
-    if picker.is_agent_target_picker() {
-        return Some(AgentModelsPickerView::Targets);
-    }
-    picker.entries.iter().find_map(|entry| match entry.action {
-        PickerAction::AgentModelChoice { target, .. } => {
-            Some(AgentModelsPickerView::Models(target))
-        }
-        _ => None,
-    })
 }
 
 fn key_char_eq_ignore_ascii_case(code: KeyCode, expected: char) -> bool {
@@ -1031,7 +1006,7 @@ impl App {
             self.cursor_pos = 0;
         }
 
-        if std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: cache_hit=true, remote={}, simplified={}, routes={}, models={}, entries={}, total={}ms",
                 self.is_remote,
@@ -1783,7 +1758,7 @@ impl App {
         let entries_ms = entries_started.elapsed().as_millis();
         let total_ms = picker_started.elapsed().as_millis();
 
-        if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: remote={}, simplified={}, routes={}, models={}, entries={}, routes={}ms, grouping={}ms, timestamps={}ms, entries_sort={}ms, total={}ms",
                 is_remote,
@@ -2620,7 +2595,7 @@ impl App {
         }
 
         let default_cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
         let mut names = Vec::with_capacity(targets.len());
@@ -2936,7 +2911,7 @@ impl App {
 
         let exe = launch_client_executable();
         let cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
 

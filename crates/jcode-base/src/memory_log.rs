@@ -49,7 +49,7 @@ impl MemoryLogger {
 }
 
 fn log_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".jcode").join("logs"))
+    jcode_env::home_dir().map(|h| h.join(".jcode").join("logs"))
 }
 
 fn ensure_logger(date: &str) -> bool {

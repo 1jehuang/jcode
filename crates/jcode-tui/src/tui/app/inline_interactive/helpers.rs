@@ -537,3 +537,29 @@ mod tests {
         serde_json::to_string(&selection).expect("Grok Build route selection must serialize");
     }
 }
+
+pub(crate) fn agent_models_picker_view(
+    picker: &InlineInteractiveState,
+) -> Option<AgentModelsPickerView> {
+    if picker.kind != PickerKind::Model {
+        return None;
+    }
+    if picker.is_agent_target_picker() {
+        return Some(AgentModelsPickerView::Targets);
+    }
+    picker.entries.iter().find_map(|entry| match entry.action {
+        PickerAction::AgentModelChoice { target, .. } => {
+            Some(AgentModelsPickerView::Models(target))
+        }
+        _ => None,
+    })
+}
+
+/// Which `/agents` view is open, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentModelsPickerView {
+    /// The role list (swarm, review, judge, memory, ambient).
+    Targets,
+    /// The model list for one role.
+    Models(crate::tui::AgentModelTarget),
+}

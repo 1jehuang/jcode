@@ -461,13 +461,13 @@ fn pdf_fallback_crops_recolors_and_produces_a_cached_png() {
 #[test]
 fn installed_toolchain_renders_gaussian_integral_when_available() {
     let toolchain = Toolchain::from_environment();
-    let has_pdf_fallback = Command::new(&toolchain.pdflatex)
+    let has_pdf_fallback = jcode_env::command(&toolchain.pdflatex)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
-        && Command::new(&toolchain.pdftocairo)
+        && jcode_env::command(&toolchain.pdftocairo)
             .arg("-v")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -491,13 +491,13 @@ fn installed_toolchain_renders_gaussian_integral_when_available() {
 #[test]
 fn installed_toolchain_scales_simple_math_for_tall_terminal_cells_when_available() {
     let toolchain = Toolchain::from_environment();
-    let has_pdf_fallback = Command::new(&toolchain.pdflatex)
+    let has_pdf_fallback = jcode_env::command(&toolchain.pdflatex)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
-        && Command::new(&toolchain.pdftocairo)
+        && jcode_env::command(&toolchain.pdftocairo)
             .arg("-v")
             .stdout(Stdio::null())
             .stderr(Stdio::null())

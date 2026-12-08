@@ -1,57 +1,14 @@
 //! Exact-output legacy comparison and opt-in real thread CPU/allocation probe.
 use super::native_display_legacy::*;
 use super::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
 
-thread_local! {
-    static COUNTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
-}
-struct CountingAllocator;
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-fn record(bytes: usize) {
-    let _ = COUNTS.try_with(|counts| {
-        if let Some((calls, total)) = counts.get() {
-            counts.set(Some((calls + 1, total + bytes as u64)));
-        }
-    });
-}
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record(size);
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 /// Counts allocation/reallocation requests and requested bytes, not RSS or live memory.
 pub(super) fn measure_allocations<T>(f: impl FnOnce() -> T) -> (T, (u64, u64)) {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            COUNTS.with(|counts| counts.set(None));
-        }
-    }
-    COUNTS.with(|counts| {
-        assert!(counts.get().is_none());
-        counts.set(Some((0, 0)));
-    });
-    let reset = Reset;
-    let value = f();
-    let counts = COUNTS.with(|counts| counts.get().unwrap());
-    drop(reset);
-    (value, counts)
+    let (value, c) = jcode_alloc_counter::count_thread(f);
+    (value, (c.calls, c.bytes))
 }
 #[cfg(target_os = "linux")]
 pub(super) fn thread_cpu_ns() -> u64 {
@@ -68,6 +25,8 @@ pub(super) fn thread_cpu_ns() -> u64 {
         nanoseconds: 0,
     };
     // Linux CLOCK_THREAD_CPUTIME_ID, no libc package dependency required.
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut time) }, 0);
     time.seconds as u64 * 1_000_000_000 + time.nanoseconds as u64
 }

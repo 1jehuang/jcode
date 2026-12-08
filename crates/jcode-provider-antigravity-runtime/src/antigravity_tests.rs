@@ -75,6 +75,14 @@ async fn rpc_streams_only_agent_text_and_retains_transport_across_turns() {
                 let event = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}});
                 sw.write_all(format!("{event}\n").as_bytes()).await.unwrap();
             }
+            for (session, used) in [
+                ("other", json!(800)),
+                ("own-session", json!("malformed")),
+                ("own-session", json!(123)),
+            ] {
+                let event = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","used":used,"size":1000}}});
+                sw.write_all(format!("{event}\n").as_bytes()).await.unwrap();
+            }
             let response = json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}});
             sw.write_all(format!("{response}\n").as_bytes())
                 .await
@@ -92,6 +100,9 @@ async fn rpc_streams_only_agent_text_and_retains_transport_across_turns() {
         ));
         assert!(
             matches!(rx.recv().await.unwrap().unwrap(), StreamEvent::TextDelta(s) if s == "hello")
+        );
+        assert!(
+            matches!(rx.recv().await.unwrap().unwrap(), StreamEvent::StatusDetail { detail } if detail == "Antigravity context: 123/1000 tokens")
         );
         assert!(rx.try_recv().is_err());
     }

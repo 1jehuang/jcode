@@ -4,7 +4,7 @@ use super::*;
 fn relative_global_home_uses_launcher_working_directory() {
     use std::os::unix::fs::PermissionsExt;
     const ROOT: &str = "JCODE_SDK_RELATIVE_HOME_TEST_ROOT";
-    if let Some(root) = std::env::var_os(ROOT) {
+    if let Some(root) = jcode_env::var_os(ROOT) {
         let root = fs::canonicalize(root).unwrap();
         let binary = root.join("capture-home");
         let captured = root.join("captured-home");
@@ -34,7 +34,7 @@ fn relative_global_home_uses_launcher_working_directory() {
         assert!(launch_instance(&options).is_err());
         assert_eq!(
             fs::read_to_string(root.join("instance/config.toml")).unwrap(),
-            if std::env::var_os("JCODE_GLOBAL_HOME").is_some() {
+            if jcode_env::var_os("JCODE_GLOBAL_HOME").is_some() {
                 "private settings"
             } else {
                 "shared settings"
@@ -48,7 +48,7 @@ fn relative_global_home_uses_launcher_working_directory() {
     }
     for nested in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut command = jcode_env::command(std::env::current_exe().unwrap());
         command
             .args([
                 "--exact",
@@ -120,7 +120,7 @@ fn swarm_model_reaches_runtime_and_overrides_generic_environment() {
         format!(
             "inherit|{}",
             std::path::absolute(
-                std::env::var_os("JCODE_GLOBAL_HOME")
+                jcode_env::var_os("JCODE_GLOBAL_HOME")
                     .map(PathBuf::from)
                     .unwrap_or_else(user_jcode_home)
             )
@@ -212,7 +212,7 @@ fn dropping_an_ephemeral_instance_stops_its_bridge_and_removes_its_home() {
         .keep();
     let runtime_dir = home.join("run");
     fs::create_dir(&runtime_dir).expect("runtime dir");
-    let child = Command::new("sleep")
+    let child = jcode_env::command("sleep")
         .arg("30")
         .spawn()
         .expect("sleep child");
@@ -244,7 +244,7 @@ struct StandInDaemon {
 
 impl StandInDaemon {
     fn spawn() -> Self {
-        let mut child = Command::new("sleep")
+        let mut child = jcode_env::command("sleep")
             .arg("30")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -289,10 +289,8 @@ impl StandInDaemon {
 impl Drop for StandInDaemon {
     fn drop(&mut self) {
         if self.is_running() {
-            // SAFETY: the reaper has not reaped the child yet, so this pid still names it.
-            unsafe {
-                libc::kill(self.pid, libc::SIGKILL);
-            }
+            // The reaper has not reaped the child yet, so this pid still names it.
+            let _ = jcode_sys::kill(self.pid, libc::SIGKILL);
         }
     }
 }

@@ -255,14 +255,14 @@ impl Config {
     /// every instance. Normal processes have no override and use their local
     /// config as before.
     pub(crate) fn global_path() -> Option<PathBuf> {
-        std::env::var_os("JCODE_GLOBAL_HOME")
+        jcode_env::var_os("JCODE_GLOBAL_HOME")
             .map(PathBuf::from)
             .map(|home| home.join("config.toml"))
             .or_else(Self::path)
     }
 
     fn apply_global_agent_defaults(config: &mut Self) -> anyhow::Result<()> {
-        let Some(global_home) = std::env::var_os("JCODE_GLOBAL_HOME") else {
+        let Some(global_home) = jcode_env::var_os("JCODE_GLOBAL_HOME") else {
             return Ok(());
         };
         let path = PathBuf::from(global_home).join("config.toml");
@@ -512,7 +512,7 @@ impl Config {
             return false;
         };
         let sessions_dir = jcode_dir.join("sessions");
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = jcode_env::home_dir() else {
             return false;
         };
 
@@ -823,7 +823,7 @@ impl Config {
             path,
             metadata.as_ref().and_then(|meta| meta.modified().ok()),
             metadata.as_ref().map(std::fs::Metadata::len),
-            std::env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
+            jcode_env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
         );
         if let Ok(guard) = TRUSTED_EXTERNAL_AUTH_MEMO.lock()
             && let Some((cached_key, lists)) = guard.as_ref()
@@ -982,7 +982,7 @@ mod issue_1056_tests {
 
     impl EnvGuard {
         fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, previous }
         }
