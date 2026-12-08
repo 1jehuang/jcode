@@ -52,7 +52,12 @@ async fn assert_adopted_owner_cancelled(reload: bool) -> Result<()> {
     });
     let info = manager.adopt("agentgrep", "cancel-owner", handle).await;
     if reload {
-        assert_eq!(manager.abort_live_tasks_for_reload().await, 1);
+        assert_eq!(
+            manager
+                .abort_live_tasks_for_reload_with_grace(Duration::ZERO)
+                .await,
+            1
+        );
     } else {
         assert!(manager.cancel(&info.task_id).await?);
     }
@@ -834,7 +839,7 @@ async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
 
     // A child process that has already exited and been reaped gives us a PID
     // that is provably not running.
-    let mut child = std::process::Command::new("true")
+    let mut child = jcode_env::command("true")
         .spawn()
         .map_err(|err| anyhow!("spawn child: {err}"))?;
     let dead_pid = child.id();
@@ -1177,3 +1182,6 @@ async fn sweep_counts_tasks_and_skips_settled_files() -> Result<()> {
     assert!(manager.settled.lock().await.is_empty());
     Ok(())
 }
+
+#[path = "tests/reload_grace.rs"]
+mod reload_grace;

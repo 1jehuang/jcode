@@ -100,7 +100,7 @@ mod tests {
 
     fn with_selfdev_env_removed<T>(f: impl FnOnce() -> T) -> T {
         let _guard = lock_test_env();
-        let previous = std::env::var_os(SELFDEV_ENV);
+        let previous = jcode_env::var_os(SELFDEV_ENV);
         crate::env::remove_var(SELFDEV_ENV);
         let result = f();
         if let Some(value) = previous {

@@ -72,11 +72,11 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 
 #[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // SAFETY: killpg only sends a signal to the process group we created.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-        }
+    if let Some(pid) = pid
+        && let Err(error) = jcode_sys::kill_group(pid as i32, libc::SIGKILL)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        crate::logging::warn(&format!("Hook process group cleanup failed: {error}"));
     }
 }
 
@@ -188,7 +188,7 @@ mod cancellation_tests {
     async fn cancelling_stdin_delivery_stops_hook_descendants() {
         let temp = tempfile::tempdir().unwrap();
         let pid_file = temp.path().join("child.pid");
-        let mut command = std::process::Command::new("/bin/sh");
+        let mut command = jcode_env::command("/bin/sh");
         command
             .args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "cancel-fixture"])
             .arg(&pid_file);
@@ -224,8 +224,8 @@ mod cancellation_tests {
         .is_ok();
         if !stopped {
             // Clean up this fixture's still-live descendant before reporting the failure.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGKILL) {
+                assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
             }
             tokio::time::timeout(Duration::from_secs(2), async {
                 while crate::platform::is_process_running(pid) {

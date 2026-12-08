@@ -281,7 +281,7 @@ async fn blocked_mcp_reconnect_keeps_socket_controls_and_requester_identity() {
     let started = home._home.path().join("started");
     let release = home._home.path().join("release");
     assert!(
-        std::process::Command::new("mkfifo")
+        jcode_env::command("mkfifo")
             .args([&started, &release])
             .status()
             .unwrap()
@@ -437,7 +437,7 @@ async fn accepted_disconnect_finishes_after_requester_leaves(switch_session: boo
     let release = home._home.path().join("shutdown-release");
     let launches = home._home.path().join("launches");
     assert!(
-        std::process::Command::new("mkfifo")
+        jcode_env::command("mkfifo")
             .args([&entered, &release])
             .status()
             .unwrap()

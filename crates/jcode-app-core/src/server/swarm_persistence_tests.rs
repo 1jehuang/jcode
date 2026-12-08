@@ -18,7 +18,7 @@ impl Drop for EnvGuard {
 
 fn test_env(dir: &tempfile::TempDir) -> EnvGuard {
     let lock = storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
     EnvGuard {
         _lock: lock,

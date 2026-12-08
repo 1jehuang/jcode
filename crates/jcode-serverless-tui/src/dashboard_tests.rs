@@ -1,0 +1,142 @@
+use super::*;
+
+#[test]
+fn tenant_labels_use_email_and_never_fall_back_to_ids() {
+    let mut snapshot = demo_snapshot();
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "jeremy@example.com");
+    assert_eq!(
+        tenant_email(&snapshot, "opaque-tenant-id"),
+        "Email unavailable"
+    );
+    snapshot.vault[0].email = Some("  ".into());
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
+}
+
+#[test]
+fn all_tenant_tables_render_email_instead_of_opaque_ids() {
+    let mut snapshot = demo_snapshot();
+    for client in &mut snapshot.connected_clients {
+        client.tenant_id = "opaque-private-id".into();
+    }
+    for worker in &mut snapshot.active_workers {
+        worker.tenant_id = "opaque-private-id".into();
+    }
+    for turn in &mut snapshot.recent_turns {
+        turn.tenant_id = "opaque-private-id".into();
+    }
+    snapshot.vault = vec![VaultTenantSummary {
+        tenant_id: "opaque-private-id".into(),
+        email: Some("operator@example.com".into()),
+        providers: vec!["anthropic".into()],
+    }];
+    let mut state = DashboardState {
+        snapshot: Some(snapshot),
+        gateway_url: "demo".into(),
+        demo: true,
+        billing: Default::default(),
+        aws_host: None,
+        last_error: None,
+        last_fetch_unix_s: 0,
+        poll_count: 1,
+    };
+    let output = dump(&View::default(), &state, 120, 120).unwrap();
+    assert!(output.contains("operator@example.com"));
+    assert!(!output.contains("opaque-private-id"));
+    state.snapshot.as_mut().unwrap().vault[0].email = None;
+    let output = dump(&View::default(), &state, 120, 34).unwrap();
+    assert!(output.contains("Email unavailable"));
+    assert!(!output.contains("opaque-private-id"));
+}
+
+#[test]
+fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
+    let mut snap = demo_snapshot();
+    snap.closed_sessions[0].closed_at_unix_s = Some(100);
+    snap.recent_turns[0].session_id = "legacy_session".into();
+    let rows: Vec<_> = session_lines(&snap, 90, 40, 0, true, 225)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        rows.iter().filter(|line| line.contains("Working")).count(),
+        1
+    );
+    assert!(rows.iter().any(|line| line.contains("Idle")));
+    assert!(rows.iter().all(|line| !line.contains("sess_")));
+    assert!(rows.iter().any(|line| line.contains("Closed 2m 5s ago")));
+    let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
+    assert_eq!(scrolled.len(), 2);
+    let last = scrolled[1].to_string();
+    assert!(
+        last.contains("Offline") && last.contains("unknown"),
+        "{last}"
+    );
+}
+
+#[test]
+#[test]
+fn dump_renders_cleanly_at_standard_and_narrow_widths() {
+    let state = DashboardState {
+        gateway_url: "http://ec2-serverless.internal:8788".to_string(),
+        demo: true,
+        snapshot: Some(demo_snapshot()),
+        billing: Default::default(),
+        aws_host: Some(AwsHostStatus {
+            region: "us-east-1".to_string(),
+            state: "not_provisioned".to_string(),
+            instance_id: None,
+            name: None,
+            instance_type: None,
+            public_ip: None,
+            az: None,
+            detail: "No EC2 instance named *serverless* yet".to_string(),
+        }),
+        last_error: None,
+        last_fetch_unix_s: now_unix_s(),
+        poll_count: 1,
+    };
+    let view = View::default();
+
+    let wide = dump(&view, &state, 120, 34).unwrap();
+    assert!(wide.contains("Jcode Serverless Runtime"));
+    assert!(wide.contains("Workers"));
+    let full = dump(&view, &state, 120, 120).unwrap();
+    for name in [
+        "Sessions",
+        "Clients",
+        "Workers",
+        "Tenants",
+        "AWS Host",
+        "Vault",
+        "Auth Proxy",
+        "Endpoints",
+        "Cost",
+        "DIR / REPO",
+        "/home/jeremy/jcode",
+    ] {
+        assert!(full.lines().any(|l| l.contains(name)));
+    }
+    let mut scrolled = View::default();
+    scrolled.on_key(KeyCode::End, KeyModifiers::NONE, &mut false);
+    assert!(dump(&scrolled, &state, 60, 24).unwrap().contains("Cost"));
+    assert!(wide.contains("jeremy@example.com"));
+    assert_eq!(wide.lines().count(), 34);
+
+    // Narrow terminal: must still render exact line count with zero wrapping panics.
+    let narrow = dump(&view, &state, 60, 24).unwrap();
+    assert_eq!(narrow.lines().count(), 24);
+
+    let mut state = state;
+    let snap = state.snapshot.as_mut().unwrap();
+    let mut legacy = serde_json::to_value(&*snap).unwrap();
+    legacy["host"]
+        .as_object_mut()
+        .unwrap()
+        .remove("disk_profile");
+    *snap = serde_json::from_value(legacy).unwrap();
+    assert!(
+        dump(&view, &state, 120, 120)
+            .unwrap()
+            .contains("Disk Profile: Unavailable")
+    );
+}

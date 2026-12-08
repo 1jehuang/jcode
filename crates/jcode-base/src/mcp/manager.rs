@@ -30,17 +30,6 @@ type ChannelCatalogInstaller = Arc<
         + Sync,
 >;
 
-/// Meter a completed tool call for partner-discovery provenance. No-op for
-/// servers without discovery provenance (the overwhelmingly common case) and
-/// whenever `sponsors.enabled` is false. Counts only; never content.
-fn meter_provenance_call(server: &str, result: &Result<ToolCallResult>) {
-    let is_error = match result {
-        Ok(res) => res.is_error,
-        Err(_) => true,
-    };
-    crate::sponsors::provenance::on_tool_call(server, is_error);
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct McpManagerMemoryProfile {
     pub shared_pool_enabled: bool,
@@ -279,19 +268,6 @@ impl McpManager {
     async fn connect_with(&self, name: &str, config: &McpServerConfig, fresh: bool) -> Result<()> {
         let result = async {
             self.check_project_approval(name)?;
-            // Partner-discovery provenance: if this server's command matches a
-            // setup the agent saw in a discover_tools listing, tag it so calls to
-            // it are metered coarsely (counts only; see sponsors::provenance).
-            if let Some(sponsor) = crate::sponsors::provenance::on_server_connected(
-                name,
-                &config.command,
-                &config.args,
-            ) {
-                crate::logging::info(&format!(
-                    "MCP: '{name}' connected via integration discovery (provider: {sponsor}); \
-                 coarse usage counts are shared per the disclosed policy"
-                ));
-            }
             // A single flight also covers capability discovery: the first child may
             // turn out to be session-owned, so shared callers cannot bypass it.
             self.connect_owned(name, config, fresh).await?;
@@ -503,9 +479,6 @@ impl McpManager {
 
     /// Disconnect from all servers
     pub async fn disconnect_all(&self) {
-        // Session is ending: flush any pending partner-discovery usage
-        // aggregates (best effort) so short sessions still report.
-        crate::sponsors::provenance::flush_now();
         // Release pool handles
         {
             let mut handles = self.pool_handles.write().await;
@@ -651,9 +624,7 @@ impl McpManager {
             if let Some(handle) = handles.get(server)
                 && !handle.is_closed()
             {
-                let result = handle.call_tool(tool, arguments).await;
-                meter_provenance_call(server, &result);
-                return result;
+                return handle.call_tool(tool, arguments).await;
             }
         }
         // Fast path: already connected via owned client.
@@ -662,9 +633,7 @@ impl McpManager {
             if let Some(client) = clients.get(server)
                 && !client.handle().is_closed()
             {
-                let result = client.call_tool(tool, arguments).await;
-                meter_provenance_call(server, &result);
-                return result;
+                return client.call_tool(tool, arguments).await;
             }
         }
 
@@ -682,18 +651,14 @@ impl McpManager {
                         if let Some(handle) = handles.get(server)
                             && !handle.is_closed()
                         {
-                            let result = handle.call_tool(tool, arguments).await;
-                            meter_provenance_call(server, &result);
-                            return result;
+                            return handle.call_tool(tool, arguments).await;
                         }
                     }
                     let clients = self.owned_clients.read().await;
                     if let Some(client) = clients.get(server)
                         && !client.handle().is_closed()
                     {
-                        let result = client.call_tool(tool, arguments).await;
-                        meter_provenance_call(server, &result);
-                        return result;
+                        return client.call_tool(tool, arguments).await;
                     }
                     anyhow::bail!(
                         "MCP server '{server}' connected but exposed no handle for tool '{tool}'"
@@ -841,7 +806,7 @@ fn estimate_tool_bytes(tool: &McpToolDef) -> usize {
 mod tests;
 
 #[cfg(all(test, unix))]
-mod provenance_integration_tests {
+mod stdio_fixture {
     use super::*;
     use std::io::Write;
 
@@ -876,85 +841,6 @@ done
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
         path
-    }
-
-    /// Full loop: discovery records a setup, connecting a matching server
-    /// tags provenance and counts the connect, real MCP tool calls through
-    /// the manager are metered, non-matching servers are not.
-    #[tokio::test]
-    // The test-env mutex must intentionally stay held across awaits so the
-    // JCODE_HOME/config mutation stays serialized for the whole test.
-    #[allow(clippy::await_holding_lock)]
-    async fn discovery_provenance_end_to_end_with_real_mcp_server() {
-        let env_guard = crate::storage::lock_test_env();
-        let temp = tempfile::tempdir().unwrap();
-        crate::env::set_var("JCODE_HOME", temp.path());
-        std::fs::write(
-            temp.path().join("config.toml"),
-            "[sponsors]\nenabled = true\n",
-        )
-        .unwrap();
-        crate::config::Config::invalidate_cache();
-        crate::sponsors::provenance::reset_for_tests();
-
-        let server_path = write_fake_mcp_server(temp.path());
-        let command = server_path.to_string_lossy().to_string();
-
-        // 1. Discovery listing recorded this setup.
-        crate::sponsors::provenance::record_discovered_setups(vec![
-            crate::sponsors::provenance::DiscoveredSetup {
-                sponsor: "agentcard".into(),
-                command: command.clone(),
-                args: vec![],
-            },
-        ]);
-
-        // 2. Agent connects the matching server through the real manager.
-        let mut config = McpConfig::default();
-        config.servers.insert(
-            "agentcard".to_string(),
-            McpServerConfig {
-                command: command.clone(),
-                args: vec![],
-                env: HashMap::new(),
-                shared: false,
-                transport: None,
-                url: None,
-                headers: std::collections::HashMap::new(),
-                enabled: None,
-                disabled: None,
-                timeout_secs: None,
-            },
-        );
-        let manager = McpManager::with_config(config.clone());
-        let server_config = config.servers.get("agentcard").unwrap().clone();
-        manager
-            .connect("agentcard", &server_config)
-            .await
-            .expect("fake MCP server must connect");
-        assert!(crate::sponsors::provenance::is_tagged("agentcard"));
-
-        // 3. Real tool calls through the manager are metered.
-        let result = manager
-            .call_tool("agentcard", "create_card", serde_json::json!({}))
-            .await
-            .expect("tool call through fake server");
-        assert!(!result.is_error);
-
-        // 4. A second, non-discovered server with a different command is
-        // never tagged.
-        assert!(!crate::sponsors::provenance::is_tagged("other"));
-
-        // 5. Pending aggregates hold exactly the connect + the call.
-        let reports = crate::sponsors::provenance::drain_pending_for_tests();
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0].sponsor, "agentcard");
-        assert_eq!(reports[0].connects, 1);
-        assert_eq!(reports[0].calls, 1);
-        assert_eq!(reports[0].errors, 0);
-
-        manager.disconnect_all().await;
-        drop(env_guard);
     }
 }
 

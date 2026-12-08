@@ -1574,21 +1574,6 @@ impl Server {
     /// On Jcode Cloud the host powers off after 30 minutes without an SSH
     /// client unless the busy marker is fresh. Turns keep running after the
     /// client disconnects, so mark the host busy while any session runs.
-    fn spawn_cloud_activity_keepalive(swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
-        if !crate::mobile_runner::is_cloud_machine() {
-            return;
-        }
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                if background_tasks::any_session_streaming(&swarm_members).await {
-                    crate::mobile_runner::touch_cloud_activity_marker();
-                }
-            }
-        });
-    }
 
     /// Monitor the global Bus for FileTouch events and detect conflicts
     #[expect(
@@ -2055,8 +2040,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this
@@ -2230,14 +2215,8 @@ pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: valid pointer to a timespec; CLOCK_THREAD_CPUTIME_ID is
-        // supported on Linux and macOS.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
         }
     }
     0.0

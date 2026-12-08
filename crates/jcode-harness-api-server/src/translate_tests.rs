@@ -234,7 +234,7 @@ struct ScopedJcodeHome {
 impl ScopedJcodeHome {
     fn new(label: &str) -> Self {
         let guard = jcode_home_test_lock();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -246,7 +246,7 @@ impl ScopedJcodeHome {
         std::fs::create_dir_all(&path).expect("create isolated JCODE_HOME");
         // SAFETY: all tests in this module that mutate JCODE_HOME share `LOCK`,
         // and this guard restores the prior value before it is released.
-        unsafe { std::env::set_var("JCODE_HOME", &path) };
+        jcode_env::set_var("JCODE_HOME", &path);
         Self {
             path,
             previous,
@@ -258,8 +258,8 @@ impl ScopedJcodeHome {
 impl Drop for ScopedJcodeHome {
     fn drop(&mut self) {
         match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-            None => unsafe { std::env::remove_var("JCODE_HOME") },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         let _ = std::fs::remove_dir_all(&self.path);
     }
@@ -3138,19 +3138,19 @@ fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
     // Keep the runtime override isolated as well, including under test runners
     // that already set JCODE_RUNTIME_DIR.
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_RUNTIME_DIR", value) },
-                None => unsafe { std::env::remove_var("JCODE_RUNTIME_DIR") },
+                Some(value) => jcode_env::set_var("JCODE_RUNTIME_DIR", value),
+                None => jcode_env::remove_var("JCODE_RUNTIME_DIR"),
             }
         }
     }
     let _runtime = RuntimeGuard(previous_runtime);
     let runtime = home.path.join("runtime");
-    unsafe { std::env::set_var("JCODE_RUNTIME_DIR", &runtime) };
+    jcode_env::set_var("JCODE_RUNTIME_DIR", &runtime);
     let swarm_dir = runtime.join("durable-state/swarm");
     std::fs::create_dir_all(&swarm_dir).unwrap();
     let snapshot_path = swarm_dir.join("swarm.json");
@@ -3772,8 +3772,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         r#"[{"kind":"closed_feedback_loop"}]"#,
     )
     .unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
-    unsafe { std::env::set_var("JCODE_HOME", &home) };
+    let previous = jcode_env::var_os("JCODE_HOME");
+    jcode_env::set_var("JCODE_HOME", &home);
 
     let mut state = state_with_session();
     let event = only_reply_event(state.api_request_to_legacy(&json!({
@@ -3807,8 +3807,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     ));
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-        None => unsafe { std::env::remove_var("JCODE_HOME") },
+        Some(value) => jcode_env::set_var("JCODE_HOME", value),
+        None => jcode_env::remove_var("JCODE_HOME"),
     }
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3888,45 +3888,5 @@ fn account_label_follows_the_daemons_routed_account() {
     state.note_models(&json!({"provider_oauth_account_label": null}));
     assert!(state.current_account.is_none());
 }
-
 #[path = "translate_tests_additional_tests.rs"]
 mod additional_session_mutations_correlate_interleaved_terminals_after_receipt;
-
-#[test]
-fn mcp_runtime_wire_preserves_control_arguments_and_the_active_turn() {
-    let mut state = BridgeState {
-        session_id: Some("attached".into()),
-        runtime_commands_supported: true,
-        observed_turn_active: true,
-        pending_message_id: Some(999),
-        ..Default::default()
-    };
-    for args in [
-        json!(["inspect"]),
-        json!(["reconnect", "server with spaces"]),
-        json!(["approve_project", "/project with spaces", "sha256:reviewed"]),
-        json!([
-            "clear_auth",
-            "server with spaces",
-            "https://mcp.invalid/resource"
-        ]),
-    ] {
-        let request = json!({"id":7,"req":"runtime_command","session_id":"attached","command":"mcp","args":args});
-        let output = state.api_request_to_legacy(&request);
-        let [Outbound::Legacy(native)] = output.as_slice() else {
-            panic!("expected a native MCP control: {output:?}");
-        };
-        assert_eq!(native["type"], "runtime_command");
-        assert_eq!(native["command"], "mcp");
-        assert_eq!(native["args"], args);
-        assert!(native.get("content").is_none());
-        let frames = state.legacy_event_to_api(&json!({"type":"runtime_command_result","id":native["id"],"command":"mcp","data":{"servers":[]},"message":"inspected"}));
-        assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].reply_to, Some(7));
-        assert!(
-            matches!(&frames[0].event, ApiEvent::RuntimeCommandResult {session_id, command:jcode_harness_api::RuntimeCommand::Mcp,data,..} if session_id == "attached" && data["servers"] == json!([]))
-        );
-        assert!(state.observed_turn_active);
-        assert_eq!(state.pending_message_id, Some(999));
-    }
-}

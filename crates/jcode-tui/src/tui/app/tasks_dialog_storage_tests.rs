@@ -88,7 +88,7 @@ fn tasks_dialog_ssh_never_reads_matching_laptop_task_files() {
     ) {
         return;
     }
-    crate::env::set_var("JCODE_GLOBAL_HOME", std::env::var("JCODE_HOME").unwrap());
+    crate::env::set_var("JCODE_GLOBAL_HOME", jcode_env::var("JCODE_HOME").unwrap());
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let mut app = crate::tui::app::tests::create_test_app();
     app.is_remote = true;
@@ -136,7 +136,7 @@ fn tasks_dialog_local_cancel_is_owned_and_does_not_block_the_input_thread() {
         return;
     }
     crate::env::remove_var("JCODE_SSH_REMOTE");
-    let home = std::env::var("JCODE_HOME").unwrap();
+    let home = jcode_env::var("JCODE_HOME").unwrap();
     crate::env::set_var("JCODE_GLOBAL_HOME", &home);
     let tmp = std::path::Path::new(&home).join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
@@ -218,8 +218,7 @@ fn tasks_dialog_artifact_pipes_never_block_the_ui_reader() {
             manager.output_path_for(id)
         };
         let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
-        // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        jcode_sys::mkfifo(&name, 0o600).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
             tx.send(shell_snapshot(&row(id), "owner", Some(&manager)).output)

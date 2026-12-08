@@ -144,16 +144,16 @@ fn should_show(state: &SetupHintsState, source: CliSource, primary_chord: &str, 
 }
 
 fn hook_path(source: CliSource) -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = jcode_env::home_dir()?;
     match source {
         CliSource::Claude => Some(
-            std::env::var_os("CLAUDE_CONFIG_DIR")
+            jcode_env::var_os("CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".claude"))
                 .join("settings.json"),
         ),
         CliSource::Codex => Some(
-            std::env::var_os("CODEX_HOME")
+            jcode_env::var_os("CODEX_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".codex"))
                 .join("hooks.json"),
@@ -162,7 +162,7 @@ fn hook_path(source: CliSource) -> Option<PathBuf> {
 }
 
 fn binary_on_path(binary: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+    let Some(path) = jcode_env::var_os("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| {
@@ -279,7 +279,7 @@ fn hook_command(source: CliSource) -> Result<String> {
 fn trusted_jcode_executable() -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        if let Some(local_app_data) = jcode_env::var_os("LOCALAPPDATA") {
             let launcher = PathBuf::from(local_app_data)
                 .join("jcode")
                 .join("bin")
@@ -292,7 +292,7 @@ fn trusted_jcode_executable() -> Result<PathBuf> {
 
     #[cfg(not(windows))]
     {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = jcode_env::home_dir() {
             let launcher = home.join(".local").join("bin").join("jcode");
             if launcher.is_file() {
                 return Ok(launcher);
@@ -338,7 +338,7 @@ fn send_desktop_notification(title: &str, body: &str) {
         );
         // Attribute to the host terminal app so clicking the banner activates
         // the terminal rather than Script Editor.
-        let launching_bundle_id = std::env::var_os("__CFBundleIdentifier");
+        let launching_bundle_id = jcode_env::var_os("__CFBundleIdentifier");
         if let Some(bundle_id) = launching_bundle_id
             .as_deref()
             .and_then(std::ffi::OsStr::to_str)
@@ -351,7 +351,7 @@ fn send_desktop_notification(title: &str, body: &str) {
                 script
             );
         }
-        if let Ok(child) = std::process::Command::new("osascript")
+        if let Ok(child) = jcode_env::command("osascript")
             .args(["-e", &script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -364,7 +364,7 @@ fn send_desktop_notification(title: &str, body: &str) {
 
     #[cfg(target_os = "linux")]
     {
-        if let Ok(child) = std::process::Command::new("notify-send")
+        if let Ok(child) = jcode_env::command("notify-send")
             .arg("--app-name=jcode")
             .arg(title)
             .arg(body)
@@ -394,7 +394,7 @@ fn send_desktop_notification(title: &str, body: &str) {
             ps_quote(title),
             ps_quote(body)
         );
-        let _ = std::process::Command::new("powershell")
+        let _ = jcode_env::command("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())

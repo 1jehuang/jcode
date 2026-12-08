@@ -76,7 +76,7 @@ mod tests {
             "AM_ME",
         ];
         let snapshot = keys.map(|key| (key.to_owned(), "client-agent".to_owned()));
-        let mut command = std::process::Command::new("unused");
+        let mut command = jcode_env::command("unused");
         for key in keys {
             command
                 .env(key, "daemon-agent")

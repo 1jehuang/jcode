@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const HELPER: &str = "/opt/jcode-cloud/runtime-update";
 /// Must match `jcode-app-core`'s managed live reload capability marker. A
@@ -139,7 +139,7 @@ exit 1
 
 fn run_remote(script: &str, input: Option<File>) -> Result<std::process::ExitStatus> {
     let args = cloud_managed::ssh_args()?;
-    Command::new("ssh")
+    jcode_env::command("ssh")
         .args(args)
         .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30"])
         .arg(cloud_managed::HOST)
@@ -163,7 +163,7 @@ fn reload(wait_secs: u64, force: bool) -> Result<()> {
 /// Build a portable Linux x86_64 package from the jcode checkout containing
 /// the current directory.
 fn build_from_source() -> Result<std::path::PathBuf> {
-    let root = Command::new("git")
+    let root = jcode_env::command("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .context("run git")?;
@@ -180,12 +180,16 @@ fn build_from_source() -> Result<std::path::PathBuf> {
         "[cloud build] building portable Linux runtime in {}",
         root.display()
     );
-    let builder = if Command::new("justrust").arg("--version").output().is_ok() {
+    let builder = if jcode_env::command("justrust")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
         "justrust"
     } else {
         "cargo"
     };
-    let status = Command::new(builder)
+    let status = jcode_env::command(builder)
         .current_dir(&root)
         .args([
             "zigbuild",
@@ -212,7 +216,7 @@ fn build_from_source() -> Result<std::path::PathBuf> {
         .join("jcode");
     let output = root.join("target/cloud-runtime/jcode-linux-x86_64.tar.gz");
     eprintln!("[cloud build] packaging");
-    let status = Command::new(&script)
+    let status = jcode_env::command(&script)
         .arg(&binary)
         .arg(&output)
         .stdout(Stdio::null())
@@ -264,7 +268,7 @@ fn package(path: &Path) -> Result<(File, String)> {
 fn invoke(verb: &str, value: Option<&str>, input: Option<File>) -> Result<()> {
     let remote = remote_command(verb, value)?;
     let args = cloud_managed::ssh_args()?;
-    let status = Command::new("ssh")
+    let status = jcode_env::command("ssh")
         .args(args)
         .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30"])
         .arg(cloud_managed::HOST)
@@ -407,7 +411,7 @@ mod tests {
         ] {
             let mock = r#"sh -c 'printf %s "$MOCK_ACTIVITY"; exit $MOCK_STATUS' --"#;
             let script = gate.replace("/opt/jcode-cloud/jcode", mock) + "printf verified_idle";
-            let result = Command::new("sh")
+            let result = jcode_env::command("sh")
                 .args(["-c", &script])
                 .env("MOCK_ACTIVITY", json)
                 .env("MOCK_STATUS", status.to_string())

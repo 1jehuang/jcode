@@ -25,7 +25,7 @@ async fn resume_history_send_failure_withdraws_source_response_capability() -> R
             "JCODE_NO_TELEMETRY",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     for (key, directory) in [

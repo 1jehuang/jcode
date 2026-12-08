@@ -285,10 +285,7 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
                 true,
                 |output| async move {
                     let path = CString::new(output.as_os_str().as_bytes())?;
-                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
+                    jcode_sys::mkfifo(&path, 0o600)?;
                     let _ = ready_tx.send(());
                     Ok(result)
                 },

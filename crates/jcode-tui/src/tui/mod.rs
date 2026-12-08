@@ -108,21 +108,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub(crate) fn scheduled_notification_text(
-    info: Option<&info_widget::AmbientWidgetData>,
-) -> Option<String> {
-    let info = info?;
-    if info.reminder_count == 0 {
-        return None;
-    }
-    let next = info.next_reminder_wake.as_deref()?;
-    let suffix = if info.reminder_count > 1 {
-        format!(" · {} queued", info.reminder_count)
-    } else {
-        String::new()
-    };
-    Some(format!("⏰ next scheduled task {}{}", next, suffix))
-}
+pub(crate) use core::scheduled_notification_text;
 
 pub(crate) use self::core::DisplayMessageRoleExt;
 pub use jcode_tui_core::{
@@ -225,7 +211,7 @@ pub fn adopt_keyboard_enhancement_ownership() {
 }
 
 fn inside_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+    jcode_env::var_os("TMUX").is_some_and(|value| !value.is_empty())
 }
 
 fn enable_keyboard_enhancement_to(
@@ -422,7 +408,8 @@ pub(crate) fn reapply_terminal_modes_to(
         // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
         // hosts such as VS Code also need the VT tracking modes reasserted.
         #[cfg(windows)]
-        writer.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")?;
+        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
+        writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     }
     if keyboard_enhanced {
         reapply_keyboard_enhancement_to(writer, inside_tmux())?;
@@ -1579,8 +1566,31 @@ pub enum OnboardingWelcomeKind {
         yes_highlighted: bool,
         seconds_left: u64,
     },
+    /// Turn on the serverless runtime by creating a Jcode account.
+    Serverless(ServerlessView),
     /// The starter prompt-suggestion cards (default).
     Suggestions,
+}
+
+/// Render snapshot of the serverless onboarding page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerlessView {
+    pub step: ServerlessViewStep,
+    /// (label, caption, is_skip) per choosable row.
+    pub options: Vec<(String, String, bool)>,
+    pub cursor: usize,
+    pub input: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub free_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerlessViewStep {
+    Choose,
+    EnterEmail,
+    EnterCode { email: String },
+    Browser,
 }
 
 /// Render-friendly snapshot of the single-screen login-import checkbox list.
@@ -2055,7 +2065,7 @@ pub struct PickerOption {
 /// An SSH-backed socket is not a shared-filesystem local daemon. Keep this
 /// distinct from `App::is_remote`, which also describes ordinary local clients.
 pub(crate) fn ssh_remote_host() -> Option<String> {
-    std::env::var("JCODE_SSH_REMOTE")
+    jcode_env::var("JCODE_SSH_REMOTE")
         .ok()
         .filter(|host| !host.trim().is_empty())
 }
@@ -2064,7 +2074,7 @@ pub(crate) fn ssh_remote_host() -> Option<String> {
 /// a serverless runtime (e.g. `jcode --serverless`, `JCODE_SERVERLESS_RUNTIME`,
 /// or a `jcode-runtime-*` socket).
 pub(crate) fn serverless_runtime_label() -> Option<String> {
-    if let Ok(val) = std::env::var("JCODE_SERVERLESS_RUNTIME") {
+    if let Ok(val) = jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
             return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
@@ -2082,7 +2092,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
         .position(|a| a == "--socket")
         .and_then(|i| args.get(i + 1))
         .cloned()
-        .or_else(|| std::env::var("JCODE_SOCKET").ok());
+        .or_else(|| jcode_env::var("JCODE_SOCKET").ok());
 
     if let Some(sock) = socket_arg.as_deref() {
         let lower = sock.to_ascii_lowercase();

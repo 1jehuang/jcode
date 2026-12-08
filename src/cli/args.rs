@@ -9,16 +9,16 @@ mod cloud_runtime;
 mod google;
 mod mcp;
 pub(crate) mod plugin;
-mod telemetry;
 mod trust;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
 pub(crate) use cloud_runtime::CloudRuntimeCommand;
 #[allow(unused_imports)]
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
-pub(crate) use telemetry::TelemetryCommand;
 pub(crate) use trust::{TrustCommand, TrustScopeArg};
 
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
 mod value_enums;
 pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
 
@@ -118,6 +118,11 @@ pub(crate) struct Args {
     /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
+
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
 
     /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
     #[arg(long, global = true)]
@@ -709,37 +714,11 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MobileMessagesState {
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Allow or stop messages from the phone to sessions running on this
-    /// computer (on by default while mobile sync is enabled)
-    Messages {
-        #[arg(value_enum)]
-        state: MobileMessagesState,
-    },
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -785,6 +764,13 @@ pub(crate) enum ServerCommand {
         /// Local workspace directory to expose to the remote runtime
         #[arg(long)]
         workdir: Option<std::path::PathBuf>,
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
+        #[arg(long)]
+        env_name: Option<String>,
+        /// Reconnect after disconnects instead of exiting
+        #[arg(long)]
+        persist: bool,
     },
 
     /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)

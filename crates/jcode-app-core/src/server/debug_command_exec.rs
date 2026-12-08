@@ -121,7 +121,7 @@ fn describe_live_session_ids(sessions: &HashMap<String, Arc<Mutex<Agent>>>) -> S
 }
 
 pub(super) fn debug_message_timeout_secs() -> Option<u64> {
-    let raw = std::env::var("JCODE_DEBUG_MESSAGE_TIMEOUT_SECS").ok()?;
+    let raw = jcode_env::var("JCODE_DEBUG_MESSAGE_TIMEOUT_SECS").ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -741,7 +741,7 @@ mod tests {
 
     impl EnvGuard {
         fn set(key: &'static str, value: &str) -> Self {
-            let original = std::env::var_os(key);
+            let original = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, original }
         }

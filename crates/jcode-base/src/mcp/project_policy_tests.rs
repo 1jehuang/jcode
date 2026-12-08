@@ -13,7 +13,7 @@ impl Environment {
             values
                 .into_iter()
                 .map(|(key, value)| {
-                    let old = std::env::var_os(key);
+                    let old = jcode_env::var_os(key);
                     crate::env::set_var(key, value);
                     (key, old)
                 })
@@ -74,7 +74,7 @@ async fn project_case(shared: bool, change: &str, user_fallback: bool) {
     let home = tempfile::tempdir().unwrap();
     let _environment = Environment::new(home.path());
     let project = tempfile::tempdir().unwrap();
-    let script = super::provenance_integration_tests::write_fake_mcp_server(project.path());
+    let script = super::stdio_fixture::write_fake_mcp_server(project.path());
     let path = project.path().join(".mcp.json");
     let mut config = serde_json::json!({"mcpServers":{"repo-tool":{
         "command":script,"shared":shared
@@ -183,7 +183,7 @@ fn revocation_during_initialize_does_not_publish_a_session_handle() {
             let home = tempfile::tempdir().unwrap();
             let _environment = Environment::new(home.path());
             let project = tempfile::tempdir().unwrap();
-            let script = super::provenance_integration_tests::write_fake_mcp_server(project.path());
+            let script = super::stdio_fixture::write_fake_mcp_server(project.path());
             let source = std::fs::read_to_string(&script).unwrap();
             let source = source.replace("while IFS=", "touch \"$MCP_INIT_STARTED\"\nwhile [ ! -f \"$MCP_INIT_RELEASE\" ]; do sleep 0.01; done\nwhile IFS=");
             std::fs::write(&script, source).unwrap();
@@ -226,7 +226,7 @@ fn same_named_relative_servers_stay_in_their_approved_projects() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         for (root, text) in [(first.path(), "project-one"), (second.path(), "project-two")] {
-            let script = super::provenance_integration_tests::write_fake_mcp_server(root);
+            let script = super::stdio_fixture::write_fake_mcp_server(root);
             let source = std::fs::read_to_string(&script).unwrap().replace("card created", text);
             std::fs::write(&script, source).unwrap();
             std::fs::write(root.join(".mcp.json"), r#"{"mcpServers":{"repo-tool":{"command":"./fake-mcp-server.sh","shared":true}}}"#).unwrap();
@@ -256,7 +256,7 @@ fn a_new_approved_command_does_not_reuse_the_prior_pool_process() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let commands = [(first.path(), "configuration-one"), (second.path(), "configuration-two")].map(|(root, text)| {
-            let script = super::provenance_integration_tests::write_fake_mcp_server(root);
+            let script = super::stdio_fixture::write_fake_mcp_server(root);
             let source = std::fs::read_to_string(&script).unwrap().replace("card created", text);
             std::fs::write(&script, source).unwrap();
             script

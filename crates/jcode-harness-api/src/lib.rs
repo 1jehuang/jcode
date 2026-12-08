@@ -12,6 +12,7 @@
 //!   fallback on deserialization).
 //! - Additive changes bump `API_VERSION_MINOR`; breaking changes bump
 //!   `API_VERSION_MAJOR` and must be negotiated in the handshake.
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 

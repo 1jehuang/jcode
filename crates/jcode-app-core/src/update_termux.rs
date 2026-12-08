@@ -43,7 +43,7 @@ pub(super) fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
             "Termux detected but glibc loader {interpreter} is missing; run 'pkg install glibc' and retry the update"
         );
     }
-    let status = std::process::Command::new("patchelf")
+    let status = jcode_env::command("patchelf")
         .arg("--set-interpreter")
         .arg(&interpreter)
         .arg(binary)
@@ -65,8 +65,8 @@ pub(super) fn patch_termux_interpreter_if_needed(binary: &Path) -> Result<()> {
 }
 
 pub(super) fn running_on_termux() -> bool {
-    let termux_version = std::env::var_os("TERMUX_VERSION");
-    let prefix = std::env::var_os("PREFIX");
+    let termux_version = jcode_env::var_os("TERMUX_VERSION");
+    let prefix = jcode_env::var_os("PREFIX");
     is_termux_env(
         termux_version.as_deref().and_then(std::ffi::OsStr::to_str),
         prefix.as_deref().and_then(std::ffi::OsStr::to_str),

@@ -305,7 +305,7 @@ fn mcp_auth_guidance_rejects_partial_or_browser_enabling_arguments() {
 fn mcp_secret_free_project_review_still_offers_approval() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let project = tempfile::tempdir().unwrap();
     std::fs::write(
