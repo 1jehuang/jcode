@@ -598,6 +598,10 @@ jobs:
             -Name 'Windows protected file DACL checkpoint and restore' `
             -TimeoutSeconds 300 `
             -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::platform::windows_edit_and_rewind_preserve_a_protected_file_dacl', '--', '--exact', '--nocapture')
+          & ./scripts/invoke_cargo_with_timeout.ps1 `
+            -Name 'Windows checkpoint owner preservation and refusal' `
+            -TimeoutSeconds 180 `
+            -CargoArgs @('test', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'jcode-base', '--no-default-features', '--lib', 'file_history::tests::platform::windows_owner::', '--', '--nocapture')
 
       - name: Run Windows search resource safety tests
         shell: pwsh

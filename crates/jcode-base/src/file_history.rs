@@ -60,7 +60,7 @@ struct FileMetadata {
     #[cfg(target_os = "macos")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     acl: Vec<u8>,
-    // Self-relative Windows security descriptor (DACL). A file can carry a
+    // Self-relative Windows security descriptor (owner and DACL). A file can carry a
     // stricter DACL than its parent; the atomic replace in `apply` must restore
     // it onto the staged sibling, which otherwise inherits the parent's.
     #[cfg(windows)]

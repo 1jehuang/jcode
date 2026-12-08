@@ -176,6 +176,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertNotIn('continue-on-error:', windows)
         self.assertIn("'windows::metadata::tests::'", windows)
         self.assertIn("'file_history::tests::platform::windows_edit_and_rewind_preserve_a_protected_file_dacl'", windows)
+        self.assertIn("'file_history::tests::platform::windows_owner::'", windows)
 
     def test_windows_runs_the_hardlink_checkpoint_regression(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()

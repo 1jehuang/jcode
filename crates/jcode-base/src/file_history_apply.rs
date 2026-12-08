@@ -57,29 +57,20 @@ pub(super) fn apply(dir: &Path, change: &Change, reverse: bool) -> Result<()> {
             options.mode(if mode.is_some() { 0 } else { 0o666 });
         }
         let mut file = options.open(&temporary)?;
-        // Restore the original DACL onto the still-empty sibling before any
+        // Restore the original owner and DACL onto the still-empty sibling before any
         // contents land: it was created with the parent's inherited access, so
         // writing first would briefly expose a private file. The open handle
         // keeps write access. A new file records no descriptor and keeps the
         // inherited access, like an ordinary write.
         #[cfg(windows)]
         {
-            let metadata = desired
-                .metadata
-                .as_ref()
-                .filter(|m| !m.security_descriptor.is_empty())
-                .or_else(|| {
-                    actual
-                        .metadata
-                        .as_ref()
-                        .filter(|m| !m.security_descriptor.is_empty())
-                });
+            let metadata = desired.metadata.as_ref().or(actual.metadata.as_ref());
             if let Some(metadata) = metadata {
                 write_security_descriptor(&temporary, &metadata.security_descriptor)?;
             } else {
                 ensure!(
                     desired.mode.is_none() && desired.metadata.is_none(),
-                    "Original Windows DACL is unavailable for {}",
+                    "Original Windows owner and DACL are unavailable for {}",
                     change.path.display()
                 );
             }

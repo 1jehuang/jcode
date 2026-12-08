@@ -194,3 +194,7 @@ async fn file_only_restore_rejects_migrated_stale_and_transcriptless_sessions() 
     );
     assert_eq!(fs::read(&path).unwrap(), b"retained");
 }
+
+#[cfg(windows)]
+#[path = "file_history_windows_owner_tests.rs"]
+mod windows_owner;

@@ -1,7 +1,11 @@
 //! File metadata operations with bounded self-relative descriptor validation.
 use std::{ffi::c_void, fs::File, io, os::windows::io::AsRawHandle, path::Path};
-use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetFileSecurityW, SetFileSecurityW};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, GetFileSecurityW, OWNER_SECURITY_INFORMATION, SetFileSecurityW,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+const FILE_SECURITY: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 
 fn validated_descriptor(bytes: &[u8]) -> io::Result<Vec<u32>> {
     if bytes.len() < 20 || bytes[0] != 1 || bytes[3] & 0x80 == 0 {
@@ -36,7 +40,7 @@ fn validated_descriptor(bytes: &[u8]) -> io::Result<Vec<u32>> {
         unsafe { std::mem::transmute(address) };
     // SAFETY: the header was checked before any native read; the owned u32 buffer
     // is aligned, holds len initialized bytes, and this API bounds all offsets by len.
-    if unsafe { validate(aligned.as_ptr().cast(), len, DACL_SECURITY_INFORMATION) } == 0 {
+    if unsafe { validate(aligned.as_ptr().cast(), len, FILE_SECURITY) } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid bounded security descriptor",
@@ -58,7 +62,7 @@ pub fn read_file_security_descriptor(path: &Path) -> io::Result<Vec<u8>> {
     unsafe {
         GetFileSecurityW(
             wide.as_ptr(),
-            DACL_SECURITY_INFORMATION,
+            FILE_SECURITY,
             std::ptr::null_mut(),
             0,
             &mut needed,
@@ -73,7 +77,7 @@ pub fn read_file_security_descriptor(path: &Path) -> io::Result<Vec<u8>> {
     if unsafe {
         GetFileSecurityW(
             wide.as_ptr(),
-            DACL_SECURITY_INFORMATION,
+            FILE_SECURITY,
             words.as_mut_ptr().cast(),
             capacity,
             &mut needed,
@@ -105,13 +109,8 @@ pub fn write_file_security_descriptor(path: &Path, bytes: &[u8]) -> io::Result<(
     }
     // SAFETY: the owned aligned descriptor passed length-bounded native validation;
     // it and the terminated path stay alive throughout this read-only descriptor use.
-    if unsafe {
-        SetFileSecurityW(
-            wide.as_ptr(),
-            DACL_SECURITY_INFORMATION,
-            descriptor.as_mut_ptr().cast(),
-        )
-    } == 0
+    if unsafe { SetFileSecurityW(wide.as_ptr(), FILE_SECURITY, descriptor.as_mut_ptr().cast()) }
+        == 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -137,15 +136,20 @@ mod tests {
 
     #[test]
     fn malformed_and_truncated_descriptors_are_rejected_before_application() {
-        let mut valid = vec![0; 28];
+        let mut valid = vec![0; 40];
         valid[0] = 1;
         valid[2] = 4;
         valid[3] = 0x80;
+        valid[4] = 28;
         valid[16] = 20;
         valid[20] = 2;
         valid[22] = 8;
+        valid[28] = 1;
+        valid[29] = 1;
+        valid[35] = 5;
+        valid[36] = 18;
         validated_descriptor(&valid).unwrap();
-        let mut null_dacl = valid[..20].to_vec();
+        let mut null_dacl = valid.clone();
         null_dacl[16..20].fill(0);
         validated_descriptor(&null_dacl).unwrap();
         for len in 0..valid.len() {
@@ -157,9 +161,13 @@ mod tests {
         for (start, data) in [
             (0, vec![2]),
             (3, vec![0]),
+            (4, vec![0; 4]),
+            (4, vec![255; 4]),
             (16, vec![255; 4]),
             (22, vec![255; 2]),
             (24, vec![1]),
+            (28, vec![2]),
+            (29, vec![255]),
         ] {
             let mut malformed = valid.clone();
             malformed[start..start + data.len()].copy_from_slice(&data);

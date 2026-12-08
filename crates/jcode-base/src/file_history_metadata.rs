@@ -105,14 +105,11 @@ pub(super) fn write_acl(path: &Path, text: &[u8]) -> Result<()> {
 #[cfg(windows)]
 pub(super) fn read_security_descriptor(path: &Path) -> Result<Vec<u8>> {
     jcode_sys::windows::metadata::read_file_security_descriptor(path)
-        .context("Could not capture file DACL")
+        .context("Could not capture file owner and DACL")
 }
 
 #[cfg(windows)]
 pub(super) fn write_security_descriptor(path: &Path, bytes: &[u8]) -> Result<()> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
     jcode_sys::windows::metadata::write_file_security_descriptor(path, bytes)
         .context("Could not restore Windows security descriptor")
 }
