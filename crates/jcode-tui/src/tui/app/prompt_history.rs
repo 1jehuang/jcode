@@ -197,7 +197,7 @@ fn append_snapshot_locked(path: &Path, entries: &[String]) -> Option<(std::fs::F
     };
     let merged = backfill_history(&latest, entries.to_vec());
     if merged != latest
-        && let Err(error) = append_locked(path, merged.iter().map(String::as_str))
+        && let Err(error) = rewrite_history(path, &merged)
     {
         crate::logging::warn(&format!("prompt history: backfill failed: {error}"));
         return None;
@@ -253,6 +253,21 @@ fn maybe_compact(path: &Path) -> std::io::Result<bool> {
     std::fs::write(&tmp, out)?;
     std::fs::rename(&tmp, path)?;
     Ok(true)
+}
+
+fn rewrite_history(path: &Path, entries: &[String]) -> std::io::Result<()> {
+    let mut lines = Vec::new();
+    for entry in entries {
+        let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        if line.len() >= MAX_PERSISTED_BYTES {
+            crate::logging::warn("prompt history: skipping entry beyond journal byte limit");
+            continue;
+        }
+        line.push('\n');
+        lines.push(line);
+    }
+    cap_history(&mut lines);
+    crate::storage::write_text_secret(path, &lines.concat()).map_err(std::io::Error::other)
 }
 
 fn cap_history(entries: &mut Vec<String>) {
@@ -387,20 +402,11 @@ impl App {
                     .take()
                     .map(|history| (history, self.prompt_history_scope.loaded_revision))
             })
-            .unwrap_or_else(|| {
-                if let Some(path) = &path {
-                    self.prompt_history_scope.writer.load(path)
-                } else {
-                    (Vec::new(), revision)
-                }
-            });
-        let (history, loaded_revision) = if loaded_revision < revision {
-            if let Some(path) = &path {
-                let (latest, covered) = self.prompt_history_scope.writer.load(path);
-                (backfill_history(&latest, history), covered)
-            } else {
-                (history, loaded_revision)
-            }
+            .unwrap_or_else(|| (Vec::new(), revision));
+        // Another process can save prompts without advancing this writer's revision.
+        let (history, loaded_revision) = if let Some(path) = &path {
+            let (latest, covered) = self.prompt_history_scope.writer.load(path);
+            (backfill_history(&latest, history), covered)
         } else {
             (history, loaded_revision)
         };
@@ -641,7 +647,7 @@ impl App {
         for (owner, prompt) in std::mem::take(&mut self.prompt_history_scope.pending_peer_messages)
         {
             if self.peer_prompt_owner_is_visible(&owner) {
-                self.push_display_message(DisplayMessage::user(prompt));
+                self.push_display_message_with_prompt_import(DisplayMessage::user(prompt), false);
             }
         }
     }
