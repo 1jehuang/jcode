@@ -402,3 +402,27 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 30);
     assert_eq!(*remote.call_output_tokens_seen(), 30);
 }
+
+#[test]
+fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
+    use crate::protocol::ServerEvent as E;
+    for event in [
+        E::ToolStart { id: "t1".into(), name: "bg".into() },
+        E::ConnectionPhase { phase: "streaming".into() },
+        E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
+        E::MessageEnd { stop_reason: Some("tool_use".into()) },
+        E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
+        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None },
+        E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
+        E::ToolExec { id: "t1".into(), name: "bg".into() },
+    ] {
+        app.handle_server_event(event, &mut remote);
+    }
+    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)), "{:?}", app.status);
+}

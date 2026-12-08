@@ -5,10 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-render-core = { path = "../jcode-render-core" }
 jcode-tui-mermaid = { path = "../jcode-tui-mermaid", optional = true }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
-dirs = "5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 mdwright-latex = "0.1.3"
 pulldown-cmark = "0.12"
@@ -16,6 +16,7 @@ ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
+two-face = "0.5.2"
 unicode-width = "0.2"
 tempfile = "3"
 wait-timeout = "0.2"
@@ -23,3 +24,6 @@ wait-timeout = "0.2"
 [features]
 default = ["mermaid-renderer"]
 mermaid-renderer = ["dep:jcode-tui-mermaid"]
+
+[lints]
+workspace = true

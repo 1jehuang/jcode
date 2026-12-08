@@ -65,6 +65,17 @@ pub fn shared_http_client() -> reqwest::Client {
 /// that makes transport-fault retries actually succeed). Building a client
 /// costs ~10ms, which is fine on a retry path that already backs off >=1s.
 pub fn fresh_transport_client() -> reqwest::Client {
+    fresh_transport_builder()
+        .build()
+        .unwrap_or_else(|_| shared_http_client())
+}
+
+/// Unpooled HTTP/1.1 client for a provider retry after an H2 keepalive failure.
+pub fn fresh_http1_transport_client() -> reqwest::Result<reqwest::Client> {
+    fresh_transport_builder().http1_only().build()
+}
+
+fn fresh_transport_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(JCODE_USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
@@ -74,6 +85,4 @@ pub fn fresh_transport_client() -> reqwest::Client {
         .http2_keep_alive_while_idle(true)
         // No pooled reuse: every request gets a fresh connection.
         .pool_max_idle_per_host(0)
-        .build()
-        .unwrap_or_else(|_| shared_http_client())
 }

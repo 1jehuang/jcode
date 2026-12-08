@@ -14,6 +14,7 @@
 //! OpenAI-compatible parser's upstream `model` field. When the proxy omits
 //! that field, attribution remains unresolved. The selected model and catalog
 //! must never be used to synthesize `StreamEvent::ResolvedModel`.
+#![deny(unsafe_code)]
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;

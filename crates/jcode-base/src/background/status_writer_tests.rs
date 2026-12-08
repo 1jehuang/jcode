@@ -265,7 +265,7 @@ fn explicit_cancel_waits_for_initial_publication_before_finishing_status() -> Re
 async fn cancellation_preserves_finished_result_while_output_is_being_read() -> Result<()> {
     use crate::background::TaskResult;
     use crate::bus::{Bus, BusEvent};
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+    use std::{io::Write, time::Duration};
 
     for result in [
         TaskResult::completed(Some(0)),
@@ -284,11 +284,14 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
                 true,
                 true,
                 |output| async move {
-                    let path = CString::new(output.as_os_str().as_bytes())?;
-                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
+                    anyhow::ensure!(
+                        jcode_env::command("mkfifo")
+                            .args(["-m", "600"])
+                            .arg(output)
+                            .status()?
+                            .success(),
+                        "could not create the private status-writer test FIFO"
+                    );
                     let _ = ready_tx.send(());
                     Ok(result)
                 },
@@ -514,4 +517,153 @@ fn cancelled_status_read_still_delivers_detached_completion() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
+}
+
+#[test]
+fn cancelled_orphan_reconciliation_keeps_its_callers_status_lock() -> Result<()> {
+    use std::{sync::Arc, time::Duration};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?
+        .block_on(async {
+            let tmp = tempdir()?;
+            let manager = Arc::new(BackgroundTaskManager::with_output_dir(tmp.path().into()));
+            let info = manager.reserve_task_info();
+            let running: crate::background::TaskStatusFile = serde_json::from_value(serde_json::json!({
+                "task_id": info.task_id, "tool_name": "bash", "session_id": "orphan-lock",
+                "status": BackgroundTaskStatus::Running, "started_at": chrono::Utc::now().to_rfc3339(),
+                "owner_pid": std::process::id(), "owner_instance": "previous-process-image",
+                "notify": false, "wake": false,
+            }))?;
+            BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
+            std::fs::write(&info.output_file, "orphan output")?;
+            let mut request = Box::pin(manager.status(&info.task_id));
+            for write_queued in [false, true] {
+                let (release, blocked) = std::sync::mpsc::channel();
+                let (entered, started) = tokio::sync::oneshot::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5))
+                });
+                started.await?;
+                assert!(futures::poll!(&mut request).is_pending());
+                if write_queued {
+                    drop(request);
+                    let retained = manager.progress_updates.try_lock().is_err();
+                    let newer = manager.update_delivery(&info.task_id, true, true);
+                    tokio::pin!(newer);
+                    assert!(futures::poll!(&mut newer).is_pending());
+                    release.send(())?;
+                    blocker.await??;
+                    let updated = newer.await?.unwrap();
+                    tokio::task::spawn_blocking(|| ()).await?;
+                    assert_eq!(updated.status, BackgroundTaskStatus::Failed);
+                    assert!(updated.notify && updated.wake);
+                    let saved: crate::background::TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                    assert_eq!(saved.status, BackgroundTaskStatus::Failed);
+                    assert!(saved.notify && saved.wake);
+                    assert!(retained, "cancelled orphan writer released its caller's status lock");
+                    break;
+                }
+                release.send(())?;
+                blocker.await??;
+                tokio::task::spawn_blocking(|| ()).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_cancel_grace_keeps_other_sessions_responsive_and_rechecks_status() -> Result<()> {
+    use crate::background::{TaskResult, TaskStatusFile};
+    use std::{os::unix::process::CommandExt, process::Stdio, time::Duration};
+
+    for outcome in ["cancelled", "completed", "replacement"] {
+        let tmp = tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+        let ready = tmp.path().join("ready");
+        let terminated = tmp.path().join("term");
+        let mut command = jcode_env::command("/bin/sh");
+        command
+            .args(["-c", "trap 'printf term > \"$1\"' TERM; printf ready > \"$2\"; while :; do read -r line || :; done", "cancel-test"])
+            .args([&terminated, &ready])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn()?;
+        let result: Result<()> = async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !ready.exists() {
+                anyhow::ensure!(std::time::Instant::now() < deadline, "private child did not start");
+                tokio::task::yield_now().await;
+            }
+            let info = manager.reserve_task_info();
+            let running: TaskStatusFile = serde_json::from_value(serde_json::json!({
+                "task_id": info.task_id, "tool_name": "bash", "session_id": "detached-cancel",
+                "status": BackgroundTaskStatus::Running, "started_at": chrono::Utc::now().to_rfc3339(),
+                "detached": true, "pid": child.id().unwrap(), "notify": false, "wake": false,
+            }))?;
+            BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
+            let other = manager.spawn_with_notify("bash", None, "other-session", false, false, |_| async {
+                std::future::pending::<()>().await;
+                Ok(TaskResult::completed(Some(0)))
+            }).await;
+            let mut cancellation = Box::pin(manager.cancel_with_grace(&info.task_id, Duration::from_secs(30)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !terminated.exists() {
+                anyhow::ensure!(futures::poll!(&mut cancellation).is_pending(), "cancellation skipped grace");
+                anyhow::ensure!(std::time::Instant::now() < deadline, "private child did not receive TERM");
+                tokio::task::yield_now().await;
+            }
+            let responsive = tokio::time::timeout(Duration::from_secs(1), async {
+                anyhow::ensure!(manager.status(&other.task_id).await.is_some(), "other session status missing");
+                anyhow::ensure!(manager.update_delivery(&info.task_id, true, true).await?.is_some(), "delivery update refused");
+                let registered = manager.spawn_with_notify("bash", None, "new-session", false, false, |_| async {
+                    std::future::pending::<()>().await;
+                    Ok(TaskResult::completed(Some(0)))
+                }).await;
+                anyhow::ensure!(manager.cancel(&registered.task_id).await?, "new task did not register");
+                Ok::<_, anyhow::Error>(())
+            }).await;
+            anyhow::ensure!(responsive.is_ok(), "detached grace blocked another session's status/registration");
+            responsive??;
+            let mut latest = manager.status(&info.task_id).await.unwrap();
+            if outcome == "completed" {
+                latest.status = BackgroundTaskStatus::Completed;
+                latest.exit_code = Some(0);
+                latest.completed_at = Some(chrono::Utc::now().to_rfc3339());
+            } else if outcome == "replacement" {
+                latest.owner_instance = Some("replacement-owner".into());
+            }
+            let guard = std::sync::Arc::new(manager.progress_updates.clone().lock_owned().await);
+            BackgroundTaskManager::write_status_file(&info.status_file, &latest, Some(guard)).await;
+            let before = std::fs::read(&info.status_file)?;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let cancelled = cancellation.await?;
+            tokio::time::resume();
+            let after: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+            if outcome == "cancelled" {
+                anyhow::ensure!(cancelled && after.status == BackgroundTaskStatus::Failed, "running task was not cancelled");
+                anyhow::ensure!(after.notify && after.wake, "cancellation overwrote delivery changes during grace");
+            } else {
+                anyhow::ensure!(!cancelled, "cancellation claimed a finished or replaced task");
+                anyhow::ensure!(std::fs::read(&info.status_file)? == before, "cancellation overwrote a newer result or owner");
+                anyhow::ensure!(child.try_wait()?.is_none(), "cancellation killed a finished or replaced task's process");
+            }
+            anyhow::ensure!(manager.cancel(&other.task_id).await?, "other live task could not finish");
+            Ok(())
+        }.await;
+        if child.try_wait()?.is_none() {
+            child.kill().await?;
+        }
+        child.wait().await?;
+        result?;
+    }
+    Ok(())
 }
