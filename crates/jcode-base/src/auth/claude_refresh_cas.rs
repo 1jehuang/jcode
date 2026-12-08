@@ -112,7 +112,7 @@ pub(super) fn commit_refresh_account(
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
-    let mut matches = auth.anthropic_accounts.iter_mut().filter(|account| {
+    let matches = |account: &AnthropicAccount| {
         let known_email = |account: &AnthropicAccount| {
             account
                 .email
@@ -125,24 +125,37 @@ pub(super) fn commit_refresh_account(
             .zip(known_email(expected))
             .is_some_and(|(current, original)| current != original);
         account.refresh == expected.refresh && !conflicting_email
-    });
-    let account = matches.next().ok_or_else(|| {
+    };
+    let mut initiators = auth
+        .anthropic_accounts
+        .iter()
+        .filter(|account| account.record_id == expected.record_id && matches(account));
+    initiators.next().ok_or_else(|| {
         anyhow::anyhow!(
             "Claude login changed while token refresh was pending; refreshed tokens were not saved"
         )
     })?;
     anyhow::ensure!(
-        matches.next().is_none(),
+        initiators.next().is_none(),
         "Claude refresh login is ambiguous; refreshed tokens were not saved"
     );
-    let label = account.label.clone();
-    account.access = tokens.access_token.clone();
-    account.refresh = tokens.refresh_token.clone();
-    account.expires = tokens.expires_at;
-    if !tokens.scopes.is_empty() {
-        account.scopes = tokens.scopes.clone();
-    }
+    let labels = auth
+        .anthropic_accounts
+        .iter_mut()
+        .filter(|account| matches(account))
+        .map(|account| {
+            account.access = tokens.access_token.clone();
+            account.refresh = tokens.refresh_token.clone();
+            account.expires = tokens.expires_at;
+            if !tokens.scopes.is_empty() {
+                account.scopes = tokens.scopes.clone();
+            }
+            account.label.clone()
+        })
+        .collect::<Vec<_>>();
     save_auth_file(&auth)?;
-    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    for label in labels {
+        crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    }
     Ok(())
 }

@@ -47,6 +47,7 @@ fn response() -> OAuthTokens {
 fn snapshot(account: &OpenAiAccount) -> RefreshAccount {
     let (workspace, email) = identity_claims(account);
     RefreshAccount {
+        record_id: account.record_id.clone(),
         refresh_token: account.refresh_token.clone(),
         workspace,
         email,
@@ -206,7 +207,8 @@ fn refresh_cas_sidecar_lock_coordinates_cross_process_replacement() {
     }
     // The child has verified exclusion while a refresh transaction owns the lock.
     let mut auth = load_auth_file().unwrap();
-    apply_refresh(&mut auth, &snapshot(&account()), &response()).unwrap();
+    let expected = snapshot(&auth.openai_accounts[0]);
+    apply_refresh(&mut auth, &expected, &response()).unwrap();
     save_auth_file(&auth).unwrap();
     drop(lock);
     assert!(child.wait().unwrap().success());

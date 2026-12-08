@@ -80,6 +80,93 @@ async fn delayed_refresh(
 }
 
 #[tokio::test]
+async fn shared_grant_refresh_keeps_distinct_openai_records_and_grants() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for initiator in 0..2 {
+        let mut original = login("first", "original", "original-refresh");
+        original.record_id = Some(uuid::Uuid::new_v4().to_string());
+        let mut alias = original.clone();
+        alias.label = "second".into();
+        alias.record_id = Some(uuid::Uuid::new_v4().to_string());
+        let mut separate = original.clone();
+        separate.label = "separate-grant".into();
+        separate.record_id = Some(uuid::Uuid::new_v4().to_string());
+        separate.refresh_token = "separate-refresh".into();
+        let mut other_workspace = original.clone();
+        other_workspace.label = "other-workspace".into();
+        other_workspace.record_id = Some(uuid::Uuid::new_v4().to_string());
+        other_workspace.account_id = Some("other-workspace".into());
+        let before = codex::JcodeOpenAiAuthFile {
+            openai_accounts: vec![original, alias, separate, other_workspace],
+            active_openai_account: Some("first".into()),
+        };
+        codex::save_auth_file(&before).unwrap();
+        let label = &before.openai_accounts[initiator].label;
+        let result =
+            refresh_openai_tokens_with("original-refresh", Some(label), async { Ok(rotated()) })
+                .await;
+        assert!(result.is_ok(), "shared grant refresh failed: {result:?}");
+        let saved = codex::load_auth_file().unwrap();
+        assert_eq!(saved.active_openai_account, before.active_openai_account);
+        assert_eq!(saved.openai_accounts.len(), before.openai_accounts.len());
+        for (index, (saved, original)) in saved
+            .openai_accounts
+            .iter()
+            .zip(&before.openai_accounts)
+            .enumerate()
+        {
+            assert_eq!(saved.record_id, original.record_id);
+            assert_eq!(saved.label, original.label);
+            assert_eq!(saved.account_id, original.account_id);
+            assert_eq!(saved.email, original.email);
+            if index < 2 {
+                assert_eq!(saved.access_token, "rotated-access");
+                assert_eq!(saved.refresh_token, "rotated-refresh");
+                assert_eq!(saved.expires_at, Some(9000));
+            } else {
+                assert_eq!(
+                    serde_json::to_value(saved).unwrap(),
+                    serde_json::to_value(original).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn shared_grant_sibling_cannot_replace_the_openai_refresh_initiator() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for remove in [false, true] {
+        let label = codex::upsert_account(login("work", "original", "original-refresh")).unwrap();
+        let mut auth = codex::load_auth_file().unwrap();
+        let mut sibling = auth.openai_accounts[0].clone();
+        sibling.label = "sibling".into();
+        sibling.record_id = Some(uuid::Uuid::new_v4().to_string());
+        auth.openai_accounts.push(sibling);
+        codex::save_auth_file(&auth).unwrap();
+        let path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("openai-auth.json");
+        let mut before = Vec::new();
+        let result = refresh_openai_tokens_with("original-refresh", Some(&label), async {
+            if remove {
+                auth.openai_accounts.remove(0);
+                auth.active_openai_account = Some("sibling".into());
+            } else {
+                auth.openai_accounts[0].record_id = Some(uuid::Uuid::new_v4().to_string());
+            }
+            codex::save_auth_file(&auth).unwrap();
+            before = std::fs::read(&path).unwrap();
+            Ok(rotated())
+        })
+        .await;
+        assert!(result.unwrap_err().to_string().contains("login changed"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        codex::save_auth_file(&codex::JcodeOpenAiAuthFile::default()).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn delayed_refresh_rejects_same_label_replacement_without_writing() {
     let _lock = crate::storage::lock_test_env();
     let _home = TestHome::new();
