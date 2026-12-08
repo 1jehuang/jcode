@@ -51,7 +51,7 @@ pub struct CountingAllocator;
 thread_local! {
     // `const` init with a `Copy` type: no lazy init and no TLS destructor, so
     // the allocator can touch it at any point of a thread's life.
-    static THREAD: Cell<Option<Counts>> = const { Cell::new(None) };
+    static THREAD: Cell<(bool, Counts)> = const { Cell::new((false, Counts { calls: 0, bytes: 0 })) };
 }
 
 static GLOBAL_ON: AtomicBool = AtomicBool::new(false);
@@ -63,12 +63,15 @@ static PEAK: AtomicI64 = AtomicI64::new(0);
 #[inline]
 fn record(size: usize, freed: usize) {
     // `try_with` because the allocator may run during TLS teardown.
-    if let Ok(Some(c)) = THREAD.try_with(Cell::get) {
+    if let Ok((true, c)) = THREAD.try_with(Cell::get) {
         THREAD.with(|cell| {
-            cell.set(Some(Counts {
-                calls: c.calls + 1,
-                bytes: c.bytes + size as u64,
-            }))
+            cell.set((
+                true,
+                Counts {
+                    calls: c.calls + 1,
+                    bytes: c.bytes + size as u64,
+                },
+            ))
         });
     }
     if GLOBAL_ON.load(Relaxed) {
@@ -128,22 +131,23 @@ unsafe impl GlobalAlloc for CountingAllocator {
 /// Nested calls are supported: the inner call's allocations are also added to
 /// the outer measurement.
 pub fn count_thread<R>(f: impl FnOnce() -> R) -> (R, Counts) {
-    struct Restore(Option<Counts>);
+    struct Restore((bool, Counts));
     impl Drop for Restore {
         fn drop(&mut self) {
-            let outer = self.0;
+            let (active, mut outer) = self.0;
             THREAD.with(|cell| {
-                let inner = cell.get().unwrap_or_default();
-                cell.set(outer.map(|o| Counts {
-                    calls: o.calls + inner.calls,
-                    bytes: o.bytes + inner.bytes,
-                }));
+                if active {
+                    let (_, inner) = cell.get();
+                    outer.calls += inner.calls;
+                    outer.bytes += inner.bytes;
+                }
+                cell.set((active, outer));
             });
         }
     }
-    let restore = Restore(THREAD.with(|cell| cell.replace(Some(Counts::default()))));
+    let restore = Restore(THREAD.with(|cell| cell.replace((true, Counts::default()))));
     let result = f();
-    let counts = THREAD.with(Cell::get).unwrap_or_default();
+    let (_, counts) = THREAD.with(Cell::get);
     drop(restore);
     (result, counts)
 }
@@ -254,7 +258,7 @@ mod tests {
         });
         // The unwinder may allocate as well.
         assert!(outer.calls >= 3 && outer.bytes >= 28);
-        assert_eq!(THREAD.with(Cell::get), None);
+        assert_eq!(THREAD.with(Cell::get), (false, Counts::default()));
     }
 
     #[test]
