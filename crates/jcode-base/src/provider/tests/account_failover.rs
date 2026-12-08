@@ -141,17 +141,9 @@ fn account_routing_fixture(
     AccountRoutingFixtureCleanup,
 ) {
     let provider = test_multi_provider_with_openai();
-    let labels = ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"];
-    // Import named logins explicitly. New-login allocation generates numbered IDs.
-    let template = auth::codex::list_accounts().unwrap().remove(0);
-    auth::codex::save_auth_file(&auth::codex::JcodeOpenAiAuthFile {
-        active_openai_account: Some(labels[0].into()),
-        openai_accounts: labels.iter().map(|label| auth::codex::OpenAiAccount {
-            label: (*label).into(),
-            ..template.clone()
-        }).collect(),
-    }).unwrap();
-    for label in labels {
+    for label in ["openai-1", "openai-2", "openai-3", "openai-4"] {
+        auth::codex::upsert_account_from_tokens(label, "fake-access", "fake-refresh", None, None)
+            .expect("save fixture login");
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
     }
