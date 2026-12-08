@@ -565,6 +565,10 @@ impl ExternalClaudeRefreshSource {
             },
         );
         crate::storage::write_json_secret(&path()?, &stored)?;
+        crate::usage::carry_anthropic_usage_across_token_refresh(
+            &expected.access_token,
+            &tokens.access_token,
+        );
         Ok(())
     }
 
