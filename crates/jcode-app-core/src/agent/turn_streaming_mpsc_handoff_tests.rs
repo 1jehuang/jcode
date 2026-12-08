@@ -478,7 +478,7 @@ mod bash_completion {
         .is_ok();
         // Always stop the owned fixture when exercising the original broken code.
         if !stopped {
-            let _ = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            let _ = jcode_sys::kill(pid as i32, libc::SIGKILL);
             let _ = crate::platform::try_reap_child_process(pid);
         }
         std::fs::write(&release, "ready").unwrap();

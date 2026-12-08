@@ -97,10 +97,12 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
             }],
         );
         agent.run_turn_streaming_mpsc(tx).await.unwrap();
+        let mut usage_events = 0;
         let mut refresh_seen = false;
         let mut compaction_seen = false;
         while let Ok(event) = rx.try_recv() {
             match event {
+                ServerEvent::TokenUsage { .. } => usage_events += 1,
                 ServerEvent::KvCacheMiss {
                     reason,
                     harness_caused,
@@ -162,6 +164,7 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
             refresh_seen,
             "completed request must classify its zero read"
         );
+        assert_eq!(usage_events, if discard_compaction { 2 } else { 1 });
         assert_eq!(compaction_seen, !discard_compaction);
     }
 }

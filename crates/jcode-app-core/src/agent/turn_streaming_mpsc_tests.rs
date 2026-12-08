@@ -138,7 +138,7 @@ struct ReloadHome {
 impl ReloadHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", directory.path());
         std::fs::write(
             directory.path().join("config.toml"),

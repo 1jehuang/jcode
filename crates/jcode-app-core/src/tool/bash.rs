@@ -568,55 +568,9 @@ where
     buf
 }
 
-/// Tail a detached background task's output file and translate progress lines
-/// into background-manager progress updates.
-///
-/// Detached commands write directly to their output file, so nothing in-process
-/// sees their output as it streams. This follower polls the file while the task
-/// is `Running`, parsing complete lines from where it left off. It performs one
-/// final drain after the task leaves `Running` and then exits.
-#[cfg(unix)]
-fn spawn_detached_progress_follower(task_id: String, output_file: std::path::PathBuf) {
-    tokio::spawn(async move {
-        let manager = crate::background::global();
-        let mut pos: u64 = 0;
-        let mut partial: Vec<u8> = Vec::new();
-        loop {
-            let running = manager
-                .status(&task_id)
-                .await
-                .map(|status| status.status == crate::bus::BackgroundTaskStatus::Running)
-                .unwrap_or(false);
-
-            if let Ok(mut file) = tokio::fs::File::open(&output_file).await {
-                use tokio::io::AsyncSeekExt;
-                if file.seek(std::io::SeekFrom::Start(pos)).await.is_ok() {
-                    let mut chunk = Vec::new();
-                    if file.read_to_end(&mut chunk).await.is_ok() && !chunk.is_empty() {
-                        pos += chunk.len() as u64;
-                        partial.extend_from_slice(&chunk);
-                        while let Some(newline) = partial.iter().position(|byte| *byte == b'\n') {
-                            let line: Vec<u8> = partial.drain(..=newline).collect();
-                            let line = String::from_utf8_lossy(&line);
-                            if let Ok(Some(update)) = parse_progress_line(line.trim_end()) {
-                                apply_progress_update(&task_id, update).await;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !running {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    });
-}
-
 #[cfg(not(windows))]
 fn tool_scratch_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("JCODE_SCRATCH_DIR")
+    let dir = jcode_env::var_os("JCODE_SCRATCH_DIR")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -651,12 +605,20 @@ fn configure_non_interactive(command: &mut TokioCommand) {
     command.stdin(Stdio::null());
     command.envs(NON_INTERACTIVE_ENV.iter().copied());
     command.env_remove("SSH_ASKPASS");
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
         command.pre_exec(|| {
             // New session: no controlling tty, own process group (so group
             // kills still work). Ignore failure if already a group leader.
-            libc::setsid();
-            Ok(())
+            match jcode_sys::setsid() {
+                Err(error)
+                    if error.raw_os_error() == Some(libc::EPERM)
+                        && jcode_sys::getpgrp() as u32 == std::process::id() =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
         });
     }
 }
@@ -709,6 +671,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         // selects the documented quote handling used with this form.
         cmd.args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{cmd_str}\""));
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
     #[cfg(not(windows))]
@@ -717,6 +680,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         cmd.arg("-c").arg(cmd_str);
         configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
 }
@@ -746,7 +710,7 @@ fn cloud_command_environment(
 #[path = "bash_detached.rs"]
 mod detached;
 #[cfg(unix)]
-use detached::build_detached_shell_wrapper;
+use detached::{build_detached_shell_wrapper, spawn_detached_progress_follower};
 
 fn format_command_output(mut output: String, exit_code: Option<i32>) -> String {
     if output.len() > MAX_OUTPUT_LEN {
@@ -879,7 +843,7 @@ impl Tool for BashTool {
 
             // Give each agent its own browser session without blocking async workers.
             if !cfg!(windows)
-                && std::env::var("BROWSER_SESSION").is_err()
+                && jcode_env::var("BROWSER_SESSION").is_err()
                 && let Some(session_name) =
                     crate::browser::ensure_browser_session_for_async(&ctx.session_id, None).await
             {
@@ -899,8 +863,8 @@ impl Tool for BashTool {
 }
 
 #[path = "bash_file_edit_hint.rs"]
-mod file_edit_hints;
-use file_edit_hints::file_edit_hint;
+mod bash_file_edit_hint;
+use bash_file_edit_hint::file_edit_hint;
 
 #[cfg(test)]
 #[path = "bash_file_edit_hint_tests.rs"]

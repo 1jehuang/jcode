@@ -388,9 +388,10 @@ pub async fn prepare_openai_usage_reset_for_account(
         .as_deref()
         .and_then(auth::codex::extract_email);
     let account_display = match (account_label.as_deref(), email) {
-        (Some(label), Some(email)) => format!("{} ({})", display_text(label), display_text(&email)),
-        (Some(label), None) => display_text(label),
-        (None, Some(email)) => display_text(&email),
+        (_, Some(email)) => display_text(&crate::auth::account_store::mask_email(&email)),
+        (Some(label), None) => {
+            display_text(&crate::auth::account_store::account_display_name(label))
+        }
         (None, None) => credentials
             .account_id
             .as_deref()

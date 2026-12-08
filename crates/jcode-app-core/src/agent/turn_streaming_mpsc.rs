@@ -13,12 +13,7 @@ use tool_handoff::{
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
 
-pub(super) enum NetworkRecoveryAction {
-    Retry,
-    Cancelled,
-    GiveUp,
-}
-
+pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
 #[path = "turn_network_recovery_mpsc.rs"]
 mod turn_network_recovery_mpsc;
 
@@ -1023,6 +1018,11 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::MessageEnd {
                             stop_reason: stop_reason.clone(),
                         });
+                        let _ = event_tx.send(ServerEvent::StatusDetail {
+                            detail: crate::protocol::turn_step_detail(
+                                "waiting for provider to close stream",
+                            ),
+                        });
                     }
                     StreamEvent::SessionId(sid) => {
                         // This is the *provider's* session id (Gemini/Claude
@@ -1203,6 +1203,15 @@ impl Agent {
                 }
             }
 
+            if saw_message_end {
+                let _ = event_tx.send(ServerEvent::StatusDetail {
+                    detail: crate::protocol::turn_step_detail(if tool_calls.is_empty() {
+                        "saving response"
+                    } else {
+                        "saving response, preparing tools"
+                    }),
+                });
+            }
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
             usage_recorder.finish();
@@ -1295,13 +1304,17 @@ impl Agent {
                 || usage_cache_read.is_some()
                 || usage_cache_creation.is_some()
             {
-                let _ = event_tx.send(ServerEvent::TokenUsage {
-                    input: usage_input.unwrap_or(0),
-                    output: usage_output.unwrap_or(0),
-                    cache_read_input: usage_cache_read,
-                    cache_creation_input: usage_cache_creation,
-                    effective_budget: Some(self.effective_context_budget().await),
-                });
+                // Complete snapshots were already published live. Only flush here
+                // for providers that never supplied both required counters.
+                if usage_input.is_none() || usage_output.is_none() {
+                    let _ = event_tx.send(ServerEvent::TokenUsage {
+                        input: usage_input.unwrap_or(0),
+                        output: usage_output.unwrap_or(0),
+                        cache_read_input: usage_cache_read,
+                        cache_creation_input: usage_cache_creation,
+                        effective_budget: Some(self.effective_context_budget().await),
+                    });
+                }
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
                 // evidence from the completed stream, not the later event or
@@ -1715,9 +1728,7 @@ impl Agent {
                 logging::info(&format!("Tool starting: {}", tc.name));
                 crate::session_metrics::record_activity(&self.session.id);
                 if inline_output_tap {
-                    // Surface the tool execution on the coordinator's inline
-                    // viewport immediately: workers spend most wall-clock time
-                    // here, where no assistant text streams.
+                    // Surface running tools immediately while assistant text is idle.
                     self.inline_tail.start_tool(&tc.name, &tc.input);
                     self.publish_inline_tail();
                 }
@@ -1736,10 +1747,10 @@ impl Agent {
                     },
                     handoff.clone(),
                 );
-                let tool_handle = crate::runtime_activity::spawn_session(&self.session.id, call)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                    })?;
+                let mut tool_handle =
+                    crate::runtime_activity::spawn_session(&self.session.id, call).ok_or_else(
+                        || anyhow::anyhow!("Session transfer in progress; tool not accepted"),
+                    )?;
 
                 self.background_tool_signal.reset();
 
@@ -1750,7 +1761,6 @@ impl Agent {
                     Registry::resolve_tool_name_for_session(&self.session.id, &tc.name) == "bash";
                 let tool_result;
                 let mut automatic_background = false;
-                let mut tool_handle = tool_handle;
                 let running_tool_guard =
                     crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name);
                 tokio::select! {
@@ -1793,14 +1803,12 @@ impl Agent {
                 crate::session_metrics::record_activity(&self.session.id);
 
                 if let Some(result) = tool_result {
-                    // Normal tool completion
                     logging::info(&format!(
                         "Tool finished: {} in {:.2}s",
                         tc.name,
                         tool_elapsed.as_secs_f64()
                     ));
                     if inline_output_tap {
-                        // Update the tool marker in place with duration/error.
                         self.inline_tail
                             .finish_tool(tool_elapsed.as_secs_f64(), result.is_err());
                         self.publish_inline_tail();
@@ -1869,9 +1877,7 @@ impl Agent {
                     ));
                     tool_handle.abort();
 
-                    // For selfdev reload and wait-like tools, the interruption is expected:
-                    // selfdev initiated the restart, while wait-like tools should be resumed
-                    // after reload rather than treated as failed work.
+                    // Selfdev and wait interruptions are expected during reload.
                     let (interrupted_msg, is_error) =
                         reload_interrupted_tool_result(tc, tool_elapsed.as_secs_f64());
 
@@ -1897,7 +1903,6 @@ impl Agent {
                     );
                     self.session.save()?;
 
-                    // Add results for any remaining tools too
                     for remaining_tc in &tool_calls[(tool_index + 1)..] {
                         self.add_message(
                             Role::User,
@@ -1968,9 +1973,7 @@ impl Agent {
                     self.background_tool_signal.reset();
                 }
 
-                // NOTE: We do NOT inject between tools (non-urgent) because that would
-                // place user text between tool_results, which may violate API constraints.
-                // All non-urgent injection happens at Point D after all tools are done.
+                // Inject after all tools so user text cannot split their tool results.
             }
 
             if tool_results_dirty {
@@ -1996,9 +1999,7 @@ impl Agent {
                 &tools,
             )?;
 
-            // === INJECTION POINT D: All tools done, before next API call ===
-            // This is the safest point for non-urgent injection since all tool_results
-            // have been added and the conversation is in a valid state.
+            // Point D is after every tool result has been recorded.
             if let PostToolInterruptOutcome::SoftInterrupt { injected, point } =
                 self.take_post_tool_soft_interrupt()
             {

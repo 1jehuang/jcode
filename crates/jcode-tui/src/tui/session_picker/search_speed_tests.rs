@@ -33,7 +33,7 @@ fn fixtures(count: usize, bytes: usize, missing: &Path) -> Vec<SessionInfo> {
 }
 
 fn sample_count() -> usize {
-    std::env::var("JCODE_SEARCH_SPEED_SAMPLES")
+    jcode_env::var("JCODE_SEARCH_SPEED_SAMPLES")
         .ok()
         .map(|value| {
             value
