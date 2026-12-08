@@ -493,7 +493,9 @@ pub fn model_availability_for_scope(scope: &str, model: &str) -> AccountModelAva
         };
     }
 
-    if let Some(runtime) = runtime_model_unavailability(scope, model) {
+    if let Some(runtime) = runtime_model_unavailability(scope, model)
+        && !is_transient_model_access_message(&runtime.reason.to_ascii_lowercase())
+    {
         return AccountModelAvailability {
             state: AccountModelAvailabilityState::Unavailable,
             reason: Some(runtime.reason),
@@ -559,47 +561,21 @@ pub fn model_availability_for_scope(scope: &str, model: &str) -> AccountModelAva
     }
 }
 
-/// Preferred model order for fallback selection.
-/// If the desired model isn't available, we try these in order.
-const OPENAI_MODEL_PREFERENCE: &[&str] = &[
-    "gpt-6-astra",
-    "gpt-5.6-sol",
-    "gpt-5.6-pro",
-    "gpt-5.6",
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-    "gpt-5.5",
-    "gpt-5.4",
-    "gpt-5.3-codex-spark",
-    "gpt-5.3-codex",
-    "gpt-5.2-codex",
-    "gpt-5.1-codex-max",
-    "gpt-5.1-codex",
-];
-
-/// Get the best available OpenAI model, falling back through the preference list.
-/// Returns None if the dynamic model list hasn't been fetched yet.
+/// Get the best available OpenAI model using the shared flagship preference.
+/// Returns None if no dynamic model list has been fetched yet. Last-good disk
+/// snapshots remain useful while a refresh is pending or offline.
 pub fn get_best_available_openai_model() -> Option<String> {
     get_best_available_openai_model_for_scope(&current_openai_account_scope())
 }
 
 pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> {
-    if !OPENAI_MODEL_CATALOG_SERVICE.is_fresh(scope) {
-        return None;
-    }
-    let models = OPENAI_MODEL_CATALOG_SERVICE.model_ids(scope)?;
-
-    for preferred in OPENAI_MODEL_PREFERENCE {
-        if models.iter().any(|model| model == *preferred)
-            && runtime_model_unavailability(scope, preferred).is_none()
-        {
-            return Some(preferred.to_string());
-        }
-    }
-
-    models
+    let models: Vec<String> = cached_openai_model_ids_for_scope(scope)?
         .into_iter()
-        .find(|model| runtime_model_unavailability(scope, model).is_none())
+        .filter(|model| runtime_model_unavailability(scope, model).is_none())
+        .collect();
+    let candidates: Vec<&str> = models.iter().map(String::as_str).collect();
+    crate::auth::lifecycle::preferred_model_for_provider("openai", &candidates)
+        .or_else(|| models.into_iter().next())
 }
 
 /// Return the context window size in tokens for a given model, if known.
@@ -818,16 +794,7 @@ mod catalog_ownership_tests {
 
     #[cfg(target_os = "linux")]
     fn thread_cpu_ns() -> u64 {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes only the valid timespec pointed to here.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-            0
-        );
-        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+        jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
     }
 
     #[test]
@@ -900,7 +867,7 @@ mod catalog_ownership_tests {
         fn new() -> Self {
             let lock = crate::storage::lock_test_env();
             let temp = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp.path());
             Self {
                 previous,
@@ -975,6 +942,29 @@ mod catalog_ownership_tests {
             store.scopes["oauth::account"].observed_at_unix_secs,
             replacement.observed_at_unix_secs
         );
+    }
+
+    #[test]
+    fn anthropic_snapshot_records_model_specific_reasoning_efforts() {
+        let _home = CatalogTestHome::new();
+        let catalog = AnthropicModelCatalog {
+            available_models: ["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        };
+        persist_anthropic_model_catalog_for_scope("oauth::test", &catalog);
+        let store = load_persisted_model_catalog_store(ANTHROPIC_MODEL_CATALOG_CACHE_FILE).unwrap();
+        let efforts = &store.scopes["oauth::test"].reasoning_efforts;
+        assert_eq!(
+            efforts["claude-sonnet-4-6"],
+            ["none", "low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            efforts["claude-opus-4-7"],
+            ["none", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(!efforts.contains_key("claude-haiku-4-5"));
     }
 
     #[test]

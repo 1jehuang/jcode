@@ -134,6 +134,10 @@ pub struct Session {
     /// Build hash this session is testing (if canary)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub testing_build: Option<String>,
+    /// Execution runtime this session was created under, e.g. "serverless".
+    /// Lets the resume list mark sessions that ran outside the local machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     /// Working directory (for self-dev detection)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
@@ -232,6 +236,8 @@ struct SessionStartupStub {
     #[serde(default)]
     testing_build: Option<String>,
     #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
     working_dir: Option<String>,
     #[serde(default)]
     original_working_dir: Option<String>,
@@ -265,7 +271,7 @@ fn current_working_dir_string() -> Option<String> {
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    jcode_env::var(name)
         .map(|v| {
             let trimmed = v.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -279,6 +285,26 @@ fn default_is_test_session() -> bool {
 
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0
+}
+
+/// Runtime label for new sessions, from the environment `--serverless` sets.
+fn current_runtime_label() -> Option<String> {
+    let value = match jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug("Ignoring non-Unicode JCODE_SERVERLESS_RUNTIME label");
+            return None;
+        }
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| {
+        if value.to_ascii_lowercase().contains("serverless") {
+            value.to_string()
+        } else {
+            format!("serverless · {value}")
+        }
+    })
 }
 
 impl Session {
@@ -302,6 +328,7 @@ impl Session {
         session.autojudge_enabled = stub.autojudge_enabled;
         session.is_canary = stub.is_canary;
         session.testing_build = stub.testing_build;
+        session.runtime = stub.runtime;
         session.working_dir = stub.working_dir;
         session.original_working_dir = stub.original_working_dir;
         session.short_name = stub.short_name;
@@ -343,6 +370,7 @@ impl Session {
         session.autojudge_enabled = snapshot.autojudge_enabled;
         session.is_canary = snapshot.is_canary;
         session.testing_build = snapshot.testing_build;
+        session.runtime = snapshot.runtime;
         session.working_dir = snapshot.working_dir;
         session.original_working_dir = snapshot.original_working_dir;
         session.short_name = snapshot.short_name;
@@ -550,6 +578,7 @@ impl Session {
             autojudge_enabled: self.autojudge_enabled,
             is_canary: self.is_canary,
             testing_build: self.testing_build.clone(),
+            runtime: self.runtime.clone(),
             working_dir: self.working_dir.clone(),
             original_working_dir: self.original_working_dir.clone(),
             short_name: self.short_name.clone(),
@@ -758,6 +787,7 @@ impl Session {
         self.autojudge_enabled = meta.autojudge_enabled;
         self.is_canary = meta.is_canary;
         self.testing_build = meta.testing_build;
+        self.runtime = meta.runtime;
         self.working_dir = meta.working_dir;
         self.original_working_dir = meta.original_working_dir;
         self.short_name = meta.short_name;
@@ -803,6 +833,7 @@ impl Session {
             autojudge_enabled: None,
             is_canary: false,
             testing_build: None,
+            runtime: current_runtime_label(),
             working_dir: current_working_dir_string(),
             original_working_dir: None,
             short_name,
@@ -863,6 +894,7 @@ impl Session {
             autojudge_enabled: None,
             is_canary: false,
             testing_build: None,
+            runtime: current_runtime_label(),
             working_dir: current_working_dir_string(),
             original_working_dir: None,
             short_name: Some(short_name),
