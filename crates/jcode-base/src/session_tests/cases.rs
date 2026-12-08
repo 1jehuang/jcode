@@ -2221,7 +2221,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
     {
         let _streaming = StreamingGuard::new("session_power");
 
-        let output = std::process::Command::new("pmset")
+        let output = jcode_env::command("pmset")
             .args(["-g", "assertions"])
             .output()
             .expect("pmset -g assertions should run on macOS");
@@ -2233,7 +2233,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
         );
     }
 
-    let output = std::process::Command::new("pmset")
+    let output = jcode_env::command("pmset")
         .args(["-g", "assertions"])
         .output()
         .expect("pmset -g assertions should run on macOS");
@@ -3051,7 +3051,7 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
 #[test]
 #[ignore]
 fn write_compaction_elision_compat_fixture() -> Result<()> {
-    let Some(home) = std::env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
         return Ok(());
     };
     let _env_lock = lock_env();
@@ -3084,7 +3084,7 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
 #[test]
 #[ignore]
 fn read_compaction_elision_compat_fixture() -> Result<()> {
-    let Some(home) = std::env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
         return Ok(());
     };
     let _env_lock = lock_env();

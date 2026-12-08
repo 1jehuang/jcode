@@ -110,7 +110,7 @@ pub(crate) fn openai_oauth_pricing(model: &str) -> RouteCheapnessEstimate {
 
 pub(crate) fn copilot_pricing(model: &str) -> RouteCheapnessEstimate {
     let zero_premium_mode = matches!(
-        std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
+        jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
         Some("0")
     );
     core_pricing::copilot_pricing(model, zero_premium_mode)
@@ -391,9 +391,9 @@ mod tests {
     fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_openai_api_key = std::env::var_os("OPENAI_API_KEY");
-        let prev_copilot_premium = std::env::var_os("JCODE_COPILOT_PREMIUM");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_openai_api_key = jcode_env::var_os("OPENAI_API_KEY");
+        let prev_copilot_premium = jcode_env::var_os("JCODE_COPILOT_PREMIUM");
         crate::auth::claude::set_active_account_override(None);
         crate::auth::codex::set_active_account_override(None);
         env::set_var("JCODE_HOME", temp.path());
@@ -460,7 +460,7 @@ mod tests {
         // Regression for #1095: `model@Provider` pins used to miss both the
         // endpoint cache and the catalog and fall back to generic defaults.
         let _guard = crate::storage::lock_test_env();
-        let prev_ns = std::env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+        let prev_ns = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
         let namespace = format!("pricing-test-{}", std::process::id());
         env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", &namespace);
 
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(bare.input_price_per_mtok_micros, Some(300_000));
 
         let _ = std::fs::remove_file(
-            dirs::home_dir()
+            jcode_env::home_dir()
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                 .join(".jcode")
                 .join("cache")

@@ -511,7 +511,7 @@ async fn exact_selection_loads_only_advertised_allowed_tools() {
         }
     }
     let _guard = crate::storage::lock_test_env();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     let home = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", home.path());
     let mut config = crate::mcp::McpConfig::default();

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -162,7 +163,7 @@ pub fn snapshot_client_terminal_env() -> Vec<(String, String)> {
     CLIENT_TERMINAL_ENV_VARS
         .iter()
         .filter_map(|&key| {
-            std::env::var(key)
+            jcode_env::var(key)
                 .ok()
                 .map(|value| (key.to_string(), value))
         })
@@ -227,7 +228,7 @@ fn push_unique_terminal(candidates: &mut Vec<String>, term: impl Into<String>) {
 #[cfg(unix)]
 fn terminal_env_value(client_terminal_env: &[(String, String)], key: &str) -> Option<String> {
     if client_terminal_env.is_empty() {
-        return std::env::var(key).ok().filter(|value| !value.is_empty());
+        return jcode_env::var(key).ok().filter(|value| !value.is_empty());
     }
 
     client_terminal_env
@@ -308,7 +309,7 @@ fn macos_app_installed(app_name: &str) -> bool {
     if system_app.is_dir() {
         return true;
     }
-    if let Some(home) = dirs::home_dir()
+    if let Some(home) = jcode_env::home_dir()
         && home.join("Applications").join(app_name).is_dir()
     {
         return true;
@@ -373,13 +374,13 @@ pub fn detected_resume_terminal() -> Option<String> {
 
 #[cfg(not(unix))]
 pub fn detected_resume_terminal() -> Option<String> {
-    if std::env::var("WT_SESSION").is_ok() {
+    if jcode_env::var("WT_SESSION").is_ok() {
         return Some("wt".to_string());
     }
-    if std::env::var("WEZTERM_EXECUTABLE").is_ok() || std::env::var("WEZTERM_PANE").is_ok() {
+    if jcode_env::var("WEZTERM_EXECUTABLE").is_ok() || jcode_env::var("WEZTERM_PANE").is_ok() {
         return Some("wezterm".to_string());
     }
-    if std::env::var("ALACRITTY_WINDOW_ID").is_ok() {
+    if jcode_env::var("ALACRITTY_WINDOW_ID").is_ok() {
         return Some("alacritty".to_string());
     }
     None
@@ -462,7 +463,7 @@ fn windows_resume_terminal_candidates_with(
 
 #[cfg(unix)]
 pub fn resume_terminal_candidates() -> Vec<String> {
-    let configured_terminal = std::env::var("JCODE_TERMINAL").ok();
+    let configured_terminal = jcode_env::var("JCODE_TERMINAL").ok();
     resume_terminal_candidates_with_client_env(&[], configured_terminal.as_deref())
 }
 
@@ -471,7 +472,7 @@ pub fn resume_terminal_candidates() -> Vec<String> {
     // Read the configured terminal explicitly (rather than `.ok()`) to keep
     // this file's swallowed-error budget at its recorded level.
     let mut configured_terminal = None;
-    if let Ok(term) = std::env::var("JCODE_TERMINAL") {
+    if let Ok(term) = jcode_env::var("JCODE_TERMINAL") {
         configured_terminal = Some(term);
     }
     windows_resume_terminal_candidates_with(configured_terminal, detected_resume_terminal())
@@ -484,7 +485,7 @@ pub fn spawn_command_in_new_terminal_with(
 ) -> Result<bool> {
     #[cfg(unix)]
     let candidates = {
-        let configured_terminal = std::env::var("JCODE_TERMINAL").ok();
+        let configured_terminal = jcode_env::var("JCODE_TERMINAL").ok();
         resume_terminal_candidates_with_client_env(
             &command.client_terminal_env,
             configured_terminal.as_deref(),
@@ -621,7 +622,7 @@ pub fn build_hook_spawn_command(
         .split_first()
         .expect("parse_hook_command guarantees at least one part");
 
-    let mut cmd = Command::new(expand_home(program));
+    let mut cmd = jcode_env::command(expand_home(program));
     cmd.args(prefix_args);
     if command.runtime_env.is_empty() {
         // Preserve argv byte-for-byte for the historical no-context contract.
@@ -786,7 +787,7 @@ mod tests {
 
     #[test]
     fn client_terminal_env_replaces_inherited_identity_and_exports_aliases() {
-        let mut command = Command::new("hook");
+        let mut command = jcode_env::command("hook");
         command.env("HERDR_PANE_ID", "stale-pane");
         command.env("TMUX_PANE", "stale-tmux");
         apply_client_terminal_env(
@@ -864,10 +865,8 @@ mod tests {
     #[cfg(unix)]
     fn snapshot_client_terminal_env_captures_set_vars_only() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var("ZELLIJ_SESSION_NAME", "snapshot-test");
-            std::env::remove_var("TMUX");
-        }
+        jcode_env::set_var("ZELLIJ_SESSION_NAME", "snapshot-test");
+        jcode_env::remove_var("TMUX");
         let snapshot = snapshot_client_terminal_env();
         assert!(
             snapshot
@@ -875,29 +874,23 @@ mod tests {
                 .any(|(k, v)| k == "ZELLIJ_SESSION_NAME" && v == "snapshot-test")
         );
         assert!(!snapshot.iter().any(|(k, _)| k == "TMUX"));
-        unsafe {
-            std::env::remove_var("ZELLIJ_SESSION_NAME");
-        }
+        jcode_env::remove_var("ZELLIJ_SESSION_NAME");
     }
 
     #[test]
     #[cfg(unix)]
     fn detected_resume_terminal_recognizes_ghostty_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var("HANDTERM_SESSION");
-            std::env::remove_var("HANDTERM_PID");
-            std::env::remove_var("KITTY_PID");
-            std::env::remove_var("WEZTERM_EXECUTABLE");
-            std::env::remove_var("WEZTERM_PANE");
-            std::env::remove_var("ALACRITTY_WINDOW_ID");
-            std::env::set_var("GHOSTTY_RESOURCES_DIR", "/tmp/ghostty");
-        }
+        jcode_env::remove_var("HANDTERM_SESSION");
+        jcode_env::remove_var("HANDTERM_PID");
+        jcode_env::remove_var("KITTY_PID");
+        jcode_env::remove_var("WEZTERM_EXECUTABLE");
+        jcode_env::remove_var("WEZTERM_PANE");
+        jcode_env::remove_var("ALACRITTY_WINDOW_ID");
+        jcode_env::set_var("GHOSTTY_RESOURCES_DIR", "/tmp/ghostty");
         #[cfg(target_os = "macos")]
         assert_eq!(detected_resume_terminal().as_deref(), Some("ghostty"));
-        unsafe {
-            std::env::remove_var("GHOSTTY_RESOURCES_DIR");
-        }
+        jcode_env::remove_var("GHOSTTY_RESOURCES_DIR");
     }
 
     #[test]
@@ -1014,10 +1007,8 @@ mod tests {
     #[cfg(unix)]
     fn missing_tmux_binary_falls_back_to_detected_emulator() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let previous_terminal = std::env::var_os("JCODE_TERMINAL");
-        unsafe {
-            std::env::remove_var("JCODE_TERMINAL");
-        }
+        let previous_terminal = jcode_env::var_os("JCODE_TERMINAL");
+        jcode_env::remove_var("JCODE_TERMINAL");
         let command =
             TerminalCommand::new("/usr/local/bin/jcode", vec![]).client_terminal_env(vec![
                 (
@@ -1041,8 +1032,8 @@ mod tests {
             });
 
         match previous_terminal {
-            Some(value) => unsafe { std::env::set_var("JCODE_TERMINAL", value) },
-            None => unsafe { std::env::remove_var("JCODE_TERMINAL") },
+            Some(value) => jcode_env::set_var("JCODE_TERMINAL", value),
+            None => jcode_env::remove_var("JCODE_TERMINAL"),
         }
         assert!(matches!(result, Ok(true)));
         assert_eq!(attempts, vec!["tmux", "kitty"]);
@@ -1406,7 +1397,7 @@ mod tests {
             std::fs::set_permissions(path, permissions).unwrap();
         }
 
-        let status = Command::new("/bin/sh")
+        let status = jcode_env::command("/bin/sh")
             .args([
                 "-c",
                 macos_ghostty_spawn_wrapper(),
