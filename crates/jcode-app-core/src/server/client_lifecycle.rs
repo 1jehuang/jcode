@@ -2306,9 +2306,9 @@ pub(super) async fn handle_client(
             }
 
             Request::RuntimeCommand { id, command, args } => {
-                let result: anyhow::Result<(serde_json::Value, String)> = async {
-                    // Stop/status must remain available while a loop's model or
-                    // tool turn owns the Agent mutex.
+                let result: anyhow::Result<(serde_json::Value, String)> = async { // "mcp": live manager (4836202149)
+                    if command == "mcp" { return super::runtime_commands::mcp_toggle(&agent, &args).await; }
+                    // Stop/status must remain available while a loop's model or tool turn owns the Agent mutex.
                     if let Some(result) = super::runtime_ssh_loops::control(&client_session_id, &command, &args)? {
                         return Ok(result);
                     }

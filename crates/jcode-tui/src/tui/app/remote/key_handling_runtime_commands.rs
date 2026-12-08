@@ -86,6 +86,9 @@ pub(super) fn ssh_runtime_command(input: &str) -> Option<(&'static str, Vec<Stri
         "/auth" => "auth",
         "/logout" => "logout",
         "/remote" => "remote",
+        // The daemon owns the live manager/registry, so /mcp must run there.
+        // (Greptile 4836202149)
+        "/mcp" => "mcp",
         "/provider-test-coverage" | "/model-status" => "provider_test_coverage",
         "/z" | "/zz" | "/zzz" | "/zstatus" => "premium",
         _ => return None,
