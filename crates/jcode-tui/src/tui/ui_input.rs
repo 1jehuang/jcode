@@ -96,20 +96,11 @@ pub(crate) fn has_active_at_mention_at(input: &str, cursor: usize) -> bool {
     extract_at_query_for_cursor(input, cursor).is_some()
 }
 
-/// Extract the active @ mention for the text before `cursor`.
-///
-/// Examples (cursor at end of input):
-///   "help me look at @main.rs"     → Some((12, "main.rs"))
-///   "help me look at @"           → Some((12, ""))
-///   "help me look at @ main.rs"   → None  (whitespace after @)
-///   "test@main.rs"                → None  (@ not at boundary)
-///
-/// The mention is only *active* while the query token runs to the cursor:
-/// once the user types a space (e.g. "@main then continue"), the old
-/// mention must no longer drive suggestions or intercept Enter, otherwise
-/// accepting a suggestion would rewrite text the user already moved past.
-/// The cursor, not the end of the input, ends the token, so an @ typed in
-/// the middle of existing text still opens the picker.
+/// Extract the active @ mention for the text before `cursor` (cursor at
+/// end: "look at @main.rs" → Some((8, "main.rs")); "test@x" → None).
+/// The mention stays active only while the query token runs to the cursor;
+/// once the user types past it, accepting a suggestion must not rewrite
+/// text they already moved past.
 fn extract_at_query_at(input: &str, cursor: usize) -> Option<(usize, String)> {
     let cursor = cursor.min(input.len());
     if !input.is_char_boundary(cursor) {
@@ -146,10 +137,8 @@ pub(crate) fn extract_at_query_for_cursor(input: &str, cursor: usize) -> Option<
     extract_at_query_at(input, cursor)
 }
 
-/// Accept a completion: replace the `@query` with the selected path and drop
-/// the `@` sign. Used when the user accepts a file-mention suggestion.
-/// The word after the `@` is replaced up to its end (next whitespace), so
-/// completing mid-line leaves the text after the cursor untouched.
+/// Accept a completion: replace the `@query` with the selected path, drop
+/// the `@`, and replace only up to the word's end so mid-line text survives.
 pub(crate) fn accept_completion_at(
     input: &str,
     cursor: usize,
@@ -193,12 +182,10 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
 }
 
-/// Resolve the row Enter would actually accept, for highlight purposes.
-///
-/// In file-mention mode the selection may rest on a section-header sentinel
-/// (empty cmd), e.g. right after the popover opens. The accept path skips
-/// headers downward, so the renderer must highlight the row it accepts;
-/// otherwise nothing is highlighted while Enter silently accepts a file.
+/// Resolve the row Enter would actually accept, for highlight purposes: in
+/// file-mention mode the selection may rest on a section-header sentinel
+/// (empty cmd). The accept path skips headers downward, so the renderer
+/// must highlight the row it accepts.
 fn effective_selected_row(
     selected: usize,
     suggestions: &[(String, &'static str)],
@@ -233,10 +220,8 @@ fn command_suggestions_active(app: &dyn TuiState, suggestions: &[(String, &'stat
         && (matches!(mode, ComposerMode::SlashCommand) || !app.is_processing())
 }
 
-/// Draw the Ctrl+R reverse prompt-history search overlay. Reuses the
-/// command-palette positioning: floats below (or above) the input without
-/// reserving layout height. Shows the query line plus the match list with the
-/// selected row highlighted.
+/// Draw the Ctrl+R reverse prompt-history search overlay, reusing the
+/// command-palette positioning and highlighting the selected match.
 pub(super) fn draw_prompt_history_search_overlay(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -467,6 +452,7 @@ pub(super) fn wrapped_input_line_count(
         prompt_len,
         &|number| app.input_image_attached(number),
         voice_ghost(preview.as_ref()),
+        &[],
     );
     lines.len().max(1)
 }
@@ -1940,11 +1926,9 @@ struct WrappedInputSegment {
     display_width: usize,
 }
 
-/// Wrapped/raw text plus the wrapped-to-raw line map for the composer's
-/// copy-selection snapshot. Wrapped rows mirror `wrap_input_segments` exactly
-/// (the same function that lays out the rendered rows), while raw lines are
-/// the logical `\n`-separated input lines, so copying a selection that spans
-/// a soft wrap yields the original text without injected line breaks.
+/// Wrapped rows plus wrapped-to-raw line map for copy-selection: rows mirror
+/// `wrap_input_segments`, raw lines are the logical `\n`-separated input, so a
+/// selection spanning a soft wrap copies the original text unbroken.
 fn input_copy_snapshot_parts(
     input: &str,
     line_width: usize,
@@ -2212,12 +2196,16 @@ fn wrap_input_text_with_images<'a>(
         prompt_len,
         attached,
         None,
+        &[],
     )
 }
 
 /// Like [`wrap_input_text_with_images`], with an optional live voice
 /// transcript appended as ghost text. The ghost wraps with the input but is
-/// never editable, so the cursor stays at its real position.
+/// never editable, so the cursor stays at its real position. Confirmed
+/// file-chip paths (`chips`) keep their style across wrapped rows: styling
+/// follows char positions of the pre-wrap input (greptile: wrapped
+/// attachments look unattached).
 #[allow(clippy::too_many_arguments)]
 fn wrap_input_text_with_ghost<'a>(
     input: &str,
@@ -2229,6 +2217,7 @@ fn wrap_input_text_with_ghost<'a>(
     prompt_len: usize,
     attached: &dyn Fn(usize) -> bool,
     ghost: Option<(&str, Style)>,
+    chips: &[std::path::PathBuf],
 ) -> (Vec<Line<'a>>, usize, usize) {
     let ghost_start = input.chars().count();
     let combined;
@@ -2258,6 +2247,15 @@ fn wrap_input_text_with_ghost<'a>(
         })
         .collect();
     let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    // Chip ranges come from the pre-wrap input (shared path-boundary rule),
+    // so a chip split across wrapped rows stays styled on both fragments.
+    let chip_style = (!chips.is_empty()).then(file_chip_style);
+    let char_at = |byte| crate::tui::core::byte_offset_to_char_index(input, byte);
+    let chip_ranges: Vec<std::ops::Range<usize>> =
+        crate::tui::app::input::file_chip_spans(input, chips)
+            .into_iter()
+            .map(|(start, end)| char_at(start)..char_at(end))
+            .collect();
     let wrapped_segments = wrap_input_segments(input, line_width);
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor_line = 0;
@@ -2301,6 +2299,10 @@ fn wrap_input_text_with_ghost<'a>(
                     rgb(255, 193, 7)
                 };
                 Style::default().fg(color).bold()
+            } else if let Some(style) =
+                chip_style.filter(|_| chip_ranges.iter().any(|range| range.contains(&position)))
+            {
+                style
             } else {
                 Style::default()
             };
@@ -2337,9 +2339,8 @@ use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 mod send_mode_indicator;
 use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 
-/// The usable text width of one composer row, i.e. the width used by
-/// `wrap_input_segments` when the composer is rendered into `area_width`.
-/// Returns `None` when there is no room for text.
+/// Usable text width of one composer row (`wrap_input_segments`' width);
+/// `None` when there is no room for text.
 pub(crate) fn composer_line_width(
     app: &dyn TuiState,
     area_width: u16,
@@ -2351,11 +2352,8 @@ pub(crate) fn composer_line_width(
     (width > 0).then_some(width)
 }
 
-/// Move the cursor one *visual* (wrapped) row up (`delta = -1`) or down
-/// (`delta = 1`) within the composer, keeping the display column.
-///
-/// Returns the new byte offset, or `None` when the cursor is already on the
-/// first/last visual row (so callers can fall through to prompt history).
+/// Move the cursor one *visual* (wrapped) row (`delta` -1/+1) keeping the
+/// display column; `None` when already on the first/last visual row.
 pub(crate) fn visual_line_move(
     input: &str,
     cursor_pos: usize,
