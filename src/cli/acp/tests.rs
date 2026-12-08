@@ -298,11 +298,11 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
 
     let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
     runtime
-        .handle_session_fork(JsonRpcMessage {
-            id: Some(json!(1)),
-            method: Some("session/fork".into()),
-            params: json!({"sessionId": parent_id}),
-        })
+        .handle_session_fork(JsonRpcMessage::from_request_parts(
+            Some(json!(1)),
+            "session/fork",
+            json!({"sessionId": parent_id}),
+        ))
         .await
         .expect("fork should attach");
 
@@ -314,14 +314,14 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
     assert_ne!(child_id, parent_id);
 
     runtime
-        .handle_session_prompt(JsonRpcMessage {
-            id: Some(json!(2)),
-            method: Some("session/prompt".into()),
-            params: json!({
+        .handle_session_prompt(JsonRpcMessage::from_request_parts(
+            Some(json!(2)),
+            "session/prompt",
+            json!({
                 "sessionId": child_id,
                 "prompt": [{"type": "text", "text": "continue in the fork"}]
             }),
-        })
+        ))
         .await
         .expect("prompt should be accepted");
 

@@ -37,6 +37,8 @@ impl tokio::io::AsyncWrite for CaptureWriter {
 struct ElicitationRig {
     runtime: AcpRuntime,
     buffer_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    /// Client-wire lines not yet consumed by an await, kept in arrival order.
+    pending_lines: Vec<String>,
 }
 
 fn rig() -> ElicitationRig {
@@ -44,7 +46,11 @@ fn rig() -> ElicitationRig {
     let captured = tokio::io::BufWriter::new(CaptureWriter { tx: buffer_tx });
     let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
     runtime.stdout = Arc::new(Mutex::new(Box::new(captured) as _));
-    ElicitationRig { runtime, buffer_rx }
+    ElicitationRig {
+        runtime,
+        buffer_rx,
+        pending_lines: Vec::new(),
+    }
 }
 
 impl ElicitationRig {
@@ -58,31 +64,50 @@ impl ElicitationRig {
 
     async fn initialize(&self, client_capabilities: Value) {
         self.runtime
-            .handle_message(JsonRpcMessage {
-                id: Some(json!(1)),
-                method: Some("initialize".to_string()),
-                params: json!({"clientCapabilities": client_capabilities}),
-            })
+            .handle_message(JsonRpcMessage::from_request_parts(
+                Some(json!(1)),
+                "initialize",
+                json!({"clientCapabilities": client_capabilities}),
+            ))
             .await
             .unwrap();
     }
 
-    /// Wait until the runtime wrote an `elicitation/create` to the client and
-    /// return its full JSON-RPC line.
-    async fn await_elicitation(&mut self) -> Value {
+    /// Feed one raw client wire line through the real parse path, like a
+    /// live ACP client speaking JSON-RPC over stdio.
+    async fn client_says(&self, line: &str) {
+        let message = JsonRpcMessage::parse(line).expect("valid client JSON-RPC line");
+        self.runtime.handle_message(message).await.unwrap();
+    }
+
+    /// Wait until the runtime wrote an `elicitation/create` for the session
+    /// and return its full JSON-RPC line. Lines for other sessions stay
+    /// buffered so a later await still finds them.
+    async fn await_elicitation_for(&mut self, session_id: &str) -> Value {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let output = self.drained_output();
+            let new_output = self.drained_output();
+            let buffered = std::mem::take(&mut self.pending_lines);
+            let mut output = buffered.join("\n");
+            output.push('\n');
+            output.push_str(&new_output);
+            let mut matched = None;
             for line in output.lines() {
                 if let Ok(value) = serde_json::from_str::<Value>(line)
                     && value["method"] == "elicitation/create"
+                    && value["params"]["sessionId"] == session_id
                 {
-                    return value;
+                    matched = Some(value);
+                } else {
+                    self.pending_lines.push(line.to_string());
                 }
+            }
+            if let Some(value) = matched {
+                return value;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "elicitation/create never reached the client, output so far: {output}"
+                "elicitation/create for {session_id} never reached the client"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -142,7 +167,7 @@ async fn subscribe_opts_into_decisions_only_with_form_capability() {
         (json!({"elicitation": {"form": {}}}), true),
         (json!({}), false),
     ] {
-        let mut rig = rig();
+        let rig = rig();
         rig.initialize(capabilities).await;
         assert_eq!(rig.runtime.elicitation_form(), expected);
 
@@ -228,7 +253,7 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
             .await
     });
 
-    let elicitation = rig.await_elicitation().await;
+    let elicitation = rig.await_elicitation_for("session-1").await;
     let params = &elicitation["params"];
     assert_eq!(params["sessionId"], "session-1");
     assert_eq!(params["mode"], "form");
@@ -244,15 +269,12 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
     assert!(answer["oneOf"][1].get("description").is_none());
     assert!(serde_json::to_string(schema).unwrap().find("x-").is_none());
 
-    // The client accepts the first option.
-    rig.runtime
-        .handle_message(JsonRpcMessage {
-            id: Some(elicitation["id"].clone()),
-            method: None,
-            params: json!({"result": {"action": "accept", "content": {"answer": "Yes"}}}),
-        })
-        .await
-        .unwrap();
+    // The client accepts the first option, over the wire.
+    let reply_id = elicitation["id"].clone();
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"accept","content":{{"answer":"Yes"}}}}}}"#
+    ))
+    .await;
 
     tokio::time::timeout(Duration::from_secs(5), forward)
         .await
@@ -265,14 +287,11 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
 #[tokio::test]
 async fn decline_cancel_and_error_paths_answer_dismissed() {
     let cases = [
-        (json!({"result": {"action": "decline"}}), false),
-        (json!({"result": {"action": "cancel"}}), false),
-        (
-            json!({"error": {"code": -32601, "message": "Unsupported ACP method"}}),
-            true,
-        ),
+        r#"{"action":"decline"}"#,
+        r#"{"action":"cancel"}"#,
+        r#"__error__"#,
     ];
-    for (client_reply, is_error) in cases {
+    for client_reply in cases {
         let mut rig = rig();
         rig.initialize(json!({"elicitation": {"form": {}}})).await;
 
@@ -292,21 +311,16 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
                 .await
         });
 
-        let elicitation = rig.await_elicitation().await;
-        let mut params = json!({});
-        if is_error {
-            params["error"] = client_reply["error"].clone();
+        let elicitation = rig.await_elicitation_for("session-1").await;
+        let reply_id = elicitation["id"].clone();
+        let wire_line = if client_reply == "__error__" {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{reply_id},"error":{{"code":-32601,"message":"Unsupported ACP method"}}}}"#
+            )
         } else {
-            params["result"] = client_reply["result"].clone();
-        }
-        rig.runtime
-            .handle_message(JsonRpcMessage {
-                id: Some(elicitation["id"].clone()),
-                method: None,
-                params,
-            })
-            .await
-            .unwrap();
+            format!(r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{client_reply}}}"#)
+        };
+        rig.client_says(&wire_line).await;
 
         tokio::time::timeout(Duration::from_secs(5), forward)
             .await
@@ -345,14 +359,14 @@ async fn session_cancel_dismisses_pending_elicitation() {
             .await
     });
 
-    let _ = rig.await_elicitation().await;
+    let _ = rig.await_elicitation_for("session-1").await;
 
     rig.runtime
-        .handle_session_cancel(JsonRpcMessage {
-            id: Some(json!(2)),
-            method: Some("session/cancel".to_string()),
-            params: json!({"sessionId": "session-1"}),
-        })
+        .handle_session_cancel(JsonRpcMessage::from_request_parts(
+            Some(json!(2)),
+            "session/cancel",
+            json!({"sessionId": "session-1"}),
+        ))
         .await
         .unwrap();
 
@@ -390,17 +404,100 @@ fn elicitation_capability_requires_explicit_non_null_form() {
 async fn unknown_response_id_still_fails_loudly() {
     let mut rig = rig();
     rig.initialize(json!({})).await;
-    rig.runtime
-        .handle_message(JsonRpcMessage {
-            id: Some(json!(999)),
-            method: None,
-            params: json!({"result": {}}),
-        })
-        .await
-        .unwrap();
+    rig.client_says(r#"{"jsonrpc":"2.0","id":999,"result":{}}"#)
+        .await;
     let output = rig.drained_output();
     assert!(
         output.contains("JSON-RPC request missing method"),
         "unknown response ids must stay a protocol violation, got: {output}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_cancel_leaves_other_sessions_elicitation_pending() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    // Two sessions, each with a pending elicitation and an asserting daemon.
+    let (reader_a, writer_a) = spawn_asserting_daemon("dec-a", DecisionChoice::Dismissed);
+    let session_a = Arc::new(DaemonSession::new(
+        "session-a".into(),
+        reader_a,
+        writer_a,
+        10,
+    ));
+    session_a.prompt_running.store(true, Ordering::SeqCst);
+    let (reader_b, writer_b) = spawn_asserting_daemon("dec-b", DecisionChoice::Option { index: 2 });
+    let session_b = Arc::new(DaemonSession::new(
+        "session-b".into(),
+        reader_b,
+        writer_b,
+        10,
+    ));
+    session_b.prompt_running.store(true, Ordering::SeqCst);
+    {
+        let mut sessions = rig.runtime.sessions.lock().await;
+        sessions.insert("session-a".into(), Arc::clone(&session_a));
+        sessions.insert("session-b".into(), Arc::clone(&session_b));
+    }
+
+    let runtime = rig.runtime.clone();
+    let runtime_for_b = rig.runtime.clone();
+    let forward_a = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session_a,
+                "dec-a".into(),
+                "Deploy A?".into(),
+                decision_options(),
+                "ask-a".into(),
+            )
+            .await
+    });
+    let forward_b = tokio::spawn(async move {
+        runtime_for_b
+            .handle_decision_request(
+                &session_b,
+                "dec-b".into(),
+                "Deploy B?".into(),
+                decision_options(),
+                "ask-b".into(),
+            )
+            .await
+    });
+
+    let elicitation_a = rig.await_elicitation_for("session-a").await;
+    assert_eq!(elicitation_a["params"]["sessionId"], "session-a");
+    let elicitation_b = rig.await_elicitation_for("session-b").await;
+    assert_eq!(elicitation_b["params"]["sessionId"], "session-b");
+
+    // Cancelling session A dismisses only its elicitation.
+    rig.runtime
+        .handle_session_cancel(JsonRpcMessage::from_request_parts(
+            Some(json!(2)),
+            "session/cancel",
+            json!({"sessionId": "session-a"}),
+        ))
+        .await
+        .unwrap();
+
+    // Session B's client still holds the form: its answer must resolve
+    // normally, carrying the chosen option to B's daemon decision.
+    let reply_id = elicitation_b["id"].clone();
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"accept","content":{{"answer":"No"}}}}}}"#
+    ))
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), forward_a)
+        .await
+        .expect("cancelled elicitation must resolve, not hang")
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), forward_b)
+        .await
+        .expect("session-b elicitation must survive session-a cancel")
+        .unwrap()
+        .unwrap();
 }
