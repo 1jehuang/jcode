@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 /// Shared communication handle for an MCP server.
@@ -210,14 +210,15 @@ impl McpClient {
         // config. The long-lived jcode daemon contains provider credentials in
         // its process environment, and blindly inheriting them exposes those
         // credentials to every configured MCP executable (issue #771).
-        let inherited: HashMap<String, String> = std::env::vars().collect();
+        let inherited: HashMap<String, String> = jcode_env::vars().collect();
         let mut env = mcp_child_env(inherited, &config.env);
         let interactive = INTERACTIVE_CONNECT.try_with(|v| *v).unwrap_or(false);
         if !interactive {
             suppress_browser_launch(&mut env, &config.env);
         }
 
-        let mut command = Command::new(&config.command);
+        let mut command = jcode_env::tokio_command(&config.command);
+        command.env_clear();
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }
@@ -675,8 +676,10 @@ fn kill_process_group(child: &Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: the child leads its own process group (process_group(0)).
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate MCP process group: {error}"));
         }
     }
     #[cfg(not(unix))]
@@ -834,5 +837,55 @@ done
 
         let reported = client.server_info().expect("server info").name;
         assert!(!reported.is_empty());
+    }
+
+    #[tokio::test]
+    async fn actual_child_receives_credentials_only_by_explicit_config() {
+        let _credential =
+            jcode_env::EnvVarGuard::set("JCODE_MCP_FIXTURE_API_KEY", "fixture-inherited");
+        let _setting = jcode_env::EnvVarGuard::set("JCODE_MCP_FIXTURE_SETTING", "fixture-setting");
+        let _terminal = jcode_env::EnvVarGuard::set("TERM", "fixture-terminal");
+        for explicit in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let log = root.path().join("child-values");
+            let mut config = fake_server_config();
+            config.timeout_secs = Some(5);
+            config
+                .env
+                .insert("FIXTURE_LOG".into(), log.to_string_lossy().into_owned());
+            if explicit {
+                config.env.insert(
+                    "JCODE_MCP_FIXTURE_API_KEY".into(),
+                    "fixture-explicit".into(),
+                );
+                config.env.insert("TERM".into(), "explicit-terminal".into());
+            }
+            config.args[1].insert_str(
+                0,
+                r#"
+printf '%s\n' "${JCODE_MCP_FIXTURE_API_KEY-}" "$JCODE_MCP_FIXTURE_SETTING" "$TERM" > "$FIXTURE_LOG"
+if [ -n "$PATH" ]; then printf 'path-set\n' >> "$FIXTURE_LOG"; fi
+"#,
+            );
+            let client =
+                McpClient::connect_in_dir("env-fixture".into(), &config, Some(root.path()))
+                    .await
+                    .unwrap();
+            let values = std::fs::read_to_string(log).unwrap();
+            assert_eq!(
+                values.lines().collect::<Vec<_>>(),
+                [
+                    if explicit { "fixture-explicit" } else { "" },
+                    "fixture-setting",
+                    if explicit {
+                        "explicit-terminal"
+                    } else {
+                        "fixture-terminal"
+                    },
+                    "path-set",
+                ]
+            );
+            drop(client);
+        }
     }
 }

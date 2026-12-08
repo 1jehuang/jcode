@@ -1,3 +1,7 @@
+// Build scripts read cargo-provided env directly; the jcode_env overlay is
+// a runtime concept and is not a dependency here.
+#![allow(clippy::disallowed_methods)]
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(mmdr_size_api_available)");
     // The pinned mermaid-rs-renderer tag (v0.3.0+) ships the render size
