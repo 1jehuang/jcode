@@ -216,6 +216,17 @@ pub(super) fn contains_registered_slash_command(input: &str) -> bool {
     !super::slash_command_parser::find_known_commands(input, &names).is_empty()
 }
 
+/// `dispatch_local_command`, but a cancel-shaped reply (`/cancel`, `/stop`)
+/// goes to a pending prompt instead of dispatch: handle_cancel_command never
+/// clears pending_login, so the prompt must claim its reply. (4837426184)
+pub(super) fn dispatch_local_command_respecting_prompts(app: &mut App, trimmed: &str) -> bool {
+    let is_cancel = matches!(trimmed, "/cancel" | "/stop");
+    let prompt_pending = app.pending_login.is_some()
+        || app.pending_account_input.is_some()
+        || app.pending_ssh_remote_name.is_some();
+    (!is_cancel || !prompt_pending) && dispatch_local_command(app, trimmed)
+}
+
 /// Returns `true` when a handler claimed the input. Callers own presentation
 /// concerns (clearing the input line, telemetry) because those differ between
 /// the local and remote entry points.

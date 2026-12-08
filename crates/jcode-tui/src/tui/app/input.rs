@@ -4000,8 +4000,8 @@ impl App {
         // Commands dispatch on the typed text only; attached file contents
         // expand after, so a file containing "/help" cannot run commands.
         let trimmed_user_text = input.trim();
-        let handled_local_command =
-            super::commands_dispatch::dispatch_local_command(self, trimmed_user_text);
+        let dispatch = super::commands_dispatch::dispatch_local_command_respecting_prompts;
+        let handled_local_command = dispatch(self, trimmed_user_text);
         if handled_local_command {
             let embedded =
                 super::commands_dispatch::contains_registered_slash_command(trimmed_user_text);
