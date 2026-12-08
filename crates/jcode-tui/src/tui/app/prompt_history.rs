@@ -8,7 +8,7 @@
 //! Restoring a checkpoint never erases recall, and switching sessions never
 //! exposes another session's prompts. The legacy global history is not loaded.
 
-use super::App;
+use super::{App, DisplayMessage};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::path::{Path, PathBuf};
 
@@ -60,6 +60,8 @@ pub(super) struct PromptHistoryScope {
     writer: PromptHistoryWriter,
     #[cfg(test)]
     pub(super) persistence_test_path: Option<PathBuf>,
+    #[cfg(test)]
+    pub(super) persistence_test_enabled: bool,
 }
 
 #[path = "prompt_history_writer.rs"]
@@ -330,7 +332,11 @@ fn single_line_preview(text: &str) -> String {
 impl App {
     fn prompt_history_path(&self, _session_id: &str) -> Option<PathBuf> {
         #[cfg(test)]
-        return self.prompt_history_scope.persistence_test_path.clone();
+        if !self.prompt_history_scope.persistence_test_enabled {
+            return self.prompt_history_scope.persistence_test_path.clone();
+        }
+        #[cfg(test)]
+        return history_file_path(_session_id);
         #[cfg(not(test))]
         history_file_path(_session_id)
     }
@@ -361,28 +367,11 @@ impl App {
         let cached = self.prompt_history_scope.sessions.remove(session_id);
         if let Some(previous) = self.prompt_history_scope.session_id.take() {
             if let Some(history) = self.persisted_prompt_history.take() {
-                let bytes = |history: &Vec<String>| {
-                    history.capacity() * std::mem::size_of::<String>()
-                        + history.iter().map(String::capacity).sum::<usize>()
-                };
-                let retained = bytes(&history);
-                if self.prompt_history_scope.sessions.len() >= MAX_CACHED_SESSIONS
-                    || self
-                        .prompt_history_scope
-                        .sessions
-                        .values()
-                        .map(|(history, _)| bytes(history))
-                        .sum::<usize>()
-                        > MAX_PERSISTED_BYTES.saturating_sub(retained)
-                {
-                    self.prompt_history_scope.sessions.clear();
-                }
-                if retained <= MAX_PERSISTED_BYTES {
-                    self.prompt_history_scope.sessions.insert(
-                        previous,
-                        (history, self.prompt_history_scope.loaded_revision),
-                    );
-                }
+                self.cache_prompt_history(
+                    previous,
+                    history,
+                    self.prompt_history_scope.loaded_revision,
+                );
             }
             // A search preview or saved history draft must never cross sessions.
             self.cancel_prompt_history_search();
@@ -418,6 +407,151 @@ impl App {
         self.prompt_history_scope.session_id = Some(session_id.to_string());
         self.prompt_history_scope.loaded_revision = loaded_revision;
         self.refresh_prompt_history(session_id);
+    }
+
+    fn cache_prompt_history(&mut self, session_id: String, history: Vec<String>, revision: u64) {
+        let bytes = |history: &Vec<String>| {
+            history.capacity() * std::mem::size_of::<String>()
+                + history.iter().map(String::capacity).sum::<usize>()
+        };
+        let retained = bytes(&history);
+        if self.prompt_history_scope.sessions.len() >= MAX_CACHED_SESSIONS
+            || self
+                .prompt_history_scope
+                .sessions
+                .values()
+                .map(|(history, _)| bytes(history))
+                .sum::<usize>()
+                > MAX_PERSISTED_BYTES.saturating_sub(retained)
+        {
+            self.prompt_history_scope.sessions.clear();
+        }
+        if retained <= MAX_PERSISTED_BYTES {
+            self.prompt_history_scope
+                .sessions
+                .insert(session_id, (history, revision));
+        }
+    }
+
+    /// Another window attached to this session started a turn. Show what it
+    /// sent, and when it was an auto-poke, treat the nudge as already given so
+    /// this window does not send a duplicate one for the same open work.
+    pub(super) fn handle_peer_user_message(&mut self, session_id: Option<&str>, content: &str) {
+        let text = content.trim();
+        if text.is_empty() {
+            return;
+        }
+        let Some(owner) = session_id.filter(|owner| {
+            !owner.is_empty()
+                && *owner != ".."
+                && !owner.contains(['/', '\\'])
+                && !owner.chars().any(char::is_control)
+        }) else {
+            // Legacy frames cannot prove ownership, even for later backfill.
+            if session_id.is_none() {
+                self.set_status_notice(
+                    "Peer prompts need a newer server. Update Jcode on the server and reconnect.",
+                );
+            }
+            return;
+        };
+        let visible = self.peer_prompt_owner_is_visible(owner);
+        if !super::commands::is_poke_message(text) {
+            if let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(text) {
+                if visible {
+                    self.push_display_message(swarm);
+                }
+                return;
+            }
+            self.record_peer_prompt_history(owner, text);
+            if visible {
+                self.push_display_message(DisplayMessage::user(text.to_string()));
+            }
+            return;
+        }
+        if !visible {
+            return;
+        }
+        let notice = crate::todo::auto_poke_display_summary(text)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let count = text
+                    .strip_prefix("You have ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|n| n.parse::<usize>().ok());
+                match count {
+                    Some(count) => format!(
+                        "👉 {} incomplete todo{}. We poked it for you. /poke off to stop.",
+                        count,
+                        if count == 1 { "" } else { "s" },
+                    ),
+                    None => text.to_string(),
+                }
+            });
+        self.push_display_message(DisplayMessage::system(notice));
+        // Drop an identical continuation this window queued but has not sent.
+        let before = self.queued_messages.len();
+        self.queued_messages.retain(|queued| queued.trim() != text);
+        if self.queued_messages.len() != before && !self.has_queued_followups() {
+            self.pending_queued_dispatch = false;
+        }
+        if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
+            && text.starts_with("You have ")
+        {
+            // A peer owns continuation for this unchanged state. Do not send
+            // competing retries from every attached window.
+            self.last_auto_poke_fingerprint = Some(fingerprint);
+            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
+        }
+    }
+
+    fn peer_prompt_owner_is_visible(&self, owner: &str) -> bool {
+        !self.prompt_history_scope.switch_pending
+            && self.remote_session_id.as_deref() == Some(owner)
+            && self.prompt_history_scope.display_session_id.as_deref() == Some(owner)
+    }
+
+    fn record_peer_prompt_history(&mut self, owner: &str, text: &str) {
+        let Some(text) = self.recordable_prompt(text) else {
+            return;
+        };
+        let already_most_recent = if self.prompt_history_scope.session_id.as_deref() == Some(owner)
+        {
+            if self.peer_prompt_owner_is_visible(owner) {
+                self.capture_visible_prompt_history();
+            }
+            let Some(history) = self.persisted_prompt_history.as_mut() else {
+                return;
+            };
+            let already_most_recent = history.last().is_some_and(|last| last == text);
+            history.retain(|entry| entry != text);
+            history.push(text.to_string());
+            cap_history(history);
+            already_most_recent
+        } else {
+            // Cold disk journals load through the writer, including queued jobs.
+            // SSH attachments retain the existing bounded memory cache instead.
+            match self.prompt_history_scope.sessions.remove(owner) {
+                Some((mut history, revision)) => {
+                    history.retain(|entry| entry != text);
+                    history.push(text.to_string());
+                    cap_history(&mut history);
+                    self.cache_prompt_history(owner.to_string(), history, revision);
+                }
+                None if self.prompt_history_path(owner).is_none() => {
+                    let mut history = vec![text.to_string()];
+                    cap_history(&mut history);
+                    self.cache_prompt_history(owner.to_string(), history, 0);
+                }
+                None => {}
+            }
+            false
+        };
+        if !already_most_recent && let Some(path) = self.prompt_history_path(owner) {
+            self.prompt_history_scope
+                .writer
+                .enqueue(PromptHistoryWrite::Submission(path, text.to_string()));
+        }
     }
 
     fn refresh_prompt_history(&mut self, session_id: &str) {
@@ -769,8 +903,7 @@ impl App {
         (!text.is_empty() && !text.starts_with('/') && !text.starts_with('!')).then_some(text)
     }
 
-    /// Record in the acknowledged session, including peers received during a switch.
-    pub(super) fn store_prompt_history(&mut self, text: &str) {
+    fn store_prompt_history(&mut self, text: &str) {
         let Some(trimmed) = self.recordable_prompt(text) else {
             return;
         };
