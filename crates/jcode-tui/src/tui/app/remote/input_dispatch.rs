@@ -788,6 +788,27 @@ pub(in crate::tui::app) fn stage_turn_for_remote_tick_loop(app: &mut App, input:
     true
 }
 
+pub(super) fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
+    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening the dialog");
+        return true;
+    }
+    let handled = crate::tui::app::commands_dispatch::dispatch_local_command(app, trimmed);
+
+    if handled {
+        if trimmed.starts_with('/') {
+            crate::telemetry::record_command_family(trimmed);
+        }
+        app.input.clear();
+        app.cursor_pos = 0;
+        app.reset_tab_completion();
+        app.sync_model_picker_preview_from_input();
+        app.clear_input_undo_history();
+    }
+
+    handled
+}
+
 #[cfg(test)]
 mod ssh_slash_tests {
     use super::*;
@@ -1047,25 +1068,4 @@ mod ssh_slash_tests {
             }
         });
     }
-}
-
-pub(super) fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
-        app.set_status_notice("Send or stash attached images before opening the dialog");
-        return true;
-    }
-    let handled = crate::tui::app::commands_dispatch::dispatch_local_command(app, trimmed);
-
-    if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
-        app.input.clear();
-        app.cursor_pos = 0;
-        app.reset_tab_completion();
-        app.sync_model_picker_preview_from_input();
-        app.clear_input_undo_history();
-    }
-
-    handled
 }

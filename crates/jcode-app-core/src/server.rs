@@ -1571,10 +1571,6 @@ impl Server {
         });
     }
 
-    /// On Jcode Cloud the host powers off after 30 minutes without an SSH
-    /// client unless the busy marker is fresh. Turns keep running after the
-    /// client disconnects, so mark the host busy while any session runs.
-
     /// Monitor the global Bus for FileTouch events and detect conflicts
     #[expect(
         clippy::too_many_arguments,

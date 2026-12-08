@@ -807,7 +807,6 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod stdio_fixture {
-    use super::*;
     use std::io::Write;
 
     /// Write a minimal stdio MCP server as a shell script: answers

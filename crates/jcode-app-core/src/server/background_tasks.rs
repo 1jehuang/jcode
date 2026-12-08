@@ -769,6 +769,29 @@ pub(super) async fn dispatch_ui_activity(
     }
 }
 
+impl super::Server {
+    /// On Jcode Cloud the host powers off after 30 minutes without an SSH
+    /// client unless the busy marker is fresh. Turns keep running after the
+    /// client disconnects, so mark the host busy while any session runs.
+    pub(super) fn spawn_cloud_activity_keepalive(
+        swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
+    ) {
+        if !crate::mobile_runner::is_cloud_machine() {
+            return;
+        }
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if any_session_streaming(&swarm_members).await {
+                    crate::mobile_runner::touch_cloud_activity_marker();
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,25 +1047,5 @@ mod tests {
             .expect("progress captured");
         assert_eq!((captured.current, captured.total), (27, 43));
         assert!(!update_active_todo_batch_progress(&mut items, &progress));
-    }
-}
-
-impl super::Server {
-    pub(super) fn spawn_cloud_activity_keepalive(
-        swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
-    ) {
-        if !crate::mobile_runner::is_cloud_machine() {
-            return;
-        }
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                if any_session_streaming(&swarm_members).await {
-                    crate::mobile_runner::touch_cloud_activity_marker();
-                }
-            }
-        });
     }
 }
