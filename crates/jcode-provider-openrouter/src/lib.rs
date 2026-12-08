@@ -516,6 +516,21 @@ pub fn save_disk_cache_with_source(models: &[ModelInfo], source_api_base: Option
     save_disk_cache_with_source_to_path(cache_path(), models, source_api_base, None);
 }
 
+/// Save the default (namespace-less) cache tagged with the fingerprint of the
+/// header overrides that produced it, so a changed header set invalidates it.
+pub fn save_disk_cache_with_source_with_headers(
+    models: &[ModelInfo],
+    source_api_base: Option<&str>,
+    source_headers_fingerprint: Option<&str>,
+) {
+    save_disk_cache_with_source_to_path(
+        cache_path(),
+        models,
+        source_api_base,
+        source_headers_fingerprint,
+    );
+}
+
 pub fn save_disk_cache_with_source_for_namespace(
     namespace: &str,
     models: &[ModelInfo],
