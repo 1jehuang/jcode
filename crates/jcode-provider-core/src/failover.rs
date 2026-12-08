@@ -2,6 +2,59 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Shared permission gate for automatic account/model switches. Explicit user
+/// selections do not use this gate. Eligibility must be recomputed immediately
+/// before applying a switch, not trusted from an earlier offer or countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutomaticFailoverEligibility {
+    pub automatic_consent: bool,
+    pub source_pool_member: bool,
+    pub target_pool_approved: bool,
+}
+
+impl AutomaticFailoverEligibility {
+    pub fn denial_reason(self) -> Option<&'static str> {
+        if !self.automatic_consent {
+            Some("countdown auto-switch is disabled")
+        } else if !self.source_pool_member {
+            Some("source account is not in the auto-switch group")
+        } else if !self.target_pool_approved {
+            Some("target account is not eligible in the auto-switch group")
+        } else {
+            None
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        self.denial_reason().is_none()
+    }
+}
+
+#[cfg(test)]
+mod automatic_eligibility_tests {
+    use super::AutomaticFailoverEligibility;
+
+    #[test]
+    fn every_permission_is_required_and_can_be_revoked() {
+        for automatic_consent in [false, true] {
+            for source_pool_member in [false, true] {
+                for target_pool_approved in [false, true] {
+                    let gate = AutomaticFailoverEligibility {
+                        automatic_consent,
+                        source_pool_member,
+                        target_pool_approved,
+                    };
+                    assert_eq!(
+                        gate.allowed(),
+                        automatic_consent && source_pool_member && target_pool_approved
+                    );
+                    assert_eq!(gate.denial_reason().is_none(), gate.allowed());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderFailoverPrompt {
     pub from_provider: String,

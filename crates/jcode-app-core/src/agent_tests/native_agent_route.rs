@@ -131,3 +131,96 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     }
 }
+
+#[derive(Default)]
+struct ServerlessRelayProvider {
+    requests: Mutex<Vec<(Vec<Message>, String)>>,
+}
+
+#[async_trait]
+impl Provider for ServerlessRelayProvider {
+    fn name(&self) -> &str {
+        "serverless"
+    }
+    fn owns_agent_loop(&self) -> bool {
+        true
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self::default())
+    }
+    async fn prewarm(&self, _: &[ToolDefinition], _: &str) {
+        panic!("serverless owns inference prewarming");
+    }
+    async fn complete(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        assert!(tools.is_empty());
+        self.requests
+            .lock()
+            .unwrap()
+            .push((messages.to_vec(), system.to_string()));
+        Ok(Box::pin(futures::stream::iter([
+            Ok(StreamEvent::TextDelta("relay final answer".into())),
+            Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ])))
+    }
+}
+
+#[tokio::test]
+async fn serverless_relay_outer_agent_forwards_native_history_and_saved_system() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(ServerlessRelayProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        agent.set_system_prompt("saved relay system override");
+        let original: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role":"user", "content":[{"type":"text", "text":"prior user"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"prior-read", "name":"read", "input":{"file_path":"image.png"}}]},
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"prior-read", "content":"prior native tool output"}, {"type":"image", "media_type":"image/png", "data":"historical-image"}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"prior answer"}]},
+            {"role":"user", "content":[{"type":"text", "text":"actual new task"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
+        ])).unwrap();
+        for message in &original {
+            agent.add_message(message.role.clone(), message.content.clone());
+        }
+        for step in 0..2 {
+            if step == 1 {
+                agent.add_message(Role::User, user_text("second relay task"));
+            }
+            if streaming {
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(tx).await.unwrap();
+            } else {
+                assert_eq!(agent.run_turn(false).await.unwrap(), "relay final answer");
+            }
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), step + 1);
+            let (messages, system) = &requests[step];
+            assert_eq!(system, "saved relay system override");
+            assert!(
+                messages.windows(original.len()).any(|window| {
+                    window.iter().zip(&original).all(|(actual, expected)| {
+                        actual.role == expected.role
+                            && serde_json::to_value(&actual.content).unwrap()
+                                == serde_json::to_value(&expected.content).unwrap()
+                    })
+                }),
+                "outer native-agent routing dropped structured history"
+            );
+            if step == 1 {
+                let json = serde_json::to_value(messages).unwrap().to_string();
+                assert!(json.contains("relay final answer"));
+                assert!(json.contains("second relay task"));
+                assert!(json.contains("prior native tool output"));
+                assert!(json.contains("historical-image"));
+                assert!(json.contains("current-image"));
+            }
+        }
+    }
+}
