@@ -47,6 +47,7 @@ fn prompt_history_live_peer_repeat_survives_restored_history_and_reload() {
         app.handle_server_event(
             crate::protocol::ServerEvent::PeerUserMessage {
                 content: content.into(),
+                session_id: Some("peer-recall".into()),
             },
             &mut remote,
         );
@@ -407,7 +408,7 @@ fn exercise_peer_prompt_history_switch(clear: bool) {
             };
             app.handle_server_event(
                 serde_json::from_value(serde_json::json!({
-                    "type": "peer_user_message", "content": "peer-A"
+                    "type": "peer_user_message", "content": "peer-A", "session_id": "peer-source"
                 }))
                 .unwrap(),
                 &mut remote,

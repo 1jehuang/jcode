@@ -104,6 +104,7 @@ impl DaemonSessions {
                     &self.swarm.members,
                     session_id,
                     ServerEvent::PeerUserMessage {
+                        session_id: Some(session_id.to_string()),
                         content: text.to_string(),
                     },
                 )

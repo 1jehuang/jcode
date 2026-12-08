@@ -1831,3 +1831,6 @@ mod turn_finalization;
 
 #[path = "tests/plugin_registry_dialog.rs"]
 mod plugin_registry_dialog;
+
+#[path = "tests/prompt_history_peer_owner.rs"]
+mod prompt_history_peer_owner;
