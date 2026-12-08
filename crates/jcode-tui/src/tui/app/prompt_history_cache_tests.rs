@@ -250,3 +250,22 @@ fn prompt_history_cached_activation_observes_another_process() {
     fresh.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
     assert_eq!(fresh.input, "external latest prompt");
 }
+
+#[test]
+fn prompt_history_atomic_backfill_keeps_encoded_byte_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("escaped.jsonl");
+    let older = "\\".repeat(MAX_PERSISTED_BYTES / 4);
+    let newest = "\"".repeat(MAX_PERSISTED_BYTES / 4);
+    append_snapshot_to_path(&path, &[older, newest.clone()]).unwrap();
+    let bytes = std::fs::metadata(&path).unwrap().len();
+    assert!(
+        bytes <= MAX_PERSISTED_BYTES as u64,
+        "journal uses {bytes} bytes"
+    );
+    assert_eq!(
+        bytes,
+        serde_json::to_string(&newest).unwrap().len() as u64 + 1
+    );
+    assert_eq!(load_from_path(&path), [newest]);
+}

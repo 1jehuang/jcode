@@ -256,17 +256,18 @@ fn maybe_compact(path: &Path) -> std::io::Result<bool> {
 }
 
 fn rewrite_history(path: &Path, entries: &[String]) -> std::io::Result<()> {
-    let mut out = String::new();
+    let mut lines = Vec::new();
     for entry in entries {
-        let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
         if line.len() >= MAX_PERSISTED_BYTES {
             crate::logging::warn("prompt history: skipping entry beyond journal byte limit");
             continue;
         }
-        out.push_str(&line);
-        out.push('\n');
+        line.push('\n');
+        lines.push(line);
     }
-    crate::storage::write_text_secret(path, &out).map_err(std::io::Error::other)
+    cap_history(&mut lines);
+    crate::storage::write_text_secret(path, &lines.concat()).map_err(std::io::Error::other)
 }
 
 fn cap_history(entries: &mut Vec<String>) {
