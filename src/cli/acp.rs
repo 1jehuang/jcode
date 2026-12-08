@@ -2052,14 +2052,28 @@ impl AcpRuntime {
         .await
     }
 
+    /// Events whose mapped updates a wait loop may forward: notifications,
+    /// and swarm snapshots, the only other event kind whose updates carry
+    /// subagent/session status (child completions) instead of conversation
+    /// history; reply-shaped events stay deferred to the request's response.
+    fn wait_forwardable(event: &ServerEvent) -> bool {
+        matches!(
+            event,
+            ServerEvent::Notification { .. } | ServerEvent::SwarmStatus { .. }
+        )
+    }
+
     /// Reads the next daemon event outside a prompt, forwarding notification
     /// updates instead of dropping them: model/effort switches and catalog
     /// fetches can land while a background task is spamming notices.
     async fn read_event_mapped(&self, session: &DaemonSession) -> Result<ServerEvent> {
         let event = session.read_event().await?;
         // Every event updates the mapper (its dedupe memory resets on
-        // non-notifications); only notifications are forwarded, since wait
-        // loops answer a single request and must not emit its other events.
+        // non-notifications); waits answer a single request, so only
+        // state-bearing updates are forwarded: notifications, plus swarm
+        // snapshots whose subagent/session status changes would otherwise be
+        // cached then dedupe-suppressed before the wait's reply arrives.
+        let forward = Self::wait_forwardable(&event);
         let updates = {
             // Poisoning only happens after a panic while holding the lock,
             // which would already have torn down the runtime.
@@ -2069,7 +2083,7 @@ impl AcpRuntime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             mapper.map_event(event.clone())
         };
-        if matches!(event, ServerEvent::Notification { .. }) {
+        if forward {
             for update in updates {
                 self.write_notification(
                     "session/update",
@@ -2177,11 +2191,12 @@ struct EventMapper {
     /// compaction's in-progress and terminal updates share one stable id.
     compaction_ids: HashMap<u64, String>,
     last_memory_state: Option<&'static str>,
-    /// Last consecutive notification identity (sender, type tag, message), so
-    /// identical repeats (progress spam) are dropped instead of
-    /// re-notifying. Any other event clears it: only an unbroken run of the
-    /// same notification is treated as a repeat.
-    last_notification: Option<(Option<String>, Option<String>, String)>,
+    /// Last consecutive notification identity (session, sender, type tag,
+    /// message), so identical repeats (progress spam) are dropped instead of
+    /// re-notifying, while two headless workers reporting the same text
+    /// consecutively stay distinct. Any other event clears it: only an
+    /// unbroken run of the same notification is treated as a repeat.
+    last_notification: Option<(String, Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
     /// Tool ids started this turn but not yet reported done, in start order.
@@ -2375,3 +2390,7 @@ mod turn_envelope_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "acp/tests_greptile_fixes.rs"]
+mod tests_greptile_fixes;
