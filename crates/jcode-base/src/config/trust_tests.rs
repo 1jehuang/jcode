@@ -10,7 +10,7 @@ impl TrustEnv {
         let home = tempfile::tempdir().unwrap();
         let previous = ["HOME", "JCODE_HOME", "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES"]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         crate::env::set_var("HOME", home.path());
         crate::env::set_var("JCODE_HOME", home.path());
@@ -258,4 +258,32 @@ fn trust_revocation_fails_closed_on_read_error() {
         ),
         (false, false, false)
     );
+}
+
+#[test]
+fn trust_revocation_keeps_source_and_path_decisions_scoped() {
+    let _lock = crate::storage::lock_test_env();
+    let env = TrustEnv::new();
+    let (auth, _) = env.warm();
+    let other = env.home.path().join("other-auth.json");
+    std::fs::write(&other, "{}").unwrap();
+    for (source, path) in [("sample", other.as_path()), ("denied", auth.as_path())] {
+        assert!(!Config::external_auth_source_allowed_for_path(source, path));
+        assert!(!Config::external_auth_source_allowed_for_path_cached(
+            source, path
+        ));
+    }
+
+    std::fs::write(
+        Config::path().unwrap(),
+        "[auth]\ntrusted_external_sources = [\"sample\"]\n",
+    )
+    .unwrap();
+    assert!(Config::external_auth_source_allowed("sample"));
+    assert!(!Config::external_auth_source_allowed_for_path(
+        "sample", &auth
+    ));
+    assert!(!Config::external_auth_source_allowed_for_path_cached(
+        "sample", &auth
+    ));
 }

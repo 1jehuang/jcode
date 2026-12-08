@@ -261,16 +261,12 @@ impl BackgroundTaskManager {
         !crate::platform::is_process_running(owner_pid)
     }
 
-    /// Finalize an orphaned non-detached `Running` status file as `Failed`.
-    ///
-    /// The owning process's task future died with the process (crash or
-    /// exec-based server reload), so without this the file reads `Running`
-    /// forever: `bg list`/`bg status` show a phantom task and `bg wait`
-    /// blocks until its timeout.
+    /// Finalize a dead server's non-detached task; never rewrite a live owner.
     async fn finalize_orphaned_status_if_needed(
         &self,
         mut status: TaskStatusFile,
         status_path: &std::path::Path,
+        status_guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
     ) -> TaskStatusFile {
         if !Self::status_is_reconcilable_orphan(&status) {
             return status;
@@ -294,7 +290,7 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
-        Self::write_status_file(status_path, &status, None).await;
+        Self::write_status_file(status_path, &status, Some(status_guard)).await;
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
@@ -321,15 +317,8 @@ impl BackgroundTaskManager {
     }
 
     /// Startup/reload sweep: mark orphaned non-detached `Running` status
-    /// files as `Failed` with a "server reloaded" note.
-    ///
-    /// Only owner-tagged files are considered, using the liveness rules of
-    /// [`Self::status_is_reconcilable_orphan`]. Files without owner metadata
-    /// (written by older builds, or by processes that legitimately still run
-    /// them) are left untouched: the task dir is shared machine-wide, so
-    /// without owner metadata there is no safe way to distinguish a phantom
-    /// from another live process's task. Returns how many files were
-    /// reconciled.
+    /// files as `Failed`, leaving live owners and legacy untagged files untouched.
+    /// Returns the number reconciled.
     pub async fn reconcile_orphaned_tasks(&self) -> usize {
         let mut reconciled = 0;
         let Ok(mut entries) = fs::read_dir(&self.output_dir).await else {
@@ -340,6 +329,7 @@ impl BackgroundTaskManager {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
@@ -349,7 +339,8 @@ impl BackgroundTaskManager {
             if self.tasks.read().await.contains_key(&status.task_id) {
                 continue;
             }
-            self.finalize_orphaned_status_if_needed(status, &path).await;
+            self.finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+                .await;
             reconciled += 1;
         }
         reconciled
@@ -928,13 +919,16 @@ impl BackgroundTaskManager {
         };
 
         for path in pending {
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
             let status = self
-                .finalize_detached_status_if_needed(status, &path, None)
+                .finalize_detached_status_if_needed(status, &path, Some(Arc::clone(&_status_guard)))
                 .await;
-            let status = self.finalize_orphaned_status_if_needed(status, &path).await;
+            let status = self
+                .finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+                .await;
             if status.status != BackgroundTaskStatus::Running {
                 self.settled.lock().await.insert(path);
             }
@@ -950,15 +944,24 @@ impl BackgroundTaskManager {
         // Read all status files from disk
         if let Ok(mut entries) = fs::read_dir(&self.output_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
+                let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
                 let path = entry.path();
                 if path.extension().map(|e| e == "json").unwrap_or(false)
                     && let Some(status) = self.read_status_file(&path).await
                 {
                     let reconciled = self
-                        .finalize_detached_status_if_needed(status, &path, None)
+                        .finalize_detached_status_if_needed(
+                            status,
+                            &path,
+                            Some(Arc::clone(&_status_guard)),
+                        )
                         .await;
                     let reconciled = self
-                        .finalize_orphaned_status_if_needed(reconciled, &path)
+                        .finalize_orphaned_status_if_needed(
+                            reconciled,
+                            &path,
+                            Arc::clone(&_status_guard),
+                        )
                         .await;
                     results.push(reconciled);
                 }
@@ -972,14 +975,23 @@ impl BackgroundTaskManager {
 
     /// Get status of a specific task
     pub async fn status(&self, task_id: &str) -> Option<TaskStatusFile> {
+        let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let status_path = self.status_path_for(task_id);
         let status = self.read_status_file(&status_path).await?;
         let status = self
-            .finalize_detached_status_if_needed(status, &status_path, None)
+            .finalize_detached_status_if_needed(
+                status,
+                &status_path,
+                Some(Arc::clone(&_status_guard)),
+            )
             .await;
         Some(
-            self.finalize_orphaned_status_if_needed(status, &status_path)
-                .await,
+            self.finalize_orphaned_status_if_needed(
+                status,
+                &status_path,
+                Arc::clone(&_status_guard),
+            )
+            .await,
         )
     }
 
@@ -1245,16 +1257,31 @@ impl BackgroundTaskManager {
             };
 
             #[cfg(unix)]
-            {
-                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
-                tokio::time::sleep(_graceful_timeout).await;
-                if crate::platform::is_process_running(pid) {
-                    let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-                }
-            }
+            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
             #[cfg(windows)]
+            let _ = crate::platform::signal_detached_process_group(pid, 0);
+            drop(_status_guard);
+            #[cfg(unix)]
+            tokio::time::sleep(_graceful_timeout).await;
+
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let Some(latest) = self.read_status_file(&status_path).await else {
+                return Ok(false);
+            };
+            if latest.status != BackgroundTaskStatus::Running
+                || !latest.detached
+                || latest.task_id != status.task_id
+                || latest.pid != Some(pid)
+                || latest.started_at != status.started_at
+                || latest.owner_pid != status.owner_pid
+                || latest.owner_instance != status.owner_instance
             {
-                let _ = crate::platform::signal_detached_process_group(pid, 0);
+                return Ok(false);
+            }
+            status = latest;
+            #[cfg(unix)]
+            if crate::platform::is_process_running(pid) {
+                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
             }
 
             let completed_at = Utc::now();

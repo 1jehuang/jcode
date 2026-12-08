@@ -464,7 +464,7 @@ impl TestBundle {
 
     /// Get default bundle output path.
     pub fn default_path(name: &str) -> PathBuf {
-        dirs::config_dir()
+        jcode_env::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("jcode")
             .join("test-bundles")
