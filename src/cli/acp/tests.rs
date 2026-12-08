@@ -188,7 +188,7 @@ async fn acp_new_and_resumed_sessions_advertise_server_failover() {
     }
 }
 
-struct AcpTestHome {
+pub(super) struct AcpTestHome {
     _directory: tempfile::TempDir,
     previous_home: Option<OsString>,
     previous_runtime_dir: Option<OsString>,
@@ -196,7 +196,7 @@ struct AcpTestHome {
 }
 
 impl AcpTestHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let directory = tempfile::tempdir().expect("ACP test home");
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
@@ -1869,7 +1869,7 @@ fn client_capabilities_notices_parsing() {
     assert!(!ClientCapabilities::from_params(&json!({})).notices);
 }
 
-fn turn_envelope(event: ServerEvent) -> ServerEvent {
+pub(super) fn turn_envelope(event: ServerEvent) -> ServerEvent {
     use crate::protocol::TurnIdentity;
     ServerEvent::TurnEvent {
         identity: TurnIdentity {
@@ -1923,7 +1923,7 @@ async fn reader_unwraps_terminal_events_before_request_waiters() {
 
 // Both fd-swapping tests redirect fd 1; the lock keeps them off each other's
 // stdout while cargo runs tests in parallel threads.
-static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static STDOUT_SWAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(unix)]
 #[tokio::test]

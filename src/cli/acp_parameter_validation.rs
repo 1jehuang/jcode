@@ -3,11 +3,12 @@ use super::*;
 /// `session/new`, `session/load` and `session/resume` require an absolute
 /// `cwd`; jcode must not substitute its own process directory silently.
 pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
+    // Paths can carry meaningful trailing spaces; only blank-check, never
+    // trim the value used.
     let cwd = params
         .get("cwd")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|cwd| !cwd.trim().is_empty())
         .ok_or_else(|| "Missing required cwd".to_string())?;
     let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
@@ -21,11 +22,12 @@ pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<Pa
 pub(super) fn optional_absolute_cwd(
     params: &Value,
 ) -> std::result::Result<Option<PathBuf>, String> {
+    // Same rule as required cwd: blank-check without trimming, since the
+    // path value itself is preserved.
     let Some(cwd) = params
         .get("cwd")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|cwd| !cwd.trim().is_empty())
     else {
         return Ok(None);
     };
