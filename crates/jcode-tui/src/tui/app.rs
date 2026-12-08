@@ -105,6 +105,7 @@ pub(crate) mod onboarding_flow;
 mod onboarding_flow_control;
 pub(crate) mod onboarding_graph;
 mod onboarding_repair;
+pub(crate) mod onboarding_serverless;
 mod onboarding_sim;
 mod productivity;
 mod prompt_history;
@@ -165,7 +166,7 @@ pub(crate) fn has_safe_slash_command_token(input: &str) -> bool {
 pub(crate) const COMMAND_SUGGESTION_VISIBLE_LIMIT: usize = 8;
 
 fn active_runtime_provider_key() -> Option<String> {
-    std::env::var("JCODE_RUNTIME_PROVIDER")
+    jcode_env::var("JCODE_RUNTIME_PROVIDER")
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
@@ -1874,6 +1875,9 @@ pub struct App {
     // input box if the turn fails (e.g. "token refresh needed") so the user does not
     // lose what they typed and can resend after recovering.
     last_submitted_input: Option<String>,
+    // Prompt restored after a turn error, withdrawn if the server later resumes
+    // that turn (e.g. after a reload) so it does not linger in the input line.
+    restored_failed_input: Option<String>,
     // Store reload info to pass to agent after reconnection (remote mode)
     reload_info: Vec<String>,
     // Debug trace for scripted testing

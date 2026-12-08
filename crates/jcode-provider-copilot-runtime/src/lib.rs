@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! GitHub Copilot provider runtime (direct API with bearer-token exchange,
 //! tier detection, premium request modes), moved out of `jcode-base` so
 //! provider edits compile only this crate plus a binary relink instead of
@@ -164,7 +165,7 @@ impl CopilotApiProvider {
     pub fn new() -> Result<Self> {
         let github_token = copilot_auth::load_github_token()?;
         let model =
-            std::env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
@@ -192,7 +193,7 @@ impl CopilotApiProvider {
     }
 
     fn env_premium_mode() -> u8 {
-        match std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
+        match jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
             Some("0") => PremiumMode::Zero as u8,
             Some("1") => PremiumMode::OnePerSession as u8,
             _ => PremiumMode::Normal as u8,
@@ -201,7 +202,7 @@ impl CopilotApiProvider {
 
     pub fn new_with_token(github_token: String) -> Self {
         let model =
-            std::env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
@@ -225,14 +226,14 @@ impl CopilotApiProvider {
     }
 
     fn startup_prefetch_grace_ms() -> u64 {
-        std::env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
+        jcode_env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(2000)
     }
 
     fn get_or_create_machine_id() -> String {
-        let machine_id_path = dirs::home_dir()
+        let machine_id_path = jcode_env::home_dir()
             .unwrap_or_default()
             .join(".jcode")
             .join("machine_id");
@@ -328,7 +329,7 @@ impl CopilotApiProvider {
 
     async fn refresh_live_catalog(&self) -> Result<()> {
         let detect_start = std::time::Instant::now();
-        let model_pinned = std::env::var("JCODE_COPILOT_MODEL").is_ok();
+        let model_pinned = jcode_env::var("JCODE_COPILOT_MODEL").is_ok();
 
         let bearer_start = std::time::Instant::now();
         let bearer = match self.get_bearer_token().await {

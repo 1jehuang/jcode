@@ -41,7 +41,7 @@ fn buffer_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
 }
 
 fn fact_test_state(input: String, scheduled: bool) -> TestState {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/test".to_string());
+    let home = jcode_env::var("HOME").unwrap_or_else(|_| "/home/test".to_string());
     let ambient_info = scheduled.then(|| info_widget::AmbientWidgetData {
         show_widget: false,
         status: crate::ambient::AmbientStatus::Idle,
@@ -555,7 +555,10 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         widgets.contains("turn_execution.rs"),
         "Changes detail:\n{frame}"
     );
-    assert!(widgets.contains("62 tok/s"), "Runtime detail:\n{frame}");
+    assert!(
+        !widgets.contains("tok/s"),
+        "Unexpected throughput:\n{frame}"
+    );
     for owned in [
         "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
     ] {

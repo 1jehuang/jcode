@@ -146,10 +146,10 @@ pub fn run_menubar_command(once: bool, json: bool) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub fn ensure_menubar_helper_running() {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // Allow users to opt out entirely.
-    if std::env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
+    if jcode_env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
         return;
     }
 
@@ -188,7 +188,7 @@ pub fn ensure_menubar_helper_running() {
         return;
     };
 
-    let mut command = Command::new(exe);
+    let mut command = jcode_env::command(exe);
     command
         .arg("menubar")
         .env("JCODE_NO_MENUBAR", "1")
@@ -196,11 +196,9 @@ pub fn ensure_menubar_helper_running() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Detach from the parent's process group so the helper outlives this session.
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
+        command.pre_exec(jcode_sys::setsid);
     }
 
     if let Ok(child) = command.spawn() {
@@ -223,8 +221,8 @@ fn menubar_enabled_in_config() -> bool {
 /// (see [`menubar_helper_pids`]).
 #[cfg(target_os = "macos")]
 fn other_menubar_helper_alive() -> bool {
-    let uid = unsafe { libc::getuid() };
-    let Ok(output) = std::process::Command::new("/bin/ps")
+    let uid = jcode_sys::getuid();
+    let Ok(output) = jcode_env::command("/bin/ps")
         .args(["-U", &uid.to_string(), "-o", "pid=,args="])
         .stderr(std::process::Stdio::null())
         .output()
@@ -284,14 +282,14 @@ fn running_in_menubar_sandbox() -> bool {
     is_menubar_sandbox(
         env_truthy("JCODE_TEST_SESSION"),
         env_truthy("JCODE_TEMP_SERVER"),
-        std::env::var_os("JCODE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        jcode_env::var_os("JCODE_HOME").as_deref(),
+        jcode_env::var_os("HOME").as_deref(),
         real_user_home().as_deref(),
     )
 }
 
 /// Home directory of the current OS user from the passwd database. Unlike
-/// `dirs::home_dir()` this ignores `$HOME`, so test harnesses that override
+/// `jcode_env::home_dir()` this ignores `$HOME`, so test harnesses that override
 /// `HOME` cannot relocate the global menu bar lock. There is deliberately no
 /// `$HOME` fallback: if passwd fails we cannot tell a real HOME from an
 /// override, so the helper is skipped entirely (fail closed).
@@ -302,33 +300,17 @@ fn real_user_home() -> Option<std::path::PathBuf> {
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir() -> Option<std::path::PathBuf> {
-    passwd_home_dir_for_uid(unsafe { libc::getuid() })
+    passwd_home_dir_for_uid(jcode_sys::getuid())
 }
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir_for_uid(uid: libc::uid_t) -> Option<std::path::PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: all pointers reference live, correctly sized buffers owned here.
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
-    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string inside `buf`, which is alive.
-    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
-    if dir.is_empty() {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
+    jcode_sys::passwd_home_dir(uid)
 }
 
 #[cfg(target_os = "macos")]
 fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -433,8 +415,6 @@ mod macos {
     /// back to `Some` so a transient filesystem issue never permanently hides
     /// the indicator.
     fn acquire_singleton_lock() -> Option<SingletonLock> {
-        use std::os::unix::io::AsRawFd;
-
         let dir = super::global_menubar_dir()?;
         let lock_path = dir.join("menubar.lock");
         let file = match std::fs::OpenOptions::new()
@@ -452,18 +432,15 @@ mod macos {
             }
         };
 
-        // SAFETY: `flock` on a valid fd. LOCK_NB makes this non-blocking.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            Some(SingletonLock { file })
-        } else {
-            let err = std::io::Error::last_os_error();
-            match err.raw_os_error() {
+        // LOCK_NB makes this non-blocking.
+        match jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+            Ok(()) => Some(SingletonLock { file }),
+            Err(err) => match err.raw_os_error() {
                 // Another helper holds the lock: we are the duplicate, bail out.
                 Some(libc::EWOULDBLOCK) => None,
                 // Unexpected error: don't permanently suppress the indicator.
                 _ => Some(SingletonLock { file }),
-            }
+            },
         }
     }
 
