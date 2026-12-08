@@ -18,10 +18,6 @@ pub(crate) use std::ffi::OsString;
 #[cfg(unix)]
 pub(crate) use std::io::Read;
 pub(crate) use std::net::TcpListener as StdTcpListener;
-#[cfg(unix)]
-use std::os::fd::FromRawFd;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 pub(crate) use std::process::{Child, Command, Stdio};
 pub(crate) use std::sync::Arc;
 pub(crate) use std::sync::Mutex;
@@ -75,13 +71,13 @@ impl TestEnvGuard {
         // No telemetry: a concurrency lease finishing at runtime shutdown otherwise recreates
         // telemetry_concurrency_v2/ after the TempDir is removed, leaking one dir per test.
         std::fs::write(temp_home.path().join("no_telemetry"), b"")?;
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
-        let prev_test_session = std::env::var_os("JCODE_TEST_SESSION");
-        let prev_debug_control = std::env::var_os("JCODE_DEBUG_CONTROL");
-        let prev_runtime_provider = std::env::var_os("JCODE_RUNTIME_PROVIDER");
-        let prev_active_provider = std::env::var_os("JCODE_ACTIVE_PROVIDER");
-        let prev_openrouter_cache_namespace = std::env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+        let prev_test_session = jcode_env::var_os("JCODE_TEST_SESSION");
+        let prev_debug_control = jcode_env::var_os("JCODE_DEBUG_CONTROL");
+        let prev_runtime_provider = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
+        let prev_active_provider = jcode_env::var_os("JCODE_ACTIVE_PROVIDER");
+        let prev_openrouter_cache_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
         let runtime_dir = temp_home.path().join("runtime");
         std::fs::create_dir_all(&runtime_dir)?;
 
@@ -173,7 +169,7 @@ pub(crate) struct EnvVarGuard {
 
 impl EnvVarGuard {
     pub(crate) fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(name);
+        let prev = jcode_env::var_os(name);
         jcode::env::set_var(name, value);
         Self { name, prev }
     }
@@ -623,7 +619,7 @@ pub(crate) async fn run_unix_transport_scenario() -> Result<TransportScenarioRes
                 let state = debug_run_command(debug_socket_path.clone(), "state", None)
                     .await
                     .unwrap_or_else(|e| format!("<state error: {e}>"));
-                let logs = std::env::var_os("JCODE_HOME")
+                let logs = jcode_env::var_os("JCODE_HOME")
                     .and_then(|home| latest_log_excerpt(std::path::Path::new(&home)));
                 let seen = message_events
                     .iter()
@@ -982,35 +978,10 @@ impl PtyChild {
 }
 
 #[cfg(unix)]
-#[allow(
-    clippy::unnecessary_mut_passed,
-    reason = "libc::openpty takes a mutable winsize pointer on Apple targets"
-)]
 pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
-    let mut master_fd = -1;
-    let mut slave_fd = -1;
-    let mut winsize = libc::winsize {
-        ws_row: 40,
-        ws_col: 120,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-
-    let rc = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut winsize,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-
-    let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+    let (master, slave) = jcode_sys::openpty(40, 120)?;
+    let master = std::fs::File::from(master);
+    let slave = std::fs::File::from(slave);
     let writer = master.try_clone()?;
 
     cmd.env("TERM", "xterm-256color");
@@ -1043,39 +1014,19 @@ pub(crate) fn spawn_pty_child(mut cmd: Command) -> Result<PtyChild> {
 
 #[cfg(unix)]
 pub(crate) fn set_file_mtime(path: &std::path::Path, when: std::time::SystemTime) -> Result<()> {
-    let duration = when
-        .duration_since(std::time::UNIX_EPOCH)
+    when.duration_since(std::time::UNIX_EPOCH)
         .context("mtime must be after unix epoch")?;
-    let times = [
-        libc::timespec {
-            tv_sec: duration.as_secs() as libc::time_t,
-            tv_nsec: duration.subsec_nanos() as libc::c_long,
-        },
-        libc::timespec {
-            tv_sec: duration.as_secs() as libc::time_t,
-            tv_nsec: duration.subsec_nanos() as libc::c_long,
-        },
-    ];
-    let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let rc = unsafe { libc::utimensat(libc::AT_FDCWD, path_cstr.as_ptr(), times.as_ptr(), 0) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
+    std::fs::File::options().write(true).open(path)?.set_times(
+        std::fs::FileTimes::new()
+            .set_accessed(when)
+            .set_modified(when),
+    )?;
     Ok(())
 }
 
 #[cfg(unix)]
 pub(crate) fn current_process_cpu_time() -> Result<Duration> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let usage = unsafe { usage.assume_init() };
-    let to_duration = |tv: libc::timeval| {
-        Duration::from_secs(tv.tv_sec as u64) + Duration::from_micros(tv.tv_usec as u64)
-    };
-    Ok(to_duration(usage.ru_utime) + to_duration(usage.ru_stime))
+    Ok(jcode_sys::process_cpu_time()?)
 }
 
 #[cfg(not(unix))]

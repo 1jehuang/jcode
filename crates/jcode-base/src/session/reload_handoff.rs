@@ -236,7 +236,7 @@ mod tests {
     impl IsolatedHome {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             Self { _dir: dir, prev }
         }
