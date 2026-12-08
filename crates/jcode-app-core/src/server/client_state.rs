@@ -1316,8 +1316,12 @@ mod tests;
 
 pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Arc<Mutex<Agent>>) {
     super::model_refresh::ensure_periodic_refresh(&provider);
+    let agent = Arc::downgrade(&agent);
     tokio::spawn(async move {
         let (provider_name, initial_models) = {
+            let Some(agent) = agent.upgrade() else {
+                return;
+            };
             let agent_guard = agent.lock().await;
             (
                 agent_guard.provider_name(),
@@ -1346,12 +1350,15 @@ pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Ar
             // Publish those successful discoveries rather than hiding them.
         }
 
-        let refreshed = {
+        let refreshed = if let Some(agent) = agent.upgrade() {
             let agent_guard = agent.lock().await;
             (
                 agent_guard.available_models_display(),
                 agent_guard.model_routes(),
             )
+        } else {
+            Bus::global().publish_models_updated();
+            return;
         };
 
         if !needs_capability_refresh && refreshed.0 == initial_models && refreshed.1.is_empty() {

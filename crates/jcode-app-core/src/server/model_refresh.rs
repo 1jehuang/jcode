@@ -76,6 +76,89 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    struct BlockedPrefetch {
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for BlockedPrefetch {
+        async fn complete(
+            &self,
+            _: &[crate::message::Message],
+            _: &[crate::message::ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<crate::provider::EventStream> {
+            unreachable!("discovery ownership check must not send a prompt")
+        }
+        fn name(&self) -> &str {
+            "blocked-resume-discovery"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            unreachable!()
+        }
+        fn model_capabilities_need_refresh(&self) -> bool {
+            true
+        }
+        async fn prefetch_models(&self) -> anyhow::Result<()> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[expect(clippy::await_holding_lock, reason = "env lock spans the test")]
+    async fn auth_never_again_catalog_prefetch_does_not_keep_retired_session_owned() {
+        let _lock = crate::storage::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", root.path());
+        crate::bus::reset_models_updated_publish_state_for_tests();
+        let provider = Arc::new(BlockedPrefetch {
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let owner = Arc::new(tokio::sync::Mutex::new(crate::agent::Agent::new(
+            provider.clone(),
+            crate::tool::Registry::empty(),
+        )));
+        let sid = owner.lock().await.session_id().to_string();
+        let manager = crate::server::session_manager::SessionManager::new();
+        manager
+            .register_new(sid.clone(), owner.clone())
+            .await
+            .unwrap();
+        let mut events = Bus::global().subscribe();
+        super::super::client_state::spawn_model_prefetch_update(provider.clone(), owner.clone());
+        tokio::time::timeout(Duration::from_secs(2), provider.started.notified())
+            .await
+            .unwrap();
+        assert!(
+            manager.reserve(&sid).await.ensure_vacant().is_err(),
+            "active owner must remain protected"
+        );
+        drop(manager.remove(&sid).await);
+        assert!(
+            manager.reserve(&sid).await.ensure_vacant().is_err(),
+            "a retained runtime must remain protected"
+        );
+        drop(owner);
+        assert!(
+            manager.reserve(&sid).await.ensure_vacant().is_ok(),
+            "read-only catalog I/O must not prevent restoring the retired session"
+        );
+        provider.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(
+                events.recv().await.unwrap(),
+                crate::bus::BusEvent::ModelsUpdated
+            ) {}
+        })
+        .await
+        .expect("discovery must still publish after its original session closes");
+    }
+
     struct Probe {
         calls: AtomicUsize,
         hangs: bool,
