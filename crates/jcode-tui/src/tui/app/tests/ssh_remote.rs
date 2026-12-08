@@ -26,7 +26,7 @@ fn with_ssh_remote_test_home(f: impl FnOnce()) {
                 "JCODE_CLOUD_CONTINUE_MESSAGE",
             ]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
         );
         crate::env::set_var("JCODE_SSH_REMOTE", "test-remote");
@@ -62,7 +62,7 @@ fn ssh_cloud_handoff_previews_matching_transcript_once() {
             app.effective_remote_provider_model().as_deref(),
             Some("gpt-5.4")
         );
-        assert!(std::env::var_os("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION").is_none());
+        assert!(jcode_env::var_os("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION").is_none());
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
         terminal

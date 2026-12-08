@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn test_env_override_trusted_external_auth_splits_source_and_path_entries() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
+    let prev = jcode_env::var_os("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
     crate::env::set_var(
         "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         "legacy_source,claude_code_credentials|/tmp/auth.json",

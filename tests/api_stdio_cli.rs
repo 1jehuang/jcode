@@ -3,7 +3,7 @@
 use jcode_harness_api::{API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ServerFrame};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ fn exercise_stdio(close_daemon_first: bool) {
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_jcode"))
+        jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
             .current_dir(root.path())
             .env_clear()
             .env("HOME", root.path())

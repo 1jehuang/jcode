@@ -1,0 +1,32 @@
+name: Windows onboarding
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/install.ps1'
+      - 'scripts/test_windows_offline_install.ps1'
+      - '.github/scripts/windows_first_command.ps1'
+      - '.github/workflows/windows-onboarding.yml'
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install from release and run the first command in the same shell
+        shell: pwsh
+        run: |
+          & '${{ matrix.shell }}' -NoProfile -NonInteractive -File .github/scripts/windows_first_command.ps1
+          exit $LASTEXITCODE
+      - name: Check offline installation, upgrade, and rejected reinstall
+        shell: pwsh
+        run: |
+          & '${{ matrix.shell }}' -NoProfile -NonInteractive -File scripts/test_windows_offline_install.ps1
+          exit $LASTEXITCODE

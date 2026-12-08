@@ -35,7 +35,7 @@ fn main() {
 }
 
 fn default_socket_path() -> String {
-    let home = std::env::var("HOME").expect("HOME not set");
+    let home = jcode_env::var("HOME").expect("HOME not set");
     format!("{home}/.jcode/jcode-api.sock")
 }
 

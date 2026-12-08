@@ -6,6 +6,7 @@
 //! `JCODE_RUNTIME_RELEASE_SEMVER`; the accessor functions below then present the
 //! tagged release identity without recompiling the dependency graph solely to
 //! change version strings.
+#![deny(unsafe_code)]
 
 use std::sync::OnceLock;
 
@@ -45,7 +46,7 @@ fn parse_release_semver(value: &str) -> Option<String> {
 pub fn runtime_release_semver() -> Option<&'static str> {
     RUNTIME_RELEASE_SEMVER
         .get_or_init(|| {
-            std::env::var("JCODE_RUNTIME_RELEASE_SEMVER")
+            jcode_env::var("JCODE_RUNTIME_RELEASE_SEMVER")
                 .ok()
                 .and_then(|value| parse_release_semver(&value))
         })
@@ -63,7 +64,7 @@ pub fn version() -> &'static str {
 }
 
 fn runtime_identity_value(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

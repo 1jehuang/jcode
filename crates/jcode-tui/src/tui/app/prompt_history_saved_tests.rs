@@ -68,3 +68,25 @@ fn prompt_history_saved_backfill_refreshes_active_recall() {
 fn prompt_history_saved_backfill_refreshes_cached_recall() {
     saved_backfill_refreshes_recall(true);
 }
+
+#[test]
+fn prompt_history_inactive_cache_bounds_large_and_empty_sessions() {
+    let mut app = super::super::tests::create_test_app();
+    for index in 0..12 {
+        app.activate_prompt_history(&format!("large-{index}"));
+        app.persisted_prompt_history = Some(vec!["x".repeat(8 * 1024 * 1024)]);
+    }
+    let cached = &app.prompt_history_scope.sessions;
+    let bytes: usize = cached
+        .values()
+        .map(|(history, _)| {
+            history.capacity() * std::mem::size_of::<String>()
+                + history.iter().map(String::capacity).sum::<usize>()
+        })
+        .sum();
+    assert!(bytes <= MAX_CACHED_HISTORY_BYTES, "cached {bytes} bytes");
+    for index in 0..100 {
+        app.activate_prompt_history(&format!("empty-{index}"));
+    }
+    assert!(app.prompt_history_scope.sessions.len() <= 8);
+}

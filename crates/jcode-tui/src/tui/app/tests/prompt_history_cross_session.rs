@@ -294,3 +294,6 @@ fn prompt_history_fresh_suffix_stays_newest_after_hidden_journal_entries() {
         assert_eq!(app.input, "hidden newer");
     }
 }
+
+#[path = "prompt_history_peer_owner.rs"]
+mod peer_owner;

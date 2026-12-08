@@ -9,9 +9,12 @@ name = "jcode_tui_visual_debug"
 path = "src/lib.rs"
 
 [dependencies]
-dirs = "5"
+jcode-env = { path = "../jcode-env" }
 jcode-logging = { path = "../jcode-logging" }
 ratatui = "0.30"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+
+[lints]
+workspace = true
