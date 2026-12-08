@@ -34,15 +34,46 @@ pub(super) fn load_external_pi_sessions(scan_limit: usize) -> Vec<SessionInfo> {
 }
 
 /// Lines of a Pi transcript the stub pass reads while extracting the
-/// model/provider. Model switches are usually near the start, so the prefix
-/// covers the common cases without reading every line of a large transcript.
+/// model/provider. Model switches can land anywhere in a session, and the
+/// latest one wins, so the bounded scan covers the transcript *tail*
+/// (where the most recent value lives) instead of the head-only prefix.
 pub(crate) const PI_STUB_SCAN_LINES: usize = 200;
+
+/// Read the last `n` lines of a file without loading it whole: seek to a
+/// bounded tail window (ample for `n` transcript lines) and parse its lines.
+/// The (possibly partial) first line of the window is dropped so only
+/// complete lines count toward `n`.
+fn last_lines(mut file: File, n: usize) -> Vec<String> {
+    const TAIL_WINDOW: u64 = 64 * 1024;
+    let len = file.metadata().ok().map_or(0, |meta| meta.len());
+    let start = len.saturating_sub(TAIL_WINDOW);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let tail = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = tail.lines().collect();
+    if start > 0 {
+        // Partial first line of the seek window: drop it.
+        lines.remove(0);
+    }
+    lines
+        .into_iter()
+        .rev()
+        .take(n)
+        .map(|line| line.to_string())
+        .collect()
+}
 
 /// Bounded scan of Pi transcript lines for the model/provider behind the
 /// `model:`/`provider:` qualifiers. Mirrors `load_pi_session_info`'s rules
-/// (`model_change` entries, message-level `model` field) but stops after
-/// [`PI_STUB_SCAN_LINES`] lines so the stub pass stays cheap; both values can
-/// evolve mid-session, and the last one seen in the prefix wins.
+/// (`model_change` entries, message-level `model` field) but reads only the
+/// last [`PI_STUB_SCAN_LINES`] lines of the file so the stub pass stays cheap
+/// on multi-MB transcripts; both values can evolve mid-session, and the last
+/// one seen in the scanned window wins.
 fn scan_pi_model_provider(
     lines: impl Iterator<Item = std::io::Result<String>>,
 ) -> (Option<String>, Option<String>) {
@@ -89,12 +120,13 @@ fn scan_pi_model_provider(
 }
 
 pub(super) fn load_pi_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
-    let file = File::open(path)?;
-    let mut lines = BufReader::new(file).lines();
-    let Some(first_line) = lines.next() else {
+    let mut file = File::open(path)?;
+    let mut first_line = String::new();
+    BufReader::new(&mut file).read_line(&mut first_line)?;
+    let Some(first_line) = first_line.lines().next() else {
         return Ok(None);
     };
-    let header: serde_json::Value = serde_json::from_str(&first_line?)?;
+    let header: serde_json::Value = serde_json::from_str(first_line)?;
     if header.get("type").and_then(|v| v.as_str()) != Some("session") {
         return Ok(None);
     }
@@ -125,10 +157,11 @@ pub(super) fn load_pi_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
 
     // `model:`/`provider:` qualifiers must filter external sessions too, so
     // pull the model and provider out of the transcript instead of leaving
-    // them None. Scan only a bounded prefix: sessions can switch models
-    // mid-run, and a recent value is better than reading every line of a
-    // multi-MB transcript during the stub pass.
-    let (model, provider_key) = scan_pi_model_provider(lines.by_ref());
+    // them None. Scan only a bounded tail: sessions can switch models
+    // mid-run, the latest value is what a qualifier must match, and a
+    // bounded tail read stays cheap on multi-MB transcripts.
+    let (model, provider_key) =
+        scan_pi_model_provider(last_lines(file, PI_STUB_SCAN_LINES).into_iter().map(Ok));
 
     let short_name = format!("pi {}", jcode_core::util::truncate_str(&session_id, 8));
     let title = format!(
