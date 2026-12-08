@@ -273,3 +273,100 @@ async fn mcp_status_defers_with_history_outside_a_turn() {
         "McpStatus must defer as history outside a turn"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn compaction_text_defers_until_next_prompt_for_clients_without_capability() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    // Extended profile without the compaction capability: map_compaction
+    // downgrades the event to an agent_message_chunk, which is conversation
+    // text and must not be drained while idle.
+    let session = DaemonSession::new("session".into(), reader, writer, 1)
+        .reconfigure_mapper_for_tests(AcpProfile::Full, true, false);
+    let (_, mut peer_writer) = peer.into_split();
+
+    let compaction = ServerEvent::Compaction {
+        trigger: "background".into(),
+        pre_tokens: None,
+        post_tokens: None,
+        tokens_saved: None,
+        duration_ms: None,
+        messages_dropped: None,
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+    };
+    let mut json = serde_json::to_string(&turn_envelope(compaction)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    let mut deferred_seen = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event()
+            && session.event_carries_history(&event)
+        {
+            session
+                .deferred_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event);
+        }
+        if session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+            == 1
+        {
+            deferred_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        deferred_seen,
+        "compaction downgraded to chat text must defer behind the next prompt"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn compaction_updates_forward_for_capability_clients() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    // With the compaction capability the event maps to session-level
+    // compaction_update notifications, which are legal outside a turn.
+    let session = DaemonSession::new("session".into(), reader, writer, 1)
+        .reconfigure_mapper_for_tests(AcpProfile::Full, true, true);
+    let (_, mut peer_writer) = peer.into_split();
+
+    let compaction = ServerEvent::Compaction {
+        trigger: "background".into(),
+        pre_tokens: None,
+        post_tokens: None,
+        tokens_saved: None,
+        duration_ms: None,
+        messages_dropped: None,
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+    };
+    let mut json = serde_json::to_string(&turn_envelope(compaction)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    let mut forwarded = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event() {
+            assert!(
+                !session.event_carries_history(&event),
+                "capability-backed compaction updates are session-level, not history"
+            );
+            forwarded = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(forwarded, "compaction event must arrive through the pump");
+}
