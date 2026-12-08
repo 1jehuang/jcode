@@ -510,6 +510,14 @@ impl App {
     }
 
     pub(super) fn poll_usage_reset(&mut self) -> bool {
+        if self
+            .usage_reset
+            .limit_wait
+            .as_ref()
+            .is_some_and(|(reset, ..)| self.rate_limit_reset != Some(*reset))
+        {
+            self.usage_reset.limit_wait = None;
+        }
         if let Some(receiver) = self.usage_reset.quota_refresh.as_mut()
             && !matches!(
                 receiver.try_recv(),

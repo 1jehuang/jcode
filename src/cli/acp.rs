@@ -1935,7 +1935,6 @@ pub(crate) async fn run_acp_command(
 mod turn_envelope_tests {
     use super::*;
     use crate::protocol::TurnIdentity;
-
     fn envelope(event: ServerEvent) -> ServerEvent {
         ServerEvent::TurnEvent {
             identity: TurnIdentity {

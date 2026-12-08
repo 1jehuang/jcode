@@ -276,7 +276,7 @@ pub(super) async fn start_processing_message(
         system_reminder = None;
     }
     if !agent_guard.set_remote_active_skill(active_skill.clone()) {
-        let skill_name = active_skill.as_deref().unwrap_or_default();
+        let skill_name = active_skill.as_deref().unwrap_or("");
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Skill '{skill_name}' is not installed on the server"),

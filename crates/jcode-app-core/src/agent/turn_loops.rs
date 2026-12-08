@@ -69,10 +69,7 @@ impl Agent {
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
                 (
                     Vec::new(),
-                    crate::prompt::SplitSystemPrompt {
-                        static_part: String::new(),
-                        dynamic_part: String::new(),
-                    },
+                    self.native_agent_system_prompt(),
                     self.native_agent_messages(),
                 )
             } else {

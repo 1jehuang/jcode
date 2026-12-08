@@ -516,7 +516,7 @@ fn header_provider_auth_tag(
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
 ) -> &'static str {
-    let runtime_provider = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+    let runtime_provider = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
 
     // Anthropic and OpenAI share one credential-resolution source of truth so
     // the header tag never drifts from the info widget / model-switch line. We
@@ -595,7 +595,7 @@ fn header_provider_label(
 }
 
 fn abbreviate_home(path: &str) -> String {
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let home_str = home.display().to_string();
         if path == home_str {
             return "~".to_string();
@@ -839,7 +839,17 @@ fn build_persistent_header_with_auth(
     let provider_label = if model_is_placeholder {
         String::new()
     } else {
-        header_provider_label(&app.provider_name(), auth, active)
+        let name = app.provider_name();
+        if name.eq_ignore_ascii_case("serverless") {
+            let family = crate::provider::provider_for_model(&model).unwrap_or("serverless");
+            match jcode_provider_core::parse_provider_hint(family).and_then(|p| active.get(p)) {
+                Some(crate::auth::ActiveCredential::OAuth) => format!("oauth:{family}"),
+                Some(crate::auth::ActiveCredential::ApiKey) => format!("api-key:{family}"),
+                None => family.to_owned(),
+            }
+        } else {
+            header_provider_label(&name, auth, active)
+        }
     };
     let upstream = if model_is_placeholder {
         None
@@ -875,6 +885,32 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
     )
 }
 
+/// Provider used to mark the active account row. Wrapper runtimes such as
+/// serverless report their own name, so fall back to the model's provider.
+fn router_provider_name(app: &dyn TuiState) -> String {
+    let name = app.provider_name();
+    if jcode_provider_core::parse_provider_hint(&name).is_some() {
+        return name;
+    }
+    if name.eq_ignore_ascii_case("serverless") {
+        let family = crate::provider::provider_for_model(&app.provider_model());
+        let credential = family
+            .and_then(jcode_provider_core::parse_provider_hint)
+            .and_then(|p| app.active_dual_credential(p));
+        if credential.is_none()
+            || (credential == Some(crate::auth::ActiveCredential::OAuth)
+                && app.startup_oauth_account_label().is_none())
+        {
+            // Keep inventory visible, but never guess the gateway's active row
+            // from a local default login or from the model name alone.
+            return name;
+        }
+    }
+    crate::provider::provider_for_model(&app.provider_model())
+        .map(str::to_string)
+        .unwrap_or(name)
+}
+
 fn build_header_lines_with_auth(
     app: &dyn TuiState,
     width: u16,
@@ -893,7 +929,7 @@ fn build_header_lines_with_auth(
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
         match account_router::remote_lines(
-            &app.provider_name(),
+            &router_provider_name(app),
             app.startup_oauth_account_label().as_deref(),
         ) {
             Some(lines) if !lines.is_empty() => (
@@ -908,7 +944,7 @@ fn build_header_lines_with_auth(
             account_router::lines(
                 auth,
                 active,
-                &app.provider_name(),
+                &router_provider_name(app),
                 app.startup_oauth_account_label().as_deref(),
             ),
         )

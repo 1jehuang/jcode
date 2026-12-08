@@ -132,7 +132,6 @@ impl App {
         }
         true
     }
-
     pub(super) fn clear_pending_remote_retry(&mut self) {
         self.usage_reset.limit_wait = None;
         self.rate_limit_pending_message = None;
@@ -690,6 +689,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -1223,6 +1223,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
