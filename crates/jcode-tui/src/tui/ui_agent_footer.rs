@@ -56,26 +56,34 @@ pub(super) fn lines(app: &dyn TuiState, width: u16, max_rows: usize) -> Vec<Line
             .to_string()
             .trim()
             .to_owned();
-            if let Some(progress) = member
-                .todo_items
-                .iter()
-                .find(|todo| todo.status == "in_progress")
-                .and_then(|todo| {
-                    todo.tool_intents.iter().rev().find(|tool| {
+            let name = live
+                .tool_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let intent = live
+                .tool_intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            // ToolDone clears this identity while parallel tools can still be running.
+            if name.is_some() || intent.is_some() {
+                let mut matching_tools = member
+                    .todo_items
+                    .iter()
+                    .filter(|todo| todo.status == "in_progress")
+                    .flat_map(|todo| &todo.tool_intents)
+                    .filter(|tool| {
                         tool.status == "running"
-                            && live
-                                .tool_name
-                                .as_deref()
-                                .is_none_or(|name| tool.tool_name == name)
-                            && live
-                                .tool_intent
-                                .as_deref()
-                                .is_none_or(|intent| tool.intent == intent)
-                    })
-                })
-                .and_then(|tool| tool.progress.as_ref())
-            {
-                activity.push_str(&format!(" · {}/{}", progress.current, progress.total));
+                            && name.is_none_or(|name| tool.tool_name.trim() == name)
+                            && intent.is_none_or(|intent| tool.intent.trim() == intent)
+                    });
+                if let Some(tool) = matching_tools.next()
+                    && matching_tools.next().is_none()
+                    && let Some(progress) = &tool.progress
+                {
+                    activity.push_str(&format!(" · {}/{}", progress.current, progress.total));
+                }
             }
             row.task = Some(activity);
             row.todo_items.clear();

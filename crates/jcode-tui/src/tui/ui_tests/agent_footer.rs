@@ -105,6 +105,62 @@ fn agent_footer_is_below_multiline_prompt_and_todo_titles_survive() {
 }
 
 #[test]
+fn agent_footer_progress_requires_current_matching_tool_identity() {
+    super::pinned_todo_regressions::with_pinned_todos_config(|| {
+        for (name, intent, peer_name, expected) in [
+            (None, None, "bash", None),
+            (Some(""), Some(" \t"), "bash", None),
+            (None, Some("AGENT_ACTIVITY_1"), "bash", Some("1/7")),
+            (Some(" \t"), Some("AGENT_ACTIVITY_1"), "bash", Some("1/7")),
+            (Some("bash"), None, "bash", None),
+            (Some("bash"), None, "bash-other", Some("1/7")),
+            (Some("bash"), Some(" "), "bash-other", Some("1/7")),
+            (Some("bash"), Some("AGENT_ACTIVITY_1"), "bash", Some("1/7")),
+            (None, Some("AGENT_ACTIVITY"), "bash", None),
+            (Some("ba"), None, "bash", None),
+        ] {
+            let mut state = state();
+            state.swarm_members.truncate(1);
+            let worker = &mut state.swarm_members[0];
+            let live = worker.runtime.live_status.as_mut().unwrap();
+            live.tool_name = name.map(str::to_owned);
+            live.tool_intent = intent.map(str::to_owned);
+            worker.todo_items[0].tool_intents[1].tool_name = peer_name.into();
+            let unrelated = serde_json::from_value(serde_json::json!({
+                "content":"UNRELATED_TODO", "status":"in_progress", "tool_intents":[{
+                    "tool_name":"bash-other", "intent":"AGENT_ACTIVITY_1-other",
+                    "status":"running", "progress":{"current":99,"total":100}
+                }]
+            }))
+            .unwrap();
+            if name.is_none_or(|value| value.trim().is_empty())
+                && intent.is_none_or(|value| value.trim().is_empty())
+            {
+                // ToolDone clears the current identity while another tool can keep running.
+                live.phase = "sending".into();
+                worker.todo_items = vec![unrelated];
+            } else {
+                worker.todo_items.insert(0, unrelated);
+            }
+            let text = crate::tui::ui::agent_footer::lines(&state, 200, 6)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                !text.contains("99/100"),
+                "name={name:?} intent={intent:?}: {text}"
+            );
+            assert_eq!(
+                text.contains("1/7"),
+                expected.is_some(),
+                "name={name:?} intent={intent:?}: {text}"
+            );
+        }
+    });
+}
+
+#[test]
 fn agent_footer_does_not_spend_checklist_budget_on_agent_rows() {
     super::pinned_todo_regressions::with_pinned_todos_config(|| {
         let mut state = state();
