@@ -63,6 +63,7 @@ pub(super) fn remote_model_catalog_snapshot_is_safe(
                 REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
                 true,
             )
-            && remote_catalog_api_method_is_safe(&route.api_method)
+            && (remote_catalog_api_method_is_safe(&route.api_method)
+                || (route.api_method == "acp" && route.provider.eq_ignore_ascii_case("antigravity")))
     })
 }
