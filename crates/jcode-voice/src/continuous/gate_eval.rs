@@ -219,7 +219,7 @@ fn semantic_gate_question_accepts_direct_address_and_rejects_quotes() {
 #[ignore = "Explicit opt-in only: sends synthetic text to the configured Jev provider"]
 fn provider_replay() {
     assert_eq!(
-        std::env::var("JCODE_RUN_JEV_EVAL").as_deref(),
+        jcode_env::var("JCODE_RUN_JEV_EVAL").as_deref(),
         Ok("1"),
         "set JCODE_RUN_JEV_EVAL=1 to consent to provider calls"
     );

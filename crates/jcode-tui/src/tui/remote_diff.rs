@@ -103,7 +103,7 @@ impl RemoteDiffTracker {
 
 /// Check if client-side diff generation is enabled.
 pub(crate) fn show_diffs_enabled() -> bool {
-    std::env::var("JCODE_SHOW_DIFFS")
+    jcode_env::var("JCODE_SHOW_DIFFS")
         .map(|v| v != "0" && v.to_lowercase() != "false")
         .unwrap_or(true)
 }
@@ -112,7 +112,7 @@ pub(crate) fn show_diffs_enabled() -> bool {
 /// Expands `~` to home directory and resolves relative paths against cwd.
 pub(crate) fn resolve_diff_path(raw: &str) -> PathBuf {
     let expanded = if let Some(stripped) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = jcode_env::home_dir() {
             home.join(stripped)
         } else {
             PathBuf::from(raw)

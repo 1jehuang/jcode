@@ -164,7 +164,7 @@ pub(super) fn get_unseen_changelog_entries() -> &'static Vec<String> {
             return Vec::new();
         }
 
-        let state_file = dirs::home_dir()
+        let state_file = jcode_env::home_dir()
             .map(|h| h.join(".jcode").join("last_seen_changelog"))
             .unwrap_or_else(|| std::path::PathBuf::from(".jcode/last_seen_changelog"));
 

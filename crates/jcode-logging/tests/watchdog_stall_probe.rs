@@ -10,11 +10,9 @@ use std::time::{Duration, Instant};
 fn stalled_process_emits_watchdog_stall_event() {
     let dir = std::env::temp_dir().join(format!("jcode-wd-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    unsafe {
-        std::env::set_var("HOME", &dir);
-        std::env::set_var("JCODE_WATCHDOG_STALL_SECS", "5");
-        std::env::set_var("JCODE_WATCHDOG_HEARTBEAT_SECS", "5");
-    }
+    jcode_env::set_var("HOME", &dir);
+    jcode_env::set_var("JCODE_WATCHDOG_STALL_SECS", "5");
+    jcode_env::set_var("JCODE_WATCHDOG_HEARTBEAT_SECS", "5");
 
     jcode_logging::init();
     let _work = jcode_logging::watchdog::begin_work("probe.phase");

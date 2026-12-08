@@ -32,6 +32,7 @@ fn first_three_launches_can_include_hotkey_notice_too() {
     let state = SetupHintsState {
         launch_count: 2,
         hotkey_configured: true,
+        startup_spawn_hint_dismissed: false,
         ..SetupHintsState::default()
     };
 
@@ -600,9 +601,37 @@ fn disabled_config_wins_over_install_and_migrate() {
 fn onboarding_start_choice_shown_defaults_false_and_round_trips() {
     let legacy: SetupHintsState = serde_json::from_str(r#"{"launch_count":2}"#).unwrap();
     assert!(!legacy.onboarding_start_choice_shown);
-    let mut state = SetupHintsState::default();
-    state.onboarding_start_choice_shown = true;
+    let state = SetupHintsState {
+        onboarding_start_choice_shown: true,
+        ..SetupHintsState::default()
+    };
     let json = serde_json::to_string(&state).unwrap();
     let back: SetupHintsState = serde_json::from_str(&json).unwrap();
     assert!(back.onboarding_start_choice_shown);
+}
+
+#[test]
+fn optional_windows_setup_is_passive_once_and_respects_prior_choices() {
+    let mut state = SetupHintsState::default();
+    for launch in 1..=9 {
+        state.launch_count = launch;
+        let notice = windows_optional_setup_notice(&state);
+        assert_eq!(notice.is_some(), launch == 3);
+        if let Some(notice) = notice {
+            assert!(notice.auto_send_message.is_none());
+            assert!(
+                notice
+                    .display_message
+                    .unwrap()
+                    .1
+                    .contains("jcode setup-hotkey")
+            );
+        }
+    }
+    state.launch_count = 3;
+    state.hotkey_dismissed = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
+    state.hotkey_dismissed = false;
+    state.hotkey_configured = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
 }
