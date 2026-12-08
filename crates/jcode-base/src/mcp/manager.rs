@@ -431,18 +431,29 @@ impl McpManager {
             return (Vec::new(), Vec::new());
         };
 
+        // A stored entry can outlive its process exit; report only live
+        // connections, matching `connected_servers`. (4837673208)
         let servers: Vec<String> = pool_handles
-            .keys()
-            .chain(owned_clients.keys())
-            .cloned()
+            .iter()
+            .filter(|(_, handle)| !handle.is_closed())
+            .map(|(name, _)| name.clone())
+            .chain(
+                owned_clients
+                    .iter()
+                    .filter(|(_, client)| !client.handle().is_closed())
+                    .map(|(name, _)| name.clone()),
+            )
             .collect();
         let mut tools = Vec::new();
-        for (server_name, handle) in pool_handles.iter() {
+        for (server_name, handle) in pool_handles.iter().filter(|(_, h)| !h.is_closed()) {
             for tool in handle.tools() {
                 tools.push((server_name.clone(), tool));
             }
         }
-        for (server_name, client) in owned_clients.iter() {
+        for (server_name, client) in owned_clients
+            .iter()
+            .filter(|(_, c)| !c.handle().is_closed())
+        {
             for tool in client.tools() {
                 tools.push((server_name.clone(), tool));
             }
