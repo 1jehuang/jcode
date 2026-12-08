@@ -134,10 +134,13 @@ pub(in crate::tui::app) fn handle_server_event(
     // run, but never let an unscoped terminal settle an identity-aware turn.
     if terminal && identity.is_none() && app.remote_turn_fence.scoped() {
         if let ServerEvent::Error { id, message, .. } = &event {
-            if app.pending_agent_model_request_id == Some(*id) {
+            if app.pending_agent_model_request_id == Some(*id)
+                || remote.is_window_accounts_request(*id)
+            {
                 return handle_server_event_inner(app, event, remote);
             }
             if remote.finish_runtime_command(*id) {
+                app.finish_account_switch(*id);
                 app.push_display_message(DisplayMessage::error(message.clone()));
                 return true;
             }

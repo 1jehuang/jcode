@@ -32,7 +32,7 @@ impl Drop for StoreLockGuard {
         let mut owner = self.lock.owner.lock().unwrap_or_else(|e| e.into_inner());
         owner.depth -= 1;
         if owner.depth == 0 {
-            // Closing the last descriptor releases flock, including on unwind.
+            // Closing the last descriptor releases the file lock, including on unwind.
             owner.file = None;
             owner.thread = None;
             self.lock.available.notify_one();
@@ -42,8 +42,7 @@ impl Drop for StoreLockGuard {
 
 /// Lock one store in the jcode home directory for a complete read/modify/write
 /// transaction. Nested acquisitions on the same thread are supported, including
-/// load-time migration calling save. Unix also serializes independent processes.
-/// Other platforms retain process-local serialization (no cross-process flock).
+/// load-time migration calling save. The sidecar also serializes independent processes.
 pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard> {
     anyhow::ensure!(
         !store_name.is_empty()
@@ -133,12 +132,76 @@ fn open_store_lock(_home: &Path, path: &Path) -> Result<std::fs::File> {
             "Unsafe account store lock path"
         );
     }
-    Ok(std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(path)?)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Identity claims, or a fingerprint of the current refresh generation if claims are absent.
+pub fn account_identity(
+    email: Option<&str>,
+    account_id: Option<&str>,
+    refresh_token: &str,
+) -> Option<String> {
+    let non_empty = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    non_empty(email)
+        .map(|email| email.to_ascii_lowercase())
+        .or_else(|| non_empty(account_id).map(|id| format!("id:{id}")))
+        .or_else(|| {
+            let refresh = refresh_token.trim();
+            (!refresh.is_empty()).then(|| {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(refresh.as_bytes());
+                format!("rt:{}", &hex::encode(digest)[..16])
+            })
+        })
+}
+
+/// Resolve identity before a positional label, refusing missing or ambiguous evidence.
+pub fn resolve_pin<T>(
+    pin: &jcode_provider_core::AccountPin,
+    accounts: &[T],
+    label: impl Fn(&T) -> &str,
+    identity: impl Fn(&T) -> Option<String>,
+    record_id: impl Fn(&T) -> Option<&str>,
+) -> Option<String> {
+    if let Some(expected) = pin.record_id.as_deref() {
+        let mut records = accounts
+            .iter()
+            .filter(|account| record_id(account) == Some(expected));
+        if let Some(account) = records.next() {
+            if records.next().is_some() {
+                return None;
+            }
+            // A local record may gain/change an email, but cannot silently move workspaces.
+            if let Some(workspace) = pin.identity.as_deref().filter(|id| id.starts_with("id:"))
+                && identity(account).as_deref() != Some(workspace)
+            {
+                return None;
+            }
+            return Some(label(account).to_owned());
+        }
+        // A removed local record is never replaced by a later login, even to the same workspace.
+        return None;
+    }
+    let mut matches = accounts
+        .iter()
+        .filter(|account| match pin.identity.as_deref() {
+            Some(expected) => identity(account).as_deref() == Some(expected),
+            None => label(account) == pin.label,
+        });
+    let account = matches.next()?;
+    matches.next().is_none().then(|| label(account).to_owned())
 }
 
 /// Runtime (process-local) active-account overrides, keyed by provider
@@ -168,6 +231,36 @@ pub fn runtime_active_override(prefix: &str) -> Option<String> {
         .read()
         .ok()
         .and_then(|overrides| overrides.get(prefix).cloned())
+}
+
+pub fn rename_runtime_active_override(prefix: &str, old_label: &str, new_label: &str) {
+    let mut overrides = RUNTIME_ACTIVE_OVERRIDES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(selected) = overrides.get_mut(prefix)
+        && selected == old_label
+    {
+        *selected = new_label.to_owned();
+    }
+}
+
+pub fn validate_renamed_account_label(prefix: &str, old_label: &str, label: &str) -> Result<()> {
+    anyhow::ensure!(!label.is_empty(), "New account name cannot be empty");
+    anyhow::ensure!(
+        label.len() <= 256 && !label.chars().any(char::is_control) && !label.contains([':', '@']),
+        "Account names must be at most 256 bytes and cannot contain controls, ':' or '@'"
+    );
+    anyhow::ensure!(
+        !matches!(label, "default" | "main")
+            && (label == old_label
+                || !label
+                    .strip_prefix(prefix)
+                    .and_then(|suffix| suffix.strip_prefix('-'))
+                    .is_some_and(|suffix| !suffix.is_empty()
+                        && suffix.bytes().all(|byte| byte.is_ascii_digit()))),
+        "That name is reserved for legacy account migration; choose a custom name"
+    );
+    Ok(())
 }
 
 /// Internal storage key for the Nth saved account of a provider. Users never
@@ -377,6 +470,35 @@ where
     }
 
     label
+}
+
+pub fn rename_account<T>(
+    accounts: &mut [T],
+    stored_active_label: &mut Option<String>,
+    old_label: &str,
+    new_label: &str,
+    label_of: impl Fn(&T) -> &str,
+    set_label: impl Fn(&mut T, String),
+) -> Result<()> {
+    let index = accounts
+        .iter()
+        .position(|account| label_of(account) == old_label)
+        .ok_or_else(|| anyhow::anyhow!("No account with label '{}' found", old_label))?;
+    if old_label == new_label {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !accounts
+            .iter()
+            .any(|account| label_of(account) == new_label),
+        "An account named '{}' already exists",
+        new_label
+    );
+    set_label(&mut accounts[index], new_label.to_owned());
+    if stored_active_label.as_deref() == Some(old_label) {
+        *stored_active_label = Some(new_label.to_owned());
+    }
+    Ok(())
 }
 
 pub struct RelabelOutcome {

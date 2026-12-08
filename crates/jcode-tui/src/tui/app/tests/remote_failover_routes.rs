@@ -1033,3 +1033,6 @@ mod fallback_resend_tests;
 
 #[path = "remote_failover_routes_additional_tests.rs"]
 mod additional_test_remote_background_shortcut_during_connection_phase;
+
+#[path = "window_source_failover.rs"]
+mod window_source_failover;

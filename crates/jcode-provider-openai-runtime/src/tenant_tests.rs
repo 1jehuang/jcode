@@ -118,6 +118,8 @@ async fn tenant_native_streams_tools_and_isolates_credentials() {
             let stream = provider.complete(&[ChatMessage::user("hello")], &[], "", None).await.unwrap();
             let events: Vec<_> = stream.collect().await;
             assert!(events.iter().all(Result::is_ok), "{events:?}");
+            assert!(matches!(events.first(), Some(Ok(StreamEvent::StatusDetail { detail })) if detail == "tenant native HTTPS"));
+            assert!(matches!(events.get(1), Some(Ok(StreamEvent::ConnectionPhase { phase })) if *phase == jcode_message_types::ConnectionPhase::Authenticating));
             assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "hello")));
             assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::ToolUseStart { name, .. }) if name == "lookup")));
             assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::TokenUsage { input_tokens: Some(11), output_tokens: Some(7), .. }))));

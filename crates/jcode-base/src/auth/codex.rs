@@ -7,7 +7,7 @@ use std::path::PathBuf;
 const ALLOW_LEGACY_AUTH_ENV: &str = "JCODE_ALLOW_CODEX_LEGACY_AUTH";
 pub const LEGACY_CODEX_AUTH_SOURCE_ID: &str = "openai_codex_auth_json";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CodexCredentials {
     pub access_token: String,
     pub refresh_token: String,
@@ -18,6 +18,9 @@ pub struct CodexCredentials {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenAiAccount {
+    /// Local record identity retained by refresh and relabel operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
     pub label: String,
     pub access_token: String,
     pub refresh_token: String,
@@ -56,6 +59,12 @@ struct LegacyTokens {
 }
 
 const ACCOUNT_LABEL_PREFIX: &str = "openai";
+
+#[path = "codex_refresh_cas.rs"]
+mod refresh_cas;
+pub(super) use refresh_cas::{
+    capture_refresh_account, capture_refresh_pin, commit_refresh_account,
+};
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
@@ -171,8 +180,16 @@ pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
         JcodeOpenAiAuthFile::default()
     };
 
-    if relabel_accounts(&mut auth) {
-        crate::logging::info("Migrating legacy OpenAI account labels");
+    let mut migrated = false;
+    for account in &mut auth.openai_accounts {
+        if account.record_id.is_none() {
+            account.record_id = Some(uuid::Uuid::new_v4().to_string());
+            migrated = true;
+        }
+    }
+    let relabeled = relabel_accounts(&mut auth);
+    if migrated || relabeled {
+        crate::logging::info("Migrating OpenAI account labels and record identities");
         save_auth_file(&auth)?;
     }
 
@@ -234,7 +251,26 @@ pub fn active_account_label() -> Option<String> {
     )
 }
 
+pub fn default_account_label() -> Result<Option<String>> {
+    let auth = load_auth_file()?;
+    Ok(crate::auth::account_store::active_account_label(
+        None,
+        auth.active_openai_account,
+        &auth.openai_accounts,
+        |account| account.label.as_str(),
+    ))
+}
+
 pub fn set_active_account(label: &str) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
+    set_default_account(label)?;
+    set_active_account_override(Some(label.to_string()));
+    Ok(())
+}
+
+/// Change the stored default without changing this process's existing selection.
+pub fn set_default_account(label: &str) -> Result<()> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
@@ -245,15 +281,54 @@ pub fn set_active_account(label: &str) -> Result<()> {
         "No OpenAI account with label '{}' found",
         |account| account.label.as_str(),
     )?;
-    save_auth_file(&auth)?;
-    set_active_account_override(Some(label.to_string()));
-    Ok(())
+    save_auth_file(&auth)
 }
 
-pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
+/// Rename a saved login without replacing its identity, credentials or selection.
+pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
+    let new_label = new_label.trim();
+    crate::auth::account_store::validate_renamed_account_label(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    )?;
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
+    crate::auth::account_store::rename_account(
+        &mut auth.openai_accounts,
+        &mut auth.active_openai_account,
+        old_label,
+        new_label,
+        |account| &account.label,
+        |account, label| account.label = label,
+    )?;
+    super::account_pool::rename_account(ACCOUNT_LABEL_PREFIX, old_label, new_label, || {
+        save_auth_file(&auth)
+    })?;
+    crate::auth::account_store::rename_runtime_active_override(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    );
+    Ok(())
+}
+
+pub fn upsert_account(mut account: OpenAiAccount) -> Result<String> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
+    let mut auth = load_auth_file()?;
+    account.record_id = auth
+        .openai_accounts
+        .iter()
+        .find(|stored| {
+            stored.label == account.label
+                && ((account.record_id.is_some() && stored.record_id == account.record_id)
+                    || (!account.refresh_token.is_empty()
+                        && stored.refresh_token == account.refresh_token))
+        })
+        .and_then(|stored| stored.record_id.clone())
+        .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
         &mut auth.openai_accounts,
@@ -365,7 +440,15 @@ pub fn update_account_profile(label: &str, email: Option<String>) -> Result<()> 
 }
 
 pub fn load_credentials() -> Result<CodexCredentials> {
-    if let Ok(creds) = load_oauth_credentials_internal(false) {
+    load_credentials_with_override(true)
+}
+
+pub fn load_default_credentials() -> Result<CodexCredentials> {
+    load_credentials_with_override(false)
+}
+
+fn load_credentials_with_override(use_runtime_override: bool) -> Result<CodexCredentials> {
+    if let Ok(creds) = load_oauth_credentials_internal(false, use_runtime_override) {
         return Ok(creds);
     }
 
@@ -373,23 +456,47 @@ pub fn load_credentials() -> Result<CodexCredentials> {
         return Ok(creds);
     }
 
-    if let Ok(creds) = load_oauth_credentials_internal(true) {
+    if let Ok(creds) = load_oauth_credentials_internal(true, use_runtime_override) {
         return Ok(creds);
     }
 
     anyhow::bail!("No OpenAI tokens or API key found")
 }
 
-pub fn load_oauth_credentials() -> Result<CodexCredentials> {
-    load_oauth_credentials_internal(true)
+/// Identity of this saved login, preferring its ChatGPT workspace over email.
+pub fn account_identity(account: &OpenAiAccount) -> Option<String> {
+    let account_id = account
+        .account_id
+        .clone()
+        .or_else(|| account.id_token.as_deref().and_then(extract_account_id));
+    let email = account
+        .email
+        .clone()
+        .or_else(|| account.id_token.as_deref().and_then(extract_email));
+    // A login email can own multiple ChatGPT workspaces/subscriptions. The
+    // provider account ID identifies the workspace and survives token refresh.
+    crate::auth::account_store::account_identity(None, account_id.as_deref(), "").or_else(|| {
+        crate::auth::account_store::account_identity(email.as_deref(), None, &account.refresh_token)
+    })
 }
 
-fn load_oauth_credentials_internal(return_expired: bool) -> Result<CodexCredentials> {
+pub fn load_oauth_credentials() -> Result<CodexCredentials> {
+    load_oauth_credentials_internal(true, true)
+}
+
+pub fn load_default_oauth_credentials() -> Result<CodexCredentials> {
+    load_oauth_credentials_internal(true, false)
+}
+
+fn load_oauth_credentials_internal(
+    return_expired: bool,
+    use_runtime_override: bool,
+) -> Result<CodexCredentials> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut expired_candidates: Vec<(&str, CodexCredentials)> = Vec::new();
     let legacy_allowed = legacy_auth_allowed();
 
-    if let Ok(creds) = load_jcode_credentials() {
+    if let Ok(creds) = load_jcode_credentials(use_runtime_override) {
         if creds
             .expires_at
             .map(|expires_at| expires_at > now_ms)
@@ -484,13 +591,15 @@ pub fn upsert_account_from_tokens(
     upsert_account(account_from_credentials(label, &creds, email))
 }
 
-fn load_jcode_credentials() -> Result<CodexCredentials> {
+fn load_jcode_credentials(use_runtime_override: bool) -> Result<CodexCredentials> {
     let auth = load_auth_file()?;
     if auth.openai_accounts.is_empty() {
         anyhow::bail!("No OpenAI accounts configured in jcode auth file")
     }
 
-    let active_label = get_active_account_override()
+    let active_label = use_runtime_override
+        .then(get_active_account_override)
+        .flatten()
         .or(auth.active_openai_account)
         .unwrap_or_else(primary_account_label);
 
@@ -567,6 +676,7 @@ fn account_from_credentials(
     email: Option<String>,
 ) -> OpenAiAccount {
     OpenAiAccount {
+        record_id: None,
         label: label.to_string(),
         access_token: credentials.access_token.clone(),
         refresh_token: credentials.refresh_token.clone(),
