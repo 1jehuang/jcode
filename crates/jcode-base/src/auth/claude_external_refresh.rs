@@ -733,8 +733,11 @@ fn source_key(source: Source, credentials: &ClaudeCredentials) -> Result<String>
 }
 
 fn token_matches(credentials: &ClaudeCredentials, access: &str, refresh: &str) -> bool {
-    (!access.is_empty() && access == credentials.access_token)
-        || (!refresh.is_empty() && refresh == credentials.refresh_token)
+    if credentials.refresh_token.is_empty() {
+        !access.is_empty() && access == credentials.access_token
+    } else {
+        refresh == credentials.refresh_token
+    }
 }
 
 fn sources() -> impl Iterator<Item = Source> {
