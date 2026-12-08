@@ -586,7 +586,9 @@ impl BridgeState {
             "create_session" | "attach_session" => {
                 let ceiling = match self.creation_ceiling(req, request) {
                     Ok(ceiling) => ceiling,
-                    Err(message) => return Self::error_reply(api_id, ErrorCode::InvalidRequest, message),
+                    Err(message) => {
+                        return Self::error_reply(api_id, ErrorCode::InvalidRequest, message);
+                    }
                 };
                 let id = self.legacy_id();
                 self.owns_attachment = req == "create_session"

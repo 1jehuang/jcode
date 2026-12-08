@@ -31,7 +31,11 @@ impl BridgeState {
         })]
     }
 
-    pub(super) fn replace_text_suffix(&mut self, old_text: &str, new_text: &str) -> Vec<ServerFrame> {
+    pub(super) fn replace_text_suffix(
+        &mut self,
+        old_text: &str,
+        new_text: &str,
+    ) -> Vec<ServerFrame> {
         if old_text.is_empty() {
             return vec![];
         }

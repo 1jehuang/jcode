@@ -32,7 +32,10 @@ impl Agent {
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
         );
-        crate::tool::install_creation_ceiling(&self.session.id, self.session.tool_allowlist.as_deref());
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
         self.refresh_agents_md_snapshot();
         self.reconcile_explicit_provider_pin_route();
         self.reset_runtime_state_for_session_change();

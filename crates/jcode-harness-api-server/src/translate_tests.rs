@@ -9,9 +9,13 @@ fn mcp_ready_from_empty_config_follows_correlated_attach() {
     let sid = "mcp-attach-fixture";
     let ready = json!({"type":"mcp_ready","session_id":sid,"tool_count":0,"failed_servers":[]});
     assert!(state.legacy_event_to_api(&ready).is_empty());
-    let frames = state.legacy_event_to_api(&json!({"type":"state","id":101,"session_id":sid,"is_processing":false}));
+    let frames = state.legacy_event_to_api(
+        &json!({"type":"state","id":101,"session_id":sid,"is_processing":false}),
+    );
     assert!(matches!(&frames[0].event, ApiEvent::Attached { .. }));
-    assert!(matches!(&frames[1].event, ApiEvent::McpReady { session_id, tool_count: 0, failed_servers } if session_id == sid && failed_servers.is_empty()));
+    assert!(
+        matches!(&frames[1].event, ApiEvent::McpReady { session_id, tool_count: 0, failed_servers } if session_id == sid && failed_servers.is_empty())
+    );
 }
 
 #[test]
