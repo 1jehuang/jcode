@@ -137,13 +137,15 @@ pub(super) fn commit_refresh_account(
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
-    let (label, previous_access) = apply_refresh_account(&mut auth, expected, tokens)?;
+    let updated = apply_refresh_account(&mut auth, expected, tokens)?;
     save_auth_file(&auth)?;
-    crate::usage::carry_anthropic_usage_across_token_refresh(
-        &previous_access,
-        &tokens.access_token,
-    );
-    crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    for (label, previous_access) in updated {
+        crate::usage::carry_anthropic_usage_across_token_refresh(
+            &previous_access,
+            &tokens.access_token,
+        );
+        crate::usage::invalidate_anthropic_usage_auth_failure(&label);
+    }
     Ok(())
 }
 
@@ -151,8 +153,8 @@ pub(super) fn apply_refresh_account(
     auth: &mut JcodeAuthFile,
     expected: &AnthropicAccount,
     tokens: &crate::auth::oauth::OAuthTokens,
-) -> Result<(String, String)> {
-    let mut matches = auth.anthropic_accounts.iter_mut().filter(|account| {
+) -> Result<Vec<(String, String)>> {
+    let matches = |account: &AnthropicAccount| {
         let known_email = |account: &AnthropicAccount| {
             account
                 .email
@@ -165,27 +167,38 @@ pub(super) fn apply_refresh_account(
             .zip(known_email(expected))
             .is_some_and(|(current, original)| current != original);
         account.refresh == expected.refresh && !conflicting_email
-    });
-    let account = matches.next().ok_or_else(|| {
+    };
+    let first = auth.anthropic_accounts.iter().find(|account| matches(account)).ok_or_else(|| {
         anyhow::anyhow!(
             "Claude login changed while token refresh was pending; refreshed tokens were not saved"
         )
     })?;
+    let mut initiators = auth
+        .anthropic_accounts
+        .iter()
+        .filter(|account| account.record_id == expected.record_id && matches(account));
+    let account = initiators.next().unwrap_or(first);
     anyhow::ensure!(
-        matches.next().is_none(),
+        initiators.next().is_none(),
         "Claude refresh login is ambiguous; refreshed tokens were not saved"
     );
     anyhow::ensure!(
         account.record_id == expected.record_id,
         "Claude refresh record was replaced; refreshed tokens were not saved"
     );
-    let label = account.label.clone();
-    let previous_access = account.access.clone();
-    account.access = tokens.access_token.clone();
-    account.refresh = tokens.refresh_token.clone();
-    account.expires = tokens.expires_at;
-    if !tokens.scopes.is_empty() {
-        account.scopes = tokens.scopes.clone();
-    }
-    Ok((label, previous_access))
+    Ok(auth
+        .anthropic_accounts
+        .iter_mut()
+        .filter(|account| matches(account))
+        .map(|account| {
+            let previous = (account.label.clone(), account.access.clone());
+            account.access = tokens.access_token.clone();
+            account.refresh = tokens.refresh_token.clone();
+            account.expires = tokens.expires_at;
+            if !tokens.scopes.is_empty() {
+                account.scopes = tokens.scopes.clone();
+            }
+            previous
+        })
+        .collect())
 }
