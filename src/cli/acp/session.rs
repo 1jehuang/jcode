@@ -205,6 +205,7 @@ impl DaemonSession {
                 | ServerEvent::ToolExec { .. }
                 | ServerEvent::ToolDone { .. }
                 | ServerEvent::PeerUserMessage { .. }
+                | ServerEvent::McpStatus { .. }
         )
     }
 }
