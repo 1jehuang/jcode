@@ -1135,7 +1135,7 @@ fn test_local_failover_revalidates_runtime_source_pool_at_expiry() {
                 from_label: "Previous account".into(),
                 to_provider: "openai".into(),
                 to_label: "OpenAI fox".into(),
-            target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
+                target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
                 reason: "OAuth usage exhausted".into(),
                 estimated_input_chars: 400,
                 estimated_input_tokens: 100,
