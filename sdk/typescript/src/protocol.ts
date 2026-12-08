@@ -384,6 +384,7 @@ export type ApiEvent =
   /** Attachment recovery intent. Can precede attached. Never auto-sent by the bridge. */
   | { ev: "session_recovery"; session_id: string; continuation_message: string; reconnect_notice?: string }
   | { ev: "session_status"; session_id: string; status: string; pending_soft_interrupts?: number }
+  | { ev: "mcp_ready"; session_id: string; tool_count: number; failed_servers: string[] }
   | { ev: "connection_phase"; session_id: string; phase: string }
   | {
       ev: "model_info";
@@ -506,6 +507,7 @@ export const KNOWN_EVENT_KINDS = [
   "permission_request",
   "session_status",
   "session_recovery",
+  "mcp_ready",
   "connection_phase",
   "model_info",
   "models",

@@ -1402,7 +1402,7 @@ impl Registry {
         use tokio::sync::RwLock;
 
         let mcp_manager = if let Some(pool) = shared_pool {
-            let sid = session_id.unwrap_or_else(|| "unknown".to_string());
+            let sid = session_id.clone().unwrap_or_else(|| "unknown".to_string());
             Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
                 pool,
                 sid,
@@ -1575,8 +1575,10 @@ impl Registry {
                 }
                 let mut server_counts: std::collections::BTreeMap<String, usize> =
                     std::collections::BTreeMap::new();
+                let mut failed_servers = Vec::new();
                 while let Some((name, result)) = connections.next().await {
                     if let Err(error) = result {
+                        failed_servers.push(name.clone());
                         crate::logging::event_rate_limited(
                             crate::logging::LogLevel::Error,
                             &format!("mcp_register_failed:{name}"),
@@ -1595,6 +1597,7 @@ impl Registry {
                     let handler_cpu = crate::server::thread_cpu_ms();
                     let handler_start = std::time::Instant::now();
                     let Some(defs) = mcp_manager.read().await.server_tools(&name).await else {
+                        failed_servers.push(name);
                         continue;
                     };
                     let defs_cpu = crate::server::thread_cpu_ms() - handler_cpu;
@@ -1654,6 +1657,20 @@ impl Registry {
                         let _ = tx.send(crate::protocol::ServerEvent::McpStatus { servers });
                     }
                 }
+                if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+                    failed_servers.sort();
+                    let _ = tx.send(crate::protocol::ServerEvent::McpReady {
+                        session_id,
+                        tool_count: server_counts.values().sum(),
+                        failed_servers,
+                    });
+                }
+            });
+        } else if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+            let _ = tx.send(crate::protocol::ServerEvent::McpReady {
+                session_id,
+                tool_count: 0,
+                failed_servers: Vec::new(),
             });
         }
     }
