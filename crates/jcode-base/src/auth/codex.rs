@@ -138,7 +138,7 @@ pub fn trust_legacy_auth_for_future_use() -> Result<()> {
 }
 
 pub fn legacy_auth_allowed() -> bool {
-    std::env::var(ALLOW_LEGACY_AUTH_ENV)
+    jcode_env::var(ALLOW_LEGACY_AUTH_ENV)
         .ok()
         .map(|value| {
             matches!(
@@ -189,9 +189,7 @@ pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
     }
     let relabeled = relabel_accounts(&mut auth);
     if migrated || relabeled {
-        crate::logging::info(
-            "Renaming OpenAI accounts to animal labels (openai-otter, openai-fox, ...)",
-        );
+        crate::logging::info("Migrating OpenAI account labels and record identities");
         save_auth_file(&auth)?;
     }
 
@@ -289,7 +287,11 @@ pub fn set_default_account(label: &str) -> Result<()> {
 /// Rename a saved login without replacing its identity, credentials or selection.
 pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
     let new_label = new_label.trim();
-    crate::auth::account_store::validate_renamed_account_label(ACCOUNT_LABEL_PREFIX, new_label)?;
+    crate::auth::account_store::validate_renamed_account_label(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    )?;
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
@@ -689,7 +691,7 @@ fn account_from_credentials(
 }
 
 fn load_env_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY")
+    jcode_env::var("OPENAI_API_KEY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -726,7 +728,7 @@ pub fn extract_subscription_type(token: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn decode_jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
     let payload_b64 = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()).ok()?;
     serde_json::from_slice::<Value>(&decoded).ok()

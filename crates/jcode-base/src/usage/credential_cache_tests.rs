@@ -17,7 +17,7 @@ impl Home {
         ];
         let previous = keys
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -143,7 +143,7 @@ fn enqueue_requires_a_stable_login_even_when_selection_switches_back() {
 #[ignore = "private subprocess of cross_process_replacement_discards_active_and_persisted_quota"]
 fn usage_credential_replacement_process() {
     assert_eq!(
-        std::env::var("JCODE_TEST_USAGE_REPLACEMENT").as_deref(),
+        jcode_env::var("JCODE_TEST_USAGE_REPLACEMENT").as_deref(),
         Ok("1")
     );
     let mut auth = auth::claude::load_auth_file().unwrap();

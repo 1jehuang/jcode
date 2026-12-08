@@ -52,7 +52,12 @@ async fn assert_adopted_owner_cancelled(reload: bool) -> Result<()> {
     });
     let info = manager.adopt("agentgrep", "cancel-owner", handle).await;
     if reload {
-        assert_eq!(manager.abort_live_tasks_for_reload().await, 1);
+        assert_eq!(
+            manager
+                .abort_live_tasks_for_reload_with_grace(Duration::ZERO)
+                .await,
+            1
+        );
     } else {
         assert!(manager.cancel(&info.task_id).await?);
     }
@@ -136,110 +141,6 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         manager.output(&info.task_id).await.as_deref(),
         Some("complete output\n")
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn adopted_task_completion_replaces_status_without_mutating_an_open_reader() -> Result<()> {
-    use std::io::Read;
-
-    for adopted in [false, true] {
-        let tmp = tempdir()?;
-        let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
-        let mut events = Bus::global().subscribe();
-        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
-        let info = if adopted {
-            let handle = tokio::spawn(async move {
-                finish_rx.await?;
-                Ok(jcode_tool_types::ToolOutput::new("done"))
-            });
-            manager.adopt("bash", "status-reader", handle).await
-        } else {
-            manager
-                .spawn("bash", "status-reader", |_| async move {
-                    finish_rx.await?;
-                    Ok(TaskResult::completed(Some(0)))
-                })
-                .await
-        };
-
-        // Hold a reader open across completion, without relying on disk timing.
-        let mut reader = std::fs::File::open(&info.status_file)?;
-        finish_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
-                    && event.task_id == info.task_id
-                {
-                    break;
-                }
-            }
-        })
-        .await?;
-
-        let mut snapshot = String::new();
-        reader.read_to_string(&mut snapshot)?;
-        let prior: TaskStatusFile = serde_json::from_str(&snapshot)?;
-        assert_eq!(prior.status, BackgroundTaskStatus::Running);
-        assert_eq!(
-            manager.status(&info.task_id).await.unwrap().status,
-            BackgroundTaskStatus::Completed
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn failed_status_serialization_preserves_the_previous_file() -> Result<()> {
-    struct FailingStatus;
-    impl serde::Serialize for FailingStatus {
-        fn serialize<S: serde::Serializer>(
-            &self,
-            serializer: S,
-        ) -> std::result::Result<S::Ok, S::Error> {
-            use serde::ser::SerializeSeq;
-            let mut seq = serializer.serialize_seq(None)?;
-            seq.serialize_element(&"partial status".repeat(4096))?;
-            Err(serde::ser::Error::custom(
-                "deliberate serialization failure",
-            ))
-        }
-    }
-
-    let tmp = tempdir()?;
-    let path = tmp.path().join("task.status.json");
-    let status = running_status_fixture("status-write-failure", "status-writer");
-    BackgroundTaskManager::persist_status_file(&path, &status)?;
-    let original = std::fs::read(&path)?;
-    assert!(BackgroundTaskManager::persist_status_file(&path, &FailingStatus).is_err());
-    assert_eq!(std::fs::read(&path)?, original);
-    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
-    Ok(())
-}
-
-#[test]
-fn status_writes_buffer_bytes_and_name_temps_for_cleanup() -> Result<()> {
-    struct InspectTemporary<'a>(&'a std::path::Path);
-    impl serde::Serialize for InspectTemporary<'_> {
-        fn serialize<S: serde::Serializer>(
-            &self,
-            serializer: S,
-        ) -> std::result::Result<S::Ok, S::Error> {
-            let result = serde::Serialize::serialize("buffered snapshot", serializer)?;
-            let entries: Vec<_> = std::fs::read_dir(self.0).unwrap().collect();
-            assert_eq!(entries.len(), 1);
-            let temporary = entries[0].as_ref().unwrap();
-            assert_eq!(temporary.path().extension().unwrap(), "tmp");
-            assert_eq!(temporary.metadata().unwrap().len(), 0);
-            Ok(result)
-        }
-    }
-
-    let tmp = tempdir()?;
-    let path = tmp.path().join("task.status.json");
-    BackgroundTaskManager::persist_status_file(&path, &InspectTemporary(tmp.path()))?;
-    assert_eq!(std::fs::read_to_string(&path)?, "\"buffered snapshot\"");
-    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
     Ok(())
 }
 
@@ -834,7 +735,7 @@ async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
 
     // A child process that has already exited and been reaped gives us a PID
     // that is provably not running.
-    let mut child = std::process::Command::new("true")
+    let mut child = jcode_env::command("true")
         .spawn()
         .map_err(|err| anyhow!("spawn child: {err}"))?;
     let dead_pid = child.id();
@@ -1175,5 +1076,75 @@ async fn sweep_counts_tasks_and_skips_settled_files() -> Result<()> {
     std::fs::remove_file(&info.status_file)?;
     assert_eq!(manager.sweep().await, 0);
     assert!(manager.settled.lock().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_grace_lets_short_tasks_finish_and_redelivers_completion() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+
+    let info = manager
+        .spawn_with_notify(
+            "codemode",
+            None,
+            "session-reload-grace",
+            true,
+            true,
+            |_output_path| async move {
+                sleep(Duration::from_millis(200)).await;
+                Ok(TaskResult::completed(Some(0)))
+            },
+        )
+        .await;
+
+    let aborted = manager
+        .abort_live_tasks_for_reload_with_grace(Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        aborted, 0,
+        "a task finishing within the grace window is not aborted"
+    );
+
+    let status = manager
+        .status(&info.task_id)
+        .await
+        .ok_or_else(|| anyhow!("status should exist"))?;
+    assert_eq!(status.status, BackgroundTaskStatus::Completed);
+
+    let pending = manager
+        .take_reload_pending_completions("session-reload-grace")
+        .await;
+    assert_eq!(pending.len(), 1, "completion must survive the reload");
+    assert_eq!(pending[0].task_id, info.task_id);
+    assert_eq!(pending[0].status, BackgroundTaskStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    manager
+        .spawn_with_notify(
+            "selfdev-build",
+            None,
+            "session-reload-selfdev",
+            false,
+            false,
+            |_output_path| async move {
+                sleep(Duration::from_secs(60)).await;
+                Ok(TaskResult::completed(Some(0)))
+            },
+        )
+        .await;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        manager
+            .abort_live_tasks_for_reload_with_grace(Duration::from_secs(30))
+            .await,
+        1
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }

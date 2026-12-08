@@ -533,7 +533,7 @@ mod tests {
     // reads a user's credentials or contacts a provider.
     #[test]
     fn subprocess_worker() {
-        let Ok(mode) = std::env::var(WORKER_ENV) else {
+        let Ok(mode) = jcode_env::var(WORKER_ENV) else {
             return;
         };
         let root = crate::storage::jcode_dir().unwrap();
@@ -543,7 +543,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         if mode == "writes" {
-            let index = std::env::var("JCODE_USAGE_CACHE_TEST_INDEX").unwrap();
+            let index = jcode_env::var("JCODE_USAGE_CACHE_TEST_INDEX").unwrap();
             for entry in 0..20 {
                 store_success(&format!("label:worker-{index}-{entry}"), &sample());
             }
@@ -581,7 +581,7 @@ mod tests {
         let mut workers = Vec::new();
         for index in 0..count {
             workers.push(
-                std::process::Command::new(std::env::current_exe().unwrap())
+                jcode_env::command(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "usage::disk_cache::tests::subprocess_worker",
@@ -679,7 +679,7 @@ mod tests {
     fn with_home<T>(f: impl FnOnce() -> T) -> T {
         let _guard = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         let result = f();
         match previous {

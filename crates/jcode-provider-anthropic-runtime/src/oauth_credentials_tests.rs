@@ -199,7 +199,7 @@ async fn live_cli_validation_receipt_and_cold_native_loader_serve_the_same_succe
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
 impl EnvGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self(key, previous)
     }
@@ -897,7 +897,7 @@ async fn window_default_refresh_commit_rechecks_the_stored_default() {
         ("fixture-api-key".into(), false)
     );
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").unwrap(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").unwrap(),
         "claude-oauth",
         "a window's billing choice must not become another window's startup preference"
     );

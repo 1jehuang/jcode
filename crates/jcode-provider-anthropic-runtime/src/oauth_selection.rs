@@ -16,6 +16,7 @@ impl AnthropicProvider {
     }
 
     pub(super) fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
         oauth_credentials::load_scoped_claude_credentials(&self.oauth_account_scope())
             .map(|(credentials, _)| credentials)
     }

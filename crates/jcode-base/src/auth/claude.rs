@@ -335,7 +335,7 @@ struct OpenCodeAnthropicAuth {
 
 fn claude_code_path() -> Result<PathBuf> {
     if let Some(config_dir) =
-        std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty())
+        jcode_env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty())
     {
         let config_dir = PathBuf::from(config_dir);
         anyhow::ensure!(
@@ -407,9 +407,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     }
     let relabeled = relabel_accounts(&mut auth);
     if migrated || relabeled {
-        crate::logging::info(
-            "Renaming Claude accounts to animal labels (claude-otter, claude-fox, ...)",
-        );
+        crate::logging::info("Migrating Claude account labels and record identities");
         save_auth_file(&auth)?;
     }
 
@@ -452,7 +450,11 @@ pub fn active_account_label() -> Option<String> {
 /// Rename a saved login without replacing its identity, credentials or selection.
 pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
     let new_label = new_label.trim();
-    crate::auth::account_store::validate_renamed_account_label(ACCOUNT_LABEL_PREFIX, new_label)?;
+    crate::auth::account_store::validate_renamed_account_label(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    )?;
     let _store_lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let mut auth = load_auth_file()?;
     crate::auth::account_store::rename_account(
@@ -715,7 +717,7 @@ pub fn load_claude_code_credentials() -> Result<ClaudeCredentials> {
 /// JSON blob `claude setup-token` produces. We also tolerate a bare access
 /// token string for forward compatibility.
 fn load_claude_code_env_credentials() -> Option<ClaudeCredentials> {
-    let raw = std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
+    let raw = jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -769,10 +771,10 @@ fn load_claude_code_keychain_credentials() -> Option<ClaudeCredentials> {
 #[cfg(target_os = "macos")]
 fn read_claude_code_keychain_blob() -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
 
-    let mut child = Command::new("/usr/bin/security")
+    let mut child = jcode_env::command("/usr/bin/security")
         .args([
             "find-generic-password",
             "-s",
@@ -826,7 +828,7 @@ fn read_claude_code_keychain_blob() -> Option<String> {
 /// reading the secret value. The secret is only read during an approved
 /// import or at runtime load.
 pub fn native_credentials_present() -> bool {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -842,8 +844,8 @@ pub fn native_credentials_present() -> bool {
 /// reading (and therefore without unlocking/prompting for) its secret value.
 #[cfg(target_os = "macos")]
 fn claude_code_keychain_item_exists() -> bool {
-    use std::process::{Command, Stdio};
-    Command::new("/usr/bin/security")
+    use std::process::Stdio;
+    jcode_env::command("/usr/bin/security")
         .args(["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -886,7 +888,7 @@ pub fn has_unconsented_native_auth() -> bool {
 /// Human-facing name for the Claude Code native credential source, reflecting
 /// where the credentials actually live on this platform.
 pub fn native_source_display_name() -> &'static str {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -903,7 +905,7 @@ pub fn native_source_display_name() -> &'static str {
 /// expect a location string. The Keychain/env credentials have no real file
 /// path, so this returns a descriptive pseudo-location.
 pub fn native_source_path_hint() -> PathBuf {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -1069,7 +1071,7 @@ mod tests;
 mod native_import_tests;
 
 pub fn prefer_claude_code_cli_login() -> bool {
-    match std::env::var("JCODE_CLAUDE_LOGIN_METHOD")
+    match jcode_env::var("JCODE_CLAUDE_LOGIN_METHOD")
         .map(|value| value.trim().to_ascii_lowercase())
         .as_deref()
     {

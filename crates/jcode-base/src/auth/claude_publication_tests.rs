@@ -8,7 +8,7 @@ const CHILD: &str = "JCODE_TEST_CLAUDE_ADMISSION_CHILD";
 const READY: &str = "TEST_SOURCE_AUTHORITY_PUBLISHED";
 
 fn child(mode: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::command(std::env::current_exe().unwrap());
     let module = module_path!().strip_prefix("jcode_base::").unwrap();
     command
         .args([
@@ -44,7 +44,7 @@ fn successor(access: &str, refresh: &str) -> crate::auth::oauth::OAuthTokens {
 
 #[test]
 fn publication_child() {
-    let Ok(mode) = std::env::var(CHILD) else {
+    let Ok(mode) = jcode_env::var(CHILD) else {
         return;
     };
     let path = super::super::claude_code_path().unwrap();
@@ -174,7 +174,7 @@ fn interrupted(mode: &str) {
         "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
     ]
     .into_iter()
-    .map(|key| (key, std::env::var_os(key)))
+    .map(|key| (key, jcode_env::var_os(key)))
     .collect();
     crate::env::set_var("CLAUDE_CONFIG_DIR", &config);
     crate::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");

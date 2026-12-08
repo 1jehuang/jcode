@@ -398,9 +398,9 @@ mod account_snapshot_tests {
     #[test]
     fn pool_prefers_fresh_quota_within_priority_tier() {
         const WORKER: &str = "JCODE_TEST_COLD_POOL_QUOTA_ORDERING";
-        if std::env::var_os(WORKER).is_none() {
+        if jcode_env::var_os(WORKER).is_none() {
             // Remote usage mode is one-way, so local-cache assertions need their own process.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = jcode_env::command(std::env::current_exe().unwrap())
                 .args(["--exact", "usage::cache::account_snapshot_tests::pool_prefers_fresh_quota_within_priority_tier", "--nocapture"])
                 .env(WORKER, "1")
                 .output()
