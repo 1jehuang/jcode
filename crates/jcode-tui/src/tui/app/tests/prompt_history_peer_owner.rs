@@ -374,3 +374,164 @@ fn prompt_history_peer_recording_never_binds_the_startup_resume_target() {
         assert!(load_from_path(&history_file_path("startup-target").unwrap()).is_empty());
     });
 }
+
+#[test]
+fn prompt_history_rejected_switch_restores_source_peer_display_once() {
+    use crate::protocol::{Request, ServerEvent};
+    use tokio::io::AsyncBufReadExt;
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for clear in [false, true] {
+            for rejected in [false, true] {
+                let mut app = create_test_app();
+                app.is_remote = true;
+                app.auto_server_reload = false;
+                rt.block_on(async {
+                    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+                    let mut reader = tokio::io::BufReader::new(remote.take_dummy_peer().unwrap());
+                    app.handle_server_event(peer_history("source", &["source-old"]), &mut remote);
+                    if clear {
+                        app.clear_session(&mut remote).await.unwrap();
+                    } else {
+                        app.resume_session(&mut remote, "target").await.unwrap();
+                    }
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    let switch_id = match serde_json::from_str::<Request>(&line).unwrap() {
+                        Request::Clear { id } if clear => id,
+                        Request::ResumeSession { id, .. } if !clear => id,
+                        other => panic!("unexpected switch request {other:?}"),
+                    };
+                    app.push_display_message(DisplayMessage::system("local-only-notice"));
+                    for text in ["source-late", "source-old"] {
+                        app.handle_server_event(owner_peer(Some("source"), text), &mut remote);
+                    }
+                    app.handle_server_event(owner_peer(Some("target"), "target-only"), &mut remote);
+                    assert!(
+                        app.display_messages()
+                            .iter()
+                            .all(|row| row.content != "source-late")
+                    );
+                    app.record_prompt_history("local-target");
+                    if rejected {
+                        app.handle_server_event(
+                            ServerEvent::Error {
+                                id: switch_id,
+                                message: "switch rejected".into(),
+                                retry_after_secs: None,
+                            },
+                            &mut remote,
+                        );
+                        assert_eq!(app.remote_session_id.as_deref(), Some("source"));
+                        let users = app
+                            .display_messages()
+                            .iter()
+                            .filter(|row| row.role == "user")
+                            .map(|row| row.content.as_str())
+                            .collect::<Vec<_>>();
+                        let expected = if clear {
+                            vec!["source-late", "source-old"]
+                        } else {
+                            vec!["source-old", "source-late", "source-old"]
+                        };
+                        assert_eq!(users, expected, "source peers disappeared after rejection");
+                        assert!(
+                            app.display_messages()
+                                .iter()
+                                .any(|row| row.content == "local-only-notice")
+                        );
+                        app.cancel_prompt_history_switch();
+                        let history_id = remote.request_history().await.unwrap();
+                        line.clear();
+                        reader.read_line(&mut line).await.unwrap();
+                        assert!(matches!(serde_json::from_str::<Request>(&line).unwrap(), Request::GetHistory { id } if id == history_id));
+                        let mut history =
+                            peer_history("source", &["source-old", "source-late", "source-old"]);
+                        if let ServerEvent::History { id, .. } = &mut history {
+                            *id = history_id;
+                        }
+                        app.handle_server_event(history.clone(), &mut remote);
+                        app.handle_server_event(history, &mut remote);
+                        assert_eq!(
+                            app.display_messages()
+                                .iter()
+                                .filter(|row| row.role == "user")
+                                .map(|row| row.content.as_str())
+                                .collect::<Vec<_>>(),
+                            expected,
+                            "History replay must not duplicate deferred source rows"
+                        );
+                    } else {
+                        app.handle_server_event(
+                            ServerEvent::SessionId {
+                                session_id: "target".into(),
+                            },
+                            &mut remote,
+                        );
+                        let mut history =
+                            peer_history("target", if clear { &[] } else { &["target-only"] });
+                        if let ServerEvent::History { id, .. } = &mut history {
+                            *id = switch_id;
+                        }
+                        app.handle_server_event(history, &mut remote);
+                        app.cancel_prompt_history_switch();
+                        assert_eq!(
+                            app.display_messages()
+                                .iter()
+                                .filter(|row| row.role == "user")
+                                .map(|row| row.content.as_str())
+                                .collect::<Vec<_>>(),
+                            if clear {
+                                Vec::<&str>::new()
+                            } else {
+                                vec!["target-only"]
+                            }
+                        );
+                    }
+                    assert_eq!(app.merged_prompt_history().last().unwrap(), "local-target");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn prompt_history_deferred_peer_display_is_bounded_and_connection_owned() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for reset in [false, true] {
+        let mut app = create_test_app();
+        let _guard = rt.enter();
+        app.is_remote = true;
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.handle_server_event(peer_history("source", &[]), &mut remote);
+        app.suspend_prompt_history_for_request(77, Some("target"), true);
+        for index in 0..=crate::tui::app::prompt_history::MAX_PERSISTED_PROMPTS {
+            app.handle_server_event(
+                owner_peer(Some("source"), &format!("deferred-{index}")),
+                &mut remote,
+            );
+        }
+        assert!(app.display_messages().is_empty());
+        if reset {
+            app.reset_prompt_history_connection();
+        }
+        app.cancel_prompt_history_switch();
+        assert_eq!(
+            app.display_messages().len(),
+            if reset {
+                0
+            } else {
+                crate::tui::app::prompt_history::MAX_PERSISTED_PROMPTS
+            }
+        );
+        if !reset {
+            assert_eq!(app.display_messages()[0].content, "deferred-1");
+        }
+    }
+}
