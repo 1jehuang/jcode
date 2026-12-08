@@ -640,7 +640,7 @@ impl App {
         for (owner, prompt) in std::mem::take(&mut self.prompt_history_scope.pending_peer_messages)
         {
             if self.peer_prompt_owner_is_visible(&owner) {
-                self.push_display_message(DisplayMessage::user(prompt));
+                self.push_display_message_with_prompt_import(DisplayMessage::user(prompt), false);
             }
         }
     }
