@@ -420,9 +420,9 @@ pub fn host_id() -> &'static str {
             .find_map(|p| host_source(std::fs::read_to_string(p), p))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| host_source(std::env::var("HOSTNAME"), "HOSTNAME"))
+            .or_else(|| host_source(jcode_env::var("HOSTNAME"), "HOSTNAME"))
             .or_else(|| host_source(std::fs::read_to_string("/etc/hostname"), "/etc/hostname"))
-            .or_else(|| host_source(std::env::var("COMPUTERNAME"), "COMPUTERNAME"))
+            .or_else(|| host_source(jcode_env::var("COMPUTERNAME"), "COMPUTERNAME"))
             .unwrap_or_else(|| "jcode-host".to_string());
         sanitize_host(&raw)
     })

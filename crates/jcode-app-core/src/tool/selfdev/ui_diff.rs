@@ -33,12 +33,12 @@ pub(super) struct BeforeAfterArgs {
 }
 
 fn scratch_ui_dir() -> PathBuf {
-    if let Ok(scratch) = std::env::var("JCODE_SCRATCH_DIR")
+    if let Ok(scratch) = jcode_env::var("JCODE_SCRATCH_DIR")
         && !scratch.trim().is_empty()
     {
         return PathBuf::from(scratch).join("selfdev-ui");
     }
-    if let Ok(home) = std::env::var("HOME")
+    if let Ok(home) = jcode_env::var("HOME")
         && !home.trim().is_empty()
     {
         return PathBuf::from(home)
@@ -123,7 +123,7 @@ pub(super) async fn do_screenshot(
     capture_cells_to_file(&ctx.session_id, &size, synthetic, &cells_path).await?;
 
     let script = resolve_composer_script(repo_dir.as_deref())?;
-    let mut cmd = tokio::process::Command::new("python3");
+    let mut cmd = jcode_env::tokio_command("python3");
     cmd.arg(&script)
         .arg("--cells")
         .arg(&cells_path)
@@ -217,7 +217,7 @@ pub(super) async fn do_before_after(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("json"));
 
-    let mut cmd = tokio::process::Command::new("python3");
+    let mut cmd = jcode_env::tokio_command("python3");
     cmd.arg(&script);
     if is_json {
         cmd.arg("--before-cells")
