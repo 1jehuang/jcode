@@ -8,7 +8,7 @@ pub(super) fn resolve_resume_arg(args: &mut Args) -> Result<()> {
                 args.resume = Some(full_id);
             }
             Err(e) => {
-                match resume_resolution_failure_action(&resume_id, |key| std::env::var_os(key)) {
+                match resume_resolution_failure_action(&resume_id, |key| jcode_env::var_os(key)) {
                     // During a reload/update/restart handoff the client re-execs
                     // itself with `--resume <id>` and `JCODE_RESUMING=1`. In the
                     // client/server architecture the shared server is the authority

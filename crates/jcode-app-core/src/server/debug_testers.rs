@@ -110,7 +110,7 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
     let _ = std::fs::File::create(&debug_resp)
         .and_then(|_| crate::platform::set_permissions_owner_only(&debug_resp));
 
-    let mut cmd = tokio::process::Command::new(&binary_path);
+    let mut cmd = jcode_env::tokio_command(&binary_path);
     cmd.current_dir(cwd);
     cmd.env(jcode_selfdev_types::CLIENT_SELFDEV_ENV, "1");
     cmd.env(
@@ -131,7 +131,7 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
     {
         let pty = allocate_pty(cols, rows)
             .map_err(|e| anyhow::anyhow!("Failed to allocate tester PTY: {}", e))?;
-        use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+        use std::os::fd::OwnedFd;
 
         let slave: OwnedFd = pty.slave;
         let master: OwnedFd = pty.master;
@@ -147,13 +147,12 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
         // not back up. Log it for debugging; the thread ends when the child
         // exits and the slave side closes.
         let mut stdout_log = stdout_file;
-        let master_fd = master.into_raw_fd();
+
         std::thread::Builder::new()
             .name(format!("tester-pty-drain-{}", id))
             .spawn(move || {
                 use std::io::{Read, Write};
-                // Safety: we own master_fd; this is the only holder now.
-                let mut master_file = unsafe { std::fs::File::from_raw_fd(master_fd) };
+                let mut master_file = std::fs::File::from(master);
                 let mut buf = [0u8; 8192];
                 loop {
                     match master_file.read(&mut buf) {
@@ -212,41 +211,9 @@ struct TesterPty {
 /// terminal init requires stdin/stdout to be a TTY, so testers get the slave
 /// end as their stdio while the server drains the master end.
 #[cfg(unix)]
-#[allow(
-    clippy::unnecessary_mut_passed,
-    reason = "libc::openpty takes mutable termios/winsize pointers on Apple/BSD targets"
-)]
 fn allocate_pty(cols: u16, rows: u16) -> std::io::Result<TesterPty> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-
-    let mut winsize = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let mut master_fd: libc::c_int = -1;
-    let mut slave_fd: libc::c_int = -1;
-    // Safety: openpty writes two valid fds on success; name is unused (null).
-    let rc = unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut winsize,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // Safety: on success both fds are valid and exclusively owned here.
-    Ok(unsafe {
-        TesterPty {
-            master: OwnedFd::from_raw_fd(master_fd),
-            slave: OwnedFd::from_raw_fd(slave_fd),
-        }
-    })
+    let (master, slave) = jcode_sys::openpty(rows, cols)?;
+    Ok(TesterPty { master, slave })
 }
 
 async fn execute_tester_subcommand(
@@ -299,7 +266,7 @@ async fn execute_tester_subcommand(
         },
         "stop" => {
             if let Some(pid) = tester.get("pid").and_then(|v| v.as_u64()) {
-                let _ = std::process::Command::new("kill")
+                let _ = jcode_env::command("kill")
                     .arg("-TERM")
                     .arg(pid.to_string())
                     .output();
