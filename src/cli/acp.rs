@@ -23,6 +23,28 @@ const JSONRPC_SERVER_ERROR: i64 = -32000;
 const JSONRPC_REQUEST_CANCELLED: i64 = -32800;
 const JSONRPC_RESOURCE_NOT_FOUND: i64 = -32002;
 
+/// The daemon attached a different session than the one a load/resume
+/// requested. It silently starts a fresh session for an id it does not
+/// know (desktop panels rely on that), so a mismatch is the only signal
+/// that the requested conversation does not exist.
+#[derive(Debug)]
+struct WrongSessionAttached {
+    attached_id: String,
+    target_id: String,
+}
+
+impl std::fmt::Display for WrongSessionAttached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Attached '{}', expected '{}'",
+            self.attached_id, self.target_id
+        )
+    }
+}
+
+impl std::error::Error for WrongSessionAttached {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpProfile {
     Standard,
@@ -705,6 +727,14 @@ impl AcpRuntime {
                 self.write_available_commands(&session_id).await?;
             }
             Err(err) => {
+                // A wrong-id attach means the daemon did not know the
+                // requested session: report the spec's session-not-found
+                // shape (-32002 + data.sessionId) so hosts can tell a
+                // deleted conversation apart from a server failure.
+                if err.downcast_ref::<WrongSessionAttached>().is_some() {
+                    self.write_unknown_session_error(id, &session_id).await?;
+                    return Ok(());
+                }
                 self.write_error_value(
                     id,
                     JSONRPC_INTERNAL_ERROR,
@@ -1398,11 +1428,11 @@ impl AcpRuntime {
                         // The daemon silently starts a fresh session for an
                         // unknown id; a load/resume must never bind a
                         // different conversation than the one requested.
-                        anyhow::bail!(
-                            "Attached '{}', expected '{}'",
+                        return Err(WrongSessionAttached {
                             attached_id,
-                            target_session_id
-                        );
+                            target_id: target_session_id,
+                        }
+                        .into());
                     }
                     // map_swarm_status matches members against the mapper's
                     // root id; leaving it empty until finalize would claim
