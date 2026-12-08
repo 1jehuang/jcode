@@ -265,7 +265,7 @@ async fn stream(
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::new(program)
+    let mut child = jcode_env::tokio_command(program)
         .args(["status", "--json", "--watch", "1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

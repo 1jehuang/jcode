@@ -1504,7 +1504,7 @@ impl Server {
     /// handling. Windows still honors explicit lid/power-button actions from the
     /// active power plan. The display can turn off. When no session is running,
     /// the guard is released so normal power management resumes immediately.
-    fn spawn_power_inhibitor(swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
+    fn spawn_power_inhibitor(members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
         // Reconcile interval. Short enough that the inhibitor engages promptly
         // when a turn starts and releases promptly when work finishes, but cheap
         // (a read lock + a scan) so it adds no meaningful load.
@@ -1542,8 +1542,7 @@ impl Server {
                 let enabled = power.prevent_sleep_while_streaming;
                 let block_lid = enabled && power.block_lid_close;
 
-                let active =
-                    enabled && background_tasks::any_session_streaming(&swarm_members).await;
+                let active = enabled && background_tasks::any_session_streaming(&members).await;
                 if last_active != Some(active) {
                     crate::logging::info(&format!(
                         "power_inhibit: {} (streaming sessions {})",
@@ -2055,8 +2054,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this
@@ -2230,14 +2229,8 @@ pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: valid pointer to a timespec; CLOCK_THREAD_CPUTIME_ID is
-        // supported on Linux and macOS.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
         }
     }
     0.0

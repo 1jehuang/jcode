@@ -18,7 +18,7 @@ impl TestHomeGuard {
             .prefix("jcode-server-debug-testers-home-")
             .tempdir()
             .expect("create temp home");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
         Self {
             _lock: lock,

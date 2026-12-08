@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn server_logging_enabled_defaults_on_and_respects_falsey_env() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_MEMORY_LOG");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_MEMORY_LOG");
 
     crate::env::remove_var("JCODE_RUNTIME_MEMORY_LOG");
     assert!(server_logging_enabled());
@@ -27,7 +27,7 @@ fn server_logging_enabled_defaults_on_and_respects_falsey_env() {
 #[test]
 fn append_server_sample_writes_jsonl_under_memory_logs_dir() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -83,7 +83,7 @@ fn append_server_sample_writes_jsonl_under_memory_logs_dir() {
 #[test]
 fn append_client_sample_writes_jsonl_under_memory_logs_dir() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 

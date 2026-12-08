@@ -76,8 +76,8 @@ struct AcpTestHome {
 impl AcpTestHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("ACP test home");
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", directory.path().join("runtime"));
         Self {

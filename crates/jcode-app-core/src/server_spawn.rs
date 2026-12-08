@@ -110,3 +110,69 @@ pub async fn ensure_on_demand_server() -> Result<()> {
         }
     }
 }
+
+/// State of the CLI's asynchronous cloud grant exchange and owned-daemon boot.
+/// Keep failures latched so reconnect cannot mistake a rejected bootstrap for a
+/// dead daemon and silently start a replacement with different credentials.
+#[derive(Default)]
+pub struct BackgroundStartup {
+    result: std::sync::Mutex<Option<std::result::Result<(), String>>>,
+    pending: AtomicBool,
+}
+
+impl BackgroundStartup {
+    pub fn begin(&self) {
+        *self.result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.pending.store(true, Ordering::Release);
+    }
+
+    pub fn finish(&self, result: Result<()>) {
+        *self.result.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(result.map_err(|error| format!("{error:#}")));
+        self.pending.store(false, Ordering::Release);
+    }
+
+    /// Returns whether startup is pending, or the original terminal failure.
+    pub fn pending(&self) -> Result<bool> {
+        let result = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Err(error)) = result.as_ref() {
+            anyhow::bail!("Server startup failed: {error}");
+        }
+        Ok(self.pending.load(Ordering::Acquire))
+    }
+}
+
+pub static BACKGROUND_STARTUP: BackgroundStartup = BackgroundStartup {
+    result: std::sync::Mutex::new(None),
+    pending: AtomicBool::new(false),
+};
+
+#[cfg(test)]
+mod background_startup_tests {
+    use super::*;
+
+    #[test]
+    fn pending_startup_completes_without_blocking_reconnect() {
+        let startup = BackgroundStartup::default();
+        assert!(!startup.pending().unwrap());
+        startup.begin();
+        assert!(startup.pending().unwrap());
+        startup.finish(Ok(()));
+        assert!(!startup.pending().unwrap());
+    }
+
+    #[test]
+    fn failed_startup_preserves_cause_and_stays_failed() {
+        let startup = BackgroundStartup::default();
+        startup.begin();
+        startup.finish(Err(anyhow::anyhow!("gateway lacks account_routing.v1")
+            .context("serverless grant exchange failed")));
+        for _ in 0..3 {
+            let error = startup.pending().unwrap_err().to_string();
+            assert!(error.contains("serverless grant exchange failed"));
+            assert!(error.contains("gateway lacks account_routing.v1"));
+        }
+        startup.begin();
+        assert!(startup.pending().unwrap());
+    }
+}
