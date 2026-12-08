@@ -235,6 +235,39 @@ fn reinstall_palette() {
     init_palette();
 }
 
+/// Theme mode chosen at runtime with `/theme`. While set, automatic
+/// background detection is off: neither polling nor incoming background
+/// reports may override the user's explicit choice (JCODE_THEME=auto plus
+/// `/theme light` used to flip back to dark on the next report).
+static RUNTIME_MODE: Mutex<Option<ThemeMode>> = Mutex::new(None);
+
+/// Install a theme mode chosen at runtime and disable auto detection.
+pub(crate) fn set_runtime_theme_mode(mode: ThemeMode) {
+    if let Ok(mut slot) = RUNTIME_MODE.lock() {
+        *slot = Some(mode);
+    }
+    jcode_tui_style::set_theme_mode(mode);
+}
+
+/// Re-query the terminal background now and make the answer the live mode.
+/// Clears any runtime override so `/theme system` re-enables auto detection
+/// and applies the freshly detected mode instead of the startup answer.
+pub(crate) fn refresh_theme_mode_now() -> ThemeMode {
+    let mode = detect_terminal_theme().unwrap_or(ThemeMode::Dark);
+    if let Ok(mut slot) = RUNTIME_MODE.lock() {
+        *slot = None;
+    }
+    jcode_tui_style::set_theme_mode(mode);
+    mode
+}
+
+fn runtime_mode_set() -> bool {
+    RUNTIME_MODE
+        .lock()
+        .map(|slot| slot.is_some())
+        .unwrap_or(false)
+}
+
 fn is_auto_theme(configured: &str) -> bool {
     !matches!(
         configured.trim().to_ascii_lowercase().as_str(),
@@ -243,7 +276,7 @@ fn is_auto_theme(configured: &str) -> bool {
 }
 
 pub(super) fn auto_theme_enabled() -> bool {
-    is_auto_theme(&configured_theme())
+    !runtime_mode_set() && is_auto_theme(&configured_theme())
 }
 
 pub(super) fn runtime_queries_enabled() -> bool {

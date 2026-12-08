@@ -463,6 +463,13 @@ pub(crate) fn themed_native_color(semantic: &[ThemedOverride], color: Color) -> 
         Color::Rgb(r, g, b) => (r, g, b),
         Color::Indexed(index) => crate::color::indexed_to_rgb(index),
         named => {
+            // A color the theme layer already chose is final: a theme may
+            // legitimately pick `success = "red"` while red is also error's
+            // conventional color, and re-attributing it here would swap in
+            // the error override instead of preserving the chosen success.
+            if semantic.iter().any(|(_, chosen)| *chosen == named) {
+                return None;
+            }
             let role = match named {
                 Color::Red | Color::LightRed => Role::Error,
                 Color::Green | Color::LightGreen => Role::Success,
@@ -474,6 +481,15 @@ pub(crate) fn themed_native_color(semantic: &[ThemedOverride], color: Color) -> 
             return semantic.iter().find(|(r, _)| *r == role).map(|(_, c)| *c);
         }
     };
+    // Same guard for RGB and indexed values: a theme-chosen value that equals
+    // another role's default must not be re-attributed to that role.
+    if semantic.iter().any(|(_, chosen)| match *chosen {
+        Color::Rgb(cr, cg, cb) => (cr, cg, cb) == rgb,
+        Color::Indexed(index) => crate::color::indexed_to_rgb(index) == rgb,
+        _ => false,
+    }) {
+        return None;
+    }
     semantic
         .iter()
         .find(|(role, _)| {
