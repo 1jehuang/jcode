@@ -2391,6 +2391,50 @@ fn session_list_keeps_forked_conversations_but_hides_debug_children() {
     );
 }
 
+#[test]
+fn session_list_hides_indexed_debug_sessions_after_close() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = AcpTestHome::new();
+    // A closed debug session keeps is_debug in its snapshot but loses the
+    // runtime internal-pids marker, so only its indexed is_debug flag can
+    // keep it out of session/list once the index row survives the close.
+    let mut debug =
+        crate::session::Session::create_with_id("session_list_closed_debug".into(), None, None);
+    debug.working_dir = Some("/tmp".to_string());
+    debug.set_debug(true);
+    debug.save_prepared().expect("save debug session");
+    let mut normal =
+        crate::session::Session::create_with_id("session_list_closed_normal".into(), None, None);
+    normal.working_dir = Some("/tmp".to_string());
+    normal.save_prepared().expect("save normal session");
+
+    let indexed_debug = crate::recent_session_index::recent(usize::MAX)
+        .expect("recent index")
+        .into_iter()
+        .find(|entry| entry.session_id == "session_list_closed_debug")
+        .expect("debug session indexed");
+    assert!(
+        indexed_debug.is_debug,
+        "is_debug must land in the recent-session index"
+    );
+    crate::storage::unregister_active_pid("session_list_closed_debug");
+
+    let result = session_list::session_list_result(&json!({})).expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    let ids: Vec<&str> = sessions
+        .iter()
+        .map(|session| session["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert!(
+        !ids.contains(&"session_list_closed_debug"),
+        "closed debug sessions must stay hidden from session/list"
+    );
+    assert!(
+        ids.contains(&"session_list_closed_normal"),
+        "normal sessions must still list"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn notification_notices_client_defers_only_history_events() {
