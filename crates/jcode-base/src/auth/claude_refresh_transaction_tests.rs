@@ -680,7 +680,14 @@ async fn shared_grant_refresh_carries_usage_from_each_committed_record() {
     ] {
         headers.insert(name, value.parse().unwrap());
     }
-    for account in &auth.anthropic_accounts {
+    for (index, account) in auth.anthropic_accounts.iter().enumerate() {
+        let ratio = if index == 0 { "0.2" } else { "0.8" };
+        for name in [
+            "anthropic-ratelimit-unified-5h-utilization",
+            "anthropic-ratelimit-unified-7d-utilization",
+        ] {
+            headers.insert(name, ratio.parse().unwrap());
+        }
         crate::usage::record_anthropic_response_limits(
             &account.access,
             Some(&account.label),
@@ -701,13 +708,27 @@ async fn shared_grant_refresh_carries_usage_from_each_committed_record() {
         entry["retry_not_before_ms"] = serde_json::json!(deadline - index as i64 * 3_600_000);
     }
     crate::storage::write_json_secret(&path, &stored).unwrap();
-    for account in &auth.anthropic_accounts {
+    for (index, account) in auth.anthropic_accounts.iter().enumerate() {
+        let ratio = if index == 0 { "0.2" } else { "0.8" };
+        for name in [
+            "anthropic-ratelimit-unified-5h-utilization",
+            "anthropic-ratelimit-unified-7d-utilization",
+        ] {
+            headers.insert(name, ratio.parse().unwrap());
+        }
         crate::usage::record_anthropic_response_limits(
             &account.access,
             Some(&account.label),
             &headers,
         );
     }
+    let mut stored: serde_json::Value = crate::storage::read_json(&path).unwrap();
+    for (index, account) in auth.anthropic_accounts.iter().enumerate() {
+        let key = crate::usage::anthropic_usage_cache_key_for_test(&account.access);
+        stored[&key]["last_good"]["fetched_unix_ms"] =
+            (chrono::Utc::now().timestamp_millis() - (2 - index as i64) * 1000).into();
+    }
+    crate::storage::write_json_secret(&path, &stored).unwrap();
     let pin = crate::auth::account_pins::claude_pin("work").unwrap();
     let mut tokens = rotated();
     tokens.access_token = "shared-quota-rotated-access".into();
@@ -726,6 +747,13 @@ async fn shared_grant_refresh_carries_usage_from_each_committed_record() {
         Some(deadline)
     );
     for account in &auth.anthropic_accounts {
+        let snapshot = crate::usage::cached_account_usage_snapshot(
+            crate::usage::MultiAccountProviderKind::Anthropic,
+            &account.label,
+        )
+        .unwrap();
+        assert_eq!(snapshot.five_hour_ratio, Some(0.8));
+        assert_eq!(snapshot.seven_day_ratio, Some(0.8));
         assert!(
             crate::usage::cached_account_usage_snapshot(
                 crate::usage::MultiAccountProviderKind::Anthropic,
