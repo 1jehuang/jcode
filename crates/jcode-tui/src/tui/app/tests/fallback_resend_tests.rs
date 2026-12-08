@@ -157,9 +157,9 @@ fn test_antigravity_individual_quota_429_immediately_auto_fails_over_without_rat
             write_test_config(
                 "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = true\n",
             );
-            seed_failover_openai_fox();
+            seed_failover_openai_accounts();
             crate::auth::account_pool::AccountPool {
-                members: vec!["antigravity".into(), "openai:openai-fox".into()],
+                members: vec!["antigravity".into(), "openai:openai-2".into()],
                 excluded: vec![],
                 ..Default::default()
             }
@@ -188,7 +188,7 @@ fn test_antigravity_individual_quota_429_immediately_auto_fails_over_without_rat
                 crate::provider::ModelRoute {
                     model: "gpt-5.4".into(),
                     provider: "OpenAI".into(),
-                    api_method: "openai-oauth@openai-fox".into(),
+                    api_method: "openai-oauth@openai-2".into(),
                     available: true,
                     detail: String::new(),
                     usage: None,
@@ -230,7 +230,7 @@ fn test_antigravity_individual_quota_429_immediately_auto_fails_over_without_rat
                 app.pending_automatic_failover_route
                     .as_ref()
                     .map(|route| (route.api_method.as_str(), route.model.as_str())),
-                Some(("openai-oauth@openai-fox", "gpt-5.4")),
+                Some(("openai-oauth@openai-2", "gpt-5.4")),
                 "must immediately stage failover to next pooled account (route_api_method={initial_route_api_method:?})"
             );
             assert_eq!(

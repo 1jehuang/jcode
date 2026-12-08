@@ -27,10 +27,10 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
     app.is_remote = true;
     app.remote_provider_name = Some("Anthropic".into());
     app.remote_provider_model = Some("claude-sonnet-4".into());
-    app.session.route_api_method = Some("claude-oauth@claude-otter".into());
+    app.session.route_api_method = Some("claude-oauth@claude-1".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     let mut target = openai_oauth_route("gpt-5.4");
-    target.api_method = "openai-oauth@openai-fox".into();
+    target.api_method = "openai-oauth@openai-2".into();
     app.remote_model_options = vec![target];
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
         jarvis_voice: false,
@@ -48,8 +48,8 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
         from_provider: "claude".into(),
         from_label: "Anthropic".into(),
         to_provider: "openai".into(),
-        to_label: "OpenAI fox".into(),
-        target_route: Some("openai-oauth@openai-fox:gpt-5.4".into()),
+        to_label: "OpenAI secondary".into(),
+        target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
         reason: "OAuth usage exhausted".into(),
         estimated_input_chars: 400,
         estimated_input_tokens: 100,
@@ -105,7 +105,7 @@ fn test_remote_failover_countdown_holds_payload_and_stages_exact_route_after_dea
                 .as_ref()
                 .unwrap()
                 .routed_model_spec(),
-            "openai-oauth@openai-fox:gpt-5.4"
+            "openai-oauth@openai-2:gpt-5.4"
         );
         assert_eq!(app.pending_fallback_resend.as_ref().unwrap().content, "hi");
         assert!(!app.pending_turn);
@@ -124,10 +124,7 @@ fn test_remote_definitive_exhaustion_immediately_stages_exact_route_not_resend()
             .pending_automatic_failover_route
             .as_ref()
             .expect("immediate route switch");
-        assert_eq!(
-            target.routed_model_spec(),
-            "openai-oauth@openai-fox:gpt-5.4"
-        );
+        assert_eq!(target.routed_model_spec(), "openai-oauth@openai-2:gpt-5.4");
         assert!(app.pending_fallback_resend.is_some());
         assert!(app.pending_fallback_offer.is_none());
         assert_eq!(app.remote_provider_name.as_deref(), Some("Anthropic"));
@@ -256,7 +253,7 @@ fn test_remote_immediate_failover_dispatches_once_and_suppresses_exhaustion_spam
                 .as_ref()
                 .unwrap()
                 .routed_model_spec(),
-            "openai-oauth@openai-fox:gpt-5.4"
+            "openai-oauth@openai-2:gpt-5.4"
         );
         rt.block_on(remote::handle_tick(&mut app, &mut connection));
         assert_eq!(app.pending_automatic_failover_request_id, Some(request));
@@ -271,7 +268,7 @@ fn test_remote_generic_auth_error_arms_countdown_for_exact_pool_route() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_fox();
+        seed_failover_openai_accounts();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -283,7 +280,7 @@ fn test_remote_generic_auth_error_arms_countdown_for_exact_pool_route() {
         let pending = app.pending_provider_failover.as_ref().unwrap();
         assert_eq!(
             pending.prompt.target_route.as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+            Some("openai-oauth@openai-2:gpt-5.4")
         );
         assert_eq!(pending.remote_resend.as_ref().unwrap().content, "hi");
     });
@@ -303,7 +300,7 @@ fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
                 provider_name: Some("Anthropic".into()),
                 error: None,
                 provider_oauth_email: None,
-                provider_oauth_account_label: Some("claude-otter".into()),
+                provider_oauth_account_label: Some("claude-1".into()),
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
                 context_window: None,
@@ -342,8 +339,8 @@ fn test_remote_failover_stops_when_cross_route_retry_budget_is_spent() {
             from_provider: "claude".into(),
             from_label: "Anthropic".into(),
             to_provider: "openai".into(),
-            to_label: "OpenAI fox".into(),
-            target_route: Some("openai-oauth@openai-fox:gpt-5.4".into()),
+            to_label: "OpenAI secondary".into(),
+            target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
             reason: "OAuth usage exhausted".into(),
             estimated_input_chars: 0,
             estimated_input_tokens: 0,
@@ -381,7 +378,7 @@ fn test_remote_manual_fallback_waits_for_request_dispatch() {
         assert!(app.pending_route_selection.is_some());
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-otter")
+            Some("claude-oauth@claude-1")
         );
         rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
         assert!(!app.is_processing);
@@ -423,7 +420,7 @@ fn test_remote_failover_resends_only_after_exact_confirmation() {
                         if mismatch == "account" {
                             "wrong-account"
                         } else {
-                            "openai-fox"
+                            "openai-2"
                         }
                         .into(),
                     ),
@@ -457,7 +454,7 @@ fn test_remote_failover_resends_only_after_exact_confirmation() {
                 );
                 assert_eq!(
                     app.remote_provider_oauth_account_label.as_deref(),
-                    Some("openai-fox")
+                    Some("openai-2")
                 );
             } else {
                 assert!(!app.is_processing, "{mismatch}");
@@ -547,7 +544,7 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_fox();
+        seed_failover_openai_accounts();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -557,11 +554,11 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
         app.session.route_api_method = Some("claude-api".into());
         app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
         let mut preferred = claude_oauth_route("claude-sonnet-4");
-        preferred.api_method = "claude-oauth@claude-otter".into();
+        preferred.api_method = "claude-oauth@claude-1".into();
         app.remote_model_options.insert(0, preferred);
         let mut pool = crate::auth::account_pool::AccountPool {
-            members: vec!["anthropic-api".into(), "openai:openai-fox".into()],
-            excluded: vec!["claude:claude-otter".into()],
+            members: vec!["anthropic-api".into(), "openai:openai-2".into()],
+            excluded: vec!["claude:claude-1".into()],
             ..Default::default()
         };
         pool.save().unwrap();
@@ -575,7 +572,7 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
                 .prompt
                 .target_route
                 .as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+            Some("openai-oauth@openai-2:gpt-5.4")
         );
         app.pending_provider_failover = None;
         // Start an independent recovery scenario, not a retry of the target
@@ -596,7 +593,7 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
                 .prompt
                 .target_route
                 .as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+            Some("openai-oauth@openai-2:gpt-5.4")
         );
     });
 }
@@ -607,7 +604,7 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_fox();
+        seed_failover_openai_accounts();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -615,10 +612,10 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
         // Discard the fixture's staged switch before testing a fresh error.
         app.automatic_failover_targets.clear();
         let mut earlier_catalog_route = openai_oauth_route("gpt-5.4");
-        earlier_catalog_route.api_method = "openai-oauth@openai-otter".into();
+        earlier_catalog_route.api_method = "openai-oauth@openai-1".into();
         app.remote_model_options.insert(0, earlier_catalog_route);
         crate::auth::account_pool::AccountPool {
-            members: vec!["openai:openai-fox".into(), "openai:openai-otter".into()],
+            members: vec!["openai:openai-2".into(), "openai:openai-1".into()],
             excluded: vec![],
             ..Default::default()
         }
@@ -632,7 +629,7 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
                 .prompt
                 .target_route
                 .as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+            Some("openai-oauth@openai-2:gpt-5.4")
         );
     });
 }
@@ -643,7 +640,7 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
-        seed_failover_openai_fox();
+        seed_failover_openai_accounts();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
@@ -652,12 +649,12 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
         app.automatic_failover_targets.clear();
         app.remote_provider_name = Some("OpenAI".into());
         app.remote_provider_model = Some("gpt-5.4".into());
-        app.session.route_api_method = Some("openai-oauth@openai-otter".into());
+        app.session.route_api_method = Some("openai-oauth@openai-1".into());
         let mut exhausted_sibling = openai_oauth_route("gpt-5.2");
-        exhausted_sibling.api_method = "openai-oauth@openai-otter".into();
+        exhausted_sibling.api_method = "openai-oauth@openai-1".into();
         app.remote_model_options.insert(0, exhausted_sibling);
         crate::auth::account_pool::AccountPool {
-            members: vec!["openai:openai-otter".into(), "openai:openai-fox".into()],
+            members: vec!["openai:openai-1".into(), "openai:openai-2".into()],
             excluded: vec![],
             ..Default::default()
         }
@@ -674,7 +671,7 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
             .prompt
             .target_route
             .as_deref();
-        assert_eq!(target, Some("openai-oauth@openai-fox:gpt-5.4"));
+        assert_eq!(target, Some("openai-oauth@openai-2:gpt-5.4"));
         assert!(app.pending_fallback_offer.is_none());
     });
 }
@@ -688,13 +685,13 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let (mut app, mut remote) = remote_exact_failover_fixture();
-        app.session.route_api_method = Some("claude-oauth@claude-otter".into());
+        app.session.route_api_method = Some("claude-oauth@claude-1".into());
         app.pending_provider_failover.as_mut().unwrap().deadline =
             Instant::now() - Duration::from_secs(1);
         app.maybe_progress_provider_failover_countdown();
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-otter")
+            Some("claude-oauth@claude-1")
         );
         app.remote_model_switch_in_flight = true;
         app.pending_automatic_failover_request_id = Some(22);
@@ -737,7 +734,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
         );
         assert_eq!(
             app.session.route_api_method.as_deref(),
-            Some("claude-oauth@claude-otter")
+            Some("claude-oauth@claude-1")
         );
         assert_eq!(
             app.remote_provider_model.as_deref(),
@@ -1010,7 +1007,7 @@ fn test_remote_usage_limit_failover_collapses_into_one_line_with_account() {
                 provider_oauth_email: Some(crate::protocol::ProviderOAuthEmail::new(
                     "jeremy@gmail.com".to_string(),
                 )),
-                provider_oauth_account_label: Some("openai-fox".into()),
+                provider_oauth_account_label: Some("openai-2".into()),
                 resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
                 reasoning_effort: None,
                 context_window: None,

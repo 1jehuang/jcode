@@ -749,21 +749,21 @@ fn test_account_command_opens_account_picker() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "claude" && label == "claude-otter"
+                }) if provider_id == "claude" && label == "claude-1"
             )
         }));
         assert!(
             picker
                 .entries
                 .iter()
-                .any(|entry| entry.name == "Claude · claude@example.com · pro"
+                .any(|entry| entry.name == "Claude · c***e@example.com · pro"
                     && entry.account_priority() == Some(1))
         );
         assert!(
             picker
                 .entries
                 .iter()
-                .any(|entry| entry.name == "OpenAI · user@example.com · unknown plan")
+                .any(|entry| entry.name == "OpenAI · u***r@example.com · unknown plan")
         );
         assert!(picker.entries.iter().any(|entry| {
             matches!(
@@ -835,13 +835,13 @@ fn test_account_picker_supports_arrow_and_vim_navigation() {
             picker
                 .entries
                 .iter()
-                .any(|entry| entry.name == "OpenAI Otter · first@example.com · unknown plan")
+                .any(|entry| entry.name == "OpenAI · f***t@example.com · unknown plan")
         );
         assert!(
             picker
                 .entries
                 .iter()
-                .any(|entry| entry.name == "OpenAI Fox · second@example.com · unknown plan")
+                .any(|entry| entry.name == "OpenAI · s***d@example.com · unknown plan")
         );
 
         app.handle_key(KeyCode::Down, KeyModifiers::empty())
@@ -960,7 +960,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "claude" && label == "claude-otter"
+                }) if provider_id == "claude" && label == "claude-1"
             )
         }));
         assert!(picker.entries.iter().any(|entry| {
@@ -969,7 +969,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "openai" && label == "openai-otter"
+                }) if provider_id == "openai" && label == "openai-1"
             )
         }));
         assert!(
@@ -982,7 +982,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
 }
 
 #[test]
-fn test_account_picker_renders_each_oauth_email_in_combined_and_scoped_views() {
+fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_views() {
     use ratatui::{Terminal, backend::TestBackend};
 
     with_temp_jcode_home(|| {
@@ -1023,10 +1023,15 @@ fn test_account_picker_renders_each_oauth_email_in_combined_and_scoped_views() {
                     .draw(|frame| crate::tui::ui::draw(frame, &app))
                     .unwrap();
                 let rendered = buffer_to_text(&terminal);
+                // The startup router above the picker intentionally lists every account.
+                let (_, picker) = rendered
+                    .split_once("ACCOUNT")
+                    .expect("account table header");
                 for email in claude_emails.iter().chain(openai_emails.iter()) {
                     let expected = scope.is_none() || email.starts_with(scope.unwrap());
+                    assert!(!rendered.contains(email), "raw email in account picker");
                     assert_eq!(
-                        rendered.contains(email),
+                        picker.contains(&crate::auth::account_store::mask_email(email)),
                         expected,
                         "scope {scope:?}, preview {preview}: {rendered}"
                     );
