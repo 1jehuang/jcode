@@ -39,6 +39,15 @@ fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
     );
 }
 
+#[test]
+fn client_version_is_a_bounded_ascii_token() {
+    let limit = "a".repeat(64);
+    assert_eq!(client_version(&limit), Some(limit.as_str()));
+    for invalid in ["", "1 2", "1\t2", "1/2", "版", &"a".repeat(65)] {
+        assert_eq!(client_version(invalid), None);
+    }
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,
@@ -46,8 +55,22 @@ async fn http_call(
     grant: Option<&str>,
     body: &str,
 ) -> String {
+    http_call_with_version(addr, method, path, grant, body, None).await
+}
+
+async fn http_call_with_version(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    grant: Option<&str>,
+    body: &str,
+    version: Option<&str>,
+) -> String {
     let mut sock = TcpStream::connect(addr).await.unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    if let Some(v) = version {
+        req.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
+    }
     if let Some(g) = grant {
         req.push_str(&format!("{GRANT_HEADER}: {g}\r\n"));
     }
@@ -371,12 +394,13 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         r#"{"prompt":"1"}"#,
     )
     .await;
-    let r2 = http_call(
+    let r2 = http_call_with_version(
         gw.addr(),
         "POST",
         "/v1/sessions/s1/turn",
         Some(grant.expose()),
         r#"{"prompt":"2"}"#,
+        Some("v1.2.3-dev+abc"),
     )
     .await;
     let r3 = http_call(
@@ -401,6 +425,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         status.session_usage,
         vec![SessionUsageSnapshot {
             last_prompt: Some("2".into()),
+            client_version: Some("v1.2.3-dev+abc".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),
             provider: Some("anthropic".into()),

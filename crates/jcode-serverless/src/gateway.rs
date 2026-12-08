@@ -59,6 +59,16 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+/// Untrusted display metadata, never used to authorize or route a turn.
+pub const CLIENT_VERSION_HEADER: &str = "x-jcode-client-version";
+fn client_version(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+    .then_some(value)
+}
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
@@ -482,6 +492,8 @@ async fn handle_request(
     let mut workdir_header: Option<String> = None;
     let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
+    let mut version_header = None;
+    let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -528,6 +540,18 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 capabilities_header = Some(val.to_string());
+            } else if key == CLIENT_VERSION_HEADER {
+                let line_value = v
+                    .strip_suffix("\r\n")
+                    .or_else(|| v.strip_suffix('\n'))
+                    .unwrap_or(v);
+                let value = line_value.trim_matches([' ', '\t']);
+                version_header = if saw_client_version {
+                    None
+                } else {
+                    client_version(value).map(str::to_owned)
+                };
+                saw_client_version = true;
             } else if key == TURN_ID_HEADER {
                 turn_id_header = Some(val.to_string());
             } else if key == "content-length" {
@@ -1104,6 +1128,7 @@ async fn handle_request(
                 session_id,
                 &body,
                 turn_id_header.as_deref(),
+                version_header.as_deref(),
                 handlers.turn_executor,
                 metrics,
             )

@@ -22,6 +22,9 @@ pub struct SessionUsageSnapshot {
     /// Latest accepted submission, independent of completed-turn telemetry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt: Option<String>,
+    /// Self-reported by the latest accepted turn. Absent for legacy clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
     /// Route for the most recently completed turn, not a billing attribution.
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -121,7 +124,13 @@ impl UsageRecords {
             })
             .collect()
     }
-    pub(super) fn submitted(&mut self, tenant: &str, session: &str, prompt: &str) {
+    pub(super) fn submitted(
+        &mut self,
+        tenant: &str,
+        session: &str,
+        prompt: &str,
+        client_version: Option<&str>,
+    ) {
         let key = (tenant.to_owned(), session.to_owned());
         let mut record = self.rows.remove(&key).unwrap_or_else(|| Record {
             count: 0,
@@ -129,6 +138,7 @@ impl UsageRecords {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
                 last_prompt: None,
+                client_version: None,
                 provider: None,
                 model: None,
                 tokens: None,
@@ -136,6 +146,7 @@ impl UsageRecords {
             },
         });
         record.row.last_prompt = preview(prompt);
+        record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
     }
     pub(super) fn record(&mut self, turn: CompletedTurn) {
@@ -154,6 +165,7 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
+            client_version: previous.and_then(|p| p.row.client_version.clone()),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
             session_id: turn.session,
@@ -197,15 +209,27 @@ mod tests {
         let legacy: SessionUsageSnapshot =
             serde_json::from_str(r#"{"tenant_id":"a","session_id":"s"}"#).unwrap();
         assert_eq!(legacy.last_prompt, None);
+        assert_eq!(legacy.client_version, None);
         let dir = tempfile::tempdir().unwrap();
         let mut records = UsageRecords::load(dir.path());
-        records.submitted("a", "s", "  one\n\r\t\u{202e}\u{2069}two\u{2028}three\x1b ");
-        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)));
+        records.submitted(
+            "a",
+            "s",
+            "  one\n\r\t\u{202e}\u{2069}two\u{2028}three\x1b ",
+            Some("1.2.3"),
+        );
+        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)), None);
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
+        assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
+        assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
-        records.submitted("a", "s", "\u{200f}\n");
+        records.submitted("a", "s", "\u{200f}\n", None);
+        assert_eq!(
+            UsageRecords::load(dir.path()).snapshot(true)[0].client_version,
+            None
+        );
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
     }
     #[test]
