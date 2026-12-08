@@ -20,6 +20,8 @@
     "Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks",
     "Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities",
     "Disabled or banned account errors trigger account failover even when the provider omits an HTTP status code",
-    "Selecting a logged-out provider in /model starts its login flow instead of appearing unresponsive"
+    "Selecting a logged-out provider in /model starts its login flow instead of appearing unresponsive",
+    "Updating on Android/Termux downloads the prebuilt aarch64 release instead of compiling from source",
+    "New messages interrupt foreground background-task waits without stopping the background task"
   ]
 }
