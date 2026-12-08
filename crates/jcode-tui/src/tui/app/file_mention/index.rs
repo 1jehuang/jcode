@@ -102,18 +102,45 @@ impl FileIndexManager {
         )
         .ok()?;
 
-        let _ = watcher.watch(&cwd, RecursiveMode::NonRecursive);
+        let _ = watcher.watch(&cwd, RecursiveMode::Recursive);
         // Drain events; set dirty on any relevant filesystem change.
-        // Debounce: only set dirty at most once per second.
+        // Debounce: only set dirty at most once per second. Events arriving
+        // inside the cooldown window are not dropped: `pending` remembers
+        // them and the flush loop sets dirty as soon as the window ends, so
+        // a second quick change is not lost until the refresh timer
+        // (greptile "quick file changes are missed").
         std::thread::spawn(move || {
             let mut last_set = std::time::Instant::now()
                 .checked_sub(Duration::from_secs(2))
                 .unwrap_or_else(|| std::time::Instant::now() - Duration::from_secs(2));
-            for _ in rx {
+            let mut pending = false;
+            loop {
+                let Ok(()) = rx.recv() else { break };
                 let now = std::time::Instant::now();
                 if now.duration_since(last_set) >= Duration::from_secs(1) {
                     dirty.store(true, Ordering::Release);
                     last_set = now;
+                } else {
+                    pending = true;
+                }
+                while pending {
+                    let now = std::time::Instant::now();
+                    let Some(wait) =
+                        Duration::from_secs(1).checked_sub(now.duration_since(last_set))
+                    else {
+                        dirty.store(true, Ordering::Release);
+                        last_set = now;
+                        pending = false;
+                        break;
+                    };
+                    match rx.recv_timeout(wait) {
+                        // Window ended: flush the remembered change.
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        // Another event inside the window: still pending, keep
+                        // waiting until the cooldown elapses.
+                        Ok(()) => {}
+                    }
                 }
             }
         });

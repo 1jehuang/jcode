@@ -32,16 +32,19 @@ pub(super) fn is_likely_binary(path: &Path) -> bool {
     }
 }
 
-/// Recursively collect files from a directory, respecting SKIP_DIRS blacklist.
-/// Stops after `max_files` entries.
+/// Recursively collect files from a directory, respecting SKIP_DIRS blacklist
+/// and the workspace's git ignore rules. Stops after `max_files` entries per
+/// directory.
 fn collect_dir_files(
     dir: &Path,
-    _cwd: &Path,
+    cwd: &Path,
+    matcher: &ignore::gitignore::Gitignore,
     out: &mut Vec<PathBuf>,
     seen: &mut HashSet<PathBuf>,
+    per_dir: &mut usize,
     max_files: usize,
 ) {
-    if out.len() >= max_files || !dir.is_dir() {
+    if *per_dir >= max_files || !dir.is_dir() {
         return;
     }
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -56,12 +59,24 @@ fn collect_dir_files(
                 if SKIP_DIRS.contains(&name) {
                     continue;
                 }
-                collect_dir_files(&path, _cwd, out, seen, max_files);
+                collect_dir_files(&path, cwd, matcher, out, seen, per_dir, max_files);
             } else if entry.file_type().is_ok_and(|ft| ft.is_file()) && seen.insert(path.clone()) {
+                // Ignored files stay out of directory attachments unless
+                // selected explicitly: picking a folder must not send an
+                // ignored .env to the model (greptile security).
+                let rel = path
+                    .strip_prefix(cwd)
+                    .ok()
+                    .and_then(|r| r.to_str())
+                    .unwrap_or_default();
+                if !rel.is_empty() && matcher.matched(rel, false).is_ignore() {
+                    continue;
+                }
                 // Only regular files; FIFOs/device nodes would block the
                 // later content read (greptile A1).
                 out.push(path);
-                if out.len() >= max_files {
+                *per_dir += 1;
+                if *per_dir >= max_files {
                     return;
                 }
             }
@@ -109,20 +124,30 @@ pub(in crate::tui::app) fn build_prompt_with_files(
 
     let cwd = cwd.to_path_buf();
 
-    // Expand directories into individual file paths.
+    // Expand directories into individual file paths. MAX_FILES_PER_DIR is
+    // counted per directory chip, not across the shared list, so a large
+    // first directory cannot silently drop later ones (greptile).
     let mut expanded_files: Vec<PathBuf> = Vec::new();
     const MAX_FILES_PER_DIR: usize = 50;
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut matcher_builder = ignore::gitignore::GitignoreBuilder::new(&cwd);
+    let _ = matcher_builder.add(cwd.join(".gitignore"));
+    let matcher = matcher_builder
+        .build()
+        .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
 
     for chip in file_chips {
         let abs = cwd.join(expand_tilde(chip));
         if abs.is_dir() {
             // Recursively collect files, respecting skip dirs.
+            let mut per_dir = 0usize;
             collect_dir_files(
                 &abs,
                 &cwd,
+                &matcher,
                 &mut expanded_files,
                 &mut seen,
+                &mut per_dir,
                 MAX_FILES_PER_DIR,
             );
         } else {
@@ -146,10 +171,13 @@ pub(in crate::tui::app) fn build_prompt_with_files(
         // thread at send time (greptile A1). The index paths filter these
         // out already, but a chip can survive from an older index or point
         // at a path that changed type since it was picked.
-        if std::fs::metadata(path)
-            .map(|m| !m.is_file())
-            .unwrap_or(true)
-        {
+        // symlink_metadata does not follow the link: a tracked symlink
+        // pointing outside the workspace must never be sent (greptile
+        // security).
+        let is_plain_file = std::fs::symlink_metadata(path)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+        if !is_plain_file {
             let rp = rel_path.clone();
             file_blocks.push((rp, format!("[skipped: not a regular file {}]", rel_path)));
             continue;

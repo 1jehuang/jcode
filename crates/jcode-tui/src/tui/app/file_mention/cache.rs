@@ -9,7 +9,7 @@ use crate::tui::app::char_bag::CharBag;
 
 use super::history::{LookupResult, SearchHistory};
 use super::index::FileIndexManager;
-use super::search::{SKIP_DIRS, SearchLimits, refresh_ttl, search_in_index};
+use super::search::{SKIP_DIRS, SearchLimits, effective_max_files, refresh_ttl, search_in_index};
 use super::types::{FileEntry, FileMatch, Frecency, PathIndex, TEXT_EXTENSIONS};
 
 /// Top-level cache that wires together indexing, search, history, and lazy
@@ -24,6 +24,11 @@ pub(in crate::tui::app) struct FileMentionCache {
     /// Workspace display names (last path component) for result prefixing.
     workspace_names: Vec<String>,
     history: SearchHistory,
+    /// True while an index rebuild is in flight after an invalidation: the
+    /// old snapshot is still visible, so search history must not serve or
+    /// cache results computed against it (greptile "refresh leaves old
+    /// search results").
+    history_paused: bool,
     /// Frecency tracking (frequency + recency decay) with on-disk persistence.
     /// Replaces the old fixed-cap `recent_files` list with opencode-style scoring.
     frecency: Frecency,
@@ -40,6 +45,7 @@ impl FileMentionCache {
             managers: vec![FileIndexManager::new(PathBuf::new())],
             workspace_names: vec![String::new()],
             history: SearchHistory::new(),
+            history_paused: false,
             frecency: Frecency::new(cwd),
         }
     }
@@ -59,6 +65,7 @@ impl FileMentionCache {
             managers: vec![manager],
             workspace_names: vec![String::new()],
             history: SearchHistory::new(),
+            history_paused: false,
             frecency: Frecency::new(cwd),
         }
     }
@@ -189,10 +196,15 @@ impl FileMentionCache {
             return Self::filesystem_candidates(query, &limits);
         }
 
-        // 1. Check search history.
-        match self.history.lookup(query) {
-            LookupResult::Hit(results) => return results,
-            LookupResult::Miss => {}
+        // 1. Check search history — but not while an invalidated index is
+        // rebuilding: the visible snapshot is the old one, and cached results
+        // would keep returning it after the swap (greptile).
+        self.history_paused = self.any_manager_refreshing();
+        if !self.history_paused {
+            match self.history.lookup(query) {
+                LookupResult::Hit(results) => return results,
+                LookupResult::Miss => {}
+            }
         }
 
         let mut all_results: Vec<FileMatch> = Vec::new();
@@ -243,7 +255,7 @@ impl FileMentionCache {
         // Persist only real searches.  The first call often sees an empty index
         // while the async builder is starting; caching that empty list would
         // poison subsequent lookups after the index finishes.
-        if searched_any_index {
+        if searched_any_index && !self.history_paused {
             self.history.save(query, &all_results);
         }
         all_results
@@ -253,6 +265,10 @@ impl FileMentionCache {
     pub fn record_file_open(&mut self, path: Arc<str>) {
         self.frecency.record(path.as_ref());
         self.history = SearchHistory::new();
+    }
+
+    fn any_manager_refreshing(&self) -> bool {
+        self.managers.iter().any(FileIndexManager::is_refreshing)
     }
 
     /// Ensure the index is still valid for the current working directory.
@@ -358,6 +374,11 @@ fn try_scan_ignored_dir(dir_path: &str, index: &mut PathIndex) {
     }
 
     let mut new_files = Vec::new();
+    // Remaining workspace file allowance: the lazy layer must respect the
+    // configured index cap, or browsing a huge ignored directory freezes
+    // the UI thread and bloats later searches (greptile).
+    let remaining =
+        effective_max_files().saturating_sub(index.entries.len() + index.lazy_entries.len());
     if let Ok(rd) = std::fs::read_dir(&abs_dir) {
         for entry in rd.filter_map(|e| e.ok()) {
             // Skip symlinks (design §5.2.8).
@@ -396,6 +417,9 @@ fn try_scan_ignored_dir(dir_path: &str, index: &mut PathIndex) {
                         .unwrap_or(!abs_path.is_dir()),
                     char_bag: CharBag::from(rel_str),
                 });
+                if new_files.len() >= remaining {
+                    break;
+                }
             }
         }
     }
