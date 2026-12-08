@@ -2873,3 +2873,10 @@ mod additional_copy_session_identifier_reports_success_and_failure;
 mod cwd_tests;
 
 pub(super) fn wait_for_picker_search(picker: &mut SessionPicker) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while picker.transcript_search.pending() {
+        assert!(std::time::Instant::now() < deadline, "search timed out");
+        picker.poll_transcript_search();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
