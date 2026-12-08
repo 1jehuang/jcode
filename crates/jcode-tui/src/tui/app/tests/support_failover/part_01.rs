@@ -586,7 +586,7 @@ impl NamedProfileEnvGuard {
         ];
         let saved = keys
             .iter()
-            .map(|key| (*key, std::env::var_os(key)))
+            .map(|key| (*key, jcode_env::var_os(key)))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
