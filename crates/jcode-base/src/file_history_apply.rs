@@ -101,9 +101,9 @@ pub(super) fn apply(dir: &Path, change: &Change, reverse: bool) -> Result<()> {
             let path = std::ffi::CString::new(temporary.as_os_str().as_bytes())?;
             let acl = c"system.posix_acl_access";
             let result = if let Some(value) = metadata.xattrs.get("system.posix_acl_access") {
-                jcode_sys::set_xattr_nofollow(&path, &acl, &value)
+                jcode_sys::set_xattr_nofollow(&path, acl, value)
             } else if read_xattrs(&temporary)?.contains_key("system.posix_acl_access") {
-                jcode_sys::remove_xattr_nofollow(&path, &acl)
+                jcode_sys::remove_xattr_nofollow(&path, acl)
             } else {
                 Ok(())
             };
