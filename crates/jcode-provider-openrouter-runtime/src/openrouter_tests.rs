@@ -1,7 +1,6 @@
 use super::*;
 use bytes::Bytes;
 use futures::StreamExt;
-use http::HeaderMap;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 
 use std::ffi::OsString;

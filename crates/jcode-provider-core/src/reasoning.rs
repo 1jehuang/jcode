@@ -75,6 +75,7 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
 pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
 
+<<<<<<< HEAD
 /// Effort a provider runs with when the caller has not selected one.
 ///
 /// Clients that must display a concrete effort (for example the ACP
@@ -122,6 +123,8 @@ pub fn default_reasoning_effort(
     None
 }
 
+=======
+>>>>>>> a97050334c (cursor-acp delegation follows active_external, own process group for yolo-mode shutdown, per-model effort ladder, raw id stays in named-profile route model, persist header fingerprint on namespace-less saves, shared UA resolver for anthropic fallback, empty effort list disables remote controls, responses path keeps mapped none effort, accept saved cursor-acp model before discovery)
 /// Ordered Antigravity effort suffixes encoded on sibling model IDs
 /// (for example `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`,
 /// `gemini-4-neon-xhigh`).
@@ -369,6 +372,22 @@ mod tests {
             default_reasoning_effort(Some("OpenCode Go"), Some("opencode-go:deepseek-v4.1-flash")),
             Some("high"),
             "DeepSeek thinking mode defaults to high, not medium (#2127)"
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
+            vec!["none", "low"]
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future-a-2099[]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+    }
+
+    #[test]
+    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
+            vec!["none", "low", "medium", "high"]
         );
         assert_eq!(
             inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
