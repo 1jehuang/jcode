@@ -136,7 +136,7 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
 
-    crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+    let label = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
         record_id: None,
         label: "claude-1".to_string(),
         access: "old_access".to_string(),
@@ -146,6 +146,7 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         subscription_type: Some("pro".to_string()),
         scopes: vec!["user:inference".to_string()],
     })?;
+    crate::auth::account_pins::rename_saved_account("claude", &label, "claude-otter")?;
 
     let refreshed = OAuthTokens {
         access_token: "new_access".to_string(),
@@ -188,7 +189,8 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
                 subscription_type: Some("pro".to_string()),
                 scopes: vec!["user:inference".to_string()],
             })?;
-        assert_eq!(assigned, label);
+        let renamed = crate::auth::account_pins::rename_saved_account("claude", &assigned, label)?;
+        assert_eq!(renamed.label, label);
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
     initial.active_anthropic_account = Some("claude-fox".to_string());
