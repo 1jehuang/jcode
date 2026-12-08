@@ -232,12 +232,7 @@ pub(crate) async fn bounded_output_for(
                     jcode_sys::set_parent_death_signal(libc::SIGKILL)?;
                     if jcode_sys::getppid() as u32 != parent {
                         jcode_sys::raise(libc::SIGKILL);
-<<<<<<< HEAD
                         return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
-||||||| parent of 481c6d420 (fix unit-value lint in linux kill hook)
-                        let _ = jcode_sys::raise(libc::SIGKILL);
-=======
->>>>>>> 481c6d420 (fix unit-value lint in linux kill hook)
                     }
                     Ok(())
                 });
