@@ -2,27 +2,37 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-struct Columns([usize; 7]);
+struct Columns([usize; 8]);
 
 impl Columns {
     fn new(width: usize) -> Self {
         // Keep the route and prompt visible even when secondary columns no longer fit.
         let (status, email, dir) = match width {
-            110.. => (20, 23, (width / 9).min(26)),
+            110.. => (18, 21, (width / 10).min(26)),
             86.. => (18, 17, 0),
             65.. => (14, 11, 0),
             _ => (12, 0, 0),
         };
+        let client = if width >= 72 { 10 } else { 0 };
         let free = width.saturating_sub(
-            status + email + 8 + 9 + dir + 4 + usize::from(email > 0) + usize::from(dir > 0),
+            status
+                + email
+                + 8
+                + 9
+                + dir
+                + client
+                + 4
+                + usize::from(email > 0)
+                + usize::from(dir > 0)
+                + usize::from(client > 0),
         );
         let route = free.div_ceil(2).min(38);
-        Self([status, email, 8, 9, route, free - route, dir])
+        Self([status, email, client, 8, 9, route, free - route, dir])
     }
 
     fn row(
         &self,
-        cells: [&str; 7],
+        cells: [&str; 8],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -94,6 +104,7 @@ pub(super) fn session_lines(
         [
             "SESSION STATUS",
             "TENANT EMAIL",
+            "CLIENT VER",
             "TOKENS",
             "API EST $",
             "PROVIDER/MODEL",
@@ -191,6 +202,9 @@ pub(super) fn session_lines(
             [
                 &label,
                 tenant_email(snap, tenant),
+                usage
+                    .and_then(|u| u.client_version.as_deref())
+                    .unwrap_or("-"),
                 tokens.as_deref().unwrap_or("-"),
                 cost.as_deref().unwrap_or("-"),
                 &route,

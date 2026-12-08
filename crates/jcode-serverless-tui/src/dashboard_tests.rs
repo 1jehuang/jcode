@@ -143,6 +143,9 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "$0.083",
         "anthropic/sonnet",
         "LAST PROMPT",
+        "CLIENT VER",
+        "1.5.0-dev",
+        "Runtime v1.2.2",
         "Run the tests",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");

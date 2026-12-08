@@ -321,6 +321,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             tokens: Some(12840),
             api_cost_usd: Some(0.083),
             last_prompt: Some("Run the tests".into()),
+            client_version: Some("1.5.0-dev".into()),
         }],
         recent_turns: vec![
             TurnSnapshot {
@@ -546,7 +547,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     row1.push(s(state.gateway_url.clone(), MUTED));
     if let Some(snap) = &state.snapshot {
         if !snap.version.is_empty() {
-            row1.push(s("  ·  ", FAINT));
+            row1.push(s("  ·  Runtime ", FAINT));
             row1.push(bold(snap.version.clone(), ACCENT));
         }
         if let Some(updated_at) = snap.binary_updated_at_unix_s {
