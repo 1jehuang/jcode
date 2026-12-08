@@ -3326,6 +3326,13 @@ impl App {
         provider_id: String,
         provider_label: String,
     ) {
+        // In remote mode the daemon owns catalog refresh and model selection.
+        // The client provider is inert, so this local pass would only emit a
+        // misleading no-route warning and "Model Discovery" cards for work the
+        // TUI is not doing; mirror the early return in trigger_provider_auth_changed.
+        if self.is_remote {
+            return;
+        }
         crate::logging::event_info(
             "login_post_activation_started",
             vec![

@@ -1188,6 +1188,89 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
 }
 
 #[test]
+fn remote_post_login_activation_is_skipped() {
+    with_temp_jcode_home(|| {
+        // Mirror production remote startup (tui_lifecycle_remote_startup.rs):
+        // the TUI holds an inert provider and `is_remote = true`. The daemon
+        // owns the catalog refresh and model selection in that mode, so the
+        // client-side post-login activation must do nothing. Running it used to
+        // publish a "Model Discovery Started" card, a "fetching models..."
+        // notice, and then an inevitable "Still Updating" card because the
+        // inert provider never has any model routes.
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = rt.block_on(async { crate::tui::backend::RemoteConnection::dummy() });
+
+        let mut bus_rx = crate::bus::Bus::global().subscribe();
+        while bus_rx.try_recv().is_ok() {}
+        let messages_before = app.display_messages().len();
+
+        app.start_openai_compatible_post_login_activation(
+            "openai-compatible".to_string(),
+            "OpenAI-compatible".to_string(),
+        );
+
+        assert_eq!(
+            app.status_notice(),
+            None,
+            "remote post-login activation must not show a client-side fetching notice"
+        );
+
+        // Drain whatever the call published (including the spawned refresh
+        // task's result) through the real remote bus handler, then assert on
+        // what the user would actually see.
+        rt.block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Ok(poll) =
+                tokio::time::timeout_at(deadline, bus_rx.recv()).await
+            {
+                let Ok(event) = poll else { break };
+                assert!(
+                    !matches!(
+                        event,
+                        crate::bus::BusEvent::ProviderModelActivated { .. }
+                            | crate::bus::BusEvent::LoginCompleted(_)
+                    ),
+                    "remote post-login activation must not publish a client-side model activation or login outcome: {event:?}"
+                );
+                super::remote::handle_bus_event(&mut app, &mut remote, Ok(event)).await;
+            }
+        });
+
+        assert_eq!(
+            app.display_messages().len(),
+            messages_before,
+            "remote post-login activation must not add display messages: {:?}",
+            app.display_messages()
+                .iter()
+                .skip(messages_before)
+                .map(|msg| msg.content.clone())
+                .collect::<Vec<_>>()
+        );
+        for message in app.display_messages() {
+            assert!(
+                !message.content.contains("Model Discovery Started"),
+                "remote post-login activation must not claim client-side model discovery: {}",
+                message.content
+            );
+            assert!(
+                !message.content.contains("Model Discovery Still Updating"),
+                "remote post-login activation must not show a misleading pending card: {}",
+                message.content
+            );
+            assert!(
+                !message.content.contains("Still Updating"),
+                "remote post-login activation must not show a misleading pending card: {}",
+                message.content
+            );
+        }
+        assert!(app.inline_interactive_state.is_none());
+    });
+}
+
+#[test]
 fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
     ensure_test_jcode_home_if_unset();
     clear_persisted_test_ui_state();
