@@ -3,6 +3,8 @@ use super::*;
 
 pub(super) struct RegisteredMcpManager {
     session_id: Option<String>,
+    working_dir: Option<std::path::PathBuf>,
+    pooled: bool,
     manager: Arc<RwLock<crate::mcp::McpManager>>,
 }
 
@@ -13,16 +15,43 @@ impl Registry {
     /// must pass their session working directory here (issue #420).
     pub async fn register_mcp_tools_for_dir(
         &self,
-        mut event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
-        shared_pool: Option<std::sync::Arc<crate::mcp::SharedMcpPool>>,
+        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+        shared_pool: Option<Arc<crate::mcp::SharedMcpPool>>,
         session_id: Option<String>,
         working_dir: Option<std::path::PathBuf>,
     ) {
+        self.prepare_mcp_tools_for_dir(event_tx, shared_pool, session_id, working_dir)
+            .await
+            .await;
+    }
+
+    /// Prepare tool ownership without waiting on the manager or network.
+    pub(crate) async fn prepare_mcp_tools_for_dir(
+        &self,
+        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+        shared_pool: Option<std::sync::Arc<crate::mcp::SharedMcpPool>>,
+        session_id: Option<String>,
+        working_dir: Option<std::path::PathBuf>,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
         use crate::mcp::McpManager;
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
         let session_key = session_id.clone();
+        let pooled = shared_pool.is_some();
+        let context_dir = if pooled {
+            working_dir.clone()
+        } else {
+            match std::env::current_dir() {
+                Ok(dir) => Some(dir),
+                Err(_) => {
+                    crate::logging::warn(
+                        "MCP registration could not resolve the working directory",
+                    );
+                    None
+                }
+            }
+        };
         let session_servers =
             crate::session_env::session_mcp_servers(session_id.as_deref().unwrap_or(""));
         let fresh = if let Some(pool) = shared_pool {
@@ -33,29 +62,20 @@ impl Registry {
         };
         let fresh = fresh.with_session_servers(session_servers);
         let mut current = self.mcp_manager.lock().await;
-        let reuse = if let Some(previous) = current.as_ref() {
-            previous.session_id == session_key && previous.manager.read().await.same_context(&fresh)
+        let reuse = current.as_ref().filter(|previous| {
+            previous.session_id == session_key
+                && previous.working_dir == context_dir
+                && previous.pooled == pooled
+        });
+        let (mcp_manager, fresh) = if let Some(previous) = reuse {
+            (Arc::clone(&previous.manager), Some(fresh))
         } else {
-            false
-        };
-        let mcp_manager = if let Some(previous) = current.as_ref().filter(|_| reuse) {
-            let previous = &previous.manager;
-            if previous
-                .write()
-                .await
-                .reconcile_config(fresh)
-                .await
-                .is_err()
-            {
-                crate::logging::error("MCP configuration reconciliation failed");
-                return;
-            }
-            Arc::clone(previous)
-        } else {
-            Arc::new(RwLock::new(fresh))
+            (Arc::new(RwLock::new(fresh)), None)
         };
         *current = Some(RegisteredMcpManager {
             session_id: session_key,
+            working_dir: context_dir,
+            pooled,
             manager: Arc::clone(&mcp_manager),
         });
 
@@ -79,6 +99,34 @@ impl Registry {
         )
         .await;
 
+        drop(current);
+        let registry = self.clone();
+        registry.finish_mcp_registration(mcp_manager, fresh, mcp_tool, event_tx)
+    }
+
+    async fn finish_mcp_registration(
+        self,
+        mcp_manager: Arc<RwLock<crate::mcp::McpManager>>,
+        fresh: Option<crate::mcp::McpManager>,
+        mcp_tool: Arc<dyn Tool>,
+        mut event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+    ) {
+        if let Some(fresh) = fresh {
+            let mut manager = mcp_manager.write().await;
+            let selected = self
+                .tools
+                .read()
+                .await
+                .get("mcp")
+                .is_some_and(|current| Arc::ptr_eq(current, &mcp_tool));
+            if !selected {
+                return;
+            }
+            if manager.reconcile_config(fresh).await.is_err() {
+                crate::logging::error("MCP configuration reconciliation failed");
+                return;
+            }
+        }
         // Disabled servers remain configurable, but are not spawned or advertised (#436).
         let (enabled_count, disabled_count) = {
             let manager = mcp_manager.read().await;
@@ -150,15 +198,28 @@ impl Registry {
                         advertised_servers.insert(server.clone());
                     }
                 }
-                self.reconcile_mcp_tools(crate::mcp::create_mcp_tools_from_cached_many(
-                    &cached_tools,
-                    Arc::clone(&mcp_manager),
-                ))
-                .await;
+                let refreshed: Vec<_> = config_servers
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if !self
+                    .refresh_mcp_tools_inner(
+                        crate::mcp::create_mcp_tools_from_cached_many(
+                            &cached_tools,
+                            Arc::clone(&mcp_manager),
+                        ),
+                        &refreshed,
+                        false,
+                        Some(&mcp_tool),
+                    )
+                    .await
+                {
+                    return;
+                }
                 if advertised_tool_count > 0 {
                     crate::logging::info(&format!(
                         "MCP: advertised {} cached tool(s) from {} server(s) at spawn \
-                         (connect-on-first-call); zero prompt-cache miss expected (#206)",
+                     (connect-on-first-call); zero prompt-cache miss expected (#206)",
                         advertised_tool_count,
                         advertised_servers.len()
                     ));
@@ -189,8 +250,6 @@ impl Registry {
             // Publish each handshake independently so a slow server cannot hide its peers.
             let registry = self.clone();
             tokio::spawn(async move {
-                use futures::StreamExt;
-
                 let configs: Vec<_> = mcp_manager
                     .read()
                     .await
@@ -200,10 +259,12 @@ impl Registry {
                     .filter(|(_, cfg)| cfg.is_enabled())
                     .map(|(name, cfg)| (name.clone(), cfg.clone()))
                     .collect();
-                let mut connections = futures::stream::FuturesUnordered::new();
+                // Handshakes must advance even while publication waits behind a writer.
+                // Dropping this pump cancels its unfinished connection tasks.
+                let mut connections = tokio::task::JoinSet::new();
                 for (name, config) in configs {
                     let manager = Arc::clone(&mcp_manager);
-                    connections.push(async move {
+                    connections.spawn(async move {
                         let manager = manager.read().await;
                         let result = if manager.config().servers.get(&name) == Some(&config) {
                             manager.connect(&name, &config).await
@@ -233,7 +294,14 @@ impl Registry {
                 }
                 let mut server_counts: std::collections::BTreeMap<String, usize> =
                     std::collections::BTreeMap::new();
-                while let Some((name, result)) = connections.next().await {
+                while let Some(joined) = connections.join_next().await {
+                    let (name, result) = match joined {
+                        Ok(result) => result,
+                        Err(_) => {
+                            crate::logging::warn("MCP connection task did not finish");
+                            continue;
+                        }
+                    };
                     if let Err(error) = result {
                         crate::logging::event_rate_limited(
                             crate::logging::LogLevel::Error,

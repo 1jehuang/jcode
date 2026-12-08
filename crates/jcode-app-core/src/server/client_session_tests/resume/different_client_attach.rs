@@ -167,7 +167,7 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
         )
         .await?;
 
-        // A subsequent turn waits for the queued foreground config update.
+        // A subsequent turn sees the prepared authoritative tool surface.
         drop(existing_agent.lock().await);
         #[cfg(unix)]
         {
