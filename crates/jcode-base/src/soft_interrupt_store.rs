@@ -21,6 +21,7 @@ enum PersistedSoftInterruptSource {
     User,
     System,
     BackgroundTask,
+    PeerMessage,
     FileActivity,
 }
 
@@ -31,6 +32,7 @@ impl From<SoftInterruptSource> for PersistedSoftInterruptSource {
             SoftInterruptSource::JarvisUser => Self::JarvisUser,
             SoftInterruptSource::System => Self::System,
             SoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+            SoftInterruptSource::PeerMessage => Self::PeerMessage,
             SoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
@@ -43,6 +45,7 @@ impl From<PersistedSoftInterruptSource> for SoftInterruptSource {
             PersistedSoftInterruptSource::JarvisUser => Self::JarvisUser,
             PersistedSoftInterruptSource::System => Self::System,
             PersistedSoftInterruptSource::BackgroundTask => Self::BackgroundTask,
+            PersistedSoftInterruptSource::PeerMessage => Self::PeerMessage,
             PersistedSoftInterruptSource::FileActivity => Self::FileActivity,
         }
     }
@@ -122,8 +125,33 @@ pub fn overwrite(session_id: &str, interrupts: &[SoftInterruptMessage]) -> Resul
 
 pub fn append(session_id: &str, interrupt: SoftInterruptMessage) -> Result<()> {
     let mut current = load(session_id)?;
+    validate_peer_capacity(&current, &interrupt)?;
     current.push(interrupt);
     overwrite(session_id, &current)
+}
+
+/// Reject newest peer input at capacity; never evict queued work or limit user input.
+pub fn validate_peer_capacity(
+    pending: &[SoftInterruptMessage],
+    incoming: &SoftInterruptMessage,
+) -> Result<()> {
+    if incoming.source != SoftInterruptSource::PeerMessage {
+        return Ok(());
+    }
+    let mut count = 0;
+    let mut bytes = incoming.content.len();
+    for message in pending
+        .iter()
+        .filter(|message| message.source == SoftInterruptSource::PeerMessage)
+    {
+        count += 1;
+        bytes = bytes.saturating_add(message.content.len());
+    }
+    anyhow::ensure!(
+        count < 16 && bytes <= 1024 * 1024,
+        "pending MCP peer inbox exceeds 16 messages or 1 MiB"
+    );
+    Ok(())
 }
 
 pub fn clear(session_id: &str) -> Result<()> {

@@ -73,6 +73,14 @@ pub(super) async fn idle_live_agent(
     let agent =
         super::worker_revive::live_or_revived_agent(session_id, sessions, swarm_members).await?;
 
+    reserve_live_agent(session_id, agent.try_lock_owned().ok()?, swarm_members).await
+}
+
+pub(super) async fn reserve_live_agent(
+    session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
     // restored from disk after a server restart carry a closed placeholder
     // channel. Both are still server-drivable, so they must remain wakeable:
@@ -83,7 +91,9 @@ pub(super) async fn idle_live_agent(
         members
             .get(session_id)
             .map(|member| {
-                member.is_headless || !member.event_txs.is_empty() || !member.event_tx.is_closed()
+                member.is_headless
+                    || member.event_txs.values().any(|sender| !sender.is_closed())
+                    || !member.event_tx.is_closed()
             })
             .unwrap_or(false)
     };
@@ -91,7 +101,6 @@ pub(super) async fn idle_live_agent(
         return None;
     }
 
-    let agent = agent.try_lock_owned().ok()?;
     // A session that moved to another machine (or a stale copy) cannot run
     // turns here. Starting one only produces a lease error per wake, so leave
     // the wake queued for whichever copy is runnable.
@@ -160,27 +169,6 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
     let Ok(turn_lease) = agent.claim_server_turn() else {
         return false;
     };
-    if swarm
-        .members
-        .read()
-        .await
-        .get(session_id)
-        .is_some_and(|member| member.report_back_to_session_id.is_some())
-    {
-        agent.set_inline_output_tap(true);
-    }
-    update_member_status(
-        session_id,
-        "running",
-        status_detail,
-        &swarm.members,
-        &swarm.swarms_by_id,
-        Some(&swarm.event_history),
-        Some(&swarm.event_counter),
-        Some(&swarm.event_tx),
-    )
-    .await;
-
     let (fallback, _) = tokio::sync::mpsc::unbounded_channel();
     let events = super::state::TurnEventChannel::new(
         session_id.to_string(),
@@ -189,8 +177,30 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         &turn_lease,
     );
     let event_tx = events.sender();
+    let peer_agent = Arc::clone(OwnedMutexGuard::mutex(&agent));
     let session_id = session_id.to_string();
     crate::runtime_activity::spawn_session(&session_id.clone(), async move {
+        // After acceptance, the owned task publishes running even if the caller is cancelled.
+        if swarm
+            .members
+            .read()
+            .await
+            .get(&session_id)
+            .is_some_and(|member| member.report_back_to_session_id.is_some())
+        {
+            agent.set_inline_output_tap(true);
+        }
+        update_member_status(
+            &session_id,
+            "running",
+            status_detail,
+            &swarm.members,
+            &swarm.swarms_by_id,
+            Some(&swarm.event_history),
+            Some(&swarm.event_counter),
+            Some(&swarm.event_tx),
+        )
+        .await;
         let start_message_index = agent.message_count();
         let pending_queue = agent.soft_interrupt_queue();
         let (result, stop_reason) = catch_live_turn_panic(async {
@@ -282,8 +292,21 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         drop(reservation);
         events.finish().await;
         drop(turn_lease);
+        super::background_tasks::run_pending_runtime_messages(&session_id, peer_agent, swarm).await;
     })
     .is_some()
+}
+
+pub(super) fn spawn_pending_runtime_messages_after_release(
+    released: impl std::future::Future<Output = ()> + Send + 'static,
+    session_id: String,
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    swarm: LiveTurnSwarmContext,
+) {
+    tokio::spawn(async move {
+        released.await;
+        super::background_tasks::run_pending_runtime_messages(&session_id, agent, swarm).await;
+    });
 }
 
 /// Run `message` immediately as a tracked turn if the session is live and
@@ -580,3 +603,7 @@ mod durable_error_tests {
         drop(agent.lock().await);
     }
 }
+
+#[cfg(test)]
+#[path = "peer_message_tests.rs"]
+mod peer_message_tests;

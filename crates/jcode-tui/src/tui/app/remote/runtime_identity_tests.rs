@@ -116,3 +116,23 @@ fn server_release_older_than_client_is_selfdev_safe() {
     ));
     assert!(!server_release_is_older_than_client(None, "v0.17.0"));
 }
+
+#[test]
+fn runtime_identity_opt_out_reads_the_environment_overlay() {
+    let _guard = crate::storage::lock_test_env();
+    let key = "JCODE_ALLOW_SERVER_VERSION_MISMATCH";
+    let previous = jcode_env::var_os(key);
+    crate::env::remove_var(key);
+    let default = super::should_defer_history_for_runtime_identity(Some(true), None);
+    crate::env::set_var(key, "1");
+    let overridden = super::should_defer_history_for_runtime_identity(Some(true), None);
+    crate::env::remove_var(key);
+    let cleared = super::should_defer_history_for_runtime_identity(Some(true), None);
+    match previous {
+        Some(value) => crate::env::set_var(key, value),
+        None => crate::env::remove_var(key),
+    }
+    assert!(default);
+    assert!(!overridden);
+    assert!(cleared);
+}
