@@ -173,6 +173,7 @@ install_exit() {
   status=$?
   trap - EXIT
   set +e
+  release_builds_lock
   [ -z "$tmpdir" ] || rm -rf "$tmpdir"
   if [ "$INSTALL_SUCCEEDED" = "1" ] && [ "$status" = "0" ]; then
     report_install_funnel "installer_finish" "success" ""
@@ -598,10 +599,17 @@ acquire_builds_lock() {
     sleep 1
   done
   printf '%s\n' "$$" > "$lock_dir/pid"
+  # Own the lock so install_exit can release it: only the success path
+  # used to remove it, so a failed copy or an interrupted install left a
+  # lock that forced the next retry to wait out the stale-lock timeout.
+  # (4836854224)
+  BUILDS_LOCK_OWNED=1
 }
 
 release_builds_lock() {
+  [ "${BUILDS_LOCK_OWNED:-0}" = "1" ] || return 0
   rm -rf "$builds_dir/.install.lock" 2>/dev/null || true
+  BUILDS_LOCK_OWNED=0
 }
 
 acquire_builds_lock
