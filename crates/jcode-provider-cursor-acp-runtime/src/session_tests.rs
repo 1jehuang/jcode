@@ -682,6 +682,37 @@ async fn rejected_model_discards_paired_effort_and_leaves_warm_session_usable() 
 }
 
 #[tokio::test]
+async fn cold_start_set_model_stays_pending_until_handshake() {
+    let fake = FakeAgent::new();
+    // No prefetch: the shared catalog is empty, so set_model cannot
+    // validate yet. The request must still be accepted and honored on the
+    // first prompt, when the handshake reveals the advertised models.
+    fake.provider.set_model("future-b-2099").unwrap();
+    assert_eq!(
+        fake.provider.requested_model.read().unwrap().as_deref(),
+        Some("future-b-2099")
+    );
+    // The fake's set_config_option reply is model.json; mirror the
+    // accepted selection so the merged catalog reports it as current.
+    fake.write(
+        "model.json",
+        &config(
+            "future-b-2099",
+            &["future-a-2099", "future-b-2099"],
+            &["low", "high"],
+            "low",
+        ),
+    );
+    prompt(&fake.provider, &[Message::user("cold-start")], "")
+        .await
+        .unwrap();
+    assert_eq!(fake.provider.model(), "future-b-2099");
+    assert!(fake.requests().iter().any(|v| {
+        v["method"] == "session/set_config_option" && v["params"]["value"] == "future-b-2099"
+    }));
+}
+
+#[tokio::test]
 async fn malformed_config_response_discards_process_and_next_prompt_recovers() {
     let fake = FakeAgent::new();
     fake.provider.prefetch_models().await.unwrap();

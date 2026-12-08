@@ -853,17 +853,17 @@ fn named_provider_profile_routes(
             .get(&model.to_ascii_lowercase())
             .cloned()
             .unwrap_or((None, None));
-        // When a per-model display name is configured, use it as the route's
-        // `model` field so the picker shows the alias. The raw id is preserved
-        // in the detail line for disambiguation.
-        let route_model = model_display.clone().unwrap_or_else(|| model.clone());
-        let route_detail = if model_display.is_some() {
-            format!("{} · {}{}", detail, NAMED_PROFILE_RAW_ID_MARKER, model)
-        } else {
-            detail.clone()
+        // The raw id must stay in `route.model`: it is the selection identity
+        // sent back through `set_model`, and a display name that collides with
+        // another raw id would otherwise be deduped against or resolved to the
+        // wrong upstream model (greptile F13). The alias rides in `detail` so
+        // the picker still shows it next to the raw id for disambiguation.
+        let route_detail = match model_display.as_deref() {
+            Some(display) => format!("{detail} · {display} ({NAMED_PROFILE_RAW_ID_MARKER}{model})"),
+            None => detail.clone(),
         };
         routes.push(ModelRoute {
-            model: route_model,
+            model: model.clone(),
             provider: provider_label.clone(),
             api_method: api_method.clone(),
             available: true,

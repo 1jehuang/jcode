@@ -1,7 +1,6 @@
 use super::*;
 use bytes::Bytes;
 use futures::StreamExt;
-use http::HeaderMap;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 
 use std::ffi::OsString;
@@ -17,13 +16,9 @@ pub(crate) struct SharedEnvLock;
 pub(crate) static ENV_LOCK: SharedEnvLock = SharedEnvLock;
 
 impl SharedEnvLock {
-    /// Acquire the process-global test env lock.
-    ///
-    /// This recovers from a poisoned mutex (`into_inner`) instead of
-    /// propagating the `PoisonError`. The env guard only protects shared
-    /// process env state, so a panic in one test must not cascade into a
-    /// flood of unrelated `PoisonError` failures across every other test
-    /// that takes this lock.
+    /// Acquire the process-global test env lock, recovering from a poisoned
+    /// mutex (`into_inner`) so a panic in one test does not cascade into
+    /// `PoisonError` failures across every other test that takes this lock.
     pub(crate) fn lock(&self) -> jcode_base::storage::TestEnvGuard {
         jcode_base::storage::lock_test_env()
     }
@@ -463,13 +458,11 @@ fn parse_captured_request_body(request: &str) -> serde_json::Value {
         .unwrap_or_else(|err| panic!("captured request body should be JSON ({err}): {body}"))
 }
 
-/// Regression for issue #321: when an assistant turn is interrupted mid-thinking
-/// on a direct OpenAI-compatible provider that does not support reasoning replay
-/// (e.g. DeepSeek), the persisted assistant message contains only a `Reasoning`
-/// block. The request builder must not emit an assistant message that has
-/// neither `content` nor `tool_calls`, otherwise the provider rejects the whole
-/// request with 400 "Invalid assistant message: content or tool_calls must be
-/// set" and the session can never recover.
+/// Regression for issue #321: an assistant turn interrupted mid-thinking on a
+/// provider without reasoning replay (e.g. DeepSeek) persists only a
+/// `Reasoning` block. The request builder must not emit an assistant message
+/// with neither `content` nor `tool_calls`, or the provider rejects the whole
+/// request with 400 and the session never recovers.
 #[test]
 fn interrupted_reasoning_only_assistant_message_is_not_sent_empty() {
     let _lock = ENV_LOCK.lock();
@@ -1336,7 +1329,9 @@ pub(super) fn make_custom_compatible_provider() -> OpenRouterProvider {
     }
 }
 
-fn spawn_single_response_models_server(body: &'static str) -> (String, mpsc::Receiver<String>) {
+pub(super) fn spawn_single_response_models_server(
+    body: &'static str,
+) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
     let addr = listener.local_addr().expect("fake provider addr");
     let (request_tx, request_rx) = mpsc::channel();
@@ -3418,6 +3413,7 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
                 label: "test".to_string(),
             },
             false,
+            HeaderMap::new(),
             new_conversation_id(),
             request,
             false,

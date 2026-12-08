@@ -493,22 +493,19 @@ impl MultiProvider {
         self.spawn_openai_catalog_refresh_if_needed();
         self.spawn_cursor_acp_catalog_refresh_if_needed();
 
-        // Provider capabilities are authoritative at this request chokepoint.
-        // Keep images in persisted history, but replace them in the ephemeral
-        // request snapshot when the selected model/provider is text-only (#755).
+        // Capabilities are authoritative here; text-only providers drop images
+        // from the ephemeral snapshot only, history keeps them (#755).
         let filtered_messages =
             image_clamp::filter_unsupported_outbound_images(messages, self.supports_image_input());
         let messages: &[Message] = filtered_messages.as_deref().unwrap_or(messages);
 
-        // Downscale any images whose pixel dimensions exceed provider per-image
-        // limits before they reach the wire. Resuming a session with >20 large
-        // screenshots otherwise trips Anthropic's many-image 2000px cap and the
-        // whole turn is rejected (#381). Only clones when a clamp is required.
+        // Downscale oversized images before the wire: >20 large screenshots
+        // otherwise trip Anthropic's many-image 2000px cap (#381).
         let clamped_messages = image_clamp::clamp_outbound_images(messages);
         let messages: &[Message] = clamped_messages.as_deref().unwrap_or(messages);
 
-        // External runtimes not in the ActiveProvider enum (cursor-acp) bypass
-        // the normal failover loop and dispatch directly to their sub-provider.
+        // External runtimes (cursor-acp) bypass the failover loop and dispatch
+        // directly to their sub-provider.
         if let Some(ext_key) = self.active_external_provider()
             && ext_key == external::CURSOR_ACP_RUNTIME
         {
@@ -540,9 +537,8 @@ impl MultiProvider {
             };
         }
 
-        // Deferred definitions are only meaningful to providers with native
-        // deferred loading. Never let them reach a provider that would send
-        // them as ordinary eager tools (which would also defeat the point).
+        // Deferred definitions only make sense for providers with native
+        // deferred loading; never send them as ordinary eager tools.
         let eager_tools;
         let tools: &[ToolDefinition] =
             if !self.supports_deferred_tools() && tools.iter().any(|tool| tool.defer_loading) {
@@ -1801,10 +1797,15 @@ impl Provider for MultiProvider {
     }
 
     fn owns_agent_loop(&self) -> bool {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .is_some_and(|p| p.owns_agent_loop());
+        }
         self.active_provider() == ActiveProvider::Antigravity
             && self
                 .antigravity_provider()
-                .is_some_and(|provider| provider.owns_agent_loop())
+                .is_some_and(|p| p.owns_agent_loop())
     }
 
     fn set_session_id(&self, session_id: &str) {
@@ -1937,14 +1938,10 @@ impl Provider for MultiProvider {
                 .unwrap_or_else(|| "composer-2.5".to_string());
         }
         match self.active_provider() {
-            ActiveProvider::Claude => {
-                // Prefer anthropic if available
-                if let Some(anthropic) = self.anthropic_provider() {
-                    anthropic.model()
-                } else {
-                    jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string()
-                }
-            }
+            ActiveProvider::Claude => self
+                .anthropic_provider()
+                .map(|p| p.model())
+                .unwrap_or_else(|| jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string()),
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .map(|o| o.model())
@@ -2559,10 +2556,8 @@ impl Provider for MultiProvider {
                 .unwrap_or(false);
         }
         match self.active_provider() {
-            ActiveProvider::Claude => {
-                // Direct API does NOT handle tools internally - jcode executes them
-                false
-            }
+            // Direct API does not handle tools internally; jcode executes them.
+            ActiveProvider::Claude => false,
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .map(|o| o.handles_tools_internally())
@@ -2605,6 +2600,11 @@ impl Provider for MultiProvider {
     }
 
     fn effective_reasoning_effort(&self) -> Option<String> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .and_then(|p| p.effective_reasoning_effort());
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()

@@ -710,7 +710,11 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
     );
     assert_eq!(
         configured_reasoning_efforts_in(Some("mockgw"), Some("mock-model"), &disabled),
-        None
+        // Explicit empty list, not `None`: a matched model with
+        // `reasoning = false` must disable effort controls outright instead
+        // of letting the client's model-family inference re-offer them
+        // (greptile F11).
+        Some(Vec::new())
     );
 }
 
@@ -801,8 +805,8 @@ fn named_provider_profile_routes_use_display_name_and_cost() {
 
     let route = &routes[0];
     assert_eq!(
-        route.model, "Friendly Model",
-        "model field should use display_name"
+        route.model, "raw-id",
+        "model field must keep the raw id: the picker sends it back through set_model and a display-name alias could collide with another raw id (greptile F13)"
     );
     assert_eq!(
         route.provider, "My Provider",
@@ -811,8 +815,13 @@ fn named_provider_profile_routes_use_display_name_and_cost() {
     assert_eq!(route.api_method, "openai-compatible:test-profile");
     assert!(route.available);
     assert!(
-        route.detail.contains("raw-id"),
-        "detail should contain raw id for disambiguation: {}",
+        route.detail.contains("Friendly Model"),
+        "detail should contain the display-name alias: {}",
+        route.detail
+    );
+    assert!(
+        route.detail.contains("raw id: raw-id"),
+        "detail should contain the raw id for disambiguation: {}",
         route.detail
     );
 

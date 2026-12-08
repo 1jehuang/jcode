@@ -1282,56 +1282,16 @@ fn multi_provider_with_openrouter_stub(stub: Arc<dyn Provider>) -> MultiProvider
     }
 }
 
-#[test]
-fn multi_provider_effective_reasoning_effort_delegates_to_openrouter_slot() {
-    with_clean_provider_test_env(|| {
-        let stub: Arc<dyn Provider> = Arc::new(SplitEffortStubProvider {
-            name: "stub-openrouter",
-            switchable: None,
-            effective: Some("high"),
-        });
-        let provider = multi_provider_with_openrouter_stub(stub);
-
-        assert_eq!(provider.reasoning_effort(), None);
-        assert_eq!(
-            provider.effective_reasoning_effort(),
-            Some("high".to_string()),
-            "MultiProvider must surface the slot's effective (display) effort"
-        );
-    });
+/// MultiProvider fixture with only the cursor_acp slot populated.
+fn multi_provider_with_cursor_acp_stub(stub: Arc<dyn Provider>) -> MultiProvider {
+    let provider = multi_provider_with_openrouter_stub(Arc::new(StubExternalRuntime::new(
+        "openrouter",
+        "Inactive gateway",
+        "openrouter",
+        &["other-model"],
+    )));
+    *provider.cursor_acp.write().unwrap() = Some(stub);
+    provider
 }
 
-#[test]
-fn multi_provider_effective_reasoning_effort_defaults_to_switchable_when_set() {
-    with_clean_provider_test_env(|| {
-        // Live /effort is set: it must win, no extra_body fallback involved.
-        let stub: Arc<dyn Provider> = Arc::new(SplitEffortStubProvider {
-            name: "stub-openrouter",
-            switchable: Some("low"),
-            effective: Some("low"),
-        });
-        let provider = multi_provider_with_openrouter_stub(stub);
-
-        assert_eq!(provider.reasoning_effort(), Some("low".to_string()));
-        assert_eq!(
-            provider.effective_reasoning_effort(),
-            Some("low".to_string())
-        );
-    });
-}
-
-#[test]
-fn multi_provider_effective_reasoning_effort_none_without_slot() {
-    with_clean_provider_test_env(|| {
-        let stub: Arc<dyn Provider> = Arc::new(SplitEffortStubProvider {
-            name: "stub-openrouter",
-            switchable: None,
-            effective: None,
-        });
-        // Active provider has no OpenRouter slot: delegation returns None.
-        let provider = multi_provider_with_openrouter_stub(stub);
-        *provider.active.write().unwrap() = ActiveProvider::OpenAI;
-
-        assert_eq!(provider.effective_reasoning_effort(), None);
-    });
-}
+include!("tests/cursor_acp_external_tests.rs");

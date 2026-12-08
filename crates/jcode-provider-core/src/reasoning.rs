@@ -152,6 +152,24 @@ fn inferred_antigravity_efforts(model: &str) -> Vec<&'static str> {
 /// support `minimal`, `xhigh`, or the Jcode swarm sentinels.
 pub const CURSOR_ACP_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
 
+/// Effort ladder for a Cursor ACP model when the live catalog is not yet
+/// available (remote clients). Parse the `... [effort=high]` suffix the
+/// runtime's catalog also reads; without a bracket the fixed ladder applies.
+fn cursor_acp_efforts_for_model(model: &str) -> Vec<&'static str> {
+    let ladder = CURSOR_ACP_SELECTABLE_EFFORTS;
+    for marker in ["[effort=", "[reasoning="] {
+        if let Some(start) = model.find(marker)
+            && let Some(end) = model[start + marker.len()..].find(']')
+        {
+            let value = &model[start + marker.len()..start + marker.len() + end];
+            if let Some(index) = ladder.iter().position(|e| e.eq_ignore_ascii_case(value)) {
+                return ladder[..=index].to_vec();
+            }
+        }
+    }
+    ladder.to_vec()
+}
+
 /// Convert a provider-advertised OpenAI/OpenRouter effort into the canonical
 /// static value used by the provider trait.
 pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
@@ -177,7 +195,7 @@ pub fn inferred_reasoning_efforts(
     let model = model_name.unwrap_or_default().to_ascii_lowercase();
 
     if provider.contains("cursor acp") || provider.contains("cursor-acp") {
-        return CURSOR_ACP_SELECTABLE_EFFORTS.to_vec();
+        return cursor_acp_efforts_for_model(&model);
     }
 
     if provider.contains("antigravity") {
@@ -243,6 +261,22 @@ mod tests {
             inferred_reasoning_efforts(Some("openai-compatible:custom"), Some("gpt-5.6")),
             OPENAI_SELECTABLE_EFFORTS,
             "direct OpenAI-compatible runtimes use the OpenAI reasoning_effort vocabulary"
+        );
+    }
+
+    #[test]
+    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
+            vec!["none", "low", "medium", "high"]
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
+            vec!["none", "low"]
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future-a-2099[]")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
         );
     }
 

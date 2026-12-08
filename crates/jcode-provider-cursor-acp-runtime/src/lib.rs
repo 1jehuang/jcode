@@ -431,6 +431,9 @@ impl AcpProcess {
         } else {
             command_builder.env_remove("CURSOR_API_ENDPOINT");
         }
+        // Own process group so shutdown stops yolo-mode shell commands.
+        #[cfg(unix)]
+        command_builder.process_group(0);
         let mut child = command_builder
             .args(&command.args)
             .current_dir(cwd)
@@ -453,9 +456,8 @@ impl AcpProcess {
             .take()
             .ok_or_else(|| anyhow!("Cursor ACP process did not expose stderr"))?;
 
-        // Spawn a background task that continuously reads stderr and keeps a
-        // bounded tail for debugging. Without this the stderr pipe buffer
-        // could fill and block the subprocess.
+        // Drain stderr into a bounded tail: an undrained pipe buffer would
+        // fill and block the subprocess.
         let stderr_tail = Arc::new(RwLock::new(String::new()));
         transport::capture_stderr(stderr, stderr_tail.clone());
 
@@ -496,25 +498,23 @@ impl AcpProcess {
         Ok(process)
     }
 
-    /// SIGTERM, bounded wait, then SIGKILL; reaps on both paths so no
-    /// zombie outlives the provider. Prefer over Drop where an async ctx exists.
+    /// SIGTERM, bounded wait, then SIGKILL; reaps so no zombie outlives the
+    /// provider. Prefer over Drop where an async ctx exists.
     async fn shutdown(&mut self) {
         self.tool_outputs = tool_output::ToolOutputs::default();
         if self.child.try_wait().ok().flatten().is_some() {
             return; // already exited and reaped
         }
-        // Close stdin first so a well-behaved ACP server sees EOF and can
-        // exit on its own without any signal.
+        // Close stdin so a well-behaved ACP server sees EOF and exits.
         let _ = self.stdin.shutdown().await;
         #[cfg(unix)]
         if let Some(pid) = self.child.id() {
-            // libc kill is the workspace-wide way to send SIGTERM (see
-            // jcode-base background.rs); start_kill is SIGKILL-only.
-            // Safety: single-threaded shutdown path; kill only targets our
-            // own child pid and libc::kill has no Rust-level safety invariants
-            // beyond the pid we already hold.
+            // Negative pid = the child's own process group (process_group(0)),
+            // so its yolo-mode shell commands stop too. SIGTERM via libc
+            // (start_kill is SIGKILL-only). Safety: single-threaded shutdown,
+            // kill only targets our own child's group, no Rust invariants.
             unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
             }
         }
         #[cfg(not(unix))]
@@ -751,9 +751,8 @@ impl AcpProcess {
         loop {
             let mut line = String::new();
             let bytes = if let Some(tx) = tx {
-                // During a prompt: respect stream cancellation and apply a
-                // per-line read timeout so a hung subprocess cannot hold the
-                // provider mutex indefinitely.
+                // Respect stream cancellation; apply a per-line read timeout so
+                // a hung subprocess cannot hold the provider mutex.
                 tokio::select! {
                     _ = tx.closed() => bail!("Cursor ACP stream was cancelled"),
                     result = timeout(ACP_READ_TIMEOUT, self.stdout.read_line(&mut line)) => {
@@ -816,12 +815,10 @@ impl AcpProcess {
         // Modes (set via `JCODE_CURSOR_ACP_PERMISSION` or `[acp] permission_mode`):
         //
         // `jcode` (default): use jcode's own safety classification. The Cursor
-        // ACP permission request carries a `toolCall.kind` field ("read",
-        // "search", "edit", "execute", "fetch", "other"). Read-only and search
-        // tools are auto-approved (matching jcode's `AUTO_ALLOWED` tier);
-        // destructive tools (execute/edit) require a human decision, so the
-        // request is cancelled to fail-closed rather than silently approving
-        // dangerous operations.
+        // ACP permission requests carry `toolCall.kind` ("read", "search",
+        // "edit", "execute", "fetch", "other"). Read/search tools are
+        // auto-approved (jcode `AUTO_ALLOWED` tier); destructive kinds are
+        // cancelled to fail-closed rather than silently approved.
         //
         // `yolo` / `allow_all` (explicit opt-in only): auto-approve every
         // permission request by selecting the most permissive offered option.
@@ -1229,12 +1226,14 @@ impl Provider for CursorAcpProvider {
             bail!("Cursor ACP model cannot be empty");
         }
         let shared = self.shared();
-        let advertised = shared
-            .models
-            .read()
-            .map(|models| models.clone())
-            .unwrap_or_default();
-        let resolved = resolve_model(Some(requested), &advertised, None)?;
+        let advertised = shared.models.read().map(|m| m.clone()).unwrap_or_default();
+        // Cold start: nothing advertised, keep the request pending;
+        // configure_process re-resolves it against the live catalog.
+        let resolved = if advertised.is_empty() {
+            requested.to_string()
+        } else {
+            resolve_model(Some(requested), &advertised, None)?
+        };
         *self
             .requested_model
             .write()
