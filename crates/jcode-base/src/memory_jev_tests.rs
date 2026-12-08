@@ -307,7 +307,7 @@ async fn invalid_threshold_or_large_query_is_fail_closed() {
 fn manager_scope_active_filter_and_storage_failures() {
     let _guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let old = std::env::var_os("JCODE_HOME");
+    let old = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let result = std::panic::catch_unwind(|| {
         let manager = MemoryManager::new_test().with_skills(false);
@@ -420,7 +420,7 @@ async fn only_oversize_or_inactive_entries_do_not_send_requests() {
 #[ignore = "requires JCODE_MEMORY_JEV_LIVE_TEST=1 and live Jev credentials"]
 async fn live_synthetic_relevance_acceptance() -> Result<()> {
     ensure!(
-        std::env::var("JCODE_MEMORY_JEV_LIVE_TEST").as_deref() == Ok("1"),
+        jcode_env::var("JCODE_MEMORY_JEV_LIVE_TEST").as_deref() == Ok("1"),
         "Live Jev acceptance not run: set JCODE_MEMORY_JEV_LIVE_TEST=1 explicitly"
     );
     ensure!(

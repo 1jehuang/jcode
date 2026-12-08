@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{LazyLock, RwLock};
 
 /// Cached GitHub token resolved from file or subprocess sources, with the
@@ -158,7 +157,7 @@ pub fn load_github_token() -> Result<String> {
     // user changes them, so they are never served from (or shadowed by) the
     // file-source cache below.
     for env_key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = std::env::var(env_key)
+        if let Ok(token) = jcode_env::var(env_key)
             && !token.trim().is_empty()
         {
             return Ok(token.trim().to_string());
@@ -219,7 +218,7 @@ pub fn load_github_token() -> Result<String> {
 }
 
 fn allow_gh_cli_fallback() -> bool {
-    std::env::var("JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN")
+    jcode_env::var("JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN")
         .ok()
         .map(|value| {
             let value = value.trim();
@@ -232,7 +231,7 @@ fn copilot_env_token_present() -> bool {
     ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
         .any(|env_key| {
-            std::env::var(env_key)
+            jcode_env::var(env_key)
                 .ok()
                 .map(|token| !token.trim().is_empty())
                 .unwrap_or(false)
@@ -290,7 +289,7 @@ pub fn has_copilot_credentials_fast() -> bool {
     use crate::auth::external::{ExternalAuthSource, source_has_copilot_oauth};
 
     for env_key in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(token) = std::env::var(env_key)
+        if let Ok(token) = jcode_env::var(env_key)
             && !token.trim().is_empty()
         {
             cache_github_token(token.trim());
@@ -431,32 +430,32 @@ pub fn trust_external_auth_source(source: ExternalCopilotAuthSource) -> Result<(
 }
 
 fn copilot_cli_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return PathBuf::from(path).join("external").join(".copilot");
     }
 
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = jcode_env::var("HOME").unwrap_or_default();
     PathBuf::from(home).join(".copilot")
 }
 
 fn legacy_copilot_config_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return PathBuf::from(path)
             .join("external")
             .join(".config")
             .join("github-copilot");
     }
 
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+    if let Ok(xdg) = jcode_env::var("XDG_CONFIG_HOME") {
         PathBuf::from(xdg).join("github-copilot")
     } else if cfg!(windows) {
-        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_default();
+        let local_app_data = jcode_env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+            let home = jcode_env::var("HOME").unwrap_or_default();
             format!("{}/AppData/Local", home)
         });
         PathBuf::from(local_app_data).join("github-copilot")
     } else {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = jcode_env::var("HOME").unwrap_or_default();
         PathBuf::from(home).join(".config").join("github-copilot")
     }
 }
@@ -513,7 +512,10 @@ fn load_token_from_gh_cli() -> Option<String> {
         return None;
     }
 
-    let output = Command::new("gh").args(["auth", "token"]).output().ok()?;
+    let output = jcode_env::command("gh")
+        .args(["auth", "token"])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
