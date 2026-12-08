@@ -1531,6 +1531,7 @@ pub(super) async fn handle_client(
             Request::Subscribe {
                 id,
                 system_prompt,
+                tool_allowlist,
                 supports_pdf_panels: requested_pdf_panels,
                 supports_user_response: requested_user_response,
                 supports_server_failover: requested_server_failover,
@@ -1561,6 +1562,18 @@ pub(super) async fn handle_client(
                 }
                 // Overrides are creation-only. In particular, never apply one to
                 // a target attachment or a repeated Subscribe on this connection.
+                if let Some(names) = tool_allowlist {
+                    if !provisional_session || target_session_id.is_some() {
+                        let _ = client_event_tx.send(ServerEvent::Error {
+                            id, message: "Tool restrictions require a fresh session".into(), retry_after_secs: None,
+                        });
+                        break;
+                    }
+                    if let Err(err) = agent.lock().await.set_creation_tool_allowlist(names) {
+                        let _ = client_event_tx.send(ServerEvent::Error { id, message: err.to_string(), retry_after_secs: None });
+                        break;
+                    }
+                }
                 if let Some(prompt) = new_session_system_prompt(
                     provisional_session,
                     target_session_id.as_deref(),

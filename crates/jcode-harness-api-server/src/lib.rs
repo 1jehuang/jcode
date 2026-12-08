@@ -466,6 +466,12 @@ where
             .chain(runtime_commands_supported.then(|| "runtime_commands".to_string()))
             .chain(session_tools_supported.then(|| "session_tools".to_string()))
             .chain(
+                daemon_caps
+                    .iter()
+                    .filter(|cap| cap.as_str() == "session_tool_policy")
+                    .cloned(),
+            )
+            .chain(
                 ["soft_interrupt_ids", "background_tool_result"]
                     .into_iter()
                     .filter(|_| soft_interrupt_ids_supported)
@@ -486,6 +492,8 @@ where
     state.supports_tool_output_delta = hello["supports_tool_output_delta"]
         .as_bool()
         .unwrap_or(false);
+    state.session_tool_policy_supported =
+        daemon_caps.iter().any(|cap| cap == "session_tool_policy");
     state.supports_user_response = hello["supports_user_response"].as_bool().unwrap_or(false);
     state.client_name = Some(client_name.to_string()).filter(|n| !n.is_empty());
     state.runtime_commands_supported = runtime_commands_supported;

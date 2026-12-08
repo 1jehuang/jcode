@@ -61,6 +61,7 @@ pub(super) async fn connection_presence_pong(
         capabilities: vec![
             "mcp_ready".into(),
             "session_tools".into(),
+            "session_tool_policy".into(),
             "soft_interrupt_ids".into(),
             "runtime_commands".into(),
             "session_connections".into(),
