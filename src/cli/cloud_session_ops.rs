@@ -51,6 +51,7 @@ pub(super) fn fork(
     child.replace_messages(parent.messages.clone());
     child.compaction = parent.compaction.clone();
     child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.provider_key = parent.provider_key.clone();

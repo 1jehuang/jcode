@@ -68,6 +68,10 @@ pub struct CreateSessionOptions {
     /// overrides it with an empty prompt. Immutable after creation and persisted
     /// by the runtime for resume.
     pub system_prompt: Option<String>,
+    /// Restrict this session to the trusted inspection tools.
+    pub read_only: bool,
+    /// Exact tool names permitted. Empty permits no tools.
+    pub tool_allowlist: Option<Vec<String>>,
 }
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
@@ -805,10 +809,20 @@ impl JcodeClient {
         &self,
         options: CreateSessionOptions,
     ) -> Result<SessionInfo> {
+        if (options.read_only || options.tool_allowlist.is_some())
+            && !self.supports("session_tool_policy")
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_tool_policy",
+            ));
+        }
         match self
             .request_ok(ApiRequest::CreateSession {
                 working_dir: options.working_dir,
                 system_prompt: options.system_prompt,
+                tool_allowlist: options.tool_allowlist,
+                read_only: options.read_only,
             })?
             .event
         {
@@ -1742,6 +1756,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TextDone { session_id, .. }
         | TextReplace { session_id, .. }
         | ReasoningDelta { session_id, .. }
+        | McpReady { session_id, .. }
         | ReasoningDone { session_id, .. }
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }

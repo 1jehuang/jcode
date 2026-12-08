@@ -343,6 +343,15 @@ fn remote_working_dir_option_parses() {
 
 #[test]
 fn model_list_subcommand_parses() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_model_list_subcommand)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_model_list_subcommand() {
     let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose", "--efforts"])
         .unwrap();
     match args.command {

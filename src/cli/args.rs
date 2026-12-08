@@ -707,6 +707,10 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
 
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
+
         /// Require a serverless relay with native history and explicit Stop support.
         /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]

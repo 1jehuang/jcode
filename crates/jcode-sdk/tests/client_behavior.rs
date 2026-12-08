@@ -167,6 +167,8 @@ fn every_subscriber_sees_every_event() {
             push(
                 ApiEvent::TurnDone {
                     session_id: "s1".to_string(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,
@@ -293,6 +295,8 @@ fn run_collects_one_turn() {
             push(
                 ApiEvent::TurnDone {
                     session_id: s,
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,
@@ -338,6 +342,8 @@ fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,
@@ -664,6 +670,8 @@ fn run_collects_framed_final_answer_and_retracts_completed_retry_output() {
             push(
                 ApiEvent::TurnDone {
                     session_id: "s1".into(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,
@@ -916,6 +924,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
             .create_session_with_options(CreateSessionOptions {
                 working_dir: Some("/project".into()),
                 system_prompt: prompt.clone(),
+                ..Default::default()
             })
             .expect("create session");
         assert_eq!(created.session_id, "created");
@@ -1072,6 +1081,8 @@ fn run_retains_abnormal_stop_and_filters_other_sessions() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,
@@ -1116,6 +1127,8 @@ fn failure_callback_receives_structured_stop_before_error() {
             push(
                 ApiEvent::TurnDone {
                     session_id: session_id.clone(),
+                    success: None,
+                    stop_reason: None,
                     pending_soft_interrupts: None,
                 },
                 writer,

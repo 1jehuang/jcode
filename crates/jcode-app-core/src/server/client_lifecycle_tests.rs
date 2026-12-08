@@ -301,6 +301,7 @@ fn ping_request_is_lightweight_control_request() {
 fn subscribe_request(working_dir: Option<&str>) -> Request {
     Request::Subscribe {
         system_prompt: None,
+        tool_allowlist: None,
         supports_pdf_panels: false,
         supports_user_response: false,
         supports_server_failover: false,

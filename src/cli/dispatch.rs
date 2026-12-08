@@ -307,6 +307,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::ApiBridge {
             api_socket,
             stdio,
+            cleanup_on_eof,
             require_serverless_context,
         }) => {
             validate_serverless_context_guard(require_serverless_context, args.serverless)?;
@@ -328,8 +329,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .await?;
             }
             if stdio {
-                jcode_harness_api_server::run_bridge_stdio(
+                jcode_harness_api_server::run_bridge_stdio_with_cleanup(
                     jcode_harness_api_server::legacy_socket_path(),
+                    cleanup_on_eof,
                 )
                 .await?;
                 return Ok(());
