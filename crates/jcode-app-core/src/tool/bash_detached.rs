@@ -2,10 +2,11 @@ use super::*;
 use std::process::Command as StdCommand;
 
 pub(super) fn build_detached_shell_wrapper(command: &str) -> StdCommand {
-    let mut cmd = jcode_env::command("bash");
-    cmd.arg("-lc")
+    // Supervise the command's own Bash PID without sourcing BASH_ENV twice.
+    let mut cmd = jcode_env::command("sh");
+    cmd.arg("-c")
         .arg(
-            r#"(eval "$JCODE_RELOAD_DETACH_COMMAND"); status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
+            r#"bash -lc "$JCODE_RELOAD_DETACH_COMMAND"; status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
         )
         .env("JCODE_RELOAD_DETACH_COMMAND", command)
         .envs(NON_INTERACTIVE_ENV.iter().copied())

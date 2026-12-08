@@ -45,6 +45,7 @@ pub(crate) fn scope_with_task<F: Future>(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn scope<F: Future>(call: F) -> impl Future<Output = F::Output> {
     let owner = match current_owner() {
         Some(owner) => owner,
