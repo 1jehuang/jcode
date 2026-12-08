@@ -471,24 +471,67 @@ mod tests {
     /// must not rebuild a chain of their own.
     #[test]
     fn both_entry_points_use_the_shared_dispatch_table() {
-        for (path, source) in [
-            ("input.rs", include_str!("input.rs")),
-            ("remote.rs", include_str!("remote.rs")),
-        ] {
-            assert!(
-                source.contains("commands_dispatch::dispatch_local_command"),
-                "{path} should dispatch slash commands through the shared table"
-            );
-            // A local `||`-chain of `handle_*_command` calls is how the two
-            // copies drifted before; catching it here keeps the table single.
-            let chained = source
+        let remote = include_str!("remote.rs");
+        let dispatch = include_str!("remote/input_dispatch.rs");
+        assert!(remote.contains("mod input_dispatch;"));
+        assert!(remote.contains("use input_dispatch::handle_disconnected_local_command;"));
+        let queued = remote
+            .split_once("fn queue_message_for_reconnect(")
+            .unwrap()
+            .1;
+        let queued = queued.split_once("\n}\n").unwrap().0;
+        assert!(queued.contains("handle_disconnected_local_command(app,"));
+        let disconnected = remote
+            .split_once("fn handle_disconnected_key_internal(")
+            .unwrap()
+            .1;
+        let disconnected = disconnected.split_once("\n}\n").unwrap().0;
+        assert!(disconnected.contains("queue_message_for_reconnect(app)"));
+        let helper = dispatch
+            .split_once("fn handle_disconnected_local_command(")
+            .unwrap()
+            .1;
+        let helper = helper.split_once("\n}\n").unwrap().0;
+        assert!(helper.contains("commands_dispatch::dispatch_local_command"));
+        let handler_chains = |source: &str| {
+            source
                 .lines()
-                .filter(|line| line.trim_start().starts_with("|| ") && line.contains("_command("))
-                .count();
+                .filter(|line| {
+                    line.trim_start().starts_with("|| ")
+                        && line.contains("handle_")
+                        && line.contains("_command(")
+                })
+                .count()
+        };
+        assert_eq!(
+            handler_chains(
+                "self.handle_first_command(input)\n || self.handle_second_command(input)"
+            ),
+            1
+        );
+        assert_eq!(
+            handler_chains(" || commands_dispatch::ssh_presentation_command(trimmed)"),
+            0
+        );
+        for (path, source, dispatches) in [
+            ("input.rs", include_str!("input.rs"), true),
+            (
+                "remote/input_dispatch.rs::handle_disconnected_local_command",
+                helper,
+                true,
+            ),
+            ("remote.rs", remote, false),
+        ] {
+            if dispatches {
+                assert!(
+                    source.contains("commands_dispatch::dispatch_local_command"),
+                    "{path} should dispatch slash commands through the shared table"
+                );
+            }
             assert_eq!(
-                chained, 0,
-                "{path} rebuilds its own slash-command chain; extend \
-                 dispatch_local_command instead"
+                handler_chains(source),
+                0,
+                "{path} rebuilds its own slash-command chain; extend dispatch_local_command instead"
             );
         }
     }
