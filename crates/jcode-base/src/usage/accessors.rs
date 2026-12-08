@@ -13,7 +13,8 @@ pub(super) async fn get_usage() -> Arc<RwLock<UsageData>> {
 
 /// Fetch usage data from the API
 async fn fetch_usage() -> Result<UsageData> {
-    let creds = auth::claude::load_credentials().context("Failed to load Claude credentials")?;
+    let (creds, refresh_source) = auth::claude::load_credentials_with_source()
+        .context("Failed to load Claude credentials")?;
 
     let now = chrono::Utc::now().timestamp_millis();
     let active_label = auth::claude::active_account_label();
@@ -21,11 +22,8 @@ async fn fetch_usage() -> Result<UsageData> {
     if let Some(data) = cached_or_shared_anthropic_usage(&initial_key) {
         return Ok(data);
     }
-    let refresh_label = active_label
-        .clone()
-        .unwrap_or_else(auth::claude::primary_account_label);
     let access_token = if creds.expires_at < now + 300_000 && !creds.refresh_token.is_empty() {
-        match auth::oauth::refresh_claude_tokens_for_account(&creds.refresh_token, &refresh_label)
+        match auth::oauth::refresh_claude_tokens_from_source(&creds.refresh_token, &refresh_source)
             .await
         {
             Ok(refreshed) => refreshed.access_token,
@@ -585,6 +583,7 @@ mod email_usage_tests {
 
     fn account(label: &str, email: Option<&str>) -> auth::codex::OpenAiAccount {
         auth::codex::OpenAiAccount {
+            record_id: None,
             label: label.into(),
             email: email.map(str::to_string),
             access_token: String::new(),

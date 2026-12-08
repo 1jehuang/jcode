@@ -33,6 +33,10 @@ pub struct AccountPool {
     pub priorities: BTreeMap<String, u32>,
 }
 
+#[cfg(test)]
+#[path = "account_pool_rename_tests.rs"]
+mod rename_tests;
+
 /// Locally known plan only. Never probes the network or exposes token material.
 pub fn subscription_label(key: &str) -> Option<String> {
     let (provider, label) = key.split_once(':')?;
@@ -264,10 +268,25 @@ fn key_for_route(route: &str, active: impl Fn(&str) -> Option<String>) -> Option
 /// Keep the auto-switch order in step after the default provider changed
 /// through any path (model picker, `/account`, login, Desktop).
 pub fn sync_order_with_default_route(route: &str) -> Result<()> {
-    let mut pool = AccountPool::load();
-    if pool.promote_route(route, active_label) {
-        pool.save()?;
-    }
+    let provider = ["claude", "openai"].into_iter().find(|provider| {
+        default_route_for_key(provider).is_some_and(|candidate| same_route(candidate, route))
+    });
+    let _account_lock = provider
+        .map(|provider| {
+            super::account_store::lock_store(
+                &crate::storage::jcode_dir()?,
+                if provider == "claude" {
+                    "auth.json"
+                } else {
+                    "openai-auth.json"
+                },
+            )
+        })
+        .transpose()?;
+    let label = provider.and_then(active_label);
+    AccountPool::edit(|pool| {
+        pool.promote_route(route, |_| label.clone());
+    })?;
     Ok(())
 }
 
@@ -328,6 +347,51 @@ fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
 
+pub(crate) fn rename_account(
+    provider: &str,
+    old_label: &str,
+    new_label: &str,
+    save_credentials: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+    let path = path()?;
+    if old_label == new_label || !path.try_exists()? {
+        return save_credentials();
+    }
+    // A rename must not treat corrupt settings as default membership.
+    let original: AccountPool = crate::storage::read_json(&path)?;
+    let mut renamed = original.clone();
+    let old = account_key(provider, Some(old_label));
+    let new = account_key(provider, Some(new_label));
+    for keys in [&mut renamed.members, &mut renamed.excluded] {
+        keys.retain(|key| key != &new);
+        for key in keys {
+            if key == &old {
+                *key = new.clone();
+            }
+        }
+    }
+    renamed.priorities.remove(&new);
+    if let Some(priority) = renamed.priorities.remove(&old) {
+        renamed.priorities.insert(new.clone(), priority);
+    }
+    // Keep both keys until credentials commit, so interruption cannot enroll an excluded login.
+    let mut staged = original;
+    for keys in [&mut staged.members, &mut staged.excluded] {
+        keys.retain(|key| key != &new);
+        if let Some(index) = keys.iter().position(|key| key == &old) {
+            keys.insert(index, new.clone());
+        }
+    }
+    staged.priorities.remove(&new);
+    if let Some(priority) = staged.priorities.get(&old).copied() {
+        staged.priorities.insert(new, priority);
+    }
+    staged.persist()?;
+    save_credentials()?;
+    renamed.persist()
+}
+
 impl AccountPool {
     pub fn priority(&self, key: &str) -> u32 {
         self.priorities
@@ -353,8 +417,42 @@ impl AccountPool {
             .unwrap_or_default()
     }
 
-    pub fn save(&self) -> Result<()> {
+    /// Resolve account metadata before entering: account-store locks precede the pool lock.
+    pub fn edit(change: impl FnOnce(&mut Self)) -> Result<Self> {
+        let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+        let path = path()?;
+        let mut pool = if path.try_exists()? {
+            crate::storage::read_json(&path)?
+        } else {
+            Self::default()
+        };
+        let original = pool.clone();
+        change(&mut pool);
+        if pool != original {
+            pool.persist()?;
+        }
+        Ok(pool)
+    }
+
+    pub fn edit_priority(key: &str, delta: Option<i32>) -> Result<Self> {
+        let automatic = subscription_priority(key, subscription_label(key).as_deref());
+        Self::edit(|pool| match delta {
+            Some(delta) => {
+                let priority = pool.priorities.get(key).copied().unwrap_or(automatic);
+                pool.set_priority(key, priority.saturating_add_signed(delta));
+            }
+            None => pool.clear_priority(key),
+        })
+    }
+
+    fn persist(&self) -> Result<()> {
         crate::storage::write_json(&path()?, self)
+    }
+
+    /// Fixture snapshots only; production edits must read inside the transaction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save(&self) -> Result<()> {
+        self.persist()
     }
 
     /// Whether `key` rotates automatically. `default` applies to accounts the
@@ -629,6 +727,7 @@ mod tests {
 
     #[test]
     fn jcode_subscription_joins_by_default_but_comes_last() {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
         assert!(default_member("jcode", true));
         assert!(default_member("claude:claude-otter", false));
         assert!(!default_member("openai-api", true));
@@ -684,6 +783,7 @@ mod tests {
 
     #[test]
     fn defaults_put_subscriptions_in_and_api_keys_out() {
+        let _home = crate::auth::account_pins::tests::TestHome::new();
         let pool = AccountPool::default();
         let list = accounts(&[
             ("openai:openai-otter", true),

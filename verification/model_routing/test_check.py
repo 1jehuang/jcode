@@ -27,6 +27,17 @@ class ExtractionTests(unittest.TestCase):
         if helper.exists():
             self.assertIn(helper.read_text(), source)
 
+    def test_model_id_and_provider_lookup_dependencies_are_verbatim(self):
+        source = check.assemble()
+        core = check.ROOT / 'crates/jcode-provider-core/src'
+        self.assertTrue((core / 'model_id.rs').read_text() in source,
+                        'production model-id module must remain verbatim')
+        models = (core / 'models.rs').read_text()
+        for name in ('normalize_provider_id', 'provider_key_from_hint',
+                     'provider_for_model_with_hint', 'provider_for_model'):
+            self.assertTrue(check.function(models, name).rstrip() in source,
+                            f'production dependency {name} must remain verbatim')
+
     def test_negative_control_changes_only_the_parser(self):
         source = check.assemble()
         legacy = check.assemble(legacy=True)
