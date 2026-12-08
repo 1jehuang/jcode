@@ -40,6 +40,7 @@ fn group_rpc(root: &Path) -> (SocketOverride, Vec<std::thread::JoinHandle<Vec<St
                     }
                     Err(error) => panic!("private RPC accept: {error}"),
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(std::time::Duration::from_secs(1)))
                     .unwrap();
