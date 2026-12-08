@@ -637,7 +637,9 @@ impl SessionPicker {
         {
             vec![
                 ListItem::new(Line::from(vec![Span::styled(
-                    "  No sessions working right now",
+                    // The bold title shares the narrow list column with the
+                    // help row below; fit the whole row, not just the label.
+                    fit_to_width("  No sessions working right now", area.width as usize),
                     Style::default()
                         .fg(rgb(220, 220, 220))
                         .add_modifier(Modifier::BOLD),
@@ -736,17 +738,20 @@ impl SessionPicker {
                             let fixed_cells = 25; // "📁 This folder  " + " · {n}"
                             let label_budget = (area.width as usize).saturating_sub(fixed_cells);
                             let label_text = fit_to_width(label, label_budget);
-                            let line1 = Line::from(vec![
-                                Span::styled("📁 ", Style::default().fg(dir_color)),
-                                Span::styled(
-                                    "This folder",
-                                    Style::default().fg(dir_color).add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(
-                                    format!("  {} · {}", label_text, session_count),
-                                    Style::default().fg(dim),
-                                ),
-                            ]);
+                            let line1 = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                                &Line::from(vec![
+                                    Span::styled("📁 ", Style::default().fg(dir_color)),
+                                    Span::styled(
+                                        "This folder",
+                                        Style::default().fg(dir_color).add_modifier(Modifier::BOLD),
+                                    ),
+                                    Span::styled(
+                                        format!("  {} · {}", label_text, session_count),
+                                        Style::default().fg(dim),
+                                    ),
+                                ]),
+                                area.width as usize,
+                            );
                             ListItem::new(vec![line1])
                         }
                         PickerItem::Session => self

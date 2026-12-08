@@ -14,6 +14,7 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1177,39 +1178,38 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
             .unwrap_or(0)
     }
 
-    fn walk(dir: &Path, extension: &str, budget: &mut usize, out: &mut Vec<(u64, PathBuf)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+    /// Bounded max-heap of size `limit` over the newest paths. (4837096711)
+    type Newest = BinaryHeap<Reverse<(u64, PathBuf)>>;
+    fn is_match(p: &Path, ext: &str) -> bool {
+        matches!(p.extension().and_then(OsStr::to_str), Some(e) if e.eq_ignore_ascii_case(ext))
+    }
+    fn walk(dir: &Path, ext: &str, budget: &mut usize, out: &mut Newest, limit: usize) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if *budget == 0 {
                 return;
             }
             *budget -= 1;
             let path = entry.path();
             if path.is_dir() {
-                walk(&path, extension, budget, out);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case(extension))
-                .unwrap_or(false)
-            {
-                out.push((mtime_key(&path), path));
+                walk(&path, ext, budget, out, limit);
+            } else if is_match(&path, ext) {
+                // Push then trim: popping drops the oldest entry, keeping
+                // the newest `limit` paths. (4837096711)
+                out.push(Reverse((mtime_key(&path), path)));
+                if out.len() > limit {
+                    out.pop();
+                }
             }
         }
     }
-
     if limit == 0 {
         return Vec::new();
     }
-
-    let mut entries: Vec<(u64, PathBuf)> = Vec::new();
+    let mut entries = Newest::new();
     let mut budget = VISIT_BUDGET * limit.max(1);
-    walk(root, extension, &mut budget, &mut entries);
-    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    entries.truncate(limit);
-    entries.into_iter().map(|(_, path)| path).collect()
+    walk(root, extension, &mut budget, &mut entries, limit);
+    let sorted = entries.into_sorted_vec();
+    sorted.into_iter().rev().map(|Reverse((_, p))| p).collect()
 }
 
 /// Maximum number of bytes we read from the *tail* of an external transcript
