@@ -146,6 +146,37 @@ pub struct DisplayConfig {
     pub resume_open_elsewhere: ResumeOpenElsewhere,
     /// Usage percentage wording: "left" (default) or "used".
     pub usage_display: String,
+    /// Command whose stdout is shown as extra rows under the composer, like
+    /// Claude Code's `statusLine.command`. Receives session JSON on stdin.
+    /// Unset (default) turns the feature off.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::lenient_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_line_command: Option<String>,
+    /// Kill the status line command after this many milliseconds (default: 1000).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::lenient_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_line_timeout_ms: Option<u64>,
+    /// Rerun the status line command at least this often, in milliseconds
+    /// (values below 1000 are raised to 1000). Unset: rerun on events only.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::lenient_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_line_refresh_ms: Option<u64>,
+    /// Most status line rows to show (default: 2).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_lenient::lenient_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_line_max_rows: Option<u16>,
 }
 
 /// Resume behavior for a session another local client window already shows.
@@ -249,6 +280,10 @@ impl Default for DisplayConfig {
             resume_time: ResumeTimeMode::default(),
             resume_open_elsewhere: ResumeOpenElsewhere::default(),
             usage_display: "left".to_string(),
+            status_line_command: None,
+            status_line_timeout_ms: None,
+            status_line_refresh_ms: None,
+            status_line_max_rows: None,
         }
     }
 }
@@ -297,7 +332,39 @@ impl DisplayConfig {
     pub fn usage_display_used(&self) -> bool {
         self.usage_display.eq_ignore_ascii_case("used")
     }
+
+    pub fn status_line_command(&self) -> Option<&str> {
+        self.status_line_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+    }
+
+    pub fn status_line_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.status_line_timeout_ms
+                .unwrap_or(STATUS_LINE_DEFAULT_TIMEOUT_MS)
+                .clamp(50, 30_000),
+        )
+    }
+
+    pub fn status_line_refresh(&self) -> Option<std::time::Duration> {
+        self.status_line_refresh_ms
+            .map(|ms| std::time::Duration::from_millis(ms.max(STATUS_LINE_MIN_REFRESH_MS)))
+    }
+
+    pub fn status_line_max_rows(&self) -> usize {
+        usize::from(
+            self.status_line_max_rows
+                .unwrap_or(STATUS_LINE_DEFAULT_MAX_ROWS)
+                .clamp(1, 8),
+        )
+    }
 }
+
+const STATUS_LINE_DEFAULT_TIMEOUT_MS: u64 = 1000;
+const STATUS_LINE_DEFAULT_MAX_ROWS: u16 = 2;
+const STATUS_LINE_MIN_REFRESH_MS: u64 = 1000;
 
 #[cfg(test)]
 mod tests {
@@ -410,6 +477,69 @@ mod tests {
         let disabled: DisplayConfig =
             serde_json::from_str(r#"{"pin_todos":false}"#).expect("display config");
         assert!(!disabled.pin_todos);
+    }
+
+    #[test]
+    fn status_line_is_off_by_default() {
+        let missing: DisplayConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.status_line_command(), None);
+        assert_eq!(missing.status_line_timeout().as_millis(), 1000);
+        assert_eq!(missing.status_line_max_rows(), 2);
+        assert_eq!(missing.status_line_refresh(), None);
+        let blank: DisplayConfig =
+            serde_json::from_str(r#"{"status_line_command":"   "}"#).unwrap();
+        assert_eq!(blank.status_line_command(), None);
+        assert!(
+            !serde_json::to_string(&missing)
+                .unwrap()
+                .contains("status_line")
+        );
+    }
+
+    #[test]
+    fn status_line_settings_parse_clamp_and_roundtrip() {
+        let config: DisplayConfig = serde_json::from_str(
+            r#"{"status_line_command":"statusline --flag","status_line_timeout_ms":250,"status_line_max_rows":3}"#,
+        )
+        .unwrap();
+        assert_eq!(config.status_line_command(), Some("statusline --flag"));
+        assert_eq!(config.status_line_timeout().as_millis(), 250);
+        assert_eq!(config.status_line_max_rows(), 3);
+        let roundtrip: DisplayConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(roundtrip.status_line_command(), Some("statusline --flag"));
+        assert_eq!(roundtrip.status_line_max_rows(), 3);
+
+        let extreme: DisplayConfig =
+            serde_json::from_str(r#"{"status_line_timeout_ms":0,"status_line_max_rows":500}"#)
+                .unwrap();
+        assert_eq!(extreme.status_line_timeout().as_millis(), 50);
+        assert_eq!(extreme.status_line_max_rows(), 8);
+    }
+
+    #[test]
+    fn status_line_refresh_is_opt_in_and_clamped_to_one_second() {
+        let refresh = |json: &str| {
+            serde_json::from_str::<DisplayConfig>(json)
+                .unwrap()
+                .status_line_refresh()
+        };
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(refresh("{}"), None);
+        assert_eq!(refresh(r#"{"status_line_refresh_ms":0}"#), Some(second));
+        assert_eq!(refresh(r#"{"status_line_refresh_ms":999}"#), Some(second));
+        assert_eq!(refresh(r#"{"status_line_refresh_ms":1000}"#), Some(second));
+        assert_eq!(
+            refresh(r#"{"status_line_refresh_ms":30000}"#),
+            Some(std::time::Duration::from_secs(30))
+        );
+        for bad in ["\"soon\"", "-5", "1.5", "true", "[1]"] {
+            assert_eq!(
+                refresh(&format!(r#"{{"status_line_refresh_ms":{bad}}}"#)),
+                None,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

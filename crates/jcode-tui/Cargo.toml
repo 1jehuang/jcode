@@ -123,6 +123,9 @@ test-support = ["jcode-app-core/test-support"]
 # target. Feature unification applies this only to test/bench/example builds.
 jcode-app-core = { path = "../jcode-app-core", default-features = false, features = ["test-support"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.7"
 

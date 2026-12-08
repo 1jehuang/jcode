@@ -35,6 +35,25 @@ where
     Ok(T::deserialize(value).ok())
 }
 
+/// Deserialize an optional value of any type, treating a value of the wrong
+/// type (a string where a number belongs, say) as "not configured".
+pub(crate) fn lenient_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw<T> {
+        Value(T),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Raw<T>>::deserialize(deserializer)? {
+        Some(Raw::Value(value)) => Some(value),
+        _ => None,
+    })
+}
+
 /// Regression tests for issue #689: an unrecognized value in one `[display]`
 /// enum field must not discard the rest of the user's configuration.
 #[cfg(test)]

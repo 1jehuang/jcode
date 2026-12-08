@@ -441,7 +441,10 @@ pub(crate) fn redraw_interval_with_policy_and_animation(
     policy: &crate::perf::TuiPerfPolicy,
     animation_on_screen: bool,
 ) -> Duration {
-    let interval = redraw_interval_focused_policy(state, policy, animation_on_screen);
+    let mut interval = redraw_interval_focused_policy(state, policy, animation_on_screen);
+    if state.status_line_pending() {
+        interval = interval.min(REDRAW_IDLE);
+    }
     if state.client_focused() || state.copy_selection_edge_autoscroll_active() {
         interval
     } else {
