@@ -490,12 +490,14 @@ impl App {
         if let Some(stashed) = self.stashed_input.take() {
             let current_input = std::mem::replace(&mut self.input, stashed.input);
             let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed.cursor_pos);
-            // Chips stay with the text they are attached to. The incoming
-            // text is restored first, reset_tab_completion prunes the
-            // outgoing chips against it, then the stash's chips are
-            // re-attached after the prune (voice-stash ordering, greptile A3).
+            // Chips travel with their own text. Snapshot the outgoing chips
+            // before the incoming text lands: reset_tab_completion prunes
+            // against whatever is in the composer, so pruning the outgoing
+            // draft against the incoming text would strip its attachments
+            // (greptile: swapped drafts lose attachments).
+            let outgoing_chips = std::mem::take(&mut self.file_chips);
+            self.file_chips = stashed.file_chips;
             self.reset_tab_completion();
-            let current_chips = std::mem::replace(&mut self.file_chips, stashed.file_chips);
             self.sync_model_picker_preview_from_input();
             if current_input.is_empty() {
                 self.set_status_notice("📋 Input restored from stash");
@@ -503,7 +505,7 @@ impl App {
                 self.stashed_input = Some(InputUndoEntry {
                     input: current_input,
                     cursor_pos: current_cursor,
-                    file_chips: current_chips,
+                    file_chips: outgoing_chips,
                 });
                 self.set_status_notice("📋 Swapped input with stash");
             }

@@ -220,6 +220,26 @@ impl Frecency {
         entry.0 += 1;
         entry.1 = now;
 
+        // The log stores running totals and `load` is last-write-wins, so
+        // appending a count at or below a count already in the shared log
+        // would clobber another terminal's higher total on its next load
+        // (greptile "terminals lose saved selections"). Merge the shared
+        // max in before writing.
+        if let Some(file) = &self.file
+            && let Ok(lines) = std::fs::read_to_string(file)
+        {
+            let shared_max = lines
+                .lines()
+                .filter_map(|line| serde_json::from_str::<FrecencyEntry>(line).ok())
+                .filter(|rec| rec.path == path)
+                .map(|rec| rec.frequency)
+                .max()
+                .unwrap_or(0);
+            if shared_max > entry.0 {
+                entry.0 = shared_max;
+            }
+        }
+
         // Append to log (best-effort).
         if let Some(file) = &self.file {
             if let Some(parent) = file.parent() {
@@ -239,25 +259,40 @@ impl Frecency {
             }
         }
 
-        // Compact if we exceed the cap.
-        if self.data.len() > MAX_FRECENCY_ENTRIES * 2 {
+        // Compact when the map doubles the cap, or when the log file itself
+        // passes a byte ceiling: many records for few distinct paths grow
+        // the file without ever tripping the distinct-path check (greptile
+        // "ranking logs grow without cleanup").
+        if self.data.len() > MAX_FRECENCY_ENTRIES * 2 || self.log_too_big() {
             self.compact();
         }
     }
 
+    /// Log compaction ceiling: ~256 KB of JSONL.
+    const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+    fn log_too_big(&self) -> bool {
+        self.file
+            .as_deref()
+            .and_then(|f| std::fs::metadata(f).ok())
+            .is_some_and(|m| m.len() > Self::MAX_LOG_BYTES)
+    }
+
     /// Load frecency entries from the JSONL log (last-write-wins per path).
+    /// Reads line-by-line so a large log never doubles the caller's memory
+    /// (greptile).
     pub(super) fn load(&mut self) {
         let Some(file) = &self.file else {
             return;
         };
-        let Ok(reader) = std::fs::File::open(file).and_then(|f| {
-            std::io::BufReader::new(f)
-                .lines()
-                .collect::<std::io::Result<Vec<_>>>()
-        }) else {
+        let Ok(reader) = std::fs::File::open(file).map(|f| std::io::BufReader::new(f).lines())
+        else {
             return;
         };
         for line in reader {
+            let Ok(line) = line else {
+                continue;
+            };
             let Ok(entry) = serde_json::from_str::<FrecencyEntry>(&line) else {
                 continue;
             };
@@ -265,8 +300,10 @@ impl Frecency {
             self.data
                 .insert(entry.path, (entry.frequency, entry.last_open));
         }
-        // Trim to cap on load.
-        if self.data.len() > MAX_FRECENCY_ENTRIES {
+        // Trim to cap on load, and also by raw log size: a log with many
+        // records for few paths grows without tripping the distinct-path
+        // check (greptile).
+        if self.data.len() > MAX_FRECENCY_ENTRIES || self.log_too_big() {
             self.compact();
         }
     }

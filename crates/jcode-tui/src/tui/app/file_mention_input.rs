@@ -171,11 +171,13 @@ impl App {
         }
 
         // Filter out section headers (empty cmd) and the "building index"
-        // hint row — neither is a real completion target.
+        // hint row — neither is a real completion target. Directory rows keep
+        // their trailing '/' so Tab enters the folder on the next lookup
+        // instead of stripping it and searching the parent (greptile).
         let paths: Vec<&str> = suggestions
             .iter()
             .filter(|(s, _)| !s.is_empty() && !s.starts_with('⏳'))
-            .map(|(s, _)| s.trim_end_matches('/'))
+            .map(|(s, _)| s.as_str())
             .collect();
         // A popover with only sentinel rows (headers, hint) has nothing to
         // complete: cycling would divide by zero and completing would insert
@@ -185,6 +187,17 @@ impl App {
         }
 
         // Step 1: longest common prefix (if it's longer than the current query).
+        if let Some(common) = common_prefix(&paths)
+            && common.len() > query.len()
+            && common.starts_with(&query)
+            && common.chars().any(|c| c.is_whitespace())
+        {
+            // A path with whitespace cannot stay a mention token (the query
+            // ends at the first space), so commit it as an attachment right
+            // away: same chip-recording path as Enter acceptance (greptile
+            // "spaced paths lose completion").
+            return self.commit_completion_as_chip(&common);
+        }
         if let Some(common) = common_prefix(&paths)
             && common.len() > query.len()
             && common.starts_with(&query)
@@ -222,7 +235,7 @@ impl App {
                     .file_mention_suggestions_for_query(base)
                     .into_iter()
                     .filter(|(s, _)| !s.is_empty() && !s.starts_with('⏳'))
-                    .map(|(s, _)| s.trim_end_matches('/').to_string())
+                    .map(|(s, _)| s.to_string())
                     .collect();
                 if base_paths.is_empty() {
                     paths.iter().map(|s| s.to_string()).collect()
@@ -240,6 +253,13 @@ impl App {
         *next_index = cycle_idx + 1;
 
         let chosen = cycle_list[cycle_idx].clone();
+        if chosen.chars().any(|c| c.is_whitespace()) {
+            // Spaced path: the mention token dies at the first space, so a
+            // plain Tab completion would leave dead text with no chip. Commit
+            // it as an attachment instead (greptile "spaced paths lose
+            // completion").
+            return self.commit_completion_as_chip(&chosen);
+        }
         if let Some((new_input, new_cursor)) =
             crate::tui::ui::input_ui::tab_complete_at(&self.input, self.cursor_pos, &chosen)
         {
@@ -250,6 +270,32 @@ impl App {
         }
 
         false
+    }
+
+    /// Commit a completion as a real attachment: drop the `@`, insert the
+    /// plain path, and record the chip exactly like Enter acceptance does in
+    /// `accept_selected_command_suggestion` (state_ui_input_helpers.rs).
+    fn commit_completion_as_chip(&mut self, path: &str) -> bool {
+        let rel_path = path.trim_end_matches('/').trim_end_matches(" >");
+        if rel_path.is_empty() {
+            return false;
+        }
+        self.file_chips.push(PathBuf::from(rel_path));
+        self.file_mention_cache
+            .borrow_mut()
+            .record_file_open(std::sync::Arc::from(rel_path));
+        let Some((new_input, new_cursor)) =
+            crate::tui::ui::input_ui::accept_completion_at(&self.input, self.cursor_pos, rel_path)
+        else {
+            self.file_chips.pop();
+            return false;
+        };
+        self.remember_input_undo_state();
+        self.input = new_input;
+        self.cursor_pos = new_cursor;
+        self.tab_completion_state = None;
+        self.command_suggestion_selected = 0;
+        true
     }
 
     /// Remove file chips whose paths no longer appear in the input text.

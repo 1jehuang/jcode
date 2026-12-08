@@ -284,6 +284,24 @@ pub(super) fn show_all_files(
             });
         }
     }
+    // A fresh git-based index contains only file entries, so top-level
+    // folders under which every file lives would otherwise never show on a
+    // bare `@` (greptile). Derive the folder rows from indexed paths.
+    for entry in index.entries.iter().chain(index.lazy_entries.iter()) {
+        if let Some(slash) = entry.path.find('/')
+            && let Some(dir) = entry.path.get(..slash)
+            && !dir.starts_with('.')
+            && seen_paths.insert(Arc::from(dir))
+        {
+            root_dirs.push(FileMatch {
+                score: 30.0,
+                path: Arc::from(dir),
+                is_directory: true,
+                is_recent: false,
+                is_likely_binary: false,
+            });
+        }
+    }
     results.extend(root_dirs);
     results.extend(root_files);
     results.truncate(max_results);
@@ -415,7 +433,7 @@ pub(super) fn search_in_index(
 const DEFAULT_MAX_FILES: usize = 5_000;
 
 /// Resolve the effective index-file cap from the cached global config.
-fn effective_max_files() -> usize {
+pub(super) fn effective_max_files() -> usize {
     let configured = crate::config::config().file_mention.max_files;
     if configured == 0 {
         DEFAULT_MAX_FILES
@@ -617,8 +635,14 @@ pub(super) async fn build_path_index(cwd: &Path, progress: &Arc<AtomicUsize>) ->
     let mut entries = Vec::with_capacity(file_paths.len());
     let mut path_to_index = HashMap::with_capacity(file_paths.len());
 
-    for (i, path_str) in file_paths.iter().enumerate() {
+    for path_str in file_paths.iter() {
         let p = Path::new(path_str);
+        // A git-tracked symlink may point at a private file outside the
+        // workspace; the picker must not offer it and send-time reads must
+        // not follow the link (greptile security).
+        if std::fs::symlink_metadata(cwd.join(p)).is_ok_and(|m| !m.is_file()) {
+            continue;
+        }
         let filename: Arc<str> = p
             .file_name()
             .and_then(|n| n.to_str())
@@ -638,7 +662,7 @@ pub(super) async fn build_path_index(cwd: &Path, progress: &Arc<AtomicUsize>) ->
             char_bag: CharBag::from(path_str),
         };
 
-        path_to_index.insert(entry.path.clone(), i);
+        path_to_index.insert(entry.path.clone(), entries.len());
         entries.push(entry);
     }
 
