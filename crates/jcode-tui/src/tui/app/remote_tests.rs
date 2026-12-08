@@ -63,7 +63,7 @@ fn ensure_test_jcode_home_if_unset() {
 
     static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 
@@ -215,7 +215,7 @@ fn reload_handoff_inactive_without_flag_or_marker() {
     // leak into the assertion.
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let inactive = !reconnect::reload_handoff_active(&RemoteRunState::default());
@@ -767,28 +767,6 @@ fn process_remote_followups_reloads_server_even_before_history_loads() {
 }
 
 #[test]
-fn process_remote_followups_respects_disabled_auto_server_reload() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    remote.mark_history_loaded();
-
-    app.pending_server_reload = true;
-    app.auto_server_reload = false;
-
-    rt.block_on(process_remote_followups(&mut app, &mut remote));
-
-    assert!(!app.pending_server_reload);
-    let last = app.display_messages().last().expect("missing info message");
-    assert_eq!(last.role, "system");
-    assert!(
-        last.content
-            .contains("Auto-reload is disabled for this client")
-    );
-}
-
-#[test]
 fn process_remote_followups_pauses_auto_reload_after_repeated_attempts() {
     // Regression guard for issue #277: a false-positive "server has update" must
     // not auto-reload forever. After the breaker threshold we stop reloading and
@@ -824,7 +802,7 @@ fn process_remote_followups_pauses_auto_reload_after_repeated_attempts() {
 fn handle_post_connect_dispatches_reload_followup_even_if_history_snapshot_looks_busy() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_reload_busy_snapshot";

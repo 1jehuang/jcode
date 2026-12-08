@@ -26,7 +26,7 @@ use jcode_provider_antigravity_runtime::AntigravityProvider;
 /// well over a minute to return a single completion). The override applies a floor
 /// so it can only extend, never shorten, the built-in deadline.
 fn smoke_timeout(default_secs: u64) -> std::time::Duration {
-    let secs = std::env::var("JCODE_LIVE_SMOKE_TIMEOUT_SECS")
+    let secs = jcode_env::var("JCODE_LIVE_SMOKE_TIMEOUT_SECS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map(|override_secs| override_secs.max(default_secs))
@@ -1877,7 +1877,7 @@ mod live_gemini_thought_tests {
     #[tokio::test]
     #[ignore = "requires live Antigravity OAuth credentials and network access"]
     async fn live_antigravity_gemini_streams_thoughts() {
-        let model = std::env::var("JCODE_LIVE_ANTIGRAVITY_MODEL")
+        let model = jcode_env::var("JCODE_LIVE_ANTIGRAVITY_MODEL")
             .unwrap_or_else(|_| "gemini-3-flash".to_string());
         let stage = run_live_antigravity_native_reasoning_smoke(&model)
             .await
@@ -1907,7 +1907,7 @@ mod live_gemini_thought_tests {
     #[ignore = "requires live Gemini OAuth credentials and network access"]
     async fn live_gemini_code_assist_streams_thoughts() {
         let provider = GeminiProvider::new();
-        let model = std::env::var("JCODE_LIVE_GEMINI_MODEL")
+        let model = jcode_env::var("JCODE_LIVE_GEMINI_MODEL")
             .unwrap_or_else(|_| "gemini-2.5-pro".to_string());
         provider
             .set_model(&model)

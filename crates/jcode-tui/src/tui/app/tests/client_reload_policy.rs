@@ -18,7 +18,7 @@ fn with_policy(
             "JCODE_AUTO_RELOAD_LOOP_GUARD",
             "JCODE_ALLOW_SERVER_VERSION_MISMATCH",
         ]);
-        crate::env::set_var("JCODE_GLOBAL_HOME", std::env::var_os("JCODE_HOME").unwrap());
+        crate::env::set_var("JCODE_GLOBAL_HOME", jcode_env::var_os("JCODE_HOME").unwrap());
         crate::env::remove_var("JCODE_AUTO_RELOAD_LOOP_GUARD");
         crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
         for (name, enabled) in [
@@ -67,7 +67,7 @@ fn client_reload_policy_constructor_captures_handoff_without_changing_config() {
                         app.auto_server_reload, expected,
                         "configured={configured}, resume={resume}, resuming={resuming}, fast={fast}"
                     );
-                    assert!(std::env::var_os("JCODE_RELOAD_FAST_START").is_none());
+                    assert!(jcode_env::var_os("JCODE_RELOAD_FAST_START").is_none());
                 });
             }
         }

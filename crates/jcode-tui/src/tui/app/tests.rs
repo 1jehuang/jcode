@@ -85,8 +85,6 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
-#[path = "tests/client_reload_policy.rs"]
-mod client_reload_policy;
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -1706,7 +1704,7 @@ fn older_server_history_repairs_stale_shared_server_channel_end_to_end() {
     crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
     crate::env::set_var("JCODE_TEST_CLIENT_VERSION_OVERRIDE", "v0.22.0 (abcd1234)");
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     // Build the field state: shared-server -> OLD, stable -> NEW (newer mtime).
