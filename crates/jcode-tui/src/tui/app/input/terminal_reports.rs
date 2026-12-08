@@ -51,7 +51,7 @@ pub(in crate::tui::app) fn strip_terminal_control_sequences(
                     // Unterminated: the rest is a truncated sequence, drop it.
                     None => index = bytes.len(),
                 }
-            } else if index < bytes.len() {
+            } else if index < bytes.len() && bytes[index].is_ascii() {
                 // Two-character escape such as ESC O or ESC ].
                 index += 1;
             }

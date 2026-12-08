@@ -1,7 +1,9 @@
 use super::BackgroundTaskManager;
-use crate::bus::BackgroundTaskStatus;
+use crate::background::{TaskResult, TaskStatusFile};
+use crate::bus::{BackgroundTaskStatus, Bus, BusEvent};
 use anyhow::Result;
 use tempfile::tempdir;
+use tokio::time::Duration;
 
 #[test]
 fn adopted_task_status_writer_replaces_open_reader() -> Result<()> {
@@ -265,7 +267,7 @@ fn explicit_cancel_waits_for_initial_publication_before_finishing_status() -> Re
 async fn cancellation_preserves_finished_result_while_output_is_being_read() -> Result<()> {
     use crate::background::TaskResult;
     use crate::bus::{Bus, BusEvent};
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+    use std::{io::Write, time::Duration};
 
     for result in [
         TaskResult::completed(Some(0)),
@@ -284,11 +286,14 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
                 true,
                 true,
                 |output| async move {
-                    let path = CString::new(output.as_os_str().as_bytes())?;
-                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
+                    anyhow::ensure!(
+                        jcode_env::command("mkfifo")
+                            .args(["-m", "600"])
+                            .arg(output)
+                            .status()?
+                            .success(),
+                        "mkfifo fixture failed"
+                    );
                     let _ = ready_tx.send(());
                     Ok(result)
                 },
@@ -514,4 +519,80 @@ fn cancelled_status_read_still_delivers_detached_completion() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
+}
+
+#[tokio::test]
+async fn adopted_task_completion_replaces_status_without_mutating_an_open_reader() -> Result<()> {
+    use std::io::Read;
+
+    for adopted in [false, true] {
+        let tmp = tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+        let mut events = Bus::global().subscribe();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let info = if adopted {
+            let handle = tokio::spawn(async move {
+                finish_rx.await?;
+                Ok(jcode_tool_types::ToolOutput::new("done"))
+            });
+            manager.adopt("bash", "status-reader", handle).await
+        } else {
+            manager
+                .spawn("bash", "status-reader", |_| async move {
+                    finish_rx.await?;
+                    Ok(TaskResult::completed(Some(0)))
+                })
+                .await
+        };
+
+        // Hold a reader open across completion, without relying on disk timing.
+        let mut reader = std::fs::File::open(&info.status_file)?;
+        finish_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                    && event.task_id == info.task_id
+                {
+                    break;
+                }
+            }
+        })
+        .await?;
+
+        let mut snapshot = String::new();
+        reader.read_to_string(&mut snapshot)?;
+        let prior: TaskStatusFile = serde_json::from_str(&snapshot)?;
+        assert_eq!(prior.status, BackgroundTaskStatus::Running);
+        assert_eq!(
+            manager.status(&info.task_id).await.unwrap().status,
+            BackgroundTaskStatus::Completed
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn status_writes_buffer_bytes_and_name_temps_for_cleanup() -> Result<()> {
+    struct InspectTemporary<'a>(&'a std::path::Path);
+    impl serde::Serialize for InspectTemporary<'_> {
+        fn serialize<S: serde::Serializer>(
+            &self,
+            serializer: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
+            let result = serde::Serialize::serialize("buffered snapshot", serializer)?;
+            let entries: Vec<_> = std::fs::read_dir(self.0).unwrap().collect();
+            assert_eq!(entries.len(), 1);
+            let temporary = entries[0].as_ref().unwrap();
+            assert_eq!(temporary.path().extension().unwrap(), "tmp");
+            assert_eq!(temporary.metadata().unwrap().len(), 0);
+            Ok(result)
+        }
+    }
+
+    let tmp = tempdir()?;
+    let path = tmp.path().join("task.status.json");
+    BackgroundTaskManager::persist_status_file(&path, &InspectTemporary(tmp.path()))?;
+    assert_eq!(std::fs::read_to_string(&path)?, "\"buffered snapshot\"");
+    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
+    Ok(())
 }

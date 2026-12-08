@@ -134,21 +134,36 @@ sandbox itself, so sandbox size is still a per-project setting.
 
 ## Where the execution environment runs
 
-The account backend already runs on Cloudflare, so Cloudflare Containers and
-the Sandbox SDK are the first candidate. From their documentation, not yet
-tried here:
+Decision (2026-12-04): everything runs on our own AWS infrastructure, not a
+third-party sandbox platform. Execution environments are microVMs on the same
+kind of pool hosts the hosted justrust fleet already runs
+(`~/justrust-cloud/docs/shared-build-pool.md`): large EC2 hosts running Cloud
+Hypervisor, one microVM per active environment.
 
-| Property | Cloudflare Containers / Sandbox | Effect |
+| Property | Plan on the AWS pool | Reused from the build pool |
 | --- | --- | --- |
-| Start | on demand from a Durable Object, sleeps when idle | fits per-session lifetime |
-| Size cap | custom types up to 4 vCPU, 12 GiB, 20 GB disk | enough for edit and grep, not for large builds |
-| Disk | fresh after sleep | workspace must be restored: snapshot or re-clone |
-| Exec | `exec()` with stdout, stderr, exit code | carries the worker's stdio |
+| Isolation | one Cloud Hypervisor microVM per environment, account-scoped | slot launcher, isolation tests |
+| Start | on demand when a session needs tools, stopped when idle | warm pool hosts, no per-user EC2 boot |
+| Size | small by default (edit, grep, light commands), per-project override | balloon with free page reporting |
+| Disk | per-account encrypted image, kept across sleeps | elastic pool storage, workspace snapshots |
+| Builds | Rust goes to the build fleet over the private network | same hosts or same VPC |
+| Exec | worker stdio carried by the pool agent to the runtime | pool agent and router |
 
-Alternatives: the existing ephemeral machines API (already built, full VMs,
-slow to start, no per-request billing), Fly Machines, Modal, or a Firecracker
-pool on the build fleet. The seam does not care, which is the point: pick by
-cost and start time after measuring.
+Because the disk image persists per account, workspace persistence becomes
+"reattach the image", not "restore a snapshot or re-clone". Snapshots to EBS
+or S3 are backups and the path for moving an account between hosts.
+
+Long-term target: the sandbox is Framekernel (`~/rust-kernel`,
+github.com/1jehuang/framekernel), a Rust kernel running directly on AWS
+`.metal` hosts with tenants isolated by the kernel instead of per-tenant VMs.
+It gives ~0-5 MB idle RAM per tenant, one shared page cache, and CoW
+snapshots for freeze/thaw. It is not production ready (P0 isolation not
+verified end to end, Jcode not yet run in the guest). The microVM pool above is
+the interim host. Keep the worker protocol unchanged so the swap only replaces
+what starts the worker.
+
+Alternative kept for comparison: the existing ephemeral machines API (full
+EC2 VMs, already built, slow to start). The seam does not care.
 
 The agent runtime is a long-lived Rust process holding a streaming model
 connection, a session and MCP children. It does not fit a Worker isolate. It
@@ -157,11 +172,10 @@ session state written to durable storage so it can stop between turns.
 
 ## Open problems, in order
 
-1. **Workspace persistence.** With ephemeral disk, every wake needs the
-   checkout back, including uncommitted changes and untracked files. Options:
-   platform snapshots, an object-store tarball per session, or a git ref the
-   sandbox pushes to on idle. This decides cold-start time more than anything
-   else.
+1. **Workspace persistence.** Per-account disk images on the pool keep
+   uncommitted and untracked files across sleeps. Open: image placement when
+   a pool host is full or lost, and backup cadence. Measure wake time with a
+   reattached image.
 2. **Runtime placement and state.** Sessions are files under `~/.jcode` and
    in-memory state in one server. A stoppable runtime needs them in a store.
 3. **Credentials.** The sandbox needs git and build credentials but no model
@@ -179,6 +193,10 @@ session state written to durable storage so it can stop between turns.
 2. Stream tool output over the protocol, and forward commands that outlive
    the worker's foreground limit.
 3. Per-session workers and an environment-aware system prompt.
-4. Deploy the worker in one Cloudflare sandbox behind a relay, and measure
+4. Run the worker in one microVM on an AWS pool host behind the runtime, and measure
    cold start, per-call latency and workspace restore time.
 5. Decide workspace persistence from those measurements.
+
+### Optional idle worker auto-close
+
+Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.

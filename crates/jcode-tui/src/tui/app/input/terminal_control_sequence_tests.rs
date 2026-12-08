@@ -1,5 +1,22 @@
 use super::strip_terminal_control_sequences;
 
+#[test]
+fn stray_escape_preserves_adjacent_unicode_in_pasted_input() {
+    use crate::tui::app::tests::create_test_app;
+    for ch in ["é", "界", "🎉"] {
+        for (text, expected) in [
+            (format!("a\x1b{ch}z"), format!("a{ch}z")),
+            (format!("\u{9d}a\x1b{ch}\u{9c}z"), format!("a{ch}z")),
+        ] {
+            let mut app = create_test_app();
+            app.set_input_for_test("draft ");
+            app.handle_paste(text);
+            assert_eq!(app.input(), format!("draft {expected}"));
+            assert_eq!(app.cursor_pos, app.input.len());
+        }
+    }
+}
+
 /// Remnants of terminal reports must never reach the composer (#540).
 #[test]
 fn strips_escape_and_bare_report_remnants() {
