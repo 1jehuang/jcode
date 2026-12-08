@@ -544,6 +544,7 @@ mod tests {
                     let mut reader = BufReader::new(&mut sock);
                     let mut auth = String::new();
                     let mut saw_te = false;
+                    let mut content_length = 0usize;
                     loop {
                         let mut line = String::new();
                         if reader.read_line(&mut line).await.unwrap_or(0) == 0
@@ -560,15 +561,25 @@ mod tests {
                             if key == "transfer-encoding" {
                                 saw_te = true;
                             }
+                            if key == "content-length" {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
                         }
                     }
+                    let mut body = vec![0u8; content_length];
+                    if content_length > 0 {
+                        let _ = reader.read_exact(&mut body).await;
+                    }
                     drop(reader);
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nX-Jcode-Saw-Te: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{auth}",
+                    let mut resp = format!(
+                        "HTTP/1.1 200 OK\r\nX-Jcode-Saw-Te: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         if saw_te { "yes" } else { "no" },
-                        auth.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                        auth.len() + body.len()
+                    )
+                    .into_bytes();
+                    resp.extend_from_slice(auth.as_bytes());
+                    resp.extend_from_slice(&body);
+                    let _ = sock.write_all(&resp).await;
                     let _ = sock.flush().await;
                 });
             }
@@ -581,7 +592,7 @@ mod tests {
         grant: Option<&str>,
         provider: Option<&str>,
     ) -> String {
-        send_raw_proxy_request(proxy, grant, provider, "").await
+        send_raw_proxy_request(proxy, grant, provider, "", &[]).await
     }
 
     async fn send_raw_proxy_request(
@@ -589,6 +600,7 @@ mod tests {
         grant: Option<&str>,
         provider: Option<&str>,
         extra_headers: &str,
+        body: &[u8],
     ) -> String {
         let mut sock = TcpStream::connect(proxy).await.unwrap();
         let mut req = String::from("POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n");
@@ -599,8 +611,14 @@ mod tests {
             req.push_str(&format!("{PROVIDER_HEADER}: {p}\r\n"));
         }
         req.push_str(extra_headers);
+        if !body.is_empty() {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
         req.push_str("\r\n");
         sock.write_all(req.as_bytes()).await.unwrap();
+        if !body.is_empty() {
+            sock.write_all(body).await.unwrap();
+        }
         sock.flush().await.unwrap();
         let mut resp = String::new();
         sock.read_to_string(&mut resp).await.unwrap();
@@ -784,6 +802,7 @@ mod tests {
             Some(grant.expose()),
             None,
             "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+            &[],
         )
         .await;
         assert!(resp.contains("400 Bad Request"), "{resp}");
@@ -812,6 +831,7 @@ mod tests {
             Some(grant.expose()),
             None,
             "Content-Length: 12abc\r\n",
+            &[],
         )
         .await;
         assert!(resp.contains("400 Bad Request"), "{resp}");
@@ -842,7 +862,7 @@ mod tests {
             "Content-Length: 6\r\nContent-Length: 5\r\n",
         ] {
             let resp =
-                send_raw_proxy_request(proxy.addr(), Some(grant.expose()), None, extra).await;
+                send_raw_proxy_request(proxy.addr(), Some(grant.expose()), None, extra, &[]).await;
             assert!(resp.contains("400 Bad Request"), "{resp}");
             assert!(
                 resp.contains("conflicting duplicate content-length"),
@@ -869,16 +889,24 @@ mod tests {
         let grant = signer.issue(&tenant, "anthropic", 60);
 
         // Same value twice is a legal if redundant framing; the request goes
-        // through with the body read per the single agreed length.
+        // through with the body read per the single agreed length and the
+        // forwarded bytes must arrive upstream intact.
+        let body = b"{\"model\":\"claude-4\",\"prompt\":\"hello\"}";
         let resp = send_raw_proxy_request(
             proxy.addr(),
             Some(grant.expose()),
             None,
-            "Content-Length: 0\r\nContent-Length: 0\r\n",
+            "Content-Length: 37\r\nContent-Length: 37\r\n",
+            body,
         )
         .await;
         assert!(resp.contains("200 OK"), "{resp}");
         assert!(resp.contains("Bearer CANARY_SECRET_A"), "{resp}");
+        let echoed = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        assert!(
+            echoed.ends_with("{\"model\":\"claude-4\",\"prompt\":\"hello\"}"),
+            "{resp}"
+        );
     }
 
     #[tokio::test]
@@ -903,6 +931,7 @@ mod tests {
             Some(grant.expose()),
             None,
             "Transfer-Encoding: chunked\r\n",
+            &[],
         )
         .await;
         assert!(resp.contains("200 OK"), "{resp}");
