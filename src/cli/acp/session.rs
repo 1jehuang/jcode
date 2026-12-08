@@ -104,6 +104,22 @@ impl DaemonSession {
         self
     }
 
+    /// Test-only: set every mapper knob in one call, mirroring the live
+    /// `initialize` reconfiguration that happens once capabilities are known.
+    #[cfg(test)]
+    pub(super) fn reconfigure_mapper_for_tests(
+        self,
+        profile: AcpProfile,
+        notices_enabled: bool,
+        compaction_enabled: bool,
+    ) -> Self {
+        self.mapper
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reconfigure(profile, notices_enabled, false, compaction_enabled, false);
+        self
+    }
+
     /// Adopt the daemon-assigned session id on the probe session used during
     /// subscribe/attach, keeping the read pump and request counter.
     pub(super) fn finalize(mut self, session_id: String) -> Self {
@@ -193,6 +209,17 @@ impl DaemonSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .notices_enabled();
+        }
+        // A Compaction the mapper downgrades to a plain agent message is
+        // conversation text and must wait for the next prompt, like any
+        // other chat turn; supported compaction updates stay forwardable
+        // because they are session-level, not conversation history.
+        if matches!(event, ServerEvent::Compaction { .. }) {
+            return self
+                .mapper
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .compaction_becomes_text();
         }
         matches!(
             event,
