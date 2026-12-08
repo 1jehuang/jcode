@@ -9,7 +9,13 @@ fn opencode_db_metadata_skips_invalid_json() {
     let dir = tempfile::tempdir().unwrap();
     let path = fixture_path(&dir);
     let db = fixture::standard(&path);
-    for model in [None, Some("{"), Some(r#"{"providerID":null,"id":null}"#)] {
+    for model in [
+        None,
+        Some("{"),
+        Some(r#"{"providerID":null,"id":null}"#),
+        Some(r#"{"providerID":17,"id":false}"#),
+        Some(r#"{"providerID":{},"id":[]}"#),
+    ] {
         db.0.execute(
             "UPDATE session SET model = ?1 WHERE id = 'ses_main'",
             [model],
@@ -512,4 +518,60 @@ fn opencode_db_preview_skips_malformed_messages_before_applying_limit() {
         assert!(messages[1].text.contains("hi from assistant"));
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn opencode_db_search_preserves_escaped_paths_and_quotes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture_path(&dir);
+    let f = fixture::Fixture::create(&path);
+    for (id, output) in [
+        ("path", r"C:\repo"),
+        ("quote", r#"say "hello""#),
+        ("unicode", "日本語"),
+        ("plain", "unrelated"),
+    ] {
+        f.session(id, None, "Chat", "/fixture", "p", "m", 3000, None)
+            .message(id, id, "assistant", 100)
+            .part(
+                id,
+                id,
+                id,
+                serde_json::json!({"type":"tool","state":{"output":output}}),
+            );
+    }
+    let ids = vec![
+        "path".into(),
+        "quote".into(),
+        "unicode".into(),
+        "plain".into(),
+    ];
+    for (id, term) in [
+        ("path", r"C:\repo"),
+        ("quote", r#"say "hello""#),
+        ("unicode", "日本語"),
+    ] {
+        let candidates = sessions_matching_terms(&path, &ids, &[term.into()], 1, true).unwrap();
+        let matches: Vec<_> = candidates
+            .into_iter()
+            .filter(|candidate| {
+                load_search_messages(&path, candidate, true)
+                    .unwrap()
+                    .iter()
+                    .any(|message| message.text.contains(term))
+            })
+            .collect();
+        assert_eq!(matches, vec![id.to_string()]);
+        assert!(
+            load_search_messages(&path, id, false)
+                .unwrap()
+                .iter()
+                .all(|message| !message.text.contains(term))
+        );
+        assert!(
+            sessions_matching_terms(&path, &["plain".into()], &["missing".into()], 1, true)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

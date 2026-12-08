@@ -155,8 +155,8 @@ fn ms(value: Option<i64>) -> Option<DateTime<Utc>> {
 }
 
 const SESSION_COLUMNS: &str = "s.id, s.title, s.directory, \
-     CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.providerID') END, \
-     CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.id') END, \
+     CASE WHEN json_valid(s.model) THEN CASE WHEN json_type(s.model, '$.providerID') = 'text' THEN json_extract(s.model, '$.providerID') END END, \
+     CASE WHEN json_valid(s.model) THEN CASE WHEN json_type(s.model, '$.id') = 'text' THEN json_extract(s.model, '$.id') END END, \
      s.time_created, s.time_updated, \
      (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id)";
 
@@ -241,7 +241,7 @@ pub(crate) fn load_import_messages(
     let db = open(path)?;
     let mut stmt = db.prepare(
         "SELECT id, time_created, json_extract(data, '$.role'), \
-         json_extract(data, '$.providerID'), json_extract(data, '$.modelID') \
+         CASE WHEN json_type(data, '$.providerID') = 'text' THEN json_extract(data, '$.providerID') END, CASE WHEN json_type(data, '$.modelID') = 'text' THEN json_extract(data, '$.modelID') END \
          FROM message WHERE session_id = ?1 \
          AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END IN ('user', 'assistant') \
          ORDER BY time_created DESC, id DESC",
@@ -420,8 +420,8 @@ fn load_messages_with(
     let mut stmt = db.prepare(
         "SELECT m.id, m.time_created, \
                 json_extract(m.data, '$.role'), \
-                json_extract(m.data, '$.providerID'), \
-                json_extract(m.data, '$.modelID'), \
+                CASE WHEN json_type(m.data, '$.providerID') = 'text' THEN json_extract(m.data, '$.providerID') END, \
+                CASE WHEN json_type(m.data, '$.modelID') = 'text' THEN json_extract(m.data, '$.modelID') END, \
                 json_extract(p.data, '$.type'), \
                 CASE WHEN json_extract(p.data, '$.type') = 'text' \
                      THEN json_extract(p.data, '$.text') ELSE p.data END \
@@ -515,7 +515,7 @@ fn search_part_texts(json: &str) -> Vec<String> {
 /// per-message matcher, which needs the same terms inside one message).
 /// SQLite only folds ASCII case. Non-ASCII query terms are assumed present,
 /// and parts containing Unicode bypass filtering so Rust's Unicode lowercase
-/// matcher can decide. This also covers escaped Unicode in raw tool JSON.
+/// matcher can decide. Parts with JSON escapes also bypass filtering when searching raw tool JSON.
 pub fn sessions_matching_terms(
     path: &Path,
     session_ids: &[String],
@@ -562,7 +562,7 @@ pub fn sessions_matching_terms(
         .join(", ");
     let sql = format!(
         "SELECT p.session_id, {hits}, \
-         MAX(length(CAST({field} AS BLOB)) != length({field}) OR instr({field}, '\\u') > 0) \
+         MAX(length(CAST({field} AS BLOB)) != length({field}) OR instr({field}, '\\') > 0) \
          FROM part p \
          WHERE p.session_id IN ({ids}) AND CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END IN {types} \
          GROUP BY p.session_id"
@@ -577,8 +577,8 @@ pub fn sessions_matching_terms(
     let mut rows = stmt.query(values.as_slice())?;
     while let Some(row) = rows.next()? {
         let hits = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
-        let has_unicode: bool = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
-        if has_unicode || hits.max(0) as usize >= needed {
+        let needs_decoding: bool = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
+        if needs_decoding || hits.max(0) as usize >= needed {
             matched.insert(row.get(0)?);
         }
     }

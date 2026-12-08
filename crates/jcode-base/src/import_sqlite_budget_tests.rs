@@ -573,3 +573,41 @@ fn sqlite_history_read_failure_falls_back_and_is_preserved_when_no_copy_exists()
         }
     }
 }
+
+#[test]
+fn sqlite_import_preserves_history_with_nonstring_route_metadata() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(temp.path());
+    let path = temp.path().join("opencode.db");
+    let f = fixture(&path);
+    add(&f, 0, "healthy user text");
+    add(&f, 1, "healthy assistant text");
+    for value in [json!(17), json!(false), json!({}), json!([]), json!(null)] {
+        let model = json!({"providerID":value,"id":value});
+        f.0.execute("UPDATE session SET model = ?1", [model.to_string()])
+            .unwrap();
+        let message = json!({"role":"assistant","providerID":value,"modelID":value});
+        f.0.execute(
+            "UPDATE message SET data = ?1 WHERE id = 'm00001'",
+            [message.to_string()],
+        )
+        .unwrap();
+        let sessions = crate::opencode_db::list_sessions(&path, 10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].model_id, None);
+        assert_eq!(sessions[0].provider_id, None);
+        let preview = crate::opencode_db::load_messages(&path, "budget", None).unwrap();
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[1].model_id, None);
+        assert_eq!(preview[1].provider_id, None);
+        let imported = import_opencode_db_session(&path, "budget").unwrap();
+        assert_eq!(
+            texts(&imported),
+            vec!["healthy user text", "healthy assistant text"]
+        );
+        // Healthy message metadata still supplies the fallback route.
+        assert_eq!(imported.provider_key.as_deref(), Some("p"));
+        assert_eq!(imported.model.as_deref(), Some("m"));
+    }
+}
