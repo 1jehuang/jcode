@@ -21,29 +21,25 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 const QUERY_INTERVAL: Duration = Duration::from_secs(5);
-/// Query cadence once the terminal reported FocusLost. Regaining focus queries
-/// immediately, so a background pane only needs an occasional refresh. Dozens
-/// of parked clients each asking the terminal every five seconds also woke the
-/// terminal emulator for every one of them.
+/// Query cadence once the terminal reported FocusLost: regaining focus
+/// queries immediately; parked clients stop waking the terminal.
 const UNFOCUSED_QUERY_INTERVAL: Duration = Duration::from_secs(60);
-/// A client with no user input for this long is treated like a background
-/// pane for query cadence. Focus reports alone are not enough: a terminal may
-/// not send them, and a client that missed FocusLost believes it is focused
-/// forever. Each query also costs a reply that wakes the input thread and the
-/// event loop, which measured about one wakeup a second per parked client.
+/// No user input for this long means background-pane query cadence: focus
+/// reports alone are not enough (a terminal may not send them), and each
+/// query reply wakes the input thread and event loop, measured at about
+/// one wakeup a second per parked client.
 const INPUT_IDLE_AFTER: Duration = Duration::from_secs(60);
-/// How often to re-check whether runtime queries became enabled (config
-/// change) when nothing else needs the timer.
+/// How often to re-check whether runtime queries became enabled when
+/// nothing else needs the timer.
 const DISABLED_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
 const PREFIX_TIMEOUT: Duration = Duration::from_millis(250);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_REPORT_LEN: usize = 40;
 const CSI_TAIL_HOLD_TIMEOUT: Duration = Duration::from_millis(50);
 const CSI_TAIL_INTER_BYTE: Duration = Duration::from_millis(50);
-/// Reports the app requests fit: `REPORT_ALTERNATE_KEYS` appends up to
-/// three extra fields to a CSI u report (`[1080:1048:98;3:3u` is 18 bytes),
-/// so the body buffer must hold the `[` introducer plus the longest tail
-/// crossterm would decode.
+/// `REPORT_ALTERNATE_KEYS` appends up to three extra fields to a CSI u
+/// report (`[1080:1048:98;3:3u` is 18 bytes), so the body buffer holds
+/// the `[` introducer plus the longest decodable tail.
 const CSI_TAIL_MAX_LEN: usize = 32;
 
 static THEME_REDRAW_PENDING: AtomicBool = AtomicBool::new(false);
@@ -61,10 +57,9 @@ struct ColorReports {
     held: Vec<Event>,
     body: String,
     started: Option<Instant>,
-    /// When the last report byte was held. Fragmented replies over ssh or a
-    /// slow pty can stretch the whole introducer far past the stray-input
-    /// timeout, so expiry measures inactivity, not total duration; a genuine
-    /// lone Escape with no follow-up byte still replays on the short clock.
+    /// When the last report byte was held: fragmented replies over ssh or a
+    /// slow pty stretch the introducer past the stray-input timeout, so
+    /// expiry measures inactivity, not total duration.
     last_held: Option<Instant>,
     ready: VecDeque<Event>,
     mode: Option<ThemeMode>,
@@ -89,11 +84,11 @@ impl ColorReports {
         self.split_escape = false;
     }
 
-    /// When the in-flight report (if any) must be expired. The unrecognized
-    /// prefix keeps its inactivity clock: a slow pty can stretch the whole
-    /// introducer past the stray-input timeout. A recognized report must not
-    /// gain time from later typing, or ordinary keys after a stalled reply
-    /// would be held until they overflow MAX_REPORT_LEN and get dropped.
+    /// When the in-flight report (if any) must be expired: the unrecognized
+    /// prefix keeps its inactivity clock (a slow pty can stretch the whole
+    /// introducer past the stray-input timeout), but a recognized report must
+    /// not gain time from later typing, or keys after a stalled reply would
+    /// be held until MAX_REPORT_LEN and dropped.
     fn deadline(&self) -> Option<Instant> {
         let anchor = if self.recognized() {
             self.started
@@ -129,8 +124,8 @@ impl ColorReports {
             return;
         }
         // A read ending exactly after ESC makes crossterm emit a bare Escape
-        // key rather than an Alt chord. Reassemble only an expected query's
-        // introducer, or the terminator of a report already being consumed.
+        // key. Reassemble only an expected query's introducer, or the
+        // terminator of a report already being consumed.
         if self.split_escape {
             let plain = key.modifiers.is_empty();
             if self.body.is_empty() && key.code == KeyCode::Char(']') && plain {
@@ -239,44 +234,37 @@ fn parse_background_report(body: &str) -> Option<ThemeMode> {
 }
 
 /// Swallow keyboard/mouse/focus reports that arrive ESC-split from terminals
-/// with a partial kitty-keyboard implementation (#2140).
-///
-/// iTerm2 accepts the kitty push but writes report byte-chunks separately, so
-/// a read can land exactly after the `ESC` byte. Crossterm then emits a bare
-/// Escape press for the head and every tail byte (`[98;1:3u`, `[O`) as an
-/// insertable character, and the fragments land in the composer as garbage.
-/// A doubled escape in one write (`ESC ESC [;23M`) leaks the tail with no
-/// head at all, and a report following a completed one (`ESC[O35;49;28M`)
-/// leaks its continuation mid-sequence. Terminals that encode a report in one
-/// write never split, so this guard stays dormant for them.
+/// with a partial kitty-keyboard implementation (#2140): iTerm2 accepts the
+/// kitty push but writes report byte-chunks separately, so a read can land
+/// exactly after the `ESC` byte. Crossterm then emits a bare Escape press for
+/// the head and every tail byte (`[98;1:3u`, `[O`) as an insertable character,
+/// and the fragments land in the composer as garbage. Doubled escapes and
+/// reports following a completed one leak the same way. Terminals that encode
+/// a report in one write never split, so this guard stays dormant for them.
 ///
 /// The guard runs only while jcode owns a kitty push, and only swallows
-/// bursts that keep a 50ms inter-arrival pace: real report fragments arrive
-/// in one burst while human typing cannot sustain that cadence. After a bare
+/// bursts that keep a 50ms inter-arrival pace: report fragments arrive in
+/// one burst while human typing cannot sustain that cadence. After a bare
 /// Escape press it holds the event briefly, awaiting a continuation:
 ///
-/// * `[` at burst pace: the tail of a split CSI report, matched against the
-///   report grammar (parameters `0-9 ; : < ?`, then a final byte in
-///   `0x40..=0x7e`). Completion reconstructs what the report carried: a key
-///   event from its press half, `Esc` from the release of the escape that
-///   armed the watch, a focus event from `[I`/`[O`, an SGR mouse event, or
-///   nothing for reply noise. The held escape head was part of the report
-///   and is consumed with it.
-/// * `]`: a split OSC reply head; the guard stands down and lets the report
-///   reassembler own the stream.
+/// * `[` at burst pace: the tail of a split CSI report (parameters
+///   `0-9 ; : < ?`, then a final byte in `0x40..=0x7e`). Completion
+///   reconstructs what the report carried: a key event from its press half,
+///   `Esc` from the release of the escape that armed the watch, a focus
+///   event from `[I`/`[O`, an SGR mouse event, or nothing for reply noise.
+///   The held escape head is consumed with it.
+/// * `]`: a split OSC reply head; the guard stands down for the report
+///   reassembler.
 /// * anything else, or the 50ms deadline: everything held is replayed
-///   untouched in arrival order, so a human pressing Escape and typing loses
-///   nothing. Terminals that report event types disarm the hold with the
-///   burst-paced release report of the same keypress. A fresh Escape at or
-///   after the deadline replays the expired hold and re-arms on the new
-///   press, so a slow double-tap costs at most one hold window of latency,
-///   never a lost press.
-///
-/// A burst delayed beyond the 50ms window replays on expiry instead of
-/// matching a report; this timing failure adds latency rather than dropping it.
-///
-/// `Post` drops headless reports like `35;49;28M` only with `;` or `<`.
-/// Bare-digit tails and incomplete matches replay.
+///   untouched in arrival order, so a human pressing Escape and typing
+///   loses nothing. Terminals that report event types disarm the hold with
+///   the burst-paced release report of the same keypress. A fresh Escape at
+///   or after the deadline replays the expired hold and re-arms on the new
+///   press: a slow double-tap costs one hold window of latency, never a
+///   lost press. A burst delayed past the window likewise replays, adding
+///   latency rather than a drop. `Post` drops headless reports like
+///   `35;49;28M` only with `;` or `<`; bare-digit tails and incomplete
+///   matches replay.
 #[derive(Default)]
 struct CsiTailGuard {
     held: Vec<Event>,
@@ -284,17 +272,15 @@ struct CsiTailGuard {
     started: Option<Instant>,
     last_at: Option<Instant>,
     phase: CsiTailPhase,
-    /// What the escape head that armed this watch actually delivered: the
-    /// held press once it replays, or the reconstructed press a completed
-    /// report emitted. A release report only synthesizes a fresh press if
-    /// nothing was delivered for the same key yet, so a split press
-    /// followed by a split release of the same key presses once.
+    /// What the escape head that armed this watch actually delivered (held
+    /// replay or reconstructed report): a release report only synthesizes a
+    /// fresh press if none was delivered for the key yet, so split press plus
+    /// split release presses once. Survives watch expiry; cleared on release.
     esc_press_out: bool,
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug)]
 enum CsiTailPhase {
-    /// No watch running.
     #[default]
     Idle,
     /// A bare Escape press is held, awaiting a burst-pace continuation.
@@ -310,7 +296,7 @@ enum CsiTailPhase {
 enum GuardOutcome {
     /// Deliver these events to the app, in arrival order.
     Pass(Vec<Event>),
-    /// Report noise was consumed silently.
+    /// Report noise consumed silently.
     Drop,
     /// Event held; nothing to deliver yet.
     Held,
@@ -330,9 +316,8 @@ impl CsiTailGuard {
 
     fn replay(&mut self) -> Vec<Event> {
         self.disarm();
-        // The watch ends here: a later release is not the release of an
-        // already-delivered press.
-        self.esc_press_out = false;
+        // `esc_press_out` survives: a delayed release for the delivered press
+        // must not synthesize a second one.
         std::mem::take(&mut self.held)
     }
 
@@ -343,8 +328,7 @@ impl CsiTailGuard {
     }
 
     /// Deliver the current event, flushing anything held first so arrival
-    /// order holds. A mid-watch violation means the held events were human
-    /// input.
+    /// order holds; a mid-watch violation means the held events were human.
     fn pass(&mut self, event: Event) -> GuardOutcome {
         if self.phase == CsiTailPhase::Idle {
             return GuardOutcome::Pass(vec![event]);
@@ -359,9 +343,8 @@ impl CsiTailGuard {
     }
 
     /// Absolute deadline of the running watch, if any. Armed and Post holds
-    /// are short: their continuation arrives within the same burst or not at
-    /// all. A Tail dies with the burst pace: report bytes never pause
-    /// between arrivals.
+    /// are short (their continuation arrives within the same burst or not at
+    /// all); a Tail dies with the burst pace: report bytes never pause.
     fn pending_deadline(&self) -> Option<Instant> {
         match self.phase {
             CsiTailPhase::Idle => None,
@@ -404,9 +387,9 @@ impl CsiTailGuard {
             return GuardOutcome::Pass(vec![event]);
         }
         if self.expired(now) {
-            // The deadline passed without a completion: everything held was
-            // human input, replay it in arrival order. A fresh bare Escape
-            // is the head of a new report and re-arms instead of passing.
+            // Deadline passed with no completion: replay the held human
+            // input in arrival order. A fresh bare Escape is a new report's
+            // head and re-arms instead of passing.
             let replayed = self.replay();
             if matches!(
                 &event,
@@ -464,9 +447,9 @@ impl CsiTailGuard {
             self.body.push(b'[');
             return self.hold(event, now);
         }
-        // A human pressed Escape and typed. A split legacy chord cannot
-        // occur here: while jcode owns a kitty push, chords arrive as
-        // complete CSI reports, and without the push this guard is off.
+        // A human pressed Escape and typed: a split legacy chord cannot
+        // occur here (chords arrive as complete CSI reports while jcode owns
+        // the kitty push, and without it this guard is off).
         self.pass(event)
     }
 
@@ -480,8 +463,7 @@ impl CsiTailGuard {
             return self.pass(event);
         };
         if !self.burst_paced(now) {
-            // Real report bytes arrive in one burst; human typing cannot
-            // keep this pace.
+            // Report bytes arrive in one burst; typing cannot keep pace.
             return self.pass(event);
         }
         if self.body.len() >= CSI_TAIL_MAX_LEN {
@@ -494,8 +476,7 @@ impl CsiTailGuard {
         }
         if (0x40..=0x7e).contains(&byte) {
             self.body.push(byte);
-            // Hold the final byte too: if the grammar turns out to be human
-            // typing rather than a report, the replay must include it.
+            // Hold the final byte too: a replay after a failed grammar match must include it.
             self.hold(event, now);
             return self.complete(now);
         }
@@ -506,10 +487,10 @@ impl CsiTailGuard {
     fn complete(&mut self, now: Instant) -> GuardOutcome {
         let body = std::mem::take(&mut self.body);
         let held = std::mem::take(&mut self.held);
-        // Unconsumed finals (`[2x`, cursor replies like `1;3R`) replay.
+        // Unconsumed finals (`[2x`, cursor replies like `1;3R`) replay;
+        // headless tails (`35;49;28M`) need a separator so fast typing
+        // like `1M` replays instead of disappearing as report noise.
         let report_final = matches!(body.last(), Some(b'I' | b'O' | b'M' | b'm' | b'u'));
-        // Require a separator in headless tails (`35;49;28M`), so fast
-        // typing like `1M` replays instead of disappearing as report noise.
         let report_shape = report_final
             && (body.starts_with(b"[") || body.iter().any(|&b| b == b';' || b == b'<'));
         self.disarm();
@@ -528,7 +509,8 @@ impl CsiTailGuard {
             None => GuardOutcome::Pass(held),
         };
         // Keep watching briefly: another report may follow with its head
-        // consumed, leaking only grammar bytes.
+        // consumed, leaking only grammar bytes. Consumed heads can leave
+        // `[O35;49;28M`; the separator requirement preserves typing like `1M`.
         self.phase = CsiTailPhase::Post;
         self.started = Some(now);
         self.last_at = Some(now);
@@ -546,8 +528,8 @@ impl CsiTailGuard {
         let Some(ch) = Self::plain_ascii_char(&key.code, &key.modifiers) else {
             return self.pass(event);
         };
-        // A consumed head can leave `[O35;49;28M`; `complete` requires a
-        // separator in the headless tail, preserving typing like `1M`.
+        // A consumed head can leave `[O35;49;28M`; the separator requirement
+        // in `complete` preserves typing like `1M`.
         if Self::tail_param(ch as u8) && self.burst_paced(now) {
             self.phase = CsiTailPhase::Tail;
             self.body.push(ch as u8);
@@ -567,8 +549,8 @@ impl CsiTailGuard {
             b'M' => Self::parse_sgr_mouse(params, false),
             b'm' => Self::parse_sgr_mouse(params, true),
             b'u' => self.parse_csi_u(params),
-            // Other replies (device attributes, keyboard flags) and noise
-            // from a split head: consumed with no reconstruction.
+            // Other replies (device attributes, keyboard flags) and split-head
+            // noise: consumed with no reconstruction.
             _ => None,
         }
     }
@@ -581,8 +563,7 @@ impl CsiTailGuard {
         let cb: u8 = parts.next()?.parse().ok()?;
         let cx: u16 = parts.next()?.parse().ok()?;
         let cy: u16 = parts.next()?.parse().ok()?;
-        // Extra parameters (a trailing `;` before the final byte) are
-        // ignored, exactly like crossterm's decoder.
+        // Extra parameters (a trailing `;`) are ignored, like crossterm.
         let button = (cb & 0b0000_0011) | ((cb & 0b1100_0000) >> 4);
         let dragging = cb & 0b0010_0000 == 0b0010_0000;
         let mut modifiers = KeyModifiers::NONE;
@@ -627,14 +608,15 @@ impl CsiTailGuard {
         }))
     }
 
-    /// Kitty `CSI u` key report, mirroring crossterm's decoder for the keys
-    /// that can arrive split. Functional-key codepoints (0xE000 and up) only
-    /// ever arrive intact, so they are dropped rather than mis-decoded.
+    /// Kitty `CSI u` key report, mirroring crossterm's decoder for keys that
+    /// can arrive split; functional codepoints (0xE000+) only arrive intact
+    /// and are dropped rather than mis-decoded.
     fn parse_csi_u(&mut self, params: &str) -> Option<Event> {
         let mut parts = params.split(';');
         let codepoints = parts.next()?;
         // REPORT_ALTERNATE_KEYS appends `:alternates` after the key code.
-        let code: u32 = codepoints.split(':').next()?.parse().ok()?;
+        let mut codepoint_parts = codepoints.split(':');
+        let code: u32 = codepoint_parts.next()?.parse().ok()?;
         let mods_and_kind = parts.next().unwrap_or("");
         let (mods, kind) = mods_and_kind
             .split_once(':')
@@ -646,12 +628,31 @@ impl CsiTailGuard {
         };
         let kind: u8 = kind.parse().ok()?;
         // A third parameter (text-as-codepoints) is ignored, like crossterm.
+        // With Shift held the first alternate is the shifted character;
+        // use it and drop SHIFT, like crossterm (`50:64;2u` -> Char('@')).
+        let modifiers = Self::kitty_modifiers(mods);
+        let (key, modifiers) = match modifiers
+            .contains(KeyModifiers::SHIFT)
+            .then(|| {
+                codepoint_parts
+                    .next()
+                    .and_then(|part| part.parse::<u32>().ok())
+                    .and_then(char::from_u32)
+            })
+            .flatten()
+        {
+            Some(shifted) => (
+                Some(KeyCode::Char(shifted)),
+                modifiers & !KeyModifiers::SHIFT,
+            ),
+            None => (Self::csi_u_key(code, &modifiers), modifiers),
+        };
         if kind == 3 {
-            // A split release report: its press half was the bare escape
-            // that armed this watch. Only an unmodified Esc press arrives
-            // that way; every other press was delivered intact already. If
-            // the press half was itself a split report, it was already
-            // delivered and must not press again.
+            // A split release report: its press half was the bare escape that
+            // armed this watch (only an unmodified Esc press arrives that
+            // way; every other press was delivered intact). If the press
+            // half was itself split, it was delivered and must not press
+            // again; the release clears the latch so a later press can.
             if code == 27 && mods == 1 && !self.esc_press_out {
                 self.esc_press_out = true;
                 return Some(Self::key_event(
@@ -661,15 +662,13 @@ impl CsiTailGuard {
                 ));
             }
             if code == 27 {
-                // The press half of an Esc release is the bare escape this
-                // guard already consumed as the report head.
+                self.esc_press_out = false;
                 return None;
             }
             // Other split release reports (e.g. Ctrl+Space `[32;5:3u`) must
             // still surface as Release events: hold-to-talk recording relies
             // on the release reaching `observe_voice_key_release`.
-            let modifiers = Self::kitty_modifiers(mods);
-            let key = Self::csi_u_key(code, &modifiers)?;
+            let key = key?;
             return Some(Self::key_event(key, modifiers, KeyEventKind::Release));
         }
         let kind = match kind {
@@ -677,14 +676,13 @@ impl CsiTailGuard {
             2 => KeyEventKind::Repeat,
             _ => return None,
         };
-        let modifiers = Self::kitty_modifiers(mods);
-        let key = Self::csi_u_key(code, &modifiers)?;
+        let key = key?;
         Some(Self::key_event(key, modifiers, kind))
     }
 
-    /// Map a kitty `CSI u` codepoint to the crossterm `KeyCode` for the keys
-    /// that can arrive split. Functional-key codepoints (0xE000 and up) only
-    /// ever arrive intact, so they are dropped rather than mis-decoded.
+    /// Map a kitty `CSI u` codepoint to the crossterm `KeyCode` for keys that
+    /// can arrive split; functional codepoints (0xE000+) only arrive intact
+    /// and are dropped rather than mis-decoded.
     fn csi_u_key(code: u32, modifiers: &KeyModifiers) -> Option<KeyCode> {
         match char::from_u32(code)? {
             '\x1b' => Some(KeyCode::Esc),
@@ -728,8 +726,7 @@ impl CsiTailGuard {
     }
 
     /// Kitty's functional-key codepoints, mirroring crossterm's decoder so a
-    /// split report still delivers the key. Keypad digits keep the keypad
-    /// semantics of arriving as their plain character.
+    /// split report still delivers the key; keypad digits stay plain chars.
     fn keypad_or_arrow(code: u32) -> KeyCode {
         match code {
             57399 => KeyCode::Char('0'),
@@ -769,10 +766,9 @@ impl CsiTailGuard {
         Event::Key(KeyEvent::new_with_kind(code, modifiers, kind))
     }
 
-    /// Deadline expiry for the shared readers: replay whatever was held
-    /// straight to the ready queue. The result bypasses the guard (it would
-    /// re-arm on the same escape) but still flows through the report
-    /// reassembler, which may legitimately hold an expected OSC head.
+    /// Deadline expiry for the shared readers: replay whatever was held to
+    /// the ready queue, bypassing the guard (it would re-arm on the same
+    /// escape) but still flowing through the report reassembler.
     fn tick_expire(&mut self, now: Instant) -> Option<Vec<Event>> {
         let expired = self.expired(now);
         expired.then(|| self.replay())
@@ -785,11 +781,11 @@ struct RuntimeTheme {
     csi_guard: CsiTailGuard,
     last_query: Option<Instant>,
     cache_query_at: Option<Instant>,
-    /// Result of the last `runtime_queries_enabled` check, so computing the
-    /// next wake does not repeat its isatty/env probes on every poll.
+    /// Result of the last `runtime_queries_enabled` check, so the next wake
+    /// does not repeat its isatty/env probes on every poll.
     queries_enabled: bool,
-    /// True once the terminal reported FocusLost. Terminals without focus
-    /// reporting never send it, so they keep the focused cadence.
+    /// True once the terminal reported FocusLost; terminals without focus
+    /// reporting keep the focused cadence.
     unfocused: bool,
     /// When the last user event was delivered. Color reports never count.
     last_input: Option<Instant>,
@@ -822,8 +818,8 @@ impl RuntimeTheme {
     }
 
     /// Earliest instant the timer has work to do: expire a held report, read
-    /// the tmux cache, or send the next periodic query. An idle client used to
-    /// tick every 250ms forever just in case one of these was pending.
+    /// the tmux cache, or send the next periodic query. An idle client used
+    /// to tick every 250ms forever just in case one was pending.
     fn next_wake(&self, now: Instant) -> Instant {
         let mut at = now + DISABLED_RECHECK_INTERVAL;
         if let Some(deadline) = self.reports.deadline() {
@@ -858,7 +854,7 @@ fn runtime() -> &'static Mutex<RuntimeTheme> {
 
 fn background_query(passthrough: bool) -> &'static [u8] {
     if passthrough {
-        // tmux caches ordinary OSC 11 replies at attachment. Ask the outer
+        // tmux caches ordinary OSC 11 replies at attachment; ask the outer
         // terminal directly, doubling ESC bytes inside its DCS envelope.
         b"\x1bPtmux;\x1b\x1b]11;?\x1b\x1b\\\x1b\\"
     } else {
@@ -920,9 +916,8 @@ fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
     }
     if state.cache_query_at.is_some_and(|at| now >= at) {
         state.cache_query_at = None;
-        // tmux consumes outer-terminal color replies to update its cache.
-        // Read that refreshed cache on the next timer tick, without blocking
-        // the input stream or competing for stdin.
+        // tmux consumes outer-terminal color replies to update its cache;
+        // read it on the next timer tick without blocking input or stdin.
         write_background_query(state, now, false);
         return;
     }
@@ -965,8 +960,8 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
     {
         jcode_tui_style::set_theme_mode(mode);
         THEME_REDRAW_PENDING.store(true, Ordering::Relaxed);
-        // Reuse the existing resize invalidation/redraw path without inventing
-        // a keypress or changing focus state. The actual dimensions stay intact.
+        // Reuse the existing resize invalidation/redraw path without a
+        // keypress or focus change; the dimensions stay intact.
         if let Ok((width, height)) = crossterm::terminal::size() {
             return Some(Event::Resize(width, height));
         }
@@ -977,9 +972,9 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
 }
 
 /// Feed one raw crossterm event through the CSI-tail guard, then the color
-/// report filter. Guard-held events reach neither; replayed bursts and
-/// everything the guard passes through land in `reports.ready` in arrival
-/// order, so both the async reader and the burst drains see one stream.
+/// report filter. Guard-held events reach neither; replayed bursts and guard
+/// passes land in `reports.ready` in arrival order, so the async reader and
+/// burst drains see one stream.
 fn push_raw_event(state: &mut RuntimeTheme, event: Event, now: Instant) {
     match state.csi_guard.push(event, now) {
         GuardOutcome::Pass(events) => {
@@ -996,9 +991,9 @@ fn push_raw_event(state: &mut RuntimeTheme, event: Event, now: Instant) {
     }
 }
 
-/// Nonblocking burst drain with the same report filter as [`EventStream`].
-/// Returning None means there is currently no user event, even if report bytes
-/// were consumed. The async reader will deliver any remaining report/replay.
+/// Nonblocking burst drain with the same report filter as [`EventStream`]:
+/// None means there is currently no user event, even if report bytes were
+/// consumed (the async reader delivers any remaining report/replay).
 pub(super) fn try_read() -> io::Result<Option<Event>> {
     let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
     expire_guard_into(&mut state);
@@ -1048,10 +1043,10 @@ impl EventStream {
         self.tick.as_mut().reset(deadline.min(normal));
     }
 
-    /// Arm the timer for the next instant it has work. `fired` re-arms
+    /// Arm the timer for the next instant it has work; `fired` re-arms
     /// unconditionally. A pending guard hold always moves the deadline in:
-    /// it is shorter than the query cadence, so an armed timer that skipped
-    /// the guard deadline would release a held Escape seconds late.
+    /// it is shorter than the query cadence, and a timer that skipped it
+    /// would release a held Escape seconds late.
     fn rearm(&mut self, state: &RuntimeTheme, fired: bool, cx: &mut Context<'_>) {
         let now = Instant::now();
         let want = state.next_wake(now);
@@ -1106,8 +1101,8 @@ impl Stream for EventStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = &mut *self;
         let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
-        // Poll the timer first so a continuously-ready stream of input cannot
-        // starve a theme refresh. It only writes a tiny query every five seconds.
+        // Poll the timer first so a continuously-ready input stream cannot
+        // starve a theme refresh (it only writes a tiny query every 5s).
         let fired = this.tick.as_mut().poll(cx).is_ready();
         if fired {
             let now = Instant::now();
@@ -1191,8 +1186,8 @@ mod tests {
             last_input: Some(now),
             ..RuntimeTheme::default()
         };
-        // An Alt+] chord is held as a possible report prefix and must be
-        // replayed after PREFIX_TIMEOUT even if no further input arrives.
+        // An Alt+] chord held as a possible report prefix must replay after
+        // PREFIX_TIMEOUT even if no further input arrives.
         state.reports.push(key(']', KeyModifiers::ALT), now);
         assert_eq!(state.next_wake(now), now + PREFIX_TIMEOUT);
         state.reports.expire(now + PREFIX_TIMEOUT);
@@ -1215,6 +1210,14 @@ mod tests {
         Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE))
     }
 
+    fn release(ch: char, modifiers: KeyModifiers) -> Event {
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char(ch),
+            modifiers,
+            KeyEventKind::Release,
+        ))
+    }
+
     /// The guard and the ownership tests read the process-global kitty-push
     /// flag, so only one may run at a time; they share the ownership lock.
     fn guard_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -1224,33 +1227,30 @@ mod tests {
     }
 
     /// Enable the guard and feed `bytes` as one burst of plain character
-    /// presses (the events crossterm emits for a report tail whose escape
-    /// head was consumed by an earlier event).
+    /// presses, the events crossterm emits for a report tail whose escape
+    /// head was consumed by an earlier event.
     fn feed_guard_split_tail(
         guard: &mut CsiTailGuard,
         head: Event,
         tail: &[u8],
         now: Instant,
     ) -> Vec<Event> {
+        fn extend(delivered: &mut Vec<Event>, outcome: GuardOutcome) {
+            if let GuardOutcome::Pass(events) = outcome {
+                delivered.extend(events);
+            }
+        }
         super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(true, Ordering::Relaxed);
         let mut delivered = Vec::new();
         let mut at = now;
         let mut outcome = guard.push(head, at);
         for byte in tail {
+            extend(&mut delivered, outcome);
             at += Duration::from_millis(1);
-            match outcome {
-                GuardOutcome::Pass(events) => delivered.extend(events),
-                GuardOutcome::Drop => {}
-                GuardOutcome::Held => {}
-            }
             outcome = guard.push(press(*byte as char), at);
         }
         super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(false, Ordering::Relaxed);
-        match outcome {
-            GuardOutcome::Pass(events) => delivered.extend(events),
-            GuardOutcome::Drop => {}
-            GuardOutcome::Held => {}
-        }
+        extend(&mut delivered, outcome);
         delivered
     }
 
@@ -1264,20 +1264,12 @@ mod tests {
     fn split_release_report_is_swallowed_not_leaked() {
         let _lock = guard_test_lock();
         // The literal shape from #2140: Alt+b's release report arrives as a
-        // bare Escape press followed by `[98;1:3u` as insertable characters.
-        // The release event surfaces as a Release (consumed by key-release
-        // observers like hold-to-talk), never as a second press.
+        // bare Escape press followed by `[98;1:3u` as insertable characters;
+        // it surfaces as a Release, never a second press.
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let delivered = feed_guard_split_tail(&mut guard, escape(), b"[98;1:3u", now);
-        assert_eq!(
-            delivered,
-            vec![Event::Key(KeyEvent::new_with_kind(
-                KeyCode::Char('b'),
-                KeyModifiers::NONE,
-                KeyEventKind::Release,
-            ))]
-        );
+        assert_eq!(delivered, vec![release('b', KeyModifiers::NONE)]);
         assert_eq!(guard.phase, CsiTailPhase::Post);
     }
 
@@ -1289,14 +1281,7 @@ mod tests {
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let delivered = feed_guard_split_tail(&mut guard, escape(), b"[32;5:3u", now);
-        assert_eq!(
-            delivered,
-            vec![Event::Key(KeyEvent::new_with_kind(
-                KeyCode::Char(' '),
-                KeyModifiers::CONTROL,
-                KeyEventKind::Release,
-            ))]
-        );
+        assert_eq!(delivered, vec![release(' ', KeyModifiers::CONTROL)]);
         assert_eq!(guard.phase, CsiTailPhase::Post);
     }
 
@@ -1308,14 +1293,7 @@ mod tests {
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let delivered = feed_guard_split_tail(&mut guard, escape(), b"[1080:1048:98;3:3u", now);
-        assert_eq!(
-            delivered,
-            vec![Event::Key(KeyEvent::new_with_kind(
-                KeyCode::Char('\u{438}'),
-                KeyModifiers::ALT,
-                KeyEventKind::Release,
-            ))]
-        );
+        assert_eq!(delivered, vec![release('\u{438}', KeyModifiers::ALT)]);
         assert_eq!(guard.phase, CsiTailPhase::Post);
     }
 
@@ -1331,6 +1309,21 @@ mod tests {
             delivered,
             vec![Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))]
         );
+    }
+
+    #[test]
+    fn split_shifted_symbol_and_letter_use_the_alternate_codepoint() {
+        let _lock = guard_test_lock();
+        // With Shift held (REPORT_ALTERNATE_KEYS), the first alternate is
+        // the shifted character: `50:64;2u` is '@' (US Shift+2) and
+        // `1080:1048;2u` is U+0418 (Cyrillic I), with SHIFT dropped, like
+        // crossterm's intact decoder.
+        let mut guard = CsiTailGuard::default();
+        let now = Instant::now();
+        let delivered = feed_guard_split_tail(&mut guard, escape(), b"[50:64;2u", now);
+        assert_eq!(delivered, vec![press('@')]);
+        let delivered = feed_guard_split_tail(&mut guard, escape(), b"[1080:1048;2u", now);
+        assert_eq!(delivered, vec![press('\u{418}')]);
     }
 
     #[test]
@@ -1356,6 +1349,22 @@ mod tests {
         super::super::KITTY_KEYBOARD_PUSH_ACTIVE.store(false, Ordering::Relaxed);
         assert!(matches!(outcome, GuardOutcome::Drop));
         assert!(guard.held.is_empty());
+    }
+
+    #[test]
+    fn escape_release_after_watch_expiry_does_not_press_twice() {
+        let _lock = guard_test_lock();
+        // A split press (`[27u`) delivers Esc, the Post window expires before
+        // the user releases Escape, and the split release (`[27;1:3u`) must
+        // not synthesize the press again.
+        let mut guard = CsiTailGuard::default();
+        let now = Instant::now();
+        let delivered = feed_guard_split_tail(&mut guard, escape(), b"[27u", now);
+        assert_eq!(delivered, vec![escape()]);
+        let expired = collect_guard_held(&mut guard, now);
+        assert!(expired.is_empty());
+        let delivered = feed_guard_split_tail(&mut guard, escape(), b"[27;1:3u", now);
+        assert!(delivered.is_empty(), "late split release pressed twice");
     }
 
     #[test]
@@ -1421,9 +1430,9 @@ mod tests {
     #[test]
     fn focus_split_after_escape_synthesizes_focus_event() {
         let _lock = guard_test_lock();
-        // `ESC [O` focus-lost split after the escape: the guard must deliver
-        // a real FocusLost, and then keep watching (`Post`) for the mouse
-        // report that followed it in the user's paste: `35;49;28M`.
+        // `ESC [O` focus-lost split after the escape: deliver a real
+        // FocusLost, then keep watching (`Post`) for the headless mouse
+        // continuation that followed it in the paste (`35;49;28M`).
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let mut delivered = feed_guard_split_tail(&mut guard, escape(), b"[O", now);
@@ -1449,9 +1458,8 @@ mod tests {
     #[test]
     fn split_press_report_reconstructs_the_keypress() {
         let _lock = guard_test_lock();
-        // Alt+b's press report split after the escape: `ESC [98;3u`
-        // (modifier value 3 = 1 + alt bit). The guard must synthesize the
-        // Alt+b press the user made.
+        // Alt+b's press report split after the escape (`ESC [98;3u`,
+        // modifier value 3 = 1 + alt bit): synthesize the Alt+b press.
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let delivered = feed_guard_split_tail(&mut guard, escape(), b"[98;3u", now);
@@ -1467,8 +1475,8 @@ mod tests {
     #[test]
     fn split_escape_release_report_synthesizes_escape_press() {
         let _lock = guard_test_lock();
-        // A real Esc keypress whose release report (`ESC [27;1:3u`) split:
-        // the held press is replaced by the reconstructed one.
+        // A real Esc keypress whose split release report (`ESC [27;1:3u`)
+        // replaces the held press with the reconstructed one.
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
         let delivered = feed_guard_split_tail(&mut guard, escape(), b"[27;1:3u", now);
@@ -1529,8 +1537,7 @@ mod tests {
     #[test]
     fn expired_watch_rearms_on_a_fresh_split_head() {
         // A watch expires (a lone Escape), then a new report's split head
-        // arrives: the fresh Escape must arm again, not pass through, or
-        // the tail that follows it leaks.
+        // arrives: the fresh Escape must arm again, or the tail that follows it leaks.
         let _lock = guard_test_lock();
         let mut guard = CsiTailGuard::default();
         let now = Instant::now();
@@ -1559,14 +1566,7 @@ mod tests {
             GuardOutcome::Pass(events) => events,
             other => panic!("expected pass, got {other:?}"),
         };
-        assert_eq!(
-            delivered,
-            vec![Event::Key(KeyEvent::new_with_kind(
-                KeyCode::Char('b'),
-                KeyModifiers::NONE,
-                KeyEventKind::Release,
-            ))]
-        );
+        assert_eq!(delivered, vec![release('b', KeyModifiers::NONE)]);
         assert!(guard.held.is_empty());
     }
 
@@ -1691,9 +1691,9 @@ mod tests {
         }
         assert!(filter.recognized());
         // Typing must not hand the stalled report more time: at
-        // REPORT_TIMEOUT from the first held byte the report is dropped
-        // and the later key reaches the composer instead of being held
-        // until MAX_REPORT_LEN overflow discards it.
+        // REPORT_TIMEOUT from the first held byte the report drops and the
+        // later key reaches the composer instead of being held until
+        // MAX_REPORT_LEN overflow discards it.
         let late = now + REPORT_TIMEOUT + Duration::from_millis(500);
         filter.push(key('x', KeyModifiers::NONE), late);
         assert_eq!(
