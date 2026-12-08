@@ -1016,6 +1016,23 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
         let mut app = create_test_app();
         for scope in [None, Some("claude"), Some("openai")] {
             app.open_account_picker(scope);
+            let picker = app
+                .inline_interactive_state
+                .as_ref()
+                .expect("inline account picker should open");
+            // Rows mask emails; each masked email must appear in a provider row
+            // when (and only when) the scope includes that provider.
+            for (provider, emails) in [("claude", &claude_emails), ("openai", &openai_emails)] {
+                let expected = scope.is_none() || scope == Some(provider);
+                for email in emails.iter() {
+                    let masked = crate::tui::app::helpers::mask_email(email);
+                    let row = picker.entries.iter().any(|entry| {
+                        entry.name.to_lowercase().contains(provider)
+                            && entry.name.contains(&masked)
+                    });
+                    assert!(row == expected, "scope {scope:?}, {provider}: {masked}");
+                }
+            }
             for preview in [false, true] {
                 app.inline_interactive_state.as_mut().unwrap().preview = preview;
                 let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
