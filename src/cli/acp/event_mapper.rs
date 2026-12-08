@@ -806,8 +806,9 @@ fn strip_repeated_notice_heading<'a>(message: &'a str, title: &str) -> &'a str {
 /// Extract `{taskId, state}` from a background-task notification message.
 /// The daemon renders `**Background task** `taskId` · `tool` · state · ...`,
 /// so the first backticked token is the task id and the dot-separated third
-/// segment is the terminal state. Unparseable messages return None and the
-/// notice ships without `_meta`.
+/// segment is the terminal state. The state segment carries a display symbol
+/// (`✓ completed`, `↻ superseded`, `✗ failed`); hosts get the plain name.
+/// Unparseable messages return None and the notice ships without `_meta`.
 fn background_task_meta(message: &str) -> Option<Value> {
     let task_id = message.split('`').nth(1)?.trim();
     if task_id.is_empty() {
@@ -817,6 +818,7 @@ fn background_task_meta(message: &str) -> Option<Value> {
         .split('·')
         .nth(2)
         .map(str::trim)
+        .map(strip_display_state_symbol)
         .unwrap_or("completed");
     Some(json!({
         "com.jcode/backgroundTask": {
@@ -824,4 +826,14 @@ fn background_task_meta(message: &str) -> Option<Value> {
             "state": state,
         }
     }))
+}
+
+/// Drop the display glyph the TUI renders in front of the state name so the
+/// published metadata stays machine-readable.
+fn strip_display_state_symbol(state: &str) -> &str {
+    const SYMBOLS: [&str; 5] = ["✓ ", "✗ ", "↻ ", "⏸ ", "● "];
+    SYMBOLS
+        .iter()
+        .find_map(|symbol| state.strip_prefix(symbol))
+        .unwrap_or(state)
 }
