@@ -264,3 +264,43 @@ fn agent_footer_preserves_pinned_worker_failures_waits_and_task_progress() {
         }
     });
 }
+
+#[test]
+fn agent_footer_tool_intent_and_progress_are_one_bounded_row_below_composer() {
+    super::pinned_todo_regressions::with_pinned_todos_config(|| {
+        let mut state = state();
+        let intent = "Inspect\n generated\t界 artifact";
+        let worker = &mut state.swarm_members[0];
+        worker.runtime.live_status.as_mut().unwrap().tool_intent = Some(intent.into());
+        worker.todo_items[0].tool_intents[0].intent = intent.into();
+        for width in [1, 8, 24, 40, 80, 160] {
+            let lines = crate::tui::ui::agent_footer::lines(&state, width, 6);
+            assert_eq!(lines.len(), if width < 8 { 0 } else { 2 });
+            for line in lines {
+                assert!(line.width() <= width as usize);
+                assert!(!line.to_string().chars().any(char::is_control));
+            }
+        }
+        let rows = render(&state, 160, 30);
+        let prompt = rows
+            .iter()
+            .position(|row| row.contains("PROMPT_LAST"))
+            .unwrap();
+        let matches: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.contains("Inspect"))
+            .collect();
+        assert_eq!(matches.len(), 1, "{rows:?}");
+        let (at, row) = matches[0];
+        let activity = row.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            at > prompt
+                && row.contains("bash")
+                && row.contains("generated")
+                && activity.contains("界 artifact")
+                && row.contains("1/7"),
+            "{rows:?}"
+        );
+    });
+}

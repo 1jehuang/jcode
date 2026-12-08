@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn grouped_checklist_shows_owner_and_activity_only_in_heading() {
+fn grouped_checklist_shows_owner_in_heading_and_keeps_activity_for_footer() {
     let mut todos = vec![
         assigned(todo("1", "Read types", "completed", None), "fox"),
         assigned(todo("2", "Update callers", "in_progress", None), "fox"),
@@ -15,10 +15,10 @@ fn grouped_checklist_shows_owner_and_activity_only_in_heading() {
     let rows = render(&todos, &agents, 120);
     let text = rows.join("\n");
     assert_eq!(text.matches('🦊').count(), 1, "{rows:?}");
-    assert_eq!(text.matches("Checking callers").count(), 1, "{rows:?}");
+    assert!(!text.contains("Checking callers"), "{rows:?}");
     let heading = rows.iter().find(|row| row.contains("Parser 界")).unwrap();
     assert!(
-        heading.contains('🦊') && heading.contains("Checking callers"),
+        heading.contains('🦊') && heading.contains("●●○"),
         "{rows:?}"
     );
     for width in [8, 14, 24, 40, 80] {
@@ -51,8 +51,8 @@ fn plain_checklist_only_active_row_has_worker_and_duplicate_activity_is_hidden()
     );
     assert!(!rows.join("\n").contains(" Update   callers "), "{rows:?}");
     assert!(
-        rows.iter().any(|row| row.contains("12s")),
-        "age is retained: {rows:?}"
+        !rows.iter().any(|row| row.contains("12s")),
+        "worker age is kept for the footer: {rows:?}"
     );
 }
 
@@ -78,7 +78,7 @@ fn compact_lane_hides_activity_identical_to_a_task_title() {
 }
 
 #[test]
-fn mixed_list_keeps_unrepresented_owners_without_repeating_lane_owners() {
+fn mixed_list_keeps_pending_tasks_without_repeating_footer_roster() {
     let mut grouped = assigned(todo("1", "Read types", "in_progress", None), "fox");
     grouped.group = Some("Parser".into());
     let todos = vec![
@@ -92,9 +92,16 @@ fn mixed_list_keeps_unrepresented_owners_without_repeating_lane_owners() {
     ];
     let rows = render(&todos, &agents, 120);
     assert!(!rows[0].contains('🦊'), "{rows:?}");
-    assert!(rows[0].contains('🐑'), "unstarted owner retained: {rows:?}");
+    assert!(
+        rows.iter().any(|row| row.contains("Documentation")),
+        "pending task retained: {rows:?}"
+    );
     assert_eq!(rows.join("\n").matches('🦊').count(), 1, "{rows:?}");
-    assert_eq!(rows.join("\n").matches('🐑').count(), 1, "{rows:?}");
+    assert_eq!(
+        rows.join("\n").matches('🐑').count(),
+        0,
+        "queued roster belongs below composer: {rows:?}"
+    );
 }
 
 #[test]
