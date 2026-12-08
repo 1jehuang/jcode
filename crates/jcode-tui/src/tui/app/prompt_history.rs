@@ -90,7 +90,14 @@ pub(crate) fn load_from_path(path: &Path) -> Vec<String> {
 
 fn read_history(path: &Path) -> std::io::Result<Vec<String>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
+    // A stopped Windows replacement may leave only the previous .bak journal.
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::File::open(path.with_extension("bak"))?
+        }
+        Err(error) => return Err(error),
+    };
     let start = file
         .metadata()?
         .len()
@@ -133,6 +140,14 @@ fn lock_history(path: &Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .open(path.with_extension("lock"))?;
     file.lock()?;
+    // Recover before create/append can hide a staged-away journal.
+    if !path.try_exists()? {
+        match std::fs::rename(path.with_extension("bak"), path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(file)
 }
 
