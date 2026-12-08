@@ -518,10 +518,16 @@ fn prompt_history_deferred_peer_display_is_bounded_and_connection_owned() {
             );
         }
         assert!(app.display_messages().is_empty());
+        app.record_prompt_history("newer-local-submission");
         if reset {
             app.reset_prompt_history_connection();
         }
         app.cancel_prompt_history_switch();
+        assert_eq!(
+            app.merged_prompt_history().last().map(String::as_str),
+            Some("newer-local-submission"),
+            "display replay displaced the newer local submission"
+        );
         assert_eq!(
             app.display_messages().len(),
             if reset {
