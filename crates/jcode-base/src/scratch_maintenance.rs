@@ -33,7 +33,7 @@ pub struct ScratchPruneReport {
 }
 
 fn retention_from_env() -> Option<Duration> {
-    let days = std::env::var(SCRATCH_RETENTION_ENV)
+    let days = jcode_env::var(SCRATCH_RETENTION_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_SCRATCH_RETENTION_DAYS);

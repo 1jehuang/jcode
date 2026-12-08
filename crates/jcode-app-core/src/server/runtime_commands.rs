@@ -494,7 +494,7 @@ mod tests {
     async fn runtime_commands_read_actual_state_without_inference() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {

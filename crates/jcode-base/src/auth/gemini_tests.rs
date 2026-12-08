@@ -24,8 +24,8 @@ impl Drop for GeminiOauthEnvReset {
 
 fn set_test_gemini_oauth_env() -> GeminiOauthEnvReset {
     let reset = GeminiOauthEnvReset {
-        prev_client_id: std::env::var(GEMINI_CLIENT_ID_ENV).ok(),
-        prev_client_secret: std::env::var(GEMINI_CLIENT_SECRET_ENV).ok(),
+        prev_client_id: jcode_env::var(GEMINI_CLIENT_ID_ENV).ok(),
+        prev_client_secret: jcode_env::var(GEMINI_CLIENT_SECRET_ENV).ok(),
     };
     crate::env::set_var(
         GEMINI_CLIENT_ID_ENV,
@@ -148,7 +148,7 @@ fn uses_hardcoded_credentials_when_env_missing() {
 fn imports_cli_oauth_tokens_when_native_tokens_missing() {
     let _guard = lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let cli_path = gemini_cli_oauth_path().expect("cli path");
@@ -183,7 +183,7 @@ fn imports_cli_oauth_tokens_without_changing_external_permissions() {
 
     let _guard = lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let cli_path = gemini_cli_oauth_path().expect("cli path");

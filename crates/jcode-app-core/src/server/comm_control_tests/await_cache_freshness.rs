@@ -272,8 +272,8 @@ async fn await_cache_any_mode_uses_current_pending_rows_and_reports() {
 
 #[tokio::test]
 async fn await_cache_expired_pending_preserves_deadline_and_timeout() {
-    let (_env, _runtime_dir) = RuntimeEnvGuard::new();
     for background in [false, true] {
+        let (_env, _runtime_dir) = RuntimeEnvGuard::new();
         let mut state = cached_wait(vec![], vec!["peer".into()], None);
         state.final_response = None;
         state.deadline_unix_ms = state.created_at_unix_ms.saturating_sub(1000);

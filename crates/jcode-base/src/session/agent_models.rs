@@ -100,7 +100,7 @@ mod tests {
     fn with_temp_home(f: impl FnOnce(&std::path::Path)) {
         let _lock = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(temp.path())));
         if let Some(previous) = previous {
@@ -178,7 +178,7 @@ mod tests {
     fn session_agent_models_isolate_clear_inherit_and_resume() {
         let _lock = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         let mut first = Session::create_with_id("first".into(), None, None);
         let mut second = Session::create_with_id("second".into(), None, None);

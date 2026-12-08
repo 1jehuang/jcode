@@ -299,7 +299,7 @@ impl Drop for CapturedClipboard {
 /// ignore the suite. Correctness assertions stay always-on; opt into the timing
 /// ones with `JCODE_TEST_PERF_ASSERTIONS=1` on an idle machine (refs #592).
 fn perf_assertions_enabled() -> bool {
-    std::env::var("JCODE_TEST_PERF_ASSERTIONS")
+    jcode_env::var("JCODE_TEST_PERF_ASSERTIONS")
         .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
 }
 

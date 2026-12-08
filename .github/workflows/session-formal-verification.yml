@@ -1,0 +1,84 @@
+name: Session Formal Verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'verification/**'
+      - 'crates/**'
+      - 'src/**'
+      - '.github/workflows/session-formal-verification.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'verification/**'
+      - 'crates/**'
+      - 'src/**'
+      - '.github/workflows/session-formal-verification.yml'
+
+permissions:
+  contents: read
+
+env:
+  # Do not use the checkout's local compiler wrapper to install the verifier.
+  CARGO_BUILD_RUSTC_WRAPPER: ""
+
+concurrency:
+  group: session-formal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kani:
+    name: Kani production policy and negative controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache pinned verifier
+        uses: actions/cache@v4
+        with:
+          path: ~/.kani
+          key: kani-0.68.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install pinned verifier
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+      - name: Check runner failure contracts
+        run: python3 -m unittest discover -s verification/kani -p 'test_*.py'
+      - name: Check production and require counterexamples for mutants
+        run: python3 verification/kani/check.py --artifacts "$RUNNER_TEMP/kani-results"
+      - name: Retain proof evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kani-session-policy
+          path: ${{ runner.temp }}/kani-results
+          if-no-files-found: warn
+
+  tlc:
+    name: TLC lifecycle and negative controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Cache checksum-pinned TLC
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/jcode-tlc
+          key: tlc-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      - name: Check lifecycle model and required counterexamples
+        env:
+          TLC_RESULTS_DIR: ${{ runner.temp }}/tlc-results
+        run: verification/tla/run.sh
+      - name: Retain model-checking evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tlc-session-lifecycle
+          path: ${{ runner.temp }}/tlc-results
+          if-no-files-found: warn
