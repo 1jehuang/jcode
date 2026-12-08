@@ -39,9 +39,22 @@ fn all_tenant_tables_render_email_instead_of_opaque_ids() {
         last_fetch_unix_s: 0,
         poll_count: 1,
     };
-    let output = dump(&View::default(), &state, 120, 120).unwrap();
-    assert!(output.contains("operator@example.com"));
-    assert!(!output.contains("opaque-private-id"));
+    for (panel, tab) in [
+        (Panel::Workers, 0),
+        (Panel::Workers, 1),
+        (Panel::Workers, 2),
+        (Panel::Runtime, 1),
+    ] {
+        let mut view = View {
+            focus: panel,
+            zoom: true,
+            ..View::default()
+        };
+        view.tabs[panel as usize] = tab;
+        let output = dump(&view, &state, 120, 34).unwrap();
+        assert!(output.contains("operator@example.com"), "{output}");
+        assert!(!output.contains("opaque-private-id"));
+    }
     state.snapshot.as_mut().unwrap().vault[0].email = None;
     let output = dump(&View::default(), &state, 120, 34).unwrap();
     assert!(output.contains("Email unavailable"));
@@ -74,6 +87,22 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
 }
 
 #[test]
+fn keyboard_focus_cycles_between_sessions_and_runtime() {
+    let mut view = View::default();
+    let mut refresh = false;
+    for (key, panel, tab) in [
+        (KeyCode::Left, Panel::Workers, "Tenants"),
+        (KeyCode::Tab, Panel::Runtime, "AWS Host"),
+        (KeyCode::Right, Panel::Runtime, "Vault"),
+        (KeyCode::Tab, Panel::Workers, "Tenants"),
+        (KeyCode::BackTab, Panel::Runtime, "Vault"),
+    ] {
+        assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
+        assert_eq!(view.focus, panel);
+        assert_eq!(panel.tabs()[view.tabs[panel as usize]], tab);
+    }
+}
+
 #[test]
 fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let state = DashboardState {
@@ -100,25 +129,16 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let wide = dump(&view, &state, 120, 34).unwrap();
     assert!(wide.contains("Jcode Serverless Runtime"));
     assert!(wide.contains("Workers"));
-    let full = dump(&view, &state, 120, 120).unwrap();
-    for name in [
-        "Sessions",
-        "Clients",
-        "Workers",
-        "Tenants",
-        "AWS Host",
-        "Vault",
-        "Auth Proxy",
-        "Endpoints",
-        "Cost",
-        "DIR / REPO",
-        "/home/jeremy/jcode",
-    ] {
-        assert!(full.lines().any(|l| l.contains(name)));
-    }
-    let mut scrolled = View::default();
-    scrolled.on_key(KeyCode::End, KeyModifiers::NONE, &mut false);
-    assert!(dump(&scrolled, &state, 60, 24).unwrap().contains("Cost"));
+    assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
+    assert!(!wide.contains("Turns · Latency"));
+    let sessions_border = wide
+        .lines()
+        .find(|line| line.contains("Sessions ·"))
+        .unwrap();
+    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
+    assert!(wide.contains("AWS Host"));
+    assert!(wide.contains("DIR / REPO"));
+    assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
     assert!(wide.contains("jeremy@example.com"));
     assert_eq!(wide.lines().count(), 34);
 
@@ -135,7 +155,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         .remove("disk_profile");
     *snap = serde_json::from_value(legacy).unwrap();
     assert!(
-        dump(&view, &state, 120, 120)
+        dump(&view, &state, 120, 34)
             .unwrap()
             .contains("Disk Profile: Unavailable")
     );

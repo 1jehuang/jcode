@@ -38,28 +38,73 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: up/down scroll · PgUp/PgDn jump · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · z zoom · r refresh · q quit";
 
-#[derive(Default)]
-pub struct View {
-    scroll: std::cell::Cell<usize>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Workers,
+    Runtime,
 }
+
+impl Panel {
+    pub const ALL: [Self; 2] = [Self::Workers, Self::Runtime];
+
+    pub fn tabs(self) -> &'static [&'static str] {
+        match self {
+            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
+            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
+        }
+    }
+}
+
+pub struct View {
+    pub focus: Panel,
+    pub tabs: [usize; Panel::ALL.len()],
+    pub cursor: [usize; Panel::ALL.len()],
+    pub zoom: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            focus: Panel::Workers,
+            tabs: [0; Panel::ALL.len()],
+            cursor: [0; Panel::ALL.len()],
+            zoom: false,
+        }
+    }
+}
+
 impl View {
+    fn focus_step(&mut self, by: isize) {
+        let n = Panel::ALL.len() as isize;
+        self.focus = Panel::ALL[(self.focus as isize + by).rem_euclid(n) as usize];
+    }
+
+    fn tab_step(&mut self, by: isize) {
+        let i = self.focus as usize;
+        let n = self.focus.tabs().len() as isize;
+        self.tabs[i] = (self.tabs[i] as isize + by).rem_euclid(n) as usize;
+        self.cursor[i] = 0;
+    }
+
+    fn move_cursor(&mut self, by: isize) {
+        let c = &mut self.cursor[self.focus as usize];
+        *c = c.saturating_add_signed(by);
+    }
+
     /// Returns false to quit, true to continue. Sets `refresh` if `r` pressed.
     fn on_key(&mut self, code: KeyCode, mods: KeyModifiers, refresh: &mut bool) -> bool {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => return false,
             KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return false,
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.scroll.set(self.scroll.get().saturating_sub(1))
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll.set(self.scroll.get().saturating_add(1))
-            }
-            KeyCode::PageDown => self.scroll.set(self.scroll.get().saturating_add(10)),
-            KeyCode::PageUp => self.scroll.set(self.scroll.get().saturating_sub(10)),
-            KeyCode::Home => self.scroll.set(0),
-            KeyCode::End => self.scroll.set(usize::MAX),
+            KeyCode::Tab => self.focus_step(1),
+            KeyCode::BackTab => self.focus_step(-1),
+            KeyCode::Left | KeyCode::Char('h') => self.tab_step(-1),
+            KeyCode::Right | KeyCode::Char('l') => self.tab_step(1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
+            KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('r') => *refresh = true,
             _ => {}
         }
@@ -437,6 +482,28 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
     Ok(serde_json::from_str(body)?)
 }
 
+fn panel_block(panel: Panel, view: &View) -> Block<'static> {
+    let focused = view.focus == panel;
+    let active_tab = view.tabs[panel as usize];
+    let mut title_spans: Spans = vec![s(" ", BORDER)];
+    for (idx, label) in panel.tabs().iter().enumerate() {
+        if idx > 0 {
+            title_spans.push(s(" · ", FAINT));
+        }
+        if idx == active_tab {
+            title_spans.push(bold(*label, if focused { ACCENT } else { HEADER }));
+        } else {
+            title_spans.push(s(*label, MUTED));
+        }
+    }
+    title_spans.push(s(" ", BORDER));
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if focused { ACCENT } else { BORDER }))
+        .title(Line::from(title_spans))
+}
+
 fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     let w = area.width.saturating_sub(2) as usize;
     let block = Block::default()
@@ -632,17 +699,31 @@ fn session_lines(
     lines
 }
 
-fn workers_lines(tab: usize, w: usize, state: &DashboardState) -> Vec<Line<'static>> {
-    let cursor = 0;
-    let focused = false;
+fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
+    let block = panel_block(Panel::Workers, view);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let w = inner.width as usize;
+    let tab = view.tabs[Panel::Workers as usize];
+    let focused = view.focus == Panel::Workers;
+    let cursor = view.cursor[Panel::Workers as usize];
+
     let mut lines: Vec<Line<'static>> = Vec::new();
     let Some(snap) = &state.snapshot else {
         lines.push(fit_line(vec![s("No gateway telemetry yet.", MUTED)], w));
-        return lines;
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
     };
 
     if tab == 0 {
-        lines = session_lines(snap, w, usize::MAX, cursor, focused, now_unix_s());
+        lines = session_lines(
+            snap,
+            w,
+            inner.height.saturating_sub(1) as usize,
+            cursor,
+            focused,
+            now_unix_s(),
+        );
     } else if tab == 1 {
         lines.push(fit_line(
             vec![bold(
@@ -740,10 +821,16 @@ fn workers_lines(tab: usize, w: usize, state: &DashboardState) -> Vec<Line<'stat
             w,
         ));
     }
-    lines
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn runtime_lines(tab: usize, w: usize, state: &DashboardState) -> Vec<Line<'static>> {
+fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
+    let block = panel_block(Panel::Runtime, view);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let w = inner.width as usize;
+    let tab = view.tabs[Panel::Runtime as usize];
+
     let mut lines: Vec<Line<'static>> = Vec::new();
     if tab == 0 {
         if let Some(host) = &state.aws_host {
@@ -986,7 +1073,30 @@ fn runtime_lines(tab: usize, w: usize, state: &DashboardState) -> Vec<Line<'stat
             w,
         ));
     }
-    lines
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
+    let w = area.width as usize;
+    let zoom_label = if view.zoom { "unzoom" } else { "zoom" };
+    let line = fit_line(
+        vec![
+            bold("tab", HEADER),
+            s(" panel · ", MUTED),
+            bold("h/l", HEADER),
+            s(" tab · ", MUTED),
+            bold("j/k", HEADER),
+            s(" row · ", MUTED),
+            bold("z", HEADER),
+            s(format!(" {zoom_label} · "), MUTED),
+            bold("r", HEADER),
+            s(" refresh · ", MUTED),
+            bold("q", HEADER),
+            s(" quit", MUTED),
+        ],
+        w,
+    );
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a str {
@@ -1010,39 +1120,19 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
 
     render_header(frame, root[0], state);
 
-    let mut rows = Vec::new();
-    let width = root[1].width as usize;
-    for (names, render) in [
-        (
-            &["Sessions", "Clients", "Workers", "Tenants"][..],
-            workers_lines as fn(usize, usize, &DashboardState) -> Vec<Line<'static>>,
-        ),
-        (
-            &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"][..],
-            runtime_lines,
-        ),
-    ] {
-        for (i, name) in names.iter().enumerate() {
-            rows.push(Line::from(bold(*name, ACCENT)));
-            rows.extend(render(i, width, state));
+    if view.zoom {
+        match view.focus {
+            Panel::Workers => render_workers(frame, root[1], view, state),
+            Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
+    } else {
+        let body = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
+            .split(root[1]);
+        render_workers(frame, body[0], view, state);
+        render_runtime(frame, body[1], view, state);
     }
-    let height = usize::from(root[1].height);
-    let offset = view.scroll.get().min(rows.len().saturating_sub(height));
-    view.scroll.set(offset);
-    frame.render_widget(
-        Paragraph::new(
-            rows.into_iter()
-                .skip(offset)
-                .take(height)
-                .collect::<Vec<_>>(),
-        ),
-        root[1],
-    );
-    frame.render_widget(
-        Paragraph::new("↑/↓ or j/k scroll · PgUp/PgDn jump · r refresh · q quit"),
-        root[2],
-    );
+
+    render_footer(frame, root[2], view);
 }
 
 pub fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> Result<String> {
