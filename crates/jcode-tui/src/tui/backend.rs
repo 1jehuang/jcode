@@ -445,7 +445,7 @@ impl RemoteConnection {
         // draw stalls during scrolling. The TUI hydrates the persisted remote
         // catalog cache for normal `/model` use; explicit refresh paths still
         // request fresh catalog data when needed.
-        if std::env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some() {
+        if jcode_env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some() {
             conn.send_request(Request::GetModelCatalog {
                 subscribe_usage_updates: true,
                 id: conn.next_request_id,
@@ -1255,18 +1255,6 @@ impl RemoteConnection {
         self.next_request_id += 1;
         self.send_request_with_interrupt_trigger(request, Some("cancel_soft_interrupts"))
             .await
-    }
-
-    /// Split the current session - ask server to clone conversation into a new session
-    pub async fn split(&mut self, feedback_role: Option<&str>) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::Split {
-            id,
-            feedback_role: feedback_role.map(str::to_owned),
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
     }
 
     /// Transfer the current session into a compacted handoff session

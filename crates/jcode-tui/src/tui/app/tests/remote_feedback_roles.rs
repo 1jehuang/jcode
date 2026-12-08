@@ -208,7 +208,10 @@ fn remote_feedback_roles_workspace_replaces_queued_feedback_without_a_role() {
 fn test_agents_local_feedback_choices_do_not_override_remote_server() {
     with_temp_jcode_home(|| {
         let _restore = EnvRestoreGuard::capture(["JCODE_GLOBAL_HOME"]);
-        crate::env::set_var("JCODE_GLOBAL_HOME", std::env::var_os("JCODE_HOME").unwrap());
+        crate::env::set_var(
+            "JCODE_GLOBAL_HOME",
+            jcode_env::var_os("JCODE_HOME").unwrap(),
+        );
         let auth_path = crate::storage::jcode_dir()
             .unwrap()
             .join("openai-auth.json");

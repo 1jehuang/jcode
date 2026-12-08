@@ -208,3 +208,80 @@ pub(super) fn create_transfer_child_session(
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
     Ok((child.id.clone(), child.display_name().to_string()))
 }
+
+pub(in crate::server) async fn handle_split(
+    id: u64,
+    client_session_id: &str,
+    agent: &Arc<Mutex<Agent>>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    feedback_role: Option<&str>,
+) {
+    let started = Instant::now();
+    crate::logging::event_info(
+        "SESSION_LIFECYCLE",
+        vec![
+            ("phase", "split_start".to_string()),
+            ("request_id", id.to_string()),
+            ("session_id", client_session_id.to_string()),
+        ],
+    );
+    // Splitting must remain available during a streaming turn. Never await the
+    // Agent lock: busy sessions can still fork their last persisted snapshot.
+    let result = {
+        let idle_agent = match agent.try_lock() {
+            Ok(agent) => Some(agent),
+            Err(error) => {
+                crate::logging::debug(&format!(
+                    "Split uses persisted snapshot while agent is busy: {error}"
+                ));
+                None
+            }
+        };
+        clone_split_session(
+            client_session_id,
+            idle_agent.as_ref().map(|agent| agent.session_for_split()),
+            feedback_role,
+        )
+    };
+    let (new_session_id, new_session_name) = match result {
+        Ok(result) => result,
+        Err(e) => {
+            crate::logging::event_warn(
+                "SESSION_LIFECYCLE",
+                vec![
+                    ("phase", "split_error".to_string()),
+                    ("request_id", id.to_string()),
+                    ("session_id", client_session_id.to_string()),
+                    ("error", crate::util::format_error_chain(&e)),
+                    ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                ],
+            );
+            if let Err(error) = client_event_tx.send(ServerEvent::Error {
+                id,
+                message: format!("Failed to save split session: {e}"),
+                retry_after_secs: None,
+            }) {
+                crate::logging::debug(&format!("Cannot deliver split failure: {error}"));
+            }
+            return;
+        }
+    };
+    crate::logging::event_info(
+        "SESSION_LIFECYCLE",
+        vec![
+            ("phase", "split_done".to_string()),
+            ("request_id", id.to_string()),
+            ("session_id", client_session_id.to_string()),
+            ("new_session_id", new_session_id.clone()),
+            ("elapsed_ms", started.elapsed().as_millis().to_string()),
+        ],
+    );
+
+    if let Err(error) = client_event_tx.send(ServerEvent::SplitResponse {
+        id,
+        new_session_id,
+        new_session_name,
+    }) {
+        crate::logging::debug(&format!("Cannot deliver split response: {error}"));
+    }
+}

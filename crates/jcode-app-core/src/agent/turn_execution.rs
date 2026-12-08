@@ -9,42 +9,10 @@ mod session_memory_extraction;
 #[path = "session_restore.rs"]
 mod session_restore;
 
+#[path = "session_lease_check.rs"]
+mod session_lease_check;
+
 impl Agent {
-    /// Refuse to run a model turn when this session moved to another machine
-    /// or this in-memory copy is older than the transcript on disk.
-    pub(crate) fn ensure_session_lease(&self) -> Result<()> {
-        let account_route = self
-            .session
-            .route_api_method
-            .as_deref()
-            .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
-            anyhow::bail!(
-                "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
-            );
-        }
-        match self.session.migration_lease_block() {
-            Some(block) => Err(anyhow::anyhow!("Session is not runnable here: {block}")),
-            None => Ok(()),
-        }
-    }
-
-    /// True when this copy may not run turns on this machine.
-    pub(crate) fn session_lease_blocked(&self) -> bool {
-        self.session.migration_lease_block().is_some()
-    }
-
-    /// True when a newer migrated transcript replaced this copy on disk.
-    pub(crate) fn session_copy_is_stale(&self) -> bool {
-        matches!(
-            self.session.migration_lease_block(),
-            Some(crate::storage::SessionLeaseBlock::StaleCopy { .. })
-        )
-    }
-
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         let _turn = self.claim_server_turn()?;
@@ -1447,27 +1415,17 @@ impl Agent {
 #[path = "turn_usage.rs"]
 mod turn_usage;
 use turn_usage::turn_token_usage_after;
-/// Cap on tools listed in one late-MCP transcript announcement.
-const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
-/// Per-tool description budget in the late MCP announcement.
-const MAX_ANNOUNCED_DESCRIPTION_CHARS: usize = 120;
-
-/// Split a registry key `mcp__<server>__<tool>` into (server, tool).
-/// Server names cannot contain `__`, so the first separator is the split.
-fn split_mcp_dispatch_name(name: &str) -> (&str, &str) {
-    name.strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .unwrap_or(("", name))
-}
-
-/// Stable header of the late-MCP transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_MCP_ANNOUNCEMENT_MARKER: &str = "New MCP tools are available.";
-
-/// Stable header of the late-skill transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_SKILL_ANNOUNCEMENT_MARKER: &str = "New skills were installed.";
+#[path = "late_tool_announcements.rs"]
+mod late_tool_announcements;
+use late_tool_announcements::{
+    LATE_MCP_ANNOUNCEMENT_MARKER, LATE_SKILL_ANNOUNCEMENT_MARKER, MAX_ANNOUNCED_DESCRIPTION_CHARS,
+    MAX_ANNOUNCED_MCP_TOOLS, split_mcp_dispatch_name,
+};
 
 #[cfg(test)]
 #[path = "turn_token_usage_tests.rs"]
 mod turn_token_usage_tests;
+
+#[cfg(test)]
+#[path = "serverless_route_safety_tests.rs"]
+mod serverless_route_safety_tests;

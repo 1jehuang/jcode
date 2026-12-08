@@ -50,7 +50,7 @@ fn telemetry_pill_opens_settings_page_and_commits_choice() {
             assert!(crate::telemetry::content_sharing_enabled());
         }
         let no_telemetry_marker = std::path::Path::new(
-            &std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
+            &jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
         )
         .join("no_telemetry");
         assert!(
@@ -126,7 +126,7 @@ fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
         assert!(!crate::telemetry::is_enabled());
         assert!(!crate::telemetry::content_sharing_enabled());
         let no_telemetry_marker = std::path::Path::new(
-            &std::env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
+            &jcode_env::var_os("JCODE_HOME").expect("temporary JCODE_HOME"),
         )
         .join("no_telemetry");
         assert!(

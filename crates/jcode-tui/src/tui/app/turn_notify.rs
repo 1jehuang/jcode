@@ -110,8 +110,8 @@ fn send_originating_terminal_notification(
     session_id: &str,
     sound: Option<&str>,
 ) -> bool {
-    let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    let term = std::env::var("TERM").unwrap_or_default();
+    let term_program = jcode_env::var("TERM_PROGRAM").unwrap_or_default();
+    let term = jcode_env::var("TERM").unwrap_or_default();
     let is_kitty = term_program.eq_ignore_ascii_case("kitty") || term == "xterm-kitty";
 
     // Kitty's OSC 99 path is strictly better than a generic helper because the

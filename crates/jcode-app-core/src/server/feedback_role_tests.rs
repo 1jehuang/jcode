@@ -60,7 +60,7 @@ async fn feedback_split_automatic_worker_does_not_use_one_shot_preference() {
 async fn feedback_split_uses_acknowledged_server_defaults_for_each_role() {
     let _guard = crate::storage::lock_test_env();
     let _home = SplitTestHome::new();
-    let server_home = std::env::var_os("JCODE_HOME").unwrap();
+    let server_home = jcode_env::var_os("JCODE_HOME").unwrap();
     let client_home = tempfile::tempdir().unwrap();
     std::fs::write(
         client_home.path().join("config.toml"),
@@ -339,7 +339,7 @@ async fn feedback_split_api_key_does_not_opt_in_to_the_one_shot_oauth_preference
     }
     let _guard = crate::storage::lock_test_env();
     let _home = SplitTestHome::new();
-    let _restore = RestoreApiKey(std::env::var_os("OPENAI_API_KEY"));
+    let _restore = RestoreApiKey(jcode_env::var_os("OPENAI_API_KEY"));
     crate::env::set_var("OPENAI_API_KEY", "runtime-feedback-api-fixture");
     let credentials = crate::auth::codex::load_credentials().unwrap();
     assert!(

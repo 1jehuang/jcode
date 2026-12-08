@@ -15,7 +15,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Reserved host alias for the account's managed machine.
@@ -62,7 +61,7 @@ pub(crate) fn ssh_args() -> Result<Vec<String>> {
     create_private_dir(&dir)?;
     let key = key_path()?;
     if !key.exists() {
-        let output = Command::new("ssh-keygen")
+        let output = jcode_env::command("ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -110,7 +109,7 @@ pub(super) fn proxy_executable(exe: PathBuf) -> PathBuf {
     if trimmed.is_file() {
         return trimmed;
     }
-    let launcher = dirs::home_dir().map(|h| h.join(".local/bin/jcode"));
+    let launcher = jcode_env::home_dir().map(|h| h.join(".local/bin/jcode"));
     match launcher {
         Some(launcher) if launcher.is_file() => launcher,
         _ => trimmed,
@@ -438,14 +437,15 @@ fn ssh_parent_watch() -> impl Fn() -> bool {
     #[cfg(unix)]
     {
         // SAFETY: getppid has no preconditions and cannot fail.
-        let parent = unsafe { libc::getppid() };
+        let parent = jcode_sys::getppid();
         #[cfg(target_os = "linux")]
-        // SAFETY: PR_SET_PDEATHSIG only records a signal number for this process.
-        unsafe {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
+        if let Err(error) = jcode_sys::set_parent_death_signal(libc::SIGTERM) {
+            crate::logging::warn(&format!(
+                "Cannot watch for SSH parent termination during relay: {error}"
+            ));
         }
-        // SAFETY: as above. Also catches a parent that died before the prctl.
-        move || unsafe { libc::getppid() } != parent
+        // Also catches a parent that died before the prctl.
+        move || jcode_sys::getppid() != parent
     }
     #[cfg(not(unix))]
     {
@@ -486,7 +486,7 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
         }
         let _ = upstream_write.shutdown(std::net::Shutdown::Write);
     });
-    let mut stdout = raw_stdout();
+    let mut stdout = raw_stdout()?;
     let mut buf = [0u8; 32 * 1024];
     loop {
         match std::io::Read::read(&mut upstream_read, &mut buf) {
@@ -502,16 +502,13 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
 }
 
 #[cfg(unix)]
-fn raw_stdout() -> std::fs::File {
-    use std::os::fd::FromRawFd;
-    // SAFETY: fd 1 stays open for the life of the process; ManuallyDrop-like
-    // ownership is fine because the process exits right after relaying.
-    unsafe { std::fs::File::from_raw_fd(libc::dup(1)) }
+fn raw_stdout() -> std::io::Result<std::fs::File> {
+    jcode_sys::dup_stdout()
 }
 
 #[cfg(not(unix))]
-fn raw_stdout() -> std::io::Stdout {
-    std::io::stdout()
+fn raw_stdout() -> std::io::Result<std::io::Stdout> {
+    Ok(std::io::stdout())
 }
 
 /// Select an exact published tag, never a guessed fallback for a development build.
@@ -554,7 +551,7 @@ pub(crate) fn prepare_script(home: &str) -> Result<String> {
 }
 
 pub(crate) fn prepare_script_with_candidate(home: &str, candidate: Option<&str>) -> Result<String> {
-    let override_tag = std::env::var("JCODE_CLOUD_RELEASE").ok();
+    let override_tag = jcode_env::var("JCODE_CLOUD_RELEASE").ok();
     let target = release_target(
         jcode_build_meta::is_release_build(),
         jcode_build_meta::semver(),
@@ -986,7 +983,7 @@ mod tests {
         let _restore = RestoreEnv(
             ["JCODE_HOME", "JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|name| (name, std::env::var_os(name)))
+                .map(|name| (name, jcode_env::var_os(name)))
                 .collect(),
         );
         crate::env::set_var("JCODE_HOME", home.path());

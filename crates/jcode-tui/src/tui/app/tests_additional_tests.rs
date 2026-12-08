@@ -65,3 +65,6 @@ fn kv_cache_signature_prefix_match_detects_prefix_mutation() {
     assert!(!App::kv_cache_signatures_prefix_match(&current, &baseline));
     assert_eq!(App::kv_cache_common_prefix_messages(&current, &baseline), 0);
 }
+
+#[path = "tests/remote_feedback_roles.rs"]
+mod remote_feedback_roles;
