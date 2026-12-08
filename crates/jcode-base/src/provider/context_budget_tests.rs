@@ -3,7 +3,7 @@ use super::*;
 struct TrustOverride(Option<std::ffi::OsString>);
 impl TrustOverride {
     fn clear() -> Self {
-        let previous = std::env::var_os("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
+        let previous = jcode_env::var_os("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
         crate::env::set_var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES", "");
         Self(previous)
     }
