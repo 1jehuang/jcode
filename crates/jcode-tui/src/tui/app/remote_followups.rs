@@ -114,7 +114,7 @@ pub(in super::super) async fn process_remote_followups(
             app,
             remote,
             payload.content,
-            payload.images,
+            payload.images.clone(),
             payload.is_system,
             payload.system_reminder,
             payload.auto_retry,
@@ -133,10 +133,21 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
-        } else if !payload.is_system {
-            app.push_display_message(DisplayMessage::system(
-                "Retrying your message after switching routes. No need to send it again.",
-            ));
+        } else {
+            if !payload.is_system {
+                app.push_display_message(DisplayMessage::system(
+                    "Retrying your message after switching routes. No need to send it again.",
+                ));
+            }
+            // The terminal no-retry path restored the failed turn's images
+            // into the composer for a manual resend. Now that the fallback
+            // resend consumed them, drop the restored copies so they do not
+            // attach to whatever newer draft is in the box. (4837685623)
+            for image in payload.images {
+                if let Some(pos) = app.pending_images.iter().position(|p| p == &image) {
+                    app.pending_images.remove(pos);
+                }
+            }
         }
         return;
     }
