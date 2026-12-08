@@ -2302,11 +2302,9 @@ pub(super) async fn handle_client(
                 )
                 .await;
             }
-
             Request::AgentCapabilities { id } => {
                 let _ = client_event_tx.send(ServerEvent::Done { id });
             }
-
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     // Stop/status must remain available while a loop's model or

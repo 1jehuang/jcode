@@ -7,7 +7,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -240,7 +240,7 @@ fn write_claude_transcript(path: &std::path::Path, session_id: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn ordinary_resume_never_stops_a_live_claude_process() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
@@ -249,7 +249,7 @@ fn ordinary_resume_never_stops_a_live_claude_process() {
     let transcript = external.join("projects/demo/ordinary-live.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     write_claude_transcript(&transcript, "ordinary-live");
-    let mut claude = Command::new("sleep")
+    let mut claude = jcode_env::command("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -276,7 +276,7 @@ fn ordinary_resume_never_stops_a_live_claude_process() {
 #[cfg(target_os = "linux")]
 #[test]
 fn explicit_takeover_preserves_history_and_stops_only_matching_process() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
@@ -285,14 +285,14 @@ fn explicit_takeover_preserves_history_and_stops_only_matching_process() {
     let transcript = external.join("projects/demo/takeover-live.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     write_claude_transcript(&transcript, "takeover-live");
-    let mut claude = Command::new("sleep")
+    let mut claude = jcode_env::command("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut unrelated = Command::new("sleep")
+    let mut unrelated = jcode_env::command("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -339,7 +339,7 @@ fn explicit_takeover_preserves_history_and_stops_only_matching_process() {
 #[cfg(target_os = "linux")]
 #[test]
 fn takeover_with_no_complete_messages_leaves_claude_running() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
@@ -348,7 +348,7 @@ fn takeover_with_no_complete_messages_leaves_claude_running() {
     let transcript = external.join("projects/demo/incomplete-live.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{\"type\":\"progress\",\"data\":{}}\n").unwrap();
-    let mut claude = Command::new("sleep")
+    let mut claude = jcode_env::command("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -376,7 +376,7 @@ fn takeover_with_no_complete_messages_leaves_claude_running() {
 #[cfg(target_os = "linux")]
 #[test]
 fn takeover_rejects_a_transcript_from_a_different_live_session() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
@@ -385,7 +385,7 @@ fn takeover_rejects_a_transcript_from_a_different_live_session() {
     let transcript = external.join("projects/demo/wrong-session.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     write_claude_transcript(&transcript, "different-session");
-    let mut claude = Command::new("sleep")
+    let mut claude = jcode_env::command("sleep")
         .arg("60")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -410,7 +410,7 @@ fn takeover_rejects_a_transcript_from_a_different_live_session() {
 #[cfg(target_os = "linux")]
 #[test]
 fn takeover_timeout_preserves_the_staged_jcode_session_after_sigterm() {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
@@ -419,7 +419,7 @@ fn takeover_timeout_preserves_the_staged_jcode_session_after_sigterm() {
     let transcript = external.join("projects/demo/slow-exit.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     write_claude_transcript(&transcript, "slow-exit");
-    let mut claude = Command::new("sh")
+    let mut claude = jcode_env::command("sh")
         .args(["-c", "trap '' TERM; exec sleep 60"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
