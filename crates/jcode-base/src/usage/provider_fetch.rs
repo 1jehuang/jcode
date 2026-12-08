@@ -481,7 +481,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
 }
 
 pub(super) fn openrouter_api_key() -> Option<String> {
-    std::env::var("OPENROUTER_API_KEY")
+    jcode_env::var("OPENROUTER_API_KEY")
         .ok()
         .or_else(|| {
             let config_path = crate::storage::app_config_dir()

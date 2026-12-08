@@ -7,7 +7,7 @@ use serde_json::json;
 struct HomeGuard(Option<std::ffi::OsString>);
 impl HomeGuard {
     fn set(path: &Path) -> Self {
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(old)
     }

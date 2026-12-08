@@ -76,6 +76,10 @@ fn opencode_db_metadata_fallback_skips_invalid_json() {
         ("bad", "{"),
         ("missing", r#"{"role":"user"}"#),
         (
+            "typed",
+            r#"{"role":"user","providerID":17,"modelID":false}"#,
+        ),
+        (
             "null",
             r#"{"role":"assistant","providerID":null,"modelID":null}"#,
         ),
@@ -84,7 +88,13 @@ fn opencode_db_metadata_fallback_skips_invalid_json() {
         db.0.execute("UPDATE message SET data = ?1 WHERE id = ?2", [data, id])
             .unwrap();
     }
-    for model in [None, Some("{"), Some(r#"{"providerID":null,"id":null}"#)] {
+    for model in [
+        None,
+        Some("{"),
+        Some(r#"{"providerID":null,"id":null}"#),
+        Some(r#"{"providerID":17,"id":false}"#),
+        Some(r#"{"providerID":{},"id":[]}"#),
+    ] {
         db.0.execute(
             "UPDATE session SET model = ?1 WHERE id = 'ses_main'",
             [model],
@@ -405,7 +415,7 @@ fn opencode_db_public_importers_propagate_committed_wal_error_without_saving() {
             }
         }
     }
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", dir.path());
     let snapshot = committed_wal_without_shm(&dir);
     let path = db_path().unwrap();
@@ -438,7 +448,7 @@ fn opencode_db_public_importers_propagate_committed_wal_error_without_saving() {
 #[test]
 #[ignore]
 fn opencode_db_live_snapshot() {
-    let Some(path) = std::env::var_os("OPENCODE_DB_LIVE").map(PathBuf::from) else {
+    let Some(path) = jcode_env::var_os("OPENCODE_DB_LIVE").map(PathBuf::from) else {
         return;
     };
     let start = std::time::Instant::now();

@@ -64,6 +64,30 @@ fn stream<S: source::Sink>(path: &Path, id: &str, sink: &mut S, cancel: &AtomicB
 }
 
 impl Entry {
+    /// Cheap check that this entry still reflects `session`, so an unchanged
+    /// history is reused across keystrokes without comparing whole indexes.
+    pub(super) fn describes(&self, session: &SessionInfo) -> bool {
+        let (old, new) = (
+            self.search_index.as_bytes(),
+            session.search_index.as_bytes(),
+        );
+        let probe = INDEX_PROBE_BYTES.min(old.len());
+        self.id == session.id
+            && old.len() == new.len()
+            && old[..probe] == new[..probe]
+            && old[old.len() - probe..] == new[new.len() - probe..]
+            && opencode::same_target(&self.opencode_db, session)
+            && self.title == session.title
+            && self.short_name == session.short_name
+            && self.save_label == session.save_label
+            && self.working_dir == session.working_dir
+            && self.server_name == session.server_name
+            && self.cloud == (session.server_icon.as_deref() == Some("☁"))
+            && self.has_prompt == session.first_user_prompt.is_some()
+            && self.opening_prompt == session.first_user_prompt.as_deref().unwrap_or("")
+            && self.user_intention == session.user_intention.as_deref().unwrap_or("")
+    }
+
     pub(super) fn has_transcript(&self) -> bool {
         self.opencode_db.is_some() || !self.paths.is_empty()
     }

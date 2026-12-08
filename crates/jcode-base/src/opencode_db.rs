@@ -43,8 +43,8 @@ pub struct OpenCodeDbMessage {
 /// `user_home_path`, and `XDG_DATA_HOME` (OpenCode uses xdg-basedir) when not
 /// sandboxed.
 pub fn db_path() -> Option<PathBuf> {
-    if std::env::var_os("JCODE_HOME").is_none()
-        && let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+    if jcode_env::var_os("JCODE_HOME").is_none()
+        && let Some(xdg) = jcode_env::var_os("XDG_DATA_HOME")
         && Path::new(&xdg).is_absolute()
     {
         return Some(PathBuf::from(xdg).join("opencode").join(DB_FILE_NAME));
@@ -155,15 +155,15 @@ fn ms(value: Option<i64>) -> Option<DateTime<Utc>> {
 }
 
 const SESSION_COLUMNS: &str = "s.id, s.title, s.directory, \
-     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.providerID') END, ''), \
-       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.providerID') END, '') FROM message m \
+     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN CASE WHEN json_type(s.model, '$.providerID') = 'text' THEN json_extract(s.model, '$.providerID') END END, ''), \
+       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN CASE WHEN json_type(m.data, '$.providerID') = 'text' THEN json_extract(m.data, '$.providerID') END END, '') FROM message m \
         WHERE m.session_id = s.id AND CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END IN ('user', 'assistant') \
-          AND NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.providerID') END, '') IS NOT NULL \
+          AND NULLIF(CASE WHEN json_valid(m.data) THEN CASE WHEN json_type(m.data, '$.providerID') = 'text' THEN json_extract(m.data, '$.providerID') END END, '') IS NOT NULL \
         ORDER BY m.time_created ASC, m.id ASC LIMIT 1)), \
-     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN json_extract(s.model, '$.id') END, ''), \
-       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.modelID') END, '') FROM message m \
+     COALESCE(NULLIF(CASE WHEN json_valid(s.model) THEN CASE WHEN json_type(s.model, '$.id') = 'text' THEN json_extract(s.model, '$.id') END END, ''), \
+       (SELECT NULLIF(CASE WHEN json_valid(m.data) THEN CASE WHEN json_type(m.data, '$.modelID') = 'text' THEN json_extract(m.data, '$.modelID') END END, '') FROM message m \
         WHERE m.session_id = s.id AND CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END IN ('user', 'assistant') \
-          AND NULLIF(CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.modelID') END, '') IS NOT NULL \
+          AND NULLIF(CASE WHEN json_valid(m.data) THEN CASE WHEN json_type(m.data, '$.modelID') = 'text' THEN json_extract(m.data, '$.modelID') END END, '') IS NOT NULL \
         ORDER BY m.time_created ASC, m.id ASC LIMIT 1)), \
      s.time_created, s.time_updated, \
      (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id)";
@@ -293,7 +293,7 @@ fn load_retained_messages(
     let db = open(path)?;
     let mut stmt = db.prepare(
         "SELECT id, time_created, json_extract(data, '$.role'), \
-         json_extract(data, '$.providerID'), json_extract(data, '$.modelID') \
+         CASE WHEN json_type(data, '$.providerID') = 'text' THEN json_extract(data, '$.providerID') END, CASE WHEN json_type(data, '$.modelID') = 'text' THEN json_extract(data, '$.modelID') END \
          FROM message WHERE session_id = ?1 \
          AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END IN ('user', 'assistant') \
          ORDER BY time_created DESC, id DESC LIMIT ?2",
@@ -304,7 +304,7 @@ fn load_retained_messages(
          AND COALESCE(json_extract(data, '$.synthetic'), 0) = 0 END ORDER BY id",
     )?;
     let mut chunk = db.prepare(
-        "SELECT CASE WHEN json_valid(data) THEN CAST(json_extract(data, '$.text') AS BLOB) END \
+        "SELECT CASE WHEN json_valid(data) THEN CASE WHEN json_type(data, '$.text') = 'text' THEN CAST(json_extract(data, '$.text') AS BLOB) END END \
          FROM part WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![
@@ -516,11 +516,11 @@ fn load_messages_with(
     let mut stmt = db.prepare(
         "SELECT m.id, m.time_created, \
                 json_extract(m.data, '$.role'), \
-                json_extract(m.data, '$.providerID'), \
-                json_extract(m.data, '$.modelID'), \
+                CASE WHEN json_type(m.data, '$.providerID') = 'text' THEN json_extract(m.data, '$.providerID') END, \
+                CASE WHEN json_type(m.data, '$.modelID') = 'text' THEN json_extract(m.data, '$.modelID') END, \
                 json_extract(p.data, '$.type'), \
                 CASE WHEN json_extract(p.data, '$.type') = 'text' \
-                     THEN json_extract(p.data, '$.text') ELSE p.data END \
+                     THEN CASE WHEN json_type(p.data, '$.text') = 'text' THEN json_extract(p.data, '$.text') END ELSE p.data END \
          FROM (SELECT id, time_created, data FROM message \
                WHERE session_id = ?1 \
                  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END \
@@ -611,7 +611,7 @@ fn search_part_texts(json: &str) -> Vec<String> {
 /// per-message matcher, which needs the same terms inside one message).
 /// SQLite only folds ASCII case. Non-ASCII query terms are assumed present,
 /// and parts containing Unicode bypass filtering so Rust's Unicode lowercase
-/// matcher can decide. This also covers escaped Unicode in raw tool JSON.
+/// matcher can decide. Parts with JSON escapes also bypass filtering when searching raw tool JSON.
 pub fn sessions_matching_terms(
     path: &Path,
     session_ids: &[String],
@@ -658,7 +658,7 @@ pub fn sessions_matching_terms(
         .join(", ");
     let sql = format!(
         "SELECT p.session_id, {hits}, \
-         MAX(length(CAST({field} AS BLOB)) != length({field}) OR instr({field}, '\\u') > 0) \
+         MAX(length(CAST({field} AS BLOB)) != length({field}) OR instr({field}, '\\') > 0) \
          FROM part p \
          WHERE p.session_id IN ({ids}) AND CASE WHEN json_valid(p.data) THEN json_extract(p.data, '$.type') END IN {types} \
          GROUP BY p.session_id"
@@ -673,8 +673,8 @@ pub fn sessions_matching_terms(
     let mut rows = stmt.query(values.as_slice())?;
     while let Some(row) = rows.next()? {
         let hits = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
-        let has_unicode: bool = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
-        if has_unicode || hits.max(0) as usize >= needed {
+        let needs_decoding: bool = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
+        if needs_decoding || hits.max(0) as usize >= needed {
             matched.insert(row.get(0)?);
         }
     }
@@ -860,3 +860,7 @@ CREATE INDEX `part_session_idx` ON `part` (`session_id`);
         f
     }
 }
+
+#[cfg(test)]
+#[path = "opencode_db_typed_tests.rs"]
+mod typed_tests;
