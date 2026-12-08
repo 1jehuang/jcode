@@ -1049,15 +1049,18 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
                     })
                     .unwrap();
                 let rendered = buffer_to_text(&terminal);
-                // The rendered frame must show exactly the scoped emails; the
-                // header router is not part of this isolated picker draw.
-                for (provider, masked) in &masked_by_provider {
-                    for masked in masked {
-                        assert!(
-                            rendered.contains(masked.as_str()) == in_scope(provider),
-                            "scope {scope:?}, preview {preview}, {provider}: {masked}\n{rendered}"
-                        );
-                    }
+                // The startup router above the picker intentionally lists every account.
+                let (_, picker) = rendered
+                    .split_once("ACCOUNT")
+                    .expect("account table header");
+                for email in claude_emails.iter().chain(openai_emails.iter()) {
+                    let expected = scope.is_none() || email.starts_with(scope.unwrap());
+                    assert!(!rendered.contains(email), "raw email in account picker");
+                    assert_eq!(
+                        picker.contains(&crate::auth::account_store::mask_email(email)),
+                        expected,
+                        "scope {scope:?}, preview {preview}: {rendered}"
+                    );
                 }
             }
         }

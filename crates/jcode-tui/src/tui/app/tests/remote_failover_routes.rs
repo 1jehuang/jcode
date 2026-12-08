@@ -51,8 +51,8 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
 <<<<<<< HEAD
         to_label: "OpenAI secondary".into(),
 =======
-        to_label: "OpenAI fox".into(),
->>>>>>> 1da5c04b (update tui tests for numbered account labels)
+        to_label: "OpenAI secondary".into(),
+>>>>>>> b7f2480c (test(tui): align account picker and failover fixtures with OAuth identities)
         target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
         reason: "OAuth usage exhausted".into(),
         estimated_input_chars: 400,
@@ -131,11 +131,8 @@ fn test_remote_definitive_exhaustion_immediately_stages_exact_route_not_resend()
 <<<<<<< HEAD
         assert_eq!(target.routed_model_spec(), "openai-oauth@openai-2:gpt-5.4");
 =======
-        assert_eq!(
-            target.routed_model_spec(),
-            "openai-oauth@openai-2:gpt-5.4"
-        );
->>>>>>> 1da5c04b (update tui tests for numbered account labels)
+        assert_eq!(target.routed_model_spec(), "openai-oauth@openai-2:gpt-5.4");
+>>>>>>> b7f2480c (test(tui): align account picker and failover fixtures with OAuth identities)
         assert!(app.pending_fallback_resend.is_some());
         assert!(app.pending_fallback_offer.is_none());
         assert_eq!(app.remote_provider_name.as_deref(), Some("Anthropic"));
@@ -353,8 +350,8 @@ fn test_remote_failover_stops_when_cross_route_retry_budget_is_spent() {
 <<<<<<< HEAD
             to_label: "OpenAI secondary".into(),
 =======
-            to_label: "OpenAI fox".into(),
->>>>>>> 1da5c04b (update tui tests for numbered account labels)
+            to_label: "OpenAI secondary".into(),
+>>>>>>> b7f2480c (test(tui): align account picker and failover fixtures with OAuth identities)
             target_route: Some("openai-oauth@openai-2:gpt-5.4".into()),
             reason: "OAuth usage exhausted".into(),
             estimated_input_chars: 0,
@@ -576,8 +573,8 @@ fn test_generic_auto_fallback_skips_excluded_target_and_can_leave_broken_source(
 <<<<<<< HEAD
             excluded: vec!["claude:claude-1".into()],
 =======
-            excluded: vec!["claude:claude-otter".into()],
->>>>>>> 1da5c04b (update tui tests for numbered account labels)
+            excluded: vec!["claude:claude-1".into()],
+>>>>>>> b7f2480c (test(tui): align account picker and failover fixtures with OAuth identities)
             ..Default::default()
         };
         pool.save().unwrap();
