@@ -459,6 +459,75 @@ fn test_on_auth_changed_preserves_openrouter_model_and_explicit_provider_pin() {
 }
 
 #[test]
+fn test_on_auth_changed_clears_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        provider.on_auth_changed();
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_none(),
+            "a renewed login must clear the OpenRouter slot cooldown"
+        );
+    });
+}
+
+/// `session_restore` retries `set_model` on an already-open session by asking
+/// the provider to reload auth from disk. That is not a renewed login, so a
+/// genuine `openrouter` cooldown must survive it.
+#[test]
+fn test_on_auth_changed_preserve_current_provider_keeps_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        provider.on_auth_changed_preserve_current_provider();
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "reloading auth for an open session is not a login; cooldown must stay"
+        );
+    });
+}
+
+fn bare_multi_provider() -> MultiProvider {
+    MultiProvider {
+        anthropic: RwLock::new(None),
+        openai: RwLock::new(None),
+        copilot_api: RwLock::new(None),
+        antigravity: RwLock::new(None),
+        gemini: RwLock::new(None),
+        cursor: RwLock::new(None),
+        bedrock: RwLock::new(None),
+        openrouter: RwLock::new(None),
+        openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+        active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
+        active: RwLock::new(ActiveProvider::OpenRouter),
+        startup_notices: RwLock::new(Vec::new()),
+        initial_provider: Some(ActiveProvider::OpenRouter),
+        catalog_scope: next_catalog_scope(),
+        routes_memo: std::sync::Mutex::new(None),
+        post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    }
+}
+
+#[test]
 fn test_on_auth_changed_hot_initializes_copilot_and_marks_routes_available() {
     with_clean_provider_test_env(|| {
         with_env_var("GITHUB_TOKEN", "gho_test_token", || {
