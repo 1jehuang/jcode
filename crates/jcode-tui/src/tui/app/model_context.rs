@@ -1296,10 +1296,8 @@ impl App {
         }
     }
 
-    /// Put the prompt that started the failed turn back into the input box so the
-    /// user does not lose what they typed when a turn errors out (for example a
-    /// "token refresh needed" / auth error). Only restores when the input box is
-    /// empty, so we never clobber text the user has already started typing.
+    /// Put the failed turn's prompt back into the (empty) input box so the
+    /// user does not lose what they typed on an error (e.g. auth failure).
     pub(super) fn restore_failed_input_to_box(&mut self) {
         let Some(prompt) = self.last_submitted_input.take() else {
             return;
@@ -1314,14 +1312,16 @@ impl App {
         self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
+        // Re-attach the submitted chips so a retry resends the files.
+        self.file_chips
+            .extend(self.last_submitted_file_chips.take().unwrap_or_default());
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
     }
 
-    /// The server resumed the turn whose prompt was restored after an error
-    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
-    /// copy if the user has not edited it, so it is not sent twice.
+    /// The server resumed the turn whose prompt was restored after an error.
+    /// Withdraw the unedited restored copy so it is not sent twice.
     pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
         let Some(restored) = self.restored_failed_input.take() else {
             return;

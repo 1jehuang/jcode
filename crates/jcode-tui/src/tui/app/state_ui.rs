@@ -15,6 +15,7 @@ use count_format::*;
 pub(super) struct RestoredReloadInput {
     pub input: String,
     pub cursor: usize,
+    pub file_chips: Vec<std::path::PathBuf>,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
     pub queued_messages: Vec<String>,
@@ -102,17 +103,10 @@ impl App {
 
     pub(super) fn note_client_interaction(&mut self) {
         self.wake_idle_hibernation();
-        // Every key/mouse/paste event routes through here, which makes this the
-        // one place that reliably knows the user is actively driving the UI.
         self.last_user_interaction = Some(std::time::Instant::now());
-        // A terminal only delivers key/mouse/paste events to the focused window,
-        // so receiving one is proof this window is focused *right now*. Adopt that
-        // focus state directly instead of relying solely on FocusGained reports:
-        // some compositors/multiplexers (Wayland tiling WMs, tmux, certain SSH
-        // setups) can drop a FocusGained after a FocusLost, leaving the window
-        // wrongly stuck as "unfocused idle". In that state the run loop throttles
-        // repaints to ~1 Hz, so scrolling updates state but the screen only
-        // repaints about once a second -- the intermittent "can't scroll" bug.
+        // Receiving a key/mouse/paste proves this window is focused right now:
+        // some compositors/multiplexers drop FocusGained after FocusLost,
+        // leaving the window stuck "unfocused idle" with ~1 Hz repaints.
         if !self.client_focus_confirmed {
             self.client_focus_confirmed = true;
             crate::tui::focus_carryover::confirm();
@@ -120,10 +114,8 @@ impl App {
         if !self.client_focused {
             self.set_client_focused(true);
         } else {
-            // Keep the last-focused session file aligned with active input
-            // (debounced by CLIENT_FOCUS_RECORD_DEBOUNCE) so a missed
-            // FocusGained or external write cannot break push-to-talk routing
-            // until the user focuses away and returns.
+            // Debounced realignment of the last-focused session file so a
+            // missed FocusGained cannot break push-to-talk routing.
             self.note_client_focus(false);
         }
     }
@@ -166,20 +158,12 @@ impl App {
 
     /// Stop presuming focus that nothing has confirmed.
     ///
-    /// A client starts out assuming it is focused, because a terminal reports
-    /// focus *changes* only and some terminals report nothing at all. A window
-    /// that started in the background, or re-executed from a build that did
-    /// not carry its focus state over, therefore stays "focused" until the
-    /// user visits it. Measured on such a window on a hidden workspace: 13
-    /// full frames and about 55 wakeups a second animating swarm spinners.
-    ///
-    /// If neither a focus report nor a single key, mouse or paste event has
-    /// arrived after [`Self::PRESUMED_FOCUS_TIMEOUT`], treat the window as
-    /// unfocused. Any later input or focus report restores it at once, and a
-    /// client that has been confirmed once is never expired, so terminals
-    /// without focus reporting keep today's behaviour after the first key.
-    /// Confirmation is carried across a re-exec, so a window the user is
-    /// only watching is not demoted two minutes after every reload.
+    /// A client starts focused (terminals report focus *changes* only, some
+    /// nothing at all), which keeps a background-started or re-executed
+    /// window animating at full frame rate. If no focus report or input
+    /// arrives within [`Self::PRESUMED_FOCUS_TIMEOUT`], treat it as
+    /// unfocused; later input restores it at once. A once-confirmed client
+    /// is never expired, and confirmation survives a re-exec.
     pub(super) fn expire_presumed_focus(&mut self) {
         if self.client_focus_confirmed
             || !self.client_focused
@@ -484,9 +468,18 @@ impl App {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let cursor = cursor.min(input.len());
+            // Reloads carry accepted chips; drop any not present in the text.
+            let file_chips: Vec<std::path::PathBuf> = value
+                .get("file_chips")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.as_str().map(std::path::PathBuf::from))
+                .collect();
             return Some(RestoredReloadInput {
                 input,
                 cursor,
+                file_chips,
                 pending_images,
                 submit_on_restore,
                 queued_messages,
@@ -542,6 +535,7 @@ impl App {
         Some(RestoredReloadInput {
             input: input.to_string(),
             cursor,
+            file_chips: Vec::new(),
             pending_images: Vec::new(),
             submit_on_restore: false,
             queued_messages: Vec::new(),

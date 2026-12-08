@@ -103,8 +103,8 @@ pub(super) fn expand_file_chips(app: &App, input: String, file_chips: &[PathBuf]
     crate::tui::app::file_mention::build_prompt_with_files(&input, file_chips, &cwd)
 }
 
-// Roughly 500k English words at ~6 bytes/word including spaces. This is still
-// low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
+// ~500k English words: large enough for very large logs, small enough to
+// avoid multi-megabyte submit-path hangs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
 
 pub(super) fn paste_from_clipboard(app: &mut App) {
@@ -2970,20 +2970,16 @@ pub(super) fn handle_enter(app: &mut App) -> bool {
 
 // ── File-chip aware deletion ───────────────────────────────────────
 
-/// Return the byte range `[start, end)` of every file chip path found in `input`.
-///
-/// Matching is path-separator aware: a chip only matches when it lands on a
-/// full path-segment boundary. That is, the character before the match (if
-/// any) must be a `/`, `\`, or whitespace, and the character after the match
-/// (if any) must be a `/`, `\`, or whitespace. This prevents a shorter chip
-/// like `main.rs` from matching inside a longer path like `src/main.rs`.
-fn file_chip_spans(input: &str, chips: &[PathBuf]) -> Vec<(usize, usize)> {
-    fn is_path_boundary(ch: char) -> bool {
-        // Opening brackets count as a left boundary because accept_completion
-        // can leave a chip directly after one: typing "(@main" and accepting
-        // yields "(main.rs". Closing brackets do not, so a chip in prose like
-        // "(see main.rs)" still never matches (greptile A10).
-        ch == '/' || ch == '\\' || ch.is_whitespace() || matches!(ch, '(' | '[' | '{')
+/// Byte range `[start, end)` of every chip path in `input`. A chip only
+/// matches a complete token (no whitespace/brackets around it), so `main.rs`
+/// never matches inside `src/main.rs` (greptile: edited paths attach wrong
+/// files).
+pub(in crate::tui) fn file_chip_spans(input: &str, chips: &[PathBuf]) -> Vec<(usize, usize)> {
+    // Opening brackets are a left boundary ("(@main" → "(main.rs"), closing
+    // are not. Separators join a path, not split it; a kept `@` (Tab-cycled
+    // mention) is a boundary (greptile A10).
+    fn is_token_boundary(ch: char) -> bool {
+        ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '@')
     }
     let mut spans = Vec::new();
     for chip in chips {
@@ -2992,16 +2988,18 @@ fn file_chip_spans(input: &str, chips: &[PathBuf]) -> Vec<(usize, usize)> {
         while let Some(pos) = input[search_from..].find(path.as_ref()) {
             let start = search_from + pos;
             let end = start + path.len();
-            // Verify path-segment boundaries on both sides so a chip path only
-            // matches a complete path token, not a substring of a longer one.
-            let left_ok = start == 0
-                || input[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(is_path_boundary);
-            let right_ok =
-                end == input.len() || input[end..].chars().next().is_some_and(is_path_boundary);
-            if left_ok && right_ok {
+            let token_start = input[..start]
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| is_token_boundary(*ch))
+                .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+            let token_end = input[end..]
+                .char_indices()
+                .find(|(_, ch)| is_token_boundary(*ch))
+                .map_or(input.len(), |(idx, _)| end + idx);
+            // The chip must be the whole token: an edited longer path drops
+            // the stale chip.
+            if &input[token_start..token_end] == path.as_ref() {
                 spans.push((start, end));
             }
             search_from = if end > search_from {
@@ -3999,16 +3997,28 @@ impl App {
         self.cursor_pos = 0;
         self.clear_input_undo_history();
 
+        // Commands dispatch on the typed text only; attached file contents
+        // expand after, so a file containing "/help" cannot run commands.
+        let trimmed_user_text = input.trim();
+        let handled_local_command =
+            super::commands_dispatch::dispatch_local_command(self, trimmed_user_text);
+        if handled_local_command {
+            let embedded =
+                super::commands_dispatch::contains_registered_slash_command(trimmed_user_text);
+            if trimmed_user_text.starts_with('/') || embedded {
+                crate::telemetry::record_command_family(trimmed_user_text);
+            }
+            return;
+        }
+
         // Expand @file references: read file contents into the prompt.
         let file_chips = std::mem::take(&mut self.file_chips);
         input = expand_file_chips(self, input, &file_chips);
 
         self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
 
-        // If the previous assistant turn still has visible streamed text that has not yet been
-        // committed into chat history, finalize it before inserting the next user turn.
-        // Otherwise the new prompt can appear directly under the last tool call, and the final
-        // assistant paragraph shows up later out of order.
+        // Finalize any uncommitted streamed text so the new prompt lands in
+        // order instead of under the last tool call.
         self.commit_pending_streaming_assistant_message();
 
         if let Some(pending) = self.pending_login.take() {
@@ -4023,16 +4033,6 @@ impl App {
 
         if let Some(name) = self.pending_ssh_remote_name.take() {
             commands::handle_pending_ssh_remote_target(self, name, input);
-            return;
-        }
-
-        let trimmed = input.trim();
-        let handled = super::commands_dispatch::dispatch_local_command(self, trimmed);
-        if handled {
-            let embedded = super::commands_dispatch::contains_registered_slash_command(trimmed);
-            if trimmed.starts_with('/') || embedded {
-                crate::telemetry::record_command_family(trimmed);
-            }
             return;
         }
 

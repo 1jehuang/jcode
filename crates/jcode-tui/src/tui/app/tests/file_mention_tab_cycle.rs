@@ -86,6 +86,44 @@ fn file_mention_tab_cycle_single_candidate_is_stable() {
     assert_eq!(app.input, "@only.rs");
 }
 
+/// Tab on a lone directory candidate must keep the trailing slash, so the
+/// next lookup treats the completed text as a folder path and enters it
+/// (greptile "Tab cannot enter folders"): stripping it made "@~/proj"
+/// complete to "@~/project" and the next Tab searched the parent dir.
+#[test]
+fn file_mention_tab_completes_directory_with_trailing_slash() {
+    let mut app = create_test_app();
+    app.is_remote = false;
+    let dir = tempfile::tempdir().unwrap();
+    seed_file_mention_cache(&mut app, dir.path(), &["proj/"]);
+
+    app.input = "@proj".to_string();
+    app.cursor_pos = app.input.len();
+    assert!(app.autocomplete());
+    assert_eq!(
+        app.input, "@proj/",
+        "directory completion must keep the trailing slash"
+    );
+}
+
+/// A completion whose path contains whitespace cannot stay a mention token
+/// (the query ends at the first space), so Tab commits it as an attachment
+/// instead of inserting dead text (greptile "spaced paths lose completion"):
+/// the @ is dropped and a chip is recorded like on Enter acceptance.
+#[test]
+fn file_mention_tab_spaced_path_commits_chip() {
+    let mut app = create_test_app();
+    app.is_remote = false;
+    let dir = tempfile::tempdir().unwrap();
+    seed_file_mention_cache(&mut app, dir.path(), &["my notes.md"]);
+
+    app.input = "@my".to_string();
+    app.cursor_pos = app.input.len();
+    assert!(app.autocomplete());
+    assert_eq!(app.input, "my notes.md");
+    assert_eq!(app.file_chips, vec![PathBuf::from("my notes.md")]);
+}
+
 #[test]
 fn chip_after_opening_bracket_stays_attached() {
     // A10: accept_completion can leave "(main.rs" in the composer; the chip
@@ -217,4 +255,36 @@ fn file_mention_tab_cycle_does_not_leak_across_mentions() {
     );
     assert!(app.autocomplete());
     assert_eq!(app.input, "first @note_b.txt then @zeta_b.txt");
+}
+
+/// Swapping two stashed drafts twice must keep each draft's own chips: the
+/// outgoing chips may not be pruned against the incoming text (greptile:
+/// swapped drafts lose attachments).
+#[test]
+fn input_stash_swap_keeps_each_drafts_chips() {
+    let mut app = create_test_app();
+    app.is_remote = false;
+    app.input = "a src/one.rs".to_string();
+    app.cursor_pos = app.input.len();
+    app.file_chips = vec![PathBuf::from("src/one.rs")];
+
+    app.toggle_input_stash();
+    app.input = "b src/two.rs".to_string();
+    app.cursor_pos = app.input.len();
+    app.file_chips = vec![PathBuf::from("src/two.rs")];
+    app.reset_tab_completion();
+
+    // Swap: stash draft "b" comes back, draft "a" goes into the stash.
+    app.toggle_input_stash();
+    assert_eq!(app.input, "a src/one.rs");
+    assert_eq!(app.file_chips, vec![PathBuf::from("src/one.rs")]);
+
+    // Swap again: draft "b" returns with its own chip intact.
+    app.toggle_input_stash();
+    assert_eq!(app.input, "b src/two.rs");
+    assert_eq!(
+        app.file_chips,
+        vec![PathBuf::from("src/two.rs")],
+        "incoming draft's chip must survive the swap"
+    );
 }

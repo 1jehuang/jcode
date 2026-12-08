@@ -224,9 +224,33 @@ fn file_chip_matches_input_respects_path_boundaries() {
         "xxmain.rs",
         &PathBuf::from("main.rs")
     ));
-    // Slash-separated parents are fine: the boundary is a path separator.
-    assert!(file_chip_matches_input(
+    // Slash-joined parents are part of the token: after editing "main.rs"
+    // into "src/main.rs" the stale short chip no longer matches.
+    assert!(!file_chip_matches_input(
         "src/main.rs",
+        &PathBuf::from("main.rs")
+    ));
+}
+
+/// Editing a chipped path must not keep the old chip alive: once
+/// "main.rs" becomes part of a longer token ("src/main.rs",
+/// "srcx/main.rs"), the short chip no longer matches and cannot attach
+/// the wrong file on send.
+#[test]
+fn file_chip_matches_input_drops_chip_when_path_is_edited() {
+    use crate::tui::app::input::file_chip_matches_input;
+
+    assert!(!file_chip_matches_input(
+        "src/main.rs",
+        &PathBuf::from("main.rs")
+    ));
+    assert!(!file_chip_matches_input(
+        "srcx/main.rs",
+        &PathBuf::from("main.rs")
+    ));
+    // Whitespace boundaries are unchanged: plain prose mentions still match.
+    assert!(file_chip_matches_input(
+        "edit main.rs please",
         &PathBuf::from("main.rs")
     ));
 }

@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::cache::{FileMentionCache, ensure_ignored_dir_scanned};
@@ -17,25 +17,28 @@ use super::search::{
 use super::types::{FileEntry, FileMatch, Frecency, MAX_FRECENCY_ENTRIES, PathIndex};
 use super::*;
 use crate::tui::app::char_bag::CharBag;
-/// Serializes tests that mutate `HOME`: the default test runner executes
-/// tests in parallel threads, and an unset or foreign `HOME` mid-test makes
-/// `~`-query assertions read another test's fixtures.
-static HOME_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes tests that mutate `HOME` on the shared environment lock: the
+/// default test runner executes tests in parallel threads, and an unset or
+/// foreign `HOME` mid-test makes `~`-query assertions read another test's
+/// fixtures. The guard also restores the saved value on unwind.
+struct HomeGuard(Option<std::ffi::OsString>);
 
-fn set_home(dir: Option<&Path>) -> Option<std::ffi::OsString> {
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(v) => crate::env::set_var("HOME", v),
+            None => crate::env::remove_var("HOME"),
+        }
+    }
+}
+
+fn lock_home_env(dir: Option<&Path>) -> HomeGuard {
     let saved = std::env::var_os("HOME");
     match dir {
         Some(p) => crate::env::set_var("HOME", p.as_os_str()),
         None => crate::env::remove_var("HOME"),
     }
-    saved
-}
-
-fn restore_home(saved: Option<std::ffi::OsString>) {
-    match saved {
-        Some(v) => crate::env::set_var("HOME", v),
-        None => crate::env::remove_var("HOME"),
-    }
+    HomeGuard(saved)
 }
 
 fn limits(n: usize) -> SearchLimits {
@@ -50,48 +53,44 @@ fn sorted_paths(matches: &[FileMatch]) -> Vec<String> {
 
 #[test]
 fn filesystem_candidates_home_root_lists_entries() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::write(home.path().join("alpha.txt"), "a").unwrap();
     std::fs::write(home.path().join("beta.md"), "b").unwrap();
     let m = FileMentionCache::filesystem_candidates("~", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/alpha.txt", "~/beta.md"]);
     assert!(m.iter().all(|f| !f.is_recent && f.score == 0.0));
 }
 
 #[test]
 fn filesystem_candidates_home_root_no_home_returns_empty() {
-    let _guard = HOME_LOCK.lock().unwrap();
-    let saved = set_home(None);
+    let _env_guard = crate::storage::lock_test_env();
+    let _home = lock_home_env(None);
     let m = FileMentionCache::filesystem_candidates("~", &limits(10));
-    restore_home(saved);
     assert!(m.is_empty());
 }
 
 #[test]
 fn filesystem_candidates_home_partial_prefix_filters() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::write(home.path().join("alpha.txt"), "a").unwrap();
     std::fs::write(home.path().join("beta.md"), "b").unwrap();
     let m = FileMentionCache::filesystem_candidates("~/al", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/alpha.txt"]);
 }
 
 #[test]
 fn filesystem_candidates_home_subdir_and_partial() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::create_dir(home.path().join("proj")).unwrap();
     std::fs::write(home.path().join("proj/main.rs"), "fn main() {}").unwrap();
     std::fs::write(home.path().join("proj/util.rs"), "pub fn f() {}").unwrap();
     let m = FileMentionCache::filesystem_candidates("~/proj/ma", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/proj/main.rs"]);
     assert!(!m[0].is_directory && !m[0].is_likely_binary);
 }
@@ -124,46 +123,42 @@ fn filesystem_candidates_absolute_partial_filters() {
 
 #[test]
 fn filesystem_candidates_skips_symlinks_and_skip_dirs() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::create_dir(home.path().join("node_modules")).unwrap();
     let real = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(real.path(), home.path().join("link")).unwrap();
     std::fs::write(home.path().join("plain.txt"), "p").unwrap();
     let m = FileMentionCache::filesystem_candidates("~", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/plain.txt"]);
 }
 
 #[test]
 fn filesystem_candidates_dotfiles_hidden_unless_partial_dot() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::write(home.path().join(".secret"), "s").unwrap();
     std::fs::write(home.path().join("visible.txt"), "v").unwrap();
     let m = FileMentionCache::filesystem_candidates("~", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/visible.txt"]);
 
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     let m = FileMentionCache::filesystem_candidates("~/.", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/.secret"]);
 }
 
 #[test]
 fn filesystem_candidates_truncates_at_max_results() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     for i in 0..5 {
         std::fs::write(home.path().join(format!("f{i}.txt")), "x").unwrap();
     }
     let m = FileMentionCache::filesystem_candidates("~", &limits(3));
-    restore_home(saved);
     assert_eq!(m.len(), 3);
 }
 
@@ -172,16 +167,15 @@ fn filesystem_candidates_truncates_at_max_results() {
 /// whichever readdir happened to yield first.
 #[test]
 fn filesystem_candidates_truncate_keeps_lexically_first_entries() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     // Reverse insertion order so readdir order differs from lexical
     // order for any realistic directory layout.
     for name in ["zulu", "yankee", "xray", "beta", "alpha"] {
         std::fs::write(home.path().join(name), "x").unwrap();
     }
     let m = FileMentionCache::filesystem_candidates("~", &limits(3));
-    restore_home(saved);
     assert_eq!(
         sorted_paths(&m),
         vec!["~/alpha", "~/beta", "~/xray"],
@@ -195,26 +189,24 @@ fn filesystem_candidates_truncate_keeps_lexically_first_entries() {
 
 #[test]
 fn filesystem_candidates_nonmatching_prefix_returns_empty() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     for i in 0..2000 {
         std::fs::write(home.path().join(format!("file{i:04}.txt")), "x").unwrap();
     }
     let m = FileMentionCache::filesystem_candidates("~/nomatch", &limits(10));
-    restore_home(saved);
     assert!(m.is_empty());
 }
 
 #[test]
 fn filesystem_candidates_binary_by_extension() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::write(home.path().join("data.bin"), "b").unwrap();
     std::fs::write(home.path().join("read.md"), "r").unwrap();
     let m = FileMentionCache::filesystem_candidates("~", &limits(10));
-    restore_home(saved);
     let bin = m.iter().find(|f| f.path.ends_with("data.bin")).unwrap();
     let txt = m.iter().find(|f| f.path.ends_with("read.md")).unwrap();
     assert!(bin.is_likely_binary);
@@ -223,33 +215,30 @@ fn filesystem_candidates_binary_by_extension() {
 
 #[test]
 fn filesystem_candidates_missing_dir_returns_empty() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     let m = FileMentionCache::filesystem_candidates("~/nope", &limits(10));
-    restore_home(saved);
     assert!(m.is_empty());
 }
 
 #[test]
 fn filesystem_candidates_no_match_returns_empty() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::write(home.path().join("alpha.txt"), "a").unwrap();
     let m = FileMentionCache::filesystem_candidates("~/zz", &limits(10));
-    restore_home(saved);
     assert!(m.is_empty());
 }
 
 #[test]
 fn filesystem_candidates_marks_directories() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     std::fs::create_dir(home.path().join("pkg")).unwrap();
     let m = FileMentionCache::filesystem_candidates("~/p", &limits(10));
-    restore_home(saved);
     assert_eq!(sorted_paths(&m), vec!["~/pkg"]);
     assert!(m[0].is_directory);
     assert!(!m[0].is_likely_binary);
@@ -257,15 +246,14 @@ fn filesystem_candidates_marks_directories() {
 
 #[test]
 fn expand_tilde_expands_home_and_leaves_others() {
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let saved = set_home(Some(home.path()));
+    let _home = lock_home_env(Some(home.path()));
     assert_eq!(
         expand_tilde(Path::new("~/a.txt")),
         home.path().join("a.txt")
     );
     assert_eq!(expand_tilde(Path::new("~")), home.path().to_path_buf());
-    restore_home(saved);
     assert_eq!(
         expand_tilde(Path::new("/abs/a.txt")),
         PathBuf::from("/abs/a.txt")
@@ -282,11 +270,10 @@ fn expand_tilde_expands_home_and_leaves_others() {
 
 #[test]
 fn expand_tilde_without_home_leaves_path_unchanged() {
-    let _guard = HOME_LOCK.lock().unwrap();
-    let saved = set_home(None);
+    let _env_guard = crate::storage::lock_test_env();
+    let _home = lock_home_env(None);
     assert_eq!(expand_tilde(Path::new("~/a.txt")), PathBuf::from("~/a.txt"));
     assert_eq!(expand_tilde(Path::new("~")), PathBuf::from("~"));
-    restore_home(saved);
 }
 fn file_entry(path: &str) -> FileEntry {
     let filename: Arc<str> = Path::new(path)
@@ -384,7 +371,7 @@ fn frecency_state_file_is_keyed_by_cwd() {
     // `state_file` builds a path under the *real* home when the state
     // dir helper is unavailable; a parallel `~` test mutating `HOME`
     // would change the resolved path mid-assertion.
-    let _guard = HOME_LOCK.lock().unwrap();
+    let _env_guard = crate::storage::lock_test_env();
     let a = Frecency::state_file(Path::new("/repo/alpha"))
         .expect("state file must resolve outside cfg(test) helper dirs");
     let b = Frecency::state_file(Path::new("/repo/beta"))
@@ -1009,11 +996,14 @@ fn show_all_files_sorted_by_frecency_score() {
     frecency.data.insert("src/main.rs".to_string(), (1, 1));
 
     let results = show_all_files(&index, &frecency, 10);
-    assert_eq!(results.len(), 2);
-    // Higher frecency score ranks first.
+    // Higher frecency score ranks first; the derived folder row (score
+    // 30) sits between the recent files and root files (score 0).
+    assert_eq!(results.len(), 3);
     assert_eq!(results[0].path.as_ref(), "Cargo.toml");
     assert!(results[0].is_recent);
     assert_eq!(results[1].path.as_ref(), "src/main.rs");
+    assert_eq!(results[2].path.as_ref(), "src");
+    assert!(results[2].is_directory);
 }
 
 #[test]
@@ -1025,11 +1015,13 @@ fn show_all_files_recent_file_ranks_above_root_files() {
         .insert("src/main.rs".to_string(), (5, Frecency::now_secs()));
 
     let results = show_all_files(&index, &frecency, 10);
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     assert_eq!(results[0].path.as_ref(), "src/main.rs");
     assert!(results[0].is_recent);
-    assert_eq!(results[1].path.as_ref(), "Cargo.toml");
-    assert!(!results[1].is_recent);
+    assert_eq!(results[1].path.as_ref(), "src");
+    assert!(results[1].is_directory);
+    assert_eq!(results[2].path.as_ref(), "Cargo.toml");
+    assert!(!results[2].is_recent);
 }
 
 #[test]
