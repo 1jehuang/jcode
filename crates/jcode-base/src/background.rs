@@ -150,7 +150,7 @@ impl BackgroundTaskManager {
         &self,
         mut status: TaskStatusFile,
         status_path: &std::path::Path,
-        status_guard: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
+        status_guard: &mut Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
     ) -> TaskStatusFile {
         if status.status != BackgroundTaskStatus::Running || !status.detached {
             return status;
@@ -160,15 +160,50 @@ impl BackgroundTaskManager {
             return status;
         };
 
-        let reaped_exit = crate::platform::try_reap_child_process(pid).ok().flatten();
+        let reaped_exit = status
+            .exit_code
+            .or_else(|| crate::platform::try_reap_child_process(pid).ok().flatten());
 
         if reaped_exit.is_none() && crate::platform::is_process_running(pid) {
             return status;
         }
 
         let output_path = self.output_path_for(&status.task_id);
+        // Reaping consumes the exit status; share it before another reader can finalize.
+        let exit_is_shared = if reaped_exit.is_some() && status.exit_code != reaped_exit {
+            status.exit_code = reaped_exit;
+            Self::write_status_file(status_path, &status, status_guard.clone()).await;
+            self.read_status_file(status_path)
+                .await
+                .is_some_and(|saved| saved.exit_code == reaped_exit)
+        } else {
+            true
+        };
+        if exit_is_shared {
+            drop(status_guard.take());
+        }
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
-        let exit_code = reaped_exit.or_else(|| Self::parse_exit_code_from_output(&output));
+        if status_guard.is_none() {
+            *status_guard = Some(Arc::new(self.progress_updates.clone().lock_owned().await));
+        }
+        let Some(latest) = self.read_status_file(status_path).await else {
+            return status;
+        };
+        if latest.status != BackgroundTaskStatus::Running
+            || latest.detached != status.detached
+            || latest.task_id != status.task_id
+            || latest.pid != status.pid
+            || latest.started_at != status.started_at
+            || latest.owner_pid != status.owner_pid
+            || latest.owner_instance != status.owner_instance
+        {
+            return latest;
+        }
+        status = latest;
+
+        let exit_code = reaped_exit
+            .or(status.exit_code)
+            .or_else(|| Self::parse_exit_code_from_output(&output));
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
         let final_status = if matches!(exit_code, Some(0)) {
@@ -217,7 +252,7 @@ impl BackgroundTaskManager {
         Self::write_status_file_with_completion(
             status_path,
             &status,
-            status_guard,
+            status_guard.clone(),
             Some(completion),
         )
         .await;
@@ -266,7 +301,7 @@ impl BackgroundTaskManager {
         &self,
         mut status: TaskStatusFile,
         status_path: &std::path::Path,
-        status_guard: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        status_guard: &mut Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
     ) -> TaskStatusFile {
         if !Self::status_is_reconcilable_orphan(&status) {
             return status;
@@ -275,6 +310,26 @@ impl BackgroundTaskManager {
         if self.is_live_task(&status.task_id) {
             return status;
         }
+
+        let output_path = self.output_path_for(&status.task_id);
+        drop(status_guard.take());
+        let output = fs::read_to_string(&output_path).await.unwrap_or_default();
+        *status_guard = Some(Arc::new(self.progress_updates.clone().lock_owned().await));
+        let Some(latest) = self.read_status_file(status_path).await else {
+            return status;
+        };
+        if !Self::status_is_reconcilable_orphan(&latest)
+            || self.is_live_task(&latest.task_id)
+            || latest.task_id != status.task_id
+            || latest.detached != status.detached
+            || latest.pid != status.pid
+            || latest.started_at != status.started_at
+            || latest.owner_pid != status.owner_pid
+            || latest.owner_instance != status.owner_instance
+        {
+            return latest;
+        }
+        status = latest;
 
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
@@ -290,16 +345,12 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
-        Self::write_status_file(status_path, &status, Some(status_guard)).await;
-
-        let output_path = self.output_path_for(&status.task_id);
-        let output = fs::read_to_string(&output_path).await.unwrap_or_default();
         let output_preview = if output.len() > 500 {
             format!("{}...", crate::util::truncate_str(&output, 500))
         } else {
             output
         };
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+        let completion = BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),
             display_name: status.display_name.clone(),
@@ -311,7 +362,14 @@ impl BackgroundTaskManager {
             duration_secs: duration_secs.unwrap_or_default(),
             notify: status.notify,
             wake: status.wake,
-        }));
+        };
+        Self::write_status_file_with_completion(
+            status_path,
+            &status,
+            status_guard.clone(),
+            Some(completion),
+        )
+        .await;
 
         status
     }
@@ -329,7 +387,8 @@ impl BackgroundTaskManager {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let mut _status_guard =
+                Some(Arc::new(self.progress_updates.clone().lock_owned().await));
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
@@ -339,7 +398,7 @@ impl BackgroundTaskManager {
             if self.tasks.read().await.contains_key(&status.task_id) {
                 continue;
             }
-            self.finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+            self.finalize_orphaned_status_if_needed(status, &path, &mut _status_guard)
                 .await;
             reconciled += 1;
         }
@@ -919,15 +978,16 @@ impl BackgroundTaskManager {
         };
 
         for path in pending {
-            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let mut _status_guard =
+                Some(Arc::new(self.progress_updates.clone().lock_owned().await));
             let Some(status) = self.read_status_file(&path).await else {
                 continue;
             };
             let status = self
-                .finalize_detached_status_if_needed(status, &path, Some(Arc::clone(&_status_guard)))
+                .finalize_detached_status_if_needed(status, &path, &mut _status_guard)
                 .await;
             let status = self
-                .finalize_orphaned_status_if_needed(status, &path, Arc::clone(&_status_guard))
+                .finalize_orphaned_status_if_needed(status, &path, &mut _status_guard)
                 .await;
             if status.status != BackgroundTaskStatus::Running {
                 self.settled.lock().await.insert(path);
@@ -944,24 +1004,17 @@ impl BackgroundTaskManager {
         // Read all status files from disk
         if let Ok(mut entries) = fs::read_dir(&self.output_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
-                let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+                let mut _status_guard =
+                    Some(Arc::new(self.progress_updates.clone().lock_owned().await));
                 let path = entry.path();
                 if path.extension().map(|e| e == "json").unwrap_or(false)
                     && let Some(status) = self.read_status_file(&path).await
                 {
                     let reconciled = self
-                        .finalize_detached_status_if_needed(
-                            status,
-                            &path,
-                            Some(Arc::clone(&_status_guard)),
-                        )
+                        .finalize_detached_status_if_needed(status, &path, &mut _status_guard)
                         .await;
                     let reconciled = self
-                        .finalize_orphaned_status_if_needed(
-                            reconciled,
-                            &path,
-                            Arc::clone(&_status_guard),
-                        )
+                        .finalize_orphaned_status_if_needed(reconciled, &path, &mut _status_guard)
                         .await;
                     results.push(reconciled);
                 }
@@ -975,23 +1028,15 @@ impl BackgroundTaskManager {
 
     /// Get status of a specific task
     pub async fn status(&self, task_id: &str) -> Option<TaskStatusFile> {
-        let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+        let mut _status_guard = Some(Arc::new(self.progress_updates.clone().lock_owned().await));
         let status_path = self.status_path_for(task_id);
         let status = self.read_status_file(&status_path).await?;
         let status = self
-            .finalize_detached_status_if_needed(
-                status,
-                &status_path,
-                Some(Arc::clone(&_status_guard)),
-            )
+            .finalize_detached_status_if_needed(status, &status_path, &mut _status_guard)
             .await;
         Some(
-            self.finalize_orphaned_status_if_needed(
-                status,
-                &status_path,
-                Arc::clone(&_status_guard),
-            )
-            .await,
+            self.finalize_orphaned_status_if_needed(status, &status_path, &mut _status_guard)
+                .await,
         )
     }
 
@@ -1235,18 +1280,15 @@ impl BackgroundTaskManager {
 
             Ok(true)
         } else {
-            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let mut _status_guard =
+                Some(Arc::new(self.progress_updates.clone().lock_owned().await));
 
             let status_path = self.status_path_for(task_id);
             let Some(mut status) = self.read_status_file(&status_path).await else {
                 return Ok(false);
             };
             status = self
-                .finalize_detached_status_if_needed(
-                    status,
-                    &status_path,
-                    Some(Arc::clone(&_status_guard)),
-                )
+                .finalize_detached_status_if_needed(status, &status_path, &mut _status_guard)
                 .await;
             if status.status != BackgroundTaskStatus::Running || !status.detached {
                 return Ok(false);
