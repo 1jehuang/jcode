@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! GitHub Copilot provider runtime (direct API with bearer-token exchange,
 //! tier detection, premium request modes), moved out of `jcode-base` so
 //! provider edits compile only this crate plus a binary relink instead of
@@ -176,7 +177,7 @@ impl CopilotApiProvider {
     }
 
     fn env_premium_mode() -> u8 {
-        match std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
+        match jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
             Some("0") => PremiumMode::Zero as u8,
             Some("1") => PremiumMode::OnePerSession as u8,
             _ => PremiumMode::Normal as u8,
@@ -191,7 +192,7 @@ impl CopilotApiProvider {
     }
 
     fn with_endpoints(github_token: String, endpoints: copilot_auth::CopilotEndpoints) -> Self {
-        let (model, model_selected) = match std::env::var("JCODE_COPILOT_MODEL") {
+        let (model, model_selected) = match jcode_env::var("JCODE_COPILOT_MODEL") {
             Ok(model) => (model, true),
             Err(_) => (DEFAULT_MODEL.to_owned(), false),
         };
@@ -220,14 +221,14 @@ impl CopilotApiProvider {
     }
 
     fn startup_prefetch_grace_ms() -> u64 {
-        std::env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
+        jcode_env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(2000)
     }
 
     fn get_or_create_machine_id() -> String {
-        let machine_id_path = dirs::home_dir()
+        let machine_id_path = jcode_env::home_dir()
             .unwrap_or_default()
             .join(".jcode")
             .join("machine_id");

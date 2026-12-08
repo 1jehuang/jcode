@@ -10,7 +10,7 @@ impl Home {
         let keys = ["JCODE_HOME", "JCODE_GLOBAL_HOME"];
         let previous = keys
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::set_var("JCODE_GLOBAL_HOME", directory.path().join("global"));

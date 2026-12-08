@@ -60,7 +60,7 @@ impl HomeGuard {
         ];
         let previous = keys
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         for key in keys {
             jcode_base::env::remove_var(key);

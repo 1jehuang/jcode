@@ -308,6 +308,10 @@ impl App {
         // marker, so there is nothing to write here. Never clear an existing
         // opt-in; re-running onboarding must not change settings the user
         // already chose.
+        if self.onboarding_should_offer_serverless() {
+            self.onboarding_open_serverless();
+            return;
+        }
         self.set_onboarding_phase(OnboardingPhase::ModelSelect);
         self.onboarding_after_model_select();
     }
@@ -476,6 +480,12 @@ impl App {
             },
             Some(OnboardingPhase::ContinuePrompt { .. }) => {
                 self.handle_onboarding_continue_choice_key(code)
+            }
+            Some(OnboardingPhase::Serverless { .. }) => {
+                if self.inline_interactive_state.is_some() {
+                    return false;
+                }
+                self.handle_onboarding_serverless_key(code)
             }
             _ => false,
         }
@@ -1066,7 +1076,7 @@ impl App {
     /// Native and external session metadata are ranked by frequency and recency,
     /// keeping repository discovery out of the model prompt.
     pub(super) fn onboarding_recent_project_path(&self) -> Option<PathBuf> {
-        let home = dirs::home_dir();
+        let home = jcode_env::home_dir();
         let excluded: Vec<PathBuf> = home.iter().cloned().collect();
 
         if self.is_remote
@@ -1113,7 +1123,7 @@ impl App {
     /// current session and the bare home directory. Blocking: this walks the
     /// session list on disk.
     fn recent_project_path_from_sessions(current_session_id: &str) -> Option<PathBuf> {
-        let excluded: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
+        let excluded: Vec<PathBuf> = jcode_env::home_dir().into_iter().collect();
         let sessions = load_sessions().unwrap_or_default();
         let locations: Vec<SessionLocation> = sessions
             .into_iter()
@@ -1795,6 +1805,9 @@ impl App {
         // no-transcripts path calls `onboarding_finish()` before validating), so
         // gating it on `onboarding_flow_active()` would strand it forever.
         if self.onboarding_tick_model_validation() {
+            changed = true;
+        }
+        if self.onboarding_tick_serverless() {
             changed = true;
         }
         if !self.onboarding_flow_active() {

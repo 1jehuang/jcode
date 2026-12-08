@@ -168,14 +168,14 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     if let Some(ref session_id) = resume_session {
         set_current_session(session_id);
     }
-    let native_ssh = std::env::var_os("JCODE_SSH_REMOTE").is_some();
+    let native_ssh = jcode_env::var_os("JCODE_SSH_REMOTE").is_some();
     if !native_ssh {
         spawn_session_signal_watchers();
     }
     super::companion_autostart::spawn_if_needed(native_ssh);
 
     if native_ssh {
-        let host = std::env::var("JCODE_SSH_REMOTE").unwrap_or_default();
+        let host = jcode_env::var("JCODE_SSH_REMOTE").unwrap_or_default();
         let label = resume_session.as_deref().unwrap_or("new session");
         crate::process_title::set_client_remote_display_title(
             &host,
@@ -599,7 +599,7 @@ fn cloud_resume_target_args(
         return None;
     };
     let mut args = vec!["--ssh".into(), host];
-    if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+    if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
         args.extend(["--ssh-binary".into(), binary]);
     }
     if let Some(dir) = working_dir {
@@ -989,7 +989,7 @@ mod cloud_resume_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let target = jcode_tui_session_picker::ResumeTarget::JcodeSession {
             session_id: "cloud-picker-test".into(),

@@ -494,11 +494,11 @@ async fn readiness_does_not_trust_a_stale_setup_marker() {
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = jcode_base::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_autolaunch = std::env::var_os("JCODE_BROWSER_AUTOLAUNCH");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_autolaunch = jcode_env::var_os("JCODE_BROWSER_AUTOLAUNCH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
-    let prev_auto_update = std::env::var_os("JCODE_BROWSER_AUTO_UPDATE");
+    let prev_auto_update = jcode_env::var_os("JCODE_BROWSER_AUTO_UPDATE");
     // Keep the test hermetic: never launch a real Firefox or query GitHub.
     jcode_base::env::set_var("JCODE_BROWSER_AUTOLAUNCH", "0");
     jcode_base::env::set_var("JCODE_BROWSER_AUTO_UPDATE", "0");
@@ -559,7 +559,7 @@ pub(super) struct HandoffEnvGuard(&'static str, Option<std::ffi::OsString>);
 
 impl HandoffEnvGuard {
     pub(super) fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self(key, previous)
     }
@@ -608,7 +608,7 @@ async fn handoff_disabled_switch_removes_schema_and_rejects_execution_before_pro
     }
 
     let _guard = jcode_base::storage::lock_test_env();
-    let _restore = RestoreEnv(std::env::var_os(KEY));
+    let _restore = RestoreEnv(jcode_env::var_os(KEY));
     let _enabled = HandoffEnvGuard::set("JCODE_BROWSER_HANDOFF", "1");
     let tool = BrowserTool::new();
     for (enabled, value) in [

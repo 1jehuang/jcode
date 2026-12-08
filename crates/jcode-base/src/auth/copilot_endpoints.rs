@@ -50,7 +50,7 @@ impl CopilotEndpoints {
             .host_str()
             .context("Missing Copilot enterprise hostname")?;
         anyhow::ensure!(
-            host.contains('.') && matches!(url::Host::parse(host)?, url::Host::Domain(_)),
+            host.contains('.') && url.domain().is_some(),
             "Copilot enterprise URL must be a DNS hostname"
         );
         let host = host.trim_end_matches('.');

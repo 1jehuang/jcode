@@ -21,7 +21,7 @@ impl TestHome {
         ];
         let previous = keys
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -421,7 +421,7 @@ fn copilot_catalog_only_activation_preserves_process_defaults() {
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
     ] {
-        assert_eq!(std::env::var(key).as_deref(), Ok("unchanged-fixture"));
+        assert_eq!(jcode_env::var(key).as_deref(), Ok("unchanged-fixture"));
     }
 }
 
@@ -446,7 +446,7 @@ fn wait_for_marker(path: &std::path::Path) {
 #[test]
 #[ignore = "private subprocess fixture invoked by the transaction regression"]
 fn copilot_config_writer_process() {
-    let mode = std::env::var("JCODE_TEST_COPILOT_WRITER").unwrap();
+    let mode = jcode_env::var("JCODE_TEST_COPILOT_WRITER").unwrap();
     let root = crate::storage::jcode_dir().unwrap();
     match mode.as_str() {
         "premium" => {
@@ -484,7 +484,7 @@ fn assert_config_writer_transactions(linked: bool) {
         let login = CopilotLogin::begin(Some("tenant.ghe.com")).unwrap();
         let held = super::super::account_store::lock_store(&root, "config.toml").unwrap();
         let mut worker = ConfigWorker(
-            std::process::Command::new(std::env::current_exe().unwrap())
+            jcode_env::command(std::env::current_exe().unwrap())
                 .args([
                     "--ignored",
                     "--exact",
