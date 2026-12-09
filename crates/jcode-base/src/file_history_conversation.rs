@@ -213,7 +213,8 @@ pub(super) fn checkpoints(session: &Session) -> Result<Vec<RewindCheckpoint>> {
     let _guard = HISTORY_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let history = load(&directory(&session.id)?)?;
+    let mut history = load_optional(&directory(&session.id)?)?;
+    let history: &History = history.get_or_insert_default();
     let assistants: BTreeSet<_> = session
         .rewind_assistant_target_stored_indices()
         .into_iter()
@@ -236,8 +237,8 @@ pub(super) fn checkpoints(session: &Session) -> Result<Vec<RewindCheckpoint>> {
                     checkpoint.input_message_id.as_ref() == Some(&message.id)
                         && reachable(session, checkpoint)
                 })
-                .map(|checkpoint| checkpoint_info(&history, checkpoint, &mut observed))
-                .unwrap_or_else(|| transcript_checkpoint(session, &history, index).info);
+                .map(|checkpoint| checkpoint_info(history, checkpoint, &mut observed))
+                .unwrap_or_else(|| transcript_checkpoint(session, history, index).info);
             // File snapshot eviction must not change the conversation target ID.
             info.id = format!("{MESSAGE_TARGET_PREFIX}{}", message.id);
             info
@@ -276,7 +277,12 @@ fn resolve_user_checkpoint(
     let _guard = HISTORY_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let history = load(&directory(&session.id)?)?;
+    let mut history = load_optional(&directory(&session.id)?)?;
+    ensure!(
+        history.is_some() || !mode.restores_files(),
+        "File checkpoint history is unavailable"
+    );
+    let history: &History = history.get_or_insert_default();
     let checkpoint = if let Some(message_id) = target_id.strip_prefix(MESSAGE_TARGET_PREFIX) {
         let (index, message) = session
             .messages
@@ -294,7 +300,7 @@ fn resolve_user_checkpoint(
                     !mode.restores_files(),
                     "No file snapshot is available for this prompt"
                 );
-                transcript_checkpoint(session, &history, index)
+                transcript_checkpoint(session, history, index)
             }
         }
     } else {

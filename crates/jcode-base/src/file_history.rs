@@ -361,13 +361,32 @@ fn sync_parent(path: &Path) -> Result<()> {
 mod apply_file;
 use apply_file::apply;
 
+fn read_history(dir: &Path) -> Result<History> {
+    match fs::read(dir.join("history.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid file checkpoint history"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn load(dir: &Path) -> Result<History> {
-    let path = dir.join("history.json");
-    let mut history: History = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid file checkpoint history")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => History::default(),
-        Err(error) => return Err(error.into()),
-    };
+    recover_history(dir, read_history(dir)?)
+}
+
+fn load_optional(dir: &Path) -> Result<Option<History>> {
+    match read_history(dir) {
+        Ok(history) => recover_history(dir, history).map(Some),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "File checkpoints unavailable for {}: {error:#}",
+                dir.display()
+            ));
+            Ok(None)
+        }
+    }
+}
+
+fn recover_history(dir: &Path, mut history: History) -> Result<History> {
     if let Some(pending) = history.pending.take() {
         match state(dir, &pending.path) {
             Ok(actual) => {
@@ -817,9 +836,10 @@ impl crate::session::Session {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 let dir = directory(&session_id)?;
-                let mut history = load(&dir)?;
-                conversation::retain_before(&mut history, boundary);
-                save(&dir, &history)?;
+                if let Some(mut history) = load_optional(&dir)? {
+                    conversation::retain_before(&mut history, boundary);
+                    save(&dir, &history)?;
+                }
                 Ok(0)
             })
         };
