@@ -20,6 +20,7 @@ use super::client_lightweight_control::{
 };
 use super::client_session::{
     handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
+    response_capability::{disconnect as disconnect_response, refresh_session},
 };
 use super::client_state::{
     handle_get_compacted_history, handle_get_history, handle_get_model_catalog, handle_get_state,
@@ -285,6 +286,7 @@ pub(super) async fn handle_client(
     let (processing_done_tx, mut processing_done_rx) =
         mpsc::unbounded_channel::<ProcessingCompletion>();
     let mut processing_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mcp_control_slots = Arc::new(tokio::sync::Semaphore::new(32));
     let mut processing_message_id: Option<u64> = None;
     let mut processing_session_id: Option<String> = None;
     let mut current_client_instance_id: Option<String> = None;
@@ -295,7 +297,6 @@ pub(super) async fn handle_client(
     let mut supports_pdf_panels = false;
     // Keep only the window preference, never a session-specific prefix fingerprint.
     let mut recent_history_messages = None;
-    let mut supports_user_response = false;
     let mut supports_server_failover = false;
     // Client selfdev status is determined by Subscribe request, not server's env
     let mut client_selfdev = false;
@@ -320,14 +321,13 @@ pub(super) async fn handle_client(
     };
     let provider_fork_ms = client_start.elapsed().as_millis();
     let t0 = std::time::Instant::now();
-    let registry = Registry::new(provider.clone()).await;
+    let mut registry = Registry::new(provider.clone()).await;
     let registry_ms = t0.elapsed().as_millis();
 
     let mut swarm_enabled = crate::config::config().features.swarm;
     let mut last_available_models_snapshot: Option<Arc<str>> = None;
     let mut model_catalog_retry = ModelCatalogRetry::default();
 
-    // Create a new session for this client
     let t0 = std::time::Instant::now();
     let mut new_agent =
         crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async {
@@ -374,6 +374,7 @@ pub(super) async fn handle_client(
         connections.insert(
             client_connection_id.clone(),
             ClientConnectionInfo {
+                supports_user_response: false,
                 client_id: client_connection_id.clone(),
                 session_id: client_session_id.clone(),
                 client_instance_id: None,
@@ -564,6 +565,7 @@ pub(super) async fn handle_client(
             }
             done = processing_done_rx.recv() => {
                 if let Some(done) = done {
+                    let peer_owner = processing_session_id.clone();
                     reconcile_processing_completions(
                         Some(done), &mut processing_done_rx,
                         &mut ProcessingState {
@@ -581,6 +583,14 @@ pub(super) async fn handle_client(
                             event_tx: &swarm_event_tx,
                         },
                     ).await;
+                    if let Some(owner) = peer_owner {
+                        let completed_agent = sessions.read().await.get(&owner).cloned();
+                        if let Some(agent) = completed_agent {
+                            super::background_tasks::run_pending_peer_messages(&owner, agent,
+                                super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
+                            ).await;
+                        }
+                    }
                 } else {
                     break;
                 }
@@ -1161,7 +1171,7 @@ pub(super) async fn handle_client(
                                 point: "turn_start".into(), tools_skipped: None, client_ids: Vec::new(),
                             }
                         } else {
-                            ServerEvent::PeerUserMessage { content: peer_content }
+                            ServerEvent::PeerUserMessage { content: peer_content, session_id: Some(client_session_id.clone()) }
                         },
                     )
                     .await;
@@ -1334,7 +1344,8 @@ pub(super) async fn handle_client(
                         &client_connection_id,
                         &agent,
                         &provider,
-                        &registry,
+                        &mut registry,
+                        &mcp_pool,
                         &sessions,
                         &shutdown_signals,
                         &soft_interrupt_queues,
@@ -1496,6 +1507,7 @@ pub(super) async fn handle_client(
             }
 
             Request::PrepareDisconnect { id } => {
+                disconnect_response(&sessions, &client_connections, &client_connection_id, &client_session_id).await;
                 drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
                 let json = encode_event(&ServerEvent::Done { id });
                 let mut w = writer.lock().await;
@@ -1572,7 +1584,6 @@ pub(super) async fn handle_client(
                 continue_on_disconnect = requested_continuation;
                 supports_pdf_panels = requested_pdf_panels;
                 recent_history_messages = history_base.and_then(|base| base.recent_messages);
-                supports_user_response = requested_user_response;
                 supports_server_failover = requested_server_failover;
                 active_terminal_env = terminal_env;
                 current_client_instance_id = client_instance_id.clone();
@@ -1610,7 +1621,7 @@ pub(super) async fn handle_client(
                                 &client_connection_id,
                                 &agent,
                                 &provider,
-                                &registry,
+                                &mut registry,
                                 &sessions,
                                 &shutdown_signals,
                                 &soft_interrupt_queues,
@@ -1645,7 +1656,7 @@ pub(super) async fn handle_client(
                         )
                         .await;
                         if client_session_id == target_session_id {
-                            handle_subscribe(
+                            crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                                 id,
                                 subscribe_working_dir,
                                 selfdev,
@@ -1670,7 +1681,7 @@ pub(super) async fn handle_client(
                                 &swarm_event_tx,
                                 &sessions,
                                 &soft_interrupt_queues,
-                            )
+                            ))
                             .await;
                             if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                                 last_available_models_snapshot = Some(snapshot);
@@ -1686,7 +1697,7 @@ pub(super) async fn handle_client(
                         if provisional_session {
                             agent.lock().await.activate_concurrency_tracking();
                         }
-                        handle_subscribe(
+                        crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                             id,
                             subscribe_working_dir,
                             selfdev,
@@ -1711,14 +1722,14 @@ pub(super) async fn handle_client(
                             &swarm_event_tx,
                             &sessions,
                             &soft_interrupt_queues,
-                        )
+                        ))
                         .await;
                     }
                 } else {
                     if provisional_session {
                         agent.lock().await.activate_concurrency_tracking();
                     }
-                    handle_subscribe(
+                    crate::hooks::with_client_terminal_env(active_terminal_env.clone(), handle_subscribe(
                         id,
                         subscribe_working_dir,
                         selfdev,
@@ -1743,7 +1754,7 @@ pub(super) async fn handle_client(
                         &swarm_event_tx,
                         &sessions,
                         &soft_interrupt_queues,
-                    )
+                    ))
                     .await;
                     // No catalog dedup baseline here. A fresh subscribe sends
                     // no catalog to the client (History does, and GetHistory
@@ -1752,11 +1763,10 @@ pub(super) async fn handle_client(
                     // front of the client's GetHistory, delaying first paint.
                     last_available_models_snapshot = None;
                 }
-                super::client_session::apply_or_defer_desktop_response_capability(
-                    &agent,
-                    supports_user_response,
-                )
-                .await;
+                if let Some(info) = client_connections.write().await.get_mut(&client_connection_id) {
+                    info.supports_user_response = requested_user_response;
+                }
+                refresh_session(&sessions, &client_connections, &client_session_id).await;
                 if requested_continuation {
                     super::runtime_ssh_loops::initialize_remote_session(
                         &client_session_id,
@@ -1893,7 +1903,7 @@ pub(super) async fn handle_client(
                         &client_connection_id,
                         &agent,
                         &provider,
-                        &registry,
+                        &mut registry,
                         &sessions,
                         &shutdown_signals,
                         &soft_interrupt_queues,
@@ -1923,11 +1933,7 @@ pub(super) async fn handle_client(
                 if client_session_id != pre_resume_session_id {
                     provisional_session = false;
                 }
-                super::client_session::apply_or_defer_desktop_response_capability(
-                    &agent,
-                    supports_user_response,
-                )
-                .await;
+                refresh_session(&sessions, &client_connections, &client_session_id).await;
                 session_control = refresh_session_control_handle(
                     &client_session_id,
                     &agent,
@@ -2305,15 +2311,48 @@ pub(super) async fn handle_client(
                 let _ = client_event_tx.send(ServerEvent::Done { id });
             }
 
+            Request::RuntimeCommand { id, command, args } if command == "mcp" => {
+                if let Ok(permit) = Arc::clone(&mcp_control_slots).try_acquire_owned() {
+                    let registry = registry.clone();
+                    let session_id = client_session_id.clone();
+                    let connection_id = client_connection_id.clone();
+                    let connections = Arc::clone(&client_connections);
+                    let members = Arc::clone(&swarm_members);
+                    let tx = client_event_tx.clone();
+                    // Dropping the connection must not cancel an accepted catalog commit.
+                    tokio::spawn(crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async move {
+                        let (_activity, _permit) = (_request_activity, permit);
+                        let before = registry.user_mcp_changes();
+                        let result = registry.mcp_runtime_command(&args).await;
+                        if registry.user_mcp_changes() != before {
+                            super::fanout_session_event(&members, &session_id, registry.mcp_status().await).await;
+                        }
+                        let event = match result {
+                            Ok((mut data, message)) => {
+                                data["session_id"] = serde_json::json!(session_id);
+                                ServerEvent::RuntimeCommandResult { id, command, data, message }
+                            }
+                            Err(error) => ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None },
+                        };
+                        let connections = connections.read().await;
+                        if connections.get(&connection_id).is_some_and(|info| info.session_id == session_id)
+                            && let Err(error) = tx.send(event) {
+                            crate::logging::debug(&format!("MCP control receiver closed: {error}"));
+                        }
+                    }));
+                } else {
+                    let _ = client_event_tx.send(ServerEvent::Error { id, message: "Too many MCP controls are in progress. Wait for one to finish.".into(), retry_after_secs: None });
+                }
+            }
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
-                    // Stop/status must remain available while a loop's model or
-                    // tool turn owns the Agent mutex.
+                    // Stop/status control remains available while a turn owns the Agent mutex.
                     if let Some(result) = super::runtime_ssh_loops::control(&client_session_id, &command, &args)? {
                         return Ok(result);
                     }
-                    // Supplemental SSH/cloud commands intentionally precede the shared
-                    // enum parser so new host workflows do not require a wire-enum release.
+                    // Background cancellation also cannot wait for the Agent mutex.
+                    if command == "background_cancel" { return super::runtime_commands::background_cancel(&client_session_id, &args).await; }
+                    // Supplemental SSH/cloud commands precede the shared enum parser.
                     if super::runtime_ssh_sessions::handles(&command)
                         || super::runtime_ssh_loops::handles(&command)
                         || super::runtime_ssh_accounts::handles(&command)
@@ -2410,7 +2449,9 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) {
+                            crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
@@ -3248,11 +3289,19 @@ pub(super) async fn handle_client(
                 handle_client_debug_response(id, output, &client_debug_response_tx);
             }
         }
+        registry.set_client_terminal_env(active_terminal_env.clone());
+        if !client_is_processing {
+            super::background_tasks::run_pending_peer_messages(&client_session_id, Arc::clone(&agent),
+                super::live_turn::LiveTurnSwarmContext::new(&swarm_members, &swarms_by_id, &event_history, &event_counter, &swarm_event_tx),
+            ).await;
+        }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
         if sdk_session_before_request != client_session_id {
             drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
+            refresh_session(&sessions, &client_connections, &sdk_session_before_request).await;
+            refresh_session(&sessions, &client_connections, &client_session_id).await;
         }
         if request_lifecycle_logged {
             log_request_lifecycle_handled(
@@ -3285,6 +3334,7 @@ pub(super) async fn handle_client(
         &client_connections,
     )
     .await;
+    refresh_session(&sessions, &client_connections, &client_session_id).await;
 
     // Cleanup serializes the successor decision against live attachment claims.
     // A successor must inherit the active owner, including its completion receiver,
@@ -3483,64 +3533,9 @@ pub(super) async fn process_locked_message_streaming_mpsc(
     .await
 }
 
-/// Execute only with this runtime's non-cloneable turn reservation.
-pub(super) async fn process_reserved_message_streaming_mpsc(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    process_reserved_message_with_role(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn process_reserved_message_with_role(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-    display_role: Option<crate::session::StoredDisplayRole>,
-) -> Result<()> {
-    agent.validate_server_turn(lease)?;
-    let session_id = agent.session_id().to_string();
-    let result = agent
-        .run_reserved_streaming_mpsc(
-            lease,
-            content,
-            images,
-            system_reminder,
-            event_tx,
-            display_role,
-        )
-        .await;
-    if result.is_ok() {
-        crate::runtime_memory_log::emit_event(
-            crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
-                "turn_completed",
-                "message_turn_finished",
-            )
-            .with_session_id(session_id)
-            .force_attribution(),
-        );
-        crate::process_memory::release_retained_heap_debounced(
-            "server_turn_completed",
-            std::time::Duration::from_secs(30),
-        );
-    }
-    result
-}
+pub(super) use client_processing::{
+    process_reserved_message_streaming_mpsc, process_reserved_message_with_role,
+};
 
 #[cfg(test)]
 #[path = "client_lifecycle_tests.rs"]

@@ -338,6 +338,7 @@ mod shared_snapshot_tests {
         for server in ["alpha", "beta"] {
             let tools = (0..32)
                 .map(|i| McpToolDef {
+                    annotations: None,
                     name: format!("tool_{i}"),
                     description: None,
                     input_schema: json!({

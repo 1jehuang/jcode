@@ -8,11 +8,14 @@ mod cloud_ephemeral;
 mod cloud_runtime;
 mod google;
 mod mcp;
+pub(crate) mod plugin;
+mod trust;
 pub(crate) use cloud_ephemeral::CloudEphemeralCommand;
 pub(crate) use cloud_runtime::CloudRuntimeCommand;
 #[allow(unused_imports)]
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
+pub(crate) use trust::{TrustCommand, TrustScopeArg};
 
 mod telemetry_mobile;
 pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
@@ -172,6 +175,9 @@ pub(crate) struct Args {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
+    /// Install and manage Claude plugin catalogs and scoped installations.
+    Plugin(plugin::PluginArgs),
+
     /// List configured MCP servers or manage remote-server OAuth credentials
     Mcp {
         #[command(subcommand)]
@@ -359,6 +365,12 @@ pub(crate) enum Command {
     /// Inspect or change usage telemetry settings
     #[command(subcommand)]
     Telemetry(TelemetryCommand),
+
+    /// Review and approve what a project wants to run (hooks, MCP servers, agent policy)
+    Trust {
+        #[command(subcommand)]
+        action: TrustCommand,
+    },
 
     /// Self-development mode: run as a canary session on the shared server
     #[command(alias = "selfdev")]
@@ -1175,3 +1187,5 @@ pub(crate) use management::ProviderCommand;
 pub(crate) use management::SessionCommand;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trust_tests;

@@ -37,26 +37,53 @@ impl Registry {
         session_id: Option<String>,
         working_dir: Option<std::path::PathBuf>,
     ) {
+        if let Some(env) = crate::hooks::current_client_terminal_env() {
+            self.set_client_terminal_env(env);
+        }
         use crate::mcp::McpManager;
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
-        let mcp_manager = if let Some(pool) = shared_pool {
-            let sid = session_id.clone().unwrap_or_else(|| "unknown".to_string());
-            Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
-                pool,
-                sid,
-                working_dir,
-            )))
-        } else {
-            Arc::new(RwLock::new(McpManager::new()))
+        let manager = match (shared_pool, session_id.clone()) {
+            (Some(pool), Some(session_id)) => {
+                McpManager::with_shared_pool_for_dir(pool, session_id, working_dir)
+            }
+            (_, Some(session_id)) => McpManager::for_session(session_id, working_dir),
+            (_, None) => McpManager::new(),
         };
+        let mcp_manager = Arc::new(RwLock::new(manager));
+        let registry = self.downgrade();
+        let weak_manager = Arc::downgrade(&mcp_manager);
+        mcp_manager
+            .write()
+            .await
+            .set_channel_catalog_installer(Arc::new(move |name, defs| {
+                let registry = registry.upgrade();
+                let manager = weak_manager.upgrade();
+                Box::pin(async move {
+                    let (Some(registry), Some(manager)) = (registry, manager) else {
+                        return false;
+                    };
+                    registry
+                        .refresh_connected_mcp_server(
+                            crate::mcp::create_mcp_tools_from_cached(&name, &defs, manager),
+                            &name,
+                        )
+                        .await;
+                    true
+                })
+            }));
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
-        let mcp_tool =
-            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone());
-        self.register("mcp".to_string(), Arc::new(mcp_tool) as Arc<dyn Tool>)
+        let mcp_tool = Arc::new(
+            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()),
+        );
+        self.register("mcp".to_string(), mcp_tool.clone() as Arc<dyn Tool>)
             .await;
+        *self
+            .mcp_controller
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&mcp_tool));
         self.register(
             "mcp_search".to_string(),
             Arc::new(mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()))
@@ -180,7 +207,7 @@ impl Registry {
             // Publish each completed connection independently. A slow handshake
             // must not hide an already-connected peer until an entire batch ends.
             let registry = self.clone();
-            tokio::spawn(async move {
+            tokio::spawn(crate::hooks::inherit_client_terminal_env(async move {
                 use futures::StreamExt;
 
                 let configs: Vec<_> = mcp_manager
@@ -258,6 +285,14 @@ impl Registry {
                     }
                     let build_cpu = crate::server::thread_cpu_ms() - handler_cpu;
                     registry.refresh_connected_mcp_server(tools, &name).await;
+                    // A `/mcp disconnect` that finished before the refresh above
+                    // already unregistered; do not leave its tools behind.
+                    if !mcp_manager.read().await.is_connected(&name).await {
+                        registry.unregister_mcp_server(&name).await;
+                        server_counts.remove(&name);
+                        continue;
+                    }
+                    mcp_manager.read().await.activate_channel(&name).await;
                     let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
 
                     let refresh_ms = handler_start.elapsed().as_millis();
@@ -311,7 +346,7 @@ impl Registry {
                         },
                     );
                 }
-            });
+            }));
         } else if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
             notify_client(
                 &tx,

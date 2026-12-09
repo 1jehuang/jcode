@@ -65,3 +65,12 @@ fn kv_cache_signature_prefix_match_detects_prefix_mutation() {
     assert!(!App::kv_cache_signatures_prefix_match(&current, &baseline));
     assert_eq!(App::kv_cache_common_prefix_messages(&current, &baseline), 0);
 }
+
+#[path = "tests/swarm_navigation_review.rs"]
+mod swarm_navigation_review;
+
+#[path = "tasks_dialog_ui_tests.rs"]
+mod tasks_dialog_ui;
+
+#[path = "tests/plugin_registry_dialog.rs"]
+mod plugin_registry_dialog;

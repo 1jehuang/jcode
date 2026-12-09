@@ -408,6 +408,16 @@ async fn sdk_socket_cancel_workflow(
         )
         .await
         .unwrap();
+        if !idle_soft_interrupt {
+            let peer = until(&mut legacy_reader, |event| {
+                matches!(event, ServerEvent::PeerUserMessage { .. })
+            })
+            .await;
+            assert!(
+                matches!(peer, ServerEvent::PeerUserMessage { content, session_id:Some(owner) }
+                if content == "one shared turn" && owner == session_id)
+            );
+        }
         if idle_soft_interrupt {
             until(&mut client_reader, |event| {
                 matches!(event, ServerEvent::SoftInterruptInjected { content, point, client_ids, display_role, .. }
@@ -778,15 +788,18 @@ async fn sdk_socket_cancel_workflow(
     other_session.save().unwrap();
     assert!(crate::session::session_exists("sdk_other_session"));
     let other_registry = Registry::new(provider_template.clone()).await;
-    sessions.write_for_test().await.insert(
-        "sdk_other_session".into(),
-        Arc::new(Mutex::new(Agent::new_with_session(
-            provider_template.clone(),
-            other_registry,
-            other_session,
-            None,
-        ))),
-    );
+    sessions
+        .register_new(
+            "sdk_other_session".into(),
+            Arc::new(Mutex::new(Agent::new_with_session(
+                provider_template.clone(),
+                other_registry,
+                other_session,
+                None,
+            ))),
+        )
+        .await
+        .unwrap();
     if identity_capability && terminal_race {
         // Exercise actual dispatch, not just the history handlers. A subsequent
         // Subscribe is authoritative and clears an earlier opt-in for legacy clients.
@@ -924,3 +937,6 @@ async fn sdk_socket_cancel_workflow(
         .unwrap()
         .unwrap();
 }
+
+#[path = "client_response_capability_tests.rs"]
+mod response_capability;

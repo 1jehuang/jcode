@@ -414,6 +414,7 @@ async fn remote_empty_catalog_replaces_obsolete_cached_schemas() {
         "remote",
         &config.servers["remote"],
         vec![crate::mcp::McpToolDef {
+            annotations: None,
             name: "echo".into(),
             description: Some("Obsolete schema".into()),
             input_schema: json!({"type": "object"}),

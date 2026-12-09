@@ -40,10 +40,12 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod core;
+pub mod dialog;
 pub(crate) mod fuzzy;
 pub mod herdr;
 mod info_widget_cloud;
 mod info_widget_cloud_directories;
+mod plugin_command;
 // Terminal image display + metadata helpers now live in the dependency-free
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
 // so existing `crate::tui::image` paths keep working.
@@ -106,21 +108,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub(crate) fn scheduled_notification_text(
-    info: Option<&info_widget::AmbientWidgetData>,
-) -> Option<String> {
-    let info = info?;
-    if info.reminder_count == 0 {
-        return None;
-    }
-    let next = info.next_reminder_wake.as_deref()?;
-    let suffix = if info.reminder_count > 1 {
-        format!(" · {} queued", info.reminder_count)
-    } else {
-        String::new()
-    };
-    Some(format!("⏰ next scheduled task {}{}", next, suffix))
-}
+pub(crate) use core::scheduled_notification_text;
 
 pub(crate) use self::core::DisplayMessageRoleExt;
 pub use jcode_tui_core::{
@@ -781,6 +769,13 @@ pub trait TuiState {
         None
     }
     /// Running and recently completed background tasks for the session.
+    fn dialog(&self) -> Option<&dialog::Dialog> {
+        None
+    }
+    fn task_pill_selected(&self) -> bool {
+        false
+    }
+
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }

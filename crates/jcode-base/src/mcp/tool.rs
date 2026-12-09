@@ -319,6 +319,7 @@ mod tests {
 
     fn def(name: &str) -> McpToolDef {
         McpToolDef {
+            annotations: None,
             name: name.to_string(),
             description: None,
             input_schema: json!({"type": "object"}),
@@ -392,6 +393,7 @@ mod tests {
             (
                 "server-a".to_string(),
                 McpToolDef {
+                    annotations: None,
                     name: "query-docs".to_string(),
                     description: None,
                     input_schema: json!({"type": "object"}),
@@ -400,6 +402,7 @@ mod tests {
             (
                 "server_a".to_string(),
                 McpToolDef {
+                    annotations: None,
                     name: "query_docs".to_string(),
                     description: None,
                     input_schema: json!({"type": "object"}),

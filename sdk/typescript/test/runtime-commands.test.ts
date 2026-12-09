@@ -54,3 +54,29 @@ test("runtime commands preserve an old bridge rejection without resubmitting", a
     await server.close();
   }
 });
+
+test("MCP controls preserve reviewed arguments without starting a turn", async () => {
+  const requests: any[] = [];
+  const server = await startMockHarness({
+    capabilities: ["runtime_commands", "mcp_management"],
+    onRequest(request, send) {
+      requests.push(request);
+      send({ v: 1, reply_to: request.id, ev: "runtime_command_result",
+        session_id: request.session_id, command: "mcp",
+        data: { servers: [] }, message: "inspected" });
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    const args = ["approve_project", "/project with spaces", "sha256:reviewed"];
+    const result = await client.runtimeCommand("attached", "mcp", args);
+    assert.deepEqual(result.data, { servers: [] });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].command, "mcp");
+    assert.deepEqual(requests[0].args, args);
+    assert.equal(requests[0].content, undefined);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});

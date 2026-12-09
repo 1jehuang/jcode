@@ -42,10 +42,49 @@ fn failed_connect_cooldown(failures: u32) -> Duration {
         .min(MAX_FAILED_CONNECT_RETRY_COOLDOWN)
 }
 
+pub(super) enum SessionConnection {
+    Shared(bool),
+    Owned(Box<McpClient>),
+}
+
 enum ConnectAttempt {
     Connected,
     Leader(Arc<Notify>),
     Wait(Arc<Notify>),
+}
+
+type Connecting = Arc<Mutex<HashMap<String, Arc<Notify>>>>;
+
+/// Clears a leader's `connecting` entry when its future is dropped mid-connect
+/// (e.g. by an outer timeout), so waiters wake and later sessions can retry.
+struct LeaderGuard {
+    connecting: Connecting,
+    name: String,
+    notify: Option<Arc<Notify>>,
+}
+
+impl Drop for LeaderGuard {
+    fn drop(&mut self) {
+        let Some(notify) = self.notify.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let connecting = Arc::clone(&self.connecting);
+        let name = std::mem::take(&mut self.name);
+        runtime.spawn(async move {
+            let mut map = connecting.lock().await;
+            if map
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &notify))
+            {
+                map.remove(&name);
+            }
+            drop(map);
+            notify.notify_waiters();
+        });
+    }
 }
 
 /// Global shared pool of MCP server processes.
@@ -60,8 +99,9 @@ pub struct SharedMcpPool {
     /// stable across reloads because the daemon may serve sessions in many dirs.
     config_dir: Option<std::path::PathBuf>,
     ref_counts: Mutex<HashMap<String, usize>>,
-    connecting: Mutex<HashMap<String, Arc<Notify>>>,
+    connecting: Connecting,
     last_errors: RwLock<HashMap<String, FailedConnectRecord>>,
+    per_session: std::sync::RwLock<std::collections::HashSet<String>>,
 }
 
 impl SharedMcpPool {
@@ -70,15 +110,16 @@ impl SharedMcpPool {
         Self::new_for_dir(config, std::env::current_dir().ok())
     }
 
-    fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
+    pub(super) fn new_for_dir(config: McpConfig, config_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
             handles: RwLock::new(HashMap::new()),
             config: RwLock::new(config),
             config_dir,
             ref_counts: Mutex::new(HashMap::new()),
-            connecting: Mutex::new(HashMap::new()),
+            connecting: Arc::default(),
             last_errors: RwLock::new(HashMap::new()),
+            per_session: Default::default(),
         }
     }
 
@@ -146,6 +187,58 @@ impl SharedMcpPool {
         }
 
         (successes, failures)
+    }
+
+    pub(super) async fn connect_session(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+        session: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<SessionConnection> {
+        let same_config = self.config.read().await.servers.get(name) == Some(config);
+        let same_directory = cwd.is_none() || cwd == self.config_dir.as_deref();
+        // A name alone cannot identify a project's executable, environment or cwd.
+        if !same_config || (config.is_stdio() && !same_directory) {
+            return McpClient::connect_for_session(name.to_owned(), config, cwd, Some(session))
+                .await
+                .map(|client| SessionConnection::Owned(Box::new(client)));
+        }
+        self.ensure_connected_scoped(name.to_owned(), config.clone(), Some((session, cwd)))
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+
+    fn is_per_session(&self, name: &str) -> bool {
+        self.per_session
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(name)
+    }
+
+    pub(super) async fn acquire_handle(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+        cwd: Option<&std::path::Path>,
+    ) -> Option<McpHandle> {
+        let handle = self
+            .handles
+            .read()
+            .await
+            .get(name)
+            .filter(|handle| {
+                !handle.is_closed()
+                    && handle.matches_configuration(config, cwd.or(self.config_dir.as_deref()))
+            })
+            .cloned()?;
+        *self
+            .ref_counts
+            .lock()
+            .await
+            .entry(name.to_owned())
+            .or_insert(0) += 1;
+        Some(handle)
     }
 
     /// Connect to a specific server by name and config
@@ -296,9 +389,17 @@ impl SharedMcpPool {
     }
 
     /// Reload config and reconnect all servers
-    pub async fn reload(&self) -> (usize, Vec<(String, String)>) {
+    pub(super) async fn reload_config(&self) {
         self.disconnect_all().await;
         *self.config.write().await = McpConfig::load_for_dir(self.config_dir.as_deref());
+        self.per_session
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    pub async fn reload(&self) -> (usize, Vec<(String, String)>) {
+        self.reload_config().await;
         self.connect_all().await
     }
 
@@ -371,11 +472,15 @@ impl SharedMcpPool {
             }
         }
 
+        self.end_connect(name, &notify).await;
+    }
+
+    async fn end_connect(&self, name: &str, notify: &Arc<Notify>) {
         {
             let mut connecting = self.connecting.lock().await;
             if connecting
                 .get(name)
-                .map(|current| Arc::ptr_eq(current, &notify))
+                .map(|current| Arc::ptr_eq(current, notify))
                 .unwrap_or(false)
             {
                 connecting.remove(name);
@@ -390,6 +495,21 @@ impl SharedMcpPool {
         name: String,
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
+        match self.ensure_connected_scoped(name, config, None).await? {
+            SessionConnection::Shared(new) => Ok(new),
+            SessionConnection::Owned(_) => unreachable!("an owned connection requires a session"),
+        }
+    }
+
+    async fn ensure_connected_scoped(
+        &self,
+        name: String,
+        config: McpServerConfig,
+        session: Option<(&str, Option<&std::path::Path>)>,
+    ) -> std::result::Result<SessionConnection, String> {
+        if self.is_per_session(&name) {
+            return Self::connect_channel(name, &config, session).await;
+        }
         if let Some(record) = self.recent_failure(&name).await {
             let retry_after = record
                 .cooldown()
@@ -407,9 +527,23 @@ impl SharedMcpPool {
         }
 
         match self.begin_connect(&name).await {
-            ConnectAttempt::Connected => Ok(false),
+            ConnectAttempt::Connected => Ok(SessionConnection::Shared(false)),
             ConnectAttempt::Wait(notify) => {
-                self.wait_for_connect(&name, &notify).await;
+                // Another session leads this handshake; never wait longer than
+                // this server's own request budget for it.
+                let limit = super::client::request_timeout_for(&config);
+                if tokio::time::timeout(limit, self.wait_for_connect(&name, &notify))
+                    .await
+                    .is_err()
+                {
+                    return Err(format!(
+                        "MCP server '{name}' is still connecting after {}s",
+                        limit.as_secs()
+                    ));
+                }
+                if self.is_per_session(&name) {
+                    return Self::connect_channel(name, &config, session).await;
+                }
                 if self
                     .handles
                     .read()
@@ -417,7 +551,7 @@ impl SharedMcpPool {
                     .get(&name)
                     .is_some_and(|handle| !handle.is_closed())
                 {
-                    Ok(false)
+                    Ok(SessionConnection::Shared(false))
                 } else {
                     let error = self
                         .last_errors
@@ -432,15 +566,61 @@ impl SharedMcpPool {
                 }
             }
             ConnectAttempt::Leader(notify) => {
-                let result = McpClient::connect(name.clone(), &config).await;
+                let mut guard = LeaderGuard {
+                    connecting: Arc::clone(&self.connecting),
+                    name: name.clone(),
+                    notify: Some(Arc::clone(&notify)),
+                };
+                // Cross-directory stdio sessions are owned before reaching this pool.
+                let owner = session.map(|(owner, _)| owner);
+                let result = McpClient::connect_for_session(
+                    name.clone(),
+                    &config,
+                    self.config_dir.as_deref(),
+                    owner,
+                )
+                .await;
+                let channel = match &result {
+                    Ok(client) => client.handle().is_channel_server(),
+                    Err(error) => error.is::<super::client::ChannelConnectionFailure>(),
+                };
+                if channel {
+                    self.per_session
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(name.clone());
+                    self.last_errors.write().await.remove(&name);
+                    self.end_connect(&name, &notify).await;
+                    guard.notify = None;
+                    return match (session, result) {
+                        (Some(_), Ok(client)) => Ok(SessionConnection::Owned(Box::new(client))),
+                        (_, Err(error)) => Err(format!("{error:#}")),
+                        _ => Err(format!("MCP channel '{name}' requires a session manager")),
+                    };
+                }
                 let outcome = match &result {
-                    Ok(_) => Ok(true),
+                    Ok(_) => Ok(SessionConnection::Shared(true)),
                     Err(error) => Err(format!("{:#}", error)),
                 };
                 self.finish_connect(&name, notify, result).await;
+                guard.notify = None;
                 outcome
             }
         }
+    }
+
+    async fn connect_channel(
+        name: String,
+        config: &McpServerConfig,
+        session: Option<(&str, Option<&std::path::Path>)>,
+    ) -> std::result::Result<SessionConnection, String> {
+        let Some((owner, cwd)) = session else {
+            return Err(format!("MCP channel '{name}' requires a session manager"));
+        };
+        McpClient::connect_for_session(name, config, cwd, Some(owner))
+            .await
+            .map(|client| SessionConnection::Owned(Box::new(client)))
+            .map_err(|error| format!("{error:#}"))
     }
 
     async fn wait_for_connect(&self, name: &str, notify: &Arc<Notify>) {
@@ -524,6 +704,10 @@ mod tests {
             r#"{"mcpServers":{"second":{"command":"second-server","shared":false}}}"#,
         )
         .expect("write second project config");
+        let review = crate::mcp::project_mcp_review(first_project.path())
+            .expect("review first project config")
+            .expect("first project MCP servers");
+        crate::mcp::trust_project_mcp(&review).expect("trust first project config");
 
         std::env::set_current_dir(first_project.path()).expect("set first project cwd");
         let pool = SharedMcpPool::from_default_config();
@@ -534,6 +718,10 @@ mod tests {
             r#"{"mcpServers":{"first-reloaded":{"command":"first-reloaded-server","shared":false}}}"#,
         )
         .expect("update first project config");
+        let review = crate::mcp::project_mcp_review(first_project.path())
+            .expect("review reloaded project config")
+            .expect("reloaded project MCP servers");
+        crate::mcp::trust_project_mcp(&review).expect("trust reloaded project config");
 
         std::env::set_current_dir(second_project.path()).expect("set second project cwd");
         let _ = pool.reload().await;
@@ -588,6 +776,52 @@ mod tests {
         )
         .await
         .expect("an already-completed attempt must not wait for a lost notification");
+    }
+
+    fn sh_config(script: &str, timeout_secs: u64) -> crate::mcp::protocol::McpServerConfig {
+        serde_json::from_value(serde_json::json!({
+            "command": "/bin/sh", "args": ["-c", script], "timeout_secs": timeout_secs
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn waiter_gives_up_on_a_leader_that_never_finishes() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(_stuck) = pool.begin_connect("stuck").await else {
+            panic!("leader");
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.ensure_connected("stuck".to_string(), sh_config("true", 1)),
+        )
+        .await
+        .expect("a waiter must be bounded by the server's request timeout");
+        assert!(result.unwrap_err().contains("still connecting"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_leader_clears_its_connecting_entry() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        // An outer timeout (connect-on-call) drops the leader mid-handshake.
+        let attempt = pool.ensure_connected("hang".to_string(), sh_config("exec sleep 5", 600));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), attempt)
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while pool.connecting.lock().await.contains_key("hang") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a dropped leader must not wedge later sessions");
+        assert!(matches!(
+            pool.begin_connect("hang").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]

@@ -107,6 +107,7 @@ fn real_stdio_collision_aliases_preserve_original_targets() {
 
 fn config() -> McpConfig {
     McpConfig {
+        sources: Default::default(),
         servers: SERVERS
             .iter()
             .map(|(server, names)| {
@@ -132,6 +133,7 @@ fn cached_definitions() -> Vec<(String, McpToolDef)> {
                 (
                     server.to_string(),
                     McpToolDef {
+                        annotations: None,
                         name: name.to_string(),
                         description: Some(format!("{server}:{name}")),
                         input_schema: json!({"type": "object", "properties": {

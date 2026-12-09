@@ -23,12 +23,15 @@ fn background_status_keeps_all_running_intents_after_launch_returns() {
         background_row("Already done", Completed),
         background_row("Old failure", Failed),
     ];
-    let text = status_with_background_tasks(Line::from("thinking…"), &tasks, 120, true).to_string();
-    assert_eq!(text, "thinking… · bg 2: Run tests · Build app");
-    let idle = status_with_background_tasks(Line::from("idle tip"), &tasks, 120, false).to_string();
-    assert_eq!(idle, "bg 2: Run tests · Build app");
+    let text = status_with_background_tasks(Line::from("thinking…"), &tasks, &[], false, 120, true)
+        .to_string();
+    assert_eq!(text, "thinking… · ↓ 2 shells: Run tests · Build app");
+    let idle = status_with_background_tasks(Line::from("idle tip"), &tasks, &[], false, 120, false)
+        .to_string();
+    assert_eq!(idle, "↓ 2 shells: Run tests · Build app");
     assert_eq!(
-        status_with_background_tasks(Line::from("thinking…"), &tasks[2..], 120, true).to_string(),
+        status_with_background_tasks(Line::from("thinking…"), &tasks[2..], &[], false, 120, true)
+            .to_string(),
         "thinking…"
     );
 }
@@ -44,6 +47,8 @@ fn background_status_fits_unicode_cells_and_keeps_background_visible() {
             let line = status_with_background_tasks(
                 Line::from("foreground 界 intent ".repeat(10)),
                 &tasks,
+                &[],
+                false,
                 width,
                 processing,
             );
@@ -51,7 +56,7 @@ fn background_status_fits_unicode_cells_and_keeps_background_visible() {
             let text = line.to_string();
             assert!(!text.contains('\n') && !text.contains('\t'), "{text}");
             if width >= 24 {
-                assert!(text.contains("bg 1:"), "width={width}: {text}");
+                assert!(text.contains("1 shell"), "width={width}: {text}");
             }
         }
     }
@@ -964,6 +969,34 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
             && swarm_rendered.contains(crate::tui::app::effort_display_label("swarm")),
         "expected swarm effort label to remain visible, got: {swarm_rendered}"
     );
+}
+
+#[test]
+fn caption_cells_show_score_and_do_not_wrap() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(18, 2)).unwrap();
+    for (score, expected, prefix) in [
+        (None, Color::DarkGray, "Heard:"),
+        (Some((0.12, false)), Color::DarkGray, "12% Heard:"),
+        (Some((0.55, false)), Color::Yellow, "55% Heard:"),
+        (Some((0.94, false)), Color::Yellow, "94% Heard:"),
+        (Some((0.95, true)), Color::Green, "95% Trigger:"),
+    ] {
+        let row = crate::tui::JarvisCaption {
+            id: 1,
+            text: "界".repeat(40),
+            score,
+        };
+        terminal
+            .draw(|f| f.render_widget(Paragraph::new(caption_line(&row, 18)), f.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (x, c) in prefix.chars().enumerate() {
+            assert_eq!(buffer[(x as u16, 0)].symbol(), c.to_string());
+            assert_eq!(buffer[(x as u16, 0)].fg, expected);
+        }
+        assert!((0..18).all(|x| buffer[(x, 1)].symbol() == " "));
+    }
 }
 
 #[test]

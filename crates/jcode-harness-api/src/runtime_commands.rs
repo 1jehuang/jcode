@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeCommand {
     Skills,
+    Mcp,
     Context,
     Info,
     Cache,
+    BackgroundCancel,
     Memory,
     Swarm,
     Agents,

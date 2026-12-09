@@ -474,3 +474,42 @@ fn transport_bookkeeping_does_not_start_a_turn() {
     assert!(!state.observed_turn_active);
     assert_eq!(state.activity_version, 0);
 }
+
+#[test]
+fn mcp_runtime_wire_preserves_control_arguments_and_the_active_turn() {
+    let mut state = BridgeState {
+        session_id: Some("attached".into()),
+        runtime_commands_supported: true,
+        observed_turn_active: true,
+        pending_message_id: Some(999),
+        ..Default::default()
+    };
+    for args in [
+        json!(["inspect"]),
+        json!(["reconnect", "server with spaces"]),
+        json!(["approve_project", "/project with spaces", "sha256:reviewed"]),
+        json!([
+            "clear_auth",
+            "server with spaces",
+            "https://mcp.invalid/resource"
+        ]),
+    ] {
+        let request = json!({"id":7,"req":"runtime_command","session_id":"attached","command":"mcp","args":args});
+        let output = state.api_request_to_legacy(&request);
+        let [Outbound::Legacy(native)] = output.as_slice() else {
+            panic!("expected a native MCP control: {output:?}");
+        };
+        assert_eq!(native["type"], "runtime_command");
+        assert_eq!(native["command"], "mcp");
+        assert_eq!(native["args"], args);
+        assert!(native.get("content").is_none());
+        let frames = state.legacy_event_to_api(&json!({"type":"runtime_command_result","id":native["id"],"command":"mcp","data":{"servers":[]},"message":"inspected"}));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].reply_to, Some(7));
+        assert!(
+            matches!(&frames[0].event, ApiEvent::RuntimeCommandResult {session_id, command:jcode_harness_api::RuntimeCommand::Mcp,data,..} if session_id == "attached" && data["servers"] == json!([]))
+        );
+        assert!(state.observed_turn_active);
+        assert_eq!(state.pending_message_id, Some(999));
+    }
+}

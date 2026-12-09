@@ -364,7 +364,13 @@ fn remember_withheld_call(session_id: &str, key: u64) {
 struct McpPolicyIndex {
     current: HashMap<String, (String, String)>,
     history: HashMap<(String, String), HashSet<String>>,
+    /// Bumped by out-of-turn user MCP controls so agents rebuild locked tool lists.
+    user_changes: u64,
 }
+
+type SharedMcpController = Arc<StdRwLock<Option<std::sync::Weak<mcp::McpManagementTool>>>>;
+
+type SharedClientTerminalEnv = Arc<StdRwLock<Vec<(String, String)>>>;
 
 /// Registry of available tools (Arc-wrapped for sharing)
 ///
@@ -373,6 +379,8 @@ struct McpPolicyIndex {
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
+    mcp_controller: SharedMcpController,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -385,6 +393,8 @@ pub struct Registry {
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
+    mcp_controller: SharedMcpController,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -394,6 +404,8 @@ impl WeakRegistry {
         Some(Registry {
             tools: self.tools.upgrade()?,
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -405,6 +417,8 @@ impl Clone for Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -418,6 +432,8 @@ mod registry_touched_paths;
 
 #[path = "registry_lifecycle.rs"]
 mod registry_lifecycle;
+
+mod registry_mcp;
 
 impl Registry {
     /// Desktop opts in through its inline response renderer capability.
@@ -439,10 +455,12 @@ impl Registry {
         }
     }
 
-    fn downgrade(&self) -> WeakRegistry {
+    pub(crate) fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
+            mcp_controller: Arc::clone(&self.mcp_controller),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -478,6 +496,8 @@ impl Registry {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
+            mcp_controller: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -622,6 +642,8 @@ impl Registry {
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
+            mcp_controller: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
@@ -1188,6 +1210,20 @@ impl Registry {
         }
     }
 
+    pub(crate) fn note_user_mcp_change(&self) {
+        self.mcp_policy
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_changes += 1;
+    }
+
+    pub(crate) fn user_mcp_changes(&self) -> u64 {
+        self.mcp_policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_changes
+    }
+
     fn mcp_alias(&self, server: &str, raw: &str) -> Option<String> {
         self.mcp_policy
             .read()
@@ -1363,6 +1399,7 @@ impl Registry {
                 (
                     server.to_string(),
                     crate::mcp::McpToolDef {
+                        annotations: None,
                         name: raw.to_string(),
                         description: None,
                         input_schema: Value::Null,

@@ -666,6 +666,13 @@ impl crate::tui::TuiState for App {
         self.sync_wait_ratio.row()
     }
 
+    fn dialog(&self) -> Option<&crate::tui::dialog::Dialog> {
+        self.dialog.as_ref()
+    }
+    fn task_pill_selected(&self) -> bool {
+        self.tasks_pill_selected()
+    }
+
     fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
         self.background_task_rows_ref()
     }
@@ -2310,18 +2317,6 @@ impl App {
         self.swarm_panel_full_page = false;
     }
 
-    /// Move the swarm panel selection by `delta` (e.g. +1 for next, -1 for
-    /// previous), saturating at the ends.
-    pub(crate) fn move_swarm_panel_selection(&mut self, delta: isize) {
-        let count = self.inline_swarm_members().len();
-        if count == 0 {
-            return;
-        }
-        let cur = self.swarm_panel_selected.min(count - 1) as isize;
-        let next = (cur + delta).clamp(0, count as isize - 1);
-        self.swarm_panel_selected = next as usize;
-    }
-
     /// Handle a key while the swarm panel is focused. Returns true if the key was
     /// consumed.
     ///
@@ -2343,6 +2338,10 @@ impl App {
             }
             Some(SwarmPanelAction::SelectPrev) => {
                 self.move_swarm_panel_selection(-1);
+                true
+            }
+            Some(SwarmPanelAction::Enter) => {
+                self.enter_selected_swarm_agent();
                 true
             }
             Some(SwarmPanelAction::PopOut) => {
@@ -2367,6 +2366,9 @@ impl App {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) -> bool {
+        if self.handle_swarm_return_shortcut(code, modifiers) {
+            return true;
+        }
         if code == crossterm::event::KeyCode::Char('p')
             && modifiers == crossterm::event::KeyModifiers::ALT
         {
@@ -2590,6 +2592,7 @@ fn swarm_popout_launch_context(
 pub(crate) enum SwarmPanelAction {
     SelectNext,
     SelectPrev,
+    Enter,
     PopOut,
     OpenPrompt,
     Exit,
@@ -2601,7 +2604,8 @@ pub(crate) enum SwarmPanelAction {
 /// user may keep writing into the chat input while glancing at agents), so
 /// only Esc and Alt-chords are claimed:
 /// - Alt+↑ / Alt+↓ (also Alt+k / Alt+j): move the selection
-/// - Alt+o / Alt+Enter: pop the selected agent out to a terminal
+/// - Alt+Enter: enter the selected agent in this client
+/// - Alt+o: pop the selected agent out to a terminal
 /// - Alt+Shift+p: open the active swarm routing prompt in the editor
 /// - Esc: exit the panel
 pub(crate) fn swarm_panel_action_for_key(
@@ -2624,7 +2628,8 @@ pub(crate) fn swarm_panel_action_for_key(
     match code {
         KeyCode::Down | KeyCode::Char('j') if alt => Some(SwarmPanelAction::SelectNext),
         KeyCode::Up | KeyCode::Char('k') if alt => Some(SwarmPanelAction::SelectPrev),
-        KeyCode::Char('o') | KeyCode::Enter if alt => Some(SwarmPanelAction::PopOut),
+        KeyCode::Enter if modifiers == KeyModifiers::ALT => Some(SwarmPanelAction::Enter),
+        KeyCode::Char('o') if alt => Some(SwarmPanelAction::PopOut),
         KeyCode::Char('P') if alt => Some(SwarmPanelAction::OpenPrompt),
         KeyCode::Char('p') if alt && modifiers.contains(KeyModifiers::SHIFT) => {
             Some(SwarmPanelAction::OpenPrompt)

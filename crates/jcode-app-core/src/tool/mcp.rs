@@ -4,6 +4,9 @@
 #[path = "mcp_remote_management_tests.rs"]
 mod remote_management_tests;
 
+#[path = "mcp_runtime.rs"]
+mod runtime;
+
 use crate::mcp::{ContentBlock, McpManager, McpServerConfig, dispatch_name};
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use anyhow::Result;
@@ -580,20 +583,8 @@ fn validate_remote_url(value: &str) -> Result<()> {
 pub struct McpManagementTool {
     manager: Arc<RwLock<McpManager>>,
     registry: Option<crate::tool::WeakRegistry>,
-}
-
-impl McpManagementTool {
-    pub fn new(manager: Arc<RwLock<McpManager>>) -> Self {
-        Self {
-            manager,
-            registry: None,
-        }
-    }
-
-    pub fn with_registry(mut self, registry: crate::tool::Registry) -> Self {
-        self.registry = Some(registry.downgrade());
-        self
-    }
+    // Keep connection changes ordered through catalog publication, without locking inspection.
+    connection_changes: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
@@ -685,6 +676,10 @@ impl Tool for McpManagementTool {
         }
         super::ensure_mcp_action_allowed(&ctx.session_id, "mcp")?;
         let params: McpToolInput = serde_json::from_value(input)?;
+        let _change = match params.action.as_str() {
+            "connect" | "disconnect" | "reload" => Some(self.connection_changes.lock().await),
+            _ => None,
+        };
         let started = std::time::Instant::now();
         let action = params.action.clone();
         let server = params.server.clone().unwrap_or_else(|| "none".to_string());
@@ -830,6 +825,7 @@ impl McpManagementTool {
                 To connect a server, use:\n\
                 {\"action\": \"connect\", \"server\": \"name\", \"command\": \"/path/to/server\", \"args\": []}\n\n\
                 Or add servers to ~/.jcode/mcp.json or .jcode/mcp.json and use {\"action\": \"reload\"}.\n\
+                Project-local command servers must first be approved with `jcode mcp trust`.\n\
                 .claude/mcp.json is also supported for compatibility."
             ).with_title("MCP: No servers"));
         }
@@ -922,7 +918,6 @@ impl McpManagementTool {
 
         let manager = self.manager.read().await;
 
-        // Check if already connected
         let connected = manager.connected_servers().await;
         if connected.contains(&server_name) {
             return Ok(ToolOutput::new(format!(
@@ -933,7 +928,6 @@ impl McpManagementTool {
         }
         drop(manager);
 
-        // Connect
         let manager = self.manager.read().await;
         match crate::mcp::interactive_connect(manager.connect(&server_name, &config)).await {
             Ok(()) => {
@@ -1102,7 +1096,7 @@ impl McpManagementTool {
                 "No servers found in config.\n\n\
                 Add servers to ~/.jcode/mcp.json (global) or .jcode/mcp.json (project):\n\
                 {\n  \"servers\": {\n    \"server-name\": {\n      \"command\": \"/path/to/server\",\n      \"args\": [],\n      \"env\": {},\n      \"shared\": true\n    }\n  }\n}\n\n\
-                .claude/mcp.json is also supported for compatibility."
+                .claude/mcp.json is also supported for compatibility. Project-local command servers must first be approved with `jcode mcp trust`."
             ).with_title("MCP: Empty config"));
         }
 
