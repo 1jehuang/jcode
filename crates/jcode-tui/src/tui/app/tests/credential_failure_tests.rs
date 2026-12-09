@@ -205,3 +205,35 @@ fn test_credential_failure_breaker_resets_on_turn_success() {
         "a successful turn must reset the credential-failure streak"
     );
 }
+
+#[test]
+fn account_router_turn_notice_marks_only_the_first_account_failure_per_prompt() {
+    let mut app = create_test_app();
+    for (cause, expected) in [
+        (
+            "turn failed (409 Conflict): session already has an active turn",
+            false,
+        ),
+        (
+            "turn failed (409 Conflict): selected serverless account is not in the uploaded vault",
+            true,
+        ),
+        (
+            "The selected account is missing from the cloud vault.",
+            false,
+        ),
+    ] {
+        app.push_turn_notice(DisplayMessage::error(cause), cause);
+        assert_eq!(
+            app.display_messages().last().unwrap().title.is_some(),
+            expected
+        );
+    }
+    app.push_display_message(DisplayMessage::user("Try again"));
+    let cause = "The selected account is missing from the cloud vault.";
+    app.push_turn_notice(DisplayMessage::error(cause), cause);
+    assert_eq!(
+        app.display_messages().last().unwrap().title.as_deref(),
+        Some("Account router")
+    );
+}
