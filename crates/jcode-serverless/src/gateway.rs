@@ -25,7 +25,7 @@ mod idle;
 mod inventory;
 mod metrics;
 mod session_usage;
-pub use session_usage::{SessionUsageSnapshot, TurnUsage};
+pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
 pub use disk::DiskProfile;
@@ -1155,6 +1155,11 @@ async fn handle_request(
                 )
                 .await;
             }
+            let errors = turns::TurnErrorSink {
+                tenant: ctx.tenant_id.as_key(),
+                session: session_id,
+                metrics: &metrics,
+            };
             if let Err(missing) =
                 check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
             {
@@ -1164,13 +1169,15 @@ async fn handle_request(
                     "required": [CAP_TURNS_V1],
                 })
                 .to_string();
-                return respond(
-                    &mut stream,
-                    "426 Upgrade Required",
-                    "application/json",
-                    err_body.as_bytes(),
-                )
-                .await;
+                return errors
+                    .send(
+                        &mut stream,
+                        "426 Upgrade Required",
+                        "application/json",
+                        err_body.as_bytes(),
+                        "missing required turn capabilities",
+                    )
+                    .await;
             }
             let max_rpm = handlers
                 .max_turns_per_minute
@@ -1180,13 +1187,13 @@ async fn handle_request(
                 .unwrap_or_else(|e| e.into_inner())
                 .check_rate_limit(ctx.tenant_id.as_key(), max_rpm);
             if !allowed {
-                return respond(
-                    &mut stream,
-                    "429 Too Many Requests",
-                    "text/plain",
-                    b"tenant rate limit exceeded",
-                )
-                .await;
+                return errors
+                    .plain(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        "tenant rate limit exceeded",
+                    )
+                    .await;
             }
             return handle_live_turn(
                 &mut stream,

@@ -187,6 +187,16 @@ session state written to durable storage so it can stop between turns.
    component of a shared EC2 runtime's running-hour price, not the cost of a
    user's sandbox, builds, or model calls.
 
+### Last error in the Sessions dashboard
+
+**Last error** shows when the gateway last sent a turn error for that session,
+its HTTP status code, and a preview of the client-facing reason. Select the row
+for a wider preview, including on narrow terminals. A later successful turn does
+not clear it. A dash means no recorded error is available, not that the session
+has never failed. Older gateways do not report these errors. The gateway keeps
+only the latest error per tracked session and includes it only in authenticated
+admin status.
+
 ### Interpreting the shared-runtime hardware estimate
 
 Authenticated admin status may include `tenant_hardware`. On Linux the gateway

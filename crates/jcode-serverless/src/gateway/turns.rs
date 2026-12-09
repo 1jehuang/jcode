@@ -169,6 +169,40 @@ async fn execute_turn(
     })
 }
 
+/// Save only the client-facing summary, and only after the response was written.
+pub(super) struct TurnErrorSink<'a> {
+    pub(super) tenant: &'a str,
+    pub(super) session: &'a str,
+    pub(super) metrics: &'a StdMutex<GatewayMetrics>,
+}
+impl TurnErrorSink<'_> {
+    pub(super) async fn plain(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.send(stream, status, "text/plain", message.as_bytes(), message)
+            .await
+    }
+    pub(super) async fn send(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        content_type: &str,
+        body: &[u8],
+        summary: &str,
+    ) -> Result<()> {
+        respond(stream, status, content_type, body).await?;
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .served_error(self.tenant, self.session, status, summary);
+        Ok(())
+    }
+}
+
 pub(super) async fn handle_live_turn(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -180,17 +214,20 @@ pub(super) async fn handle_live_turn(
     executor: Option<TurnExecutor>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
+    let errors = TurnErrorSink {
+        tenant: ctx.tenant_id.as_key(),
+        session: session_id,
+        metrics: &metrics,
+    };
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid turn json",
-        )
-        .await;
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn json")
+            .await;
     };
     if turn_id.is_some_and(|id| !valid_session_id(id)) {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn id").await;
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn id")
+            .await;
     }
     let _idle_turn = metrics
         .lock()
@@ -207,13 +244,9 @@ pub(super) async fn handle_live_turn(
         match cancellations.register(ctx.tenant_id.as_key(), session_id, turn_id.unwrap_or("")) {
             Ok(active) => active,
             Err(_) => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"session already has an active turn",
-                )
-                .await;
+                return errors
+                    .plain(stream, "409 Conflict", "session already has an active turn")
+                    .await;
             }
         };
     let started = Instant::now();
@@ -320,10 +353,28 @@ pub(super) async fn handle_live_turn(
             eprintln!("gateway turn failed ({status}): {error:#}");
             if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
                 let body = serde_json::to_vec(exhausted)?;
-                return respond(stream, "402 Payment Required", "application/json", &body).await;
+                return errors
+                    .send(
+                        stream,
+                        status,
+                        "application/json",
+                        &body,
+                        &exhausted.to_string(),
+                    )
+                    .await;
             }
             let body = client_error_body(&format!("{error:#}"));
-            respond(stream, status, "text/plain", body.as_bytes()).await
+            let prompt = jcode_provider_core::parse_failover_prompt_message(&body);
+            let summary = prompt
+                .as_ref()
+                .map(|p| p.reason.as_str())
+                .unwrap_or_else(|| {
+                    body.strip_prefix("turn execution or persistence failed: ")
+                        .unwrap_or(&body)
+                });
+            errors
+                .send(stream, status, "text/plain", body.as_bytes(), summary)
+                .await
         }
     }
 }

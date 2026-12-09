@@ -347,6 +347,10 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             output_tokens: Some(840),
             api_cost_usd: Some(0.083),
             last_prompt: Some("Run the tests".into()),
+            last_error: Some(jcode_serverless::gateway::SessionErrorSnapshot {
+                message: "409: selected serverless account is not in the uploaded vault".into(),
+                at_unix_s: now.saturating_sub(125),
+            }),
             client_version: Some("1.5.0-dev".into()),
             client_os: Some("linux".into()),
             execution_env: Some("demo-runner".into()),

@@ -6,20 +6,19 @@ const INPUT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(106, 213, 
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
 
-struct Columns([usize; 14]);
+struct Columns([usize; 15]);
 
 impl Columns {
     fn new(width: usize) -> Self {
         // Keep versions, plan, and prompt on one row at normal terminal sizes.
         let (status, email, versions, plan, dir) = match width {
-            180.. => (18, 22, 21, 14, 12),
-            148.. => (20, 24, 23, (width / 8).min(32), (width / 12).min(30)),
-            110.. => (12, 20, 19, 11, 0),
+            148.. => (16, 20, 16, 10, 10),
+            110.. => (12, 20, 15, 10, 0),
             86.. => (14, 10, 19, 10, 0),
             72.. => (13, 0, 19, 10, 0),
             _ => (12, 0, 0, 0, 0),
         };
-        let os = if width >= 72 { 7 } else { 0 };
+        let os = if width >= 72 { 5 } else { 0 };
         let (hours, sub) = if width >= 180 { (16, 14) } else { (0, 0) };
         let exec = if width >= 150 { 16 } else { 0 };
         let hardware = if width >= 210 { 13 } else { 0 };
@@ -28,6 +27,13 @@ impl Columns {
         ];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
+        // Make room for an error preview without crowding out accounting on small terminals.
+        let error = if width >= 110 {
+            (free / 3).clamp(12, 46)
+        } else {
+            0
+        };
+        let free = free.saturating_sub(error + usize::from(error > 0));
         let route = free.div_ceil(2).min(38);
         Self([
             status,
@@ -44,6 +50,7 @@ impl Columns {
             sub,
             exec,
             hardware,
+            error,
         ])
     }
 
@@ -58,7 +65,7 @@ impl Columns {
             .saturating_sub(os + status + quota + sub + hardware + gaps)
             .min(45);
         Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware,
+            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0,
         ])
     }
     fn environments(width: usize) -> Self {
@@ -84,11 +91,12 @@ impl Columns {
             0,
             free - email,
             0,
+            0,
         ])
     }
     fn row(
         &self,
-        cells: [&str; 14],
+        cells: [&str; 15],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -149,6 +157,7 @@ impl Columns {
                             1 => MUTED,
                             3 => INPUT_COLOR,
                             4 => COST_COLOR,
+                            14 => BAD,
                             _ => INK,
                         }
                     };
@@ -246,7 +255,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
     let draw = |tokens, cost| {
         Columns::new(120).row(
             [
-                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "",
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "",
             ],
             120,
             false,
@@ -429,12 +438,13 @@ pub(super) fn render_session_rows(
             "PROVIDER/MODEL",
             "LAST PROMPT",
             "PLAN TITLE",
-            "LOCAL OS",
+            if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
             "DIR / REPO",
             "HOURS LEFT/TOTAL",
             "SUBSCRIPTION",
             "EXEC ENV",
             "EC2 EST $/H",
+            "LAST ERROR",
         ],
         width,
         true,
@@ -462,6 +472,22 @@ pub(super) fn render_session_rows(
         return lines;
     }
     let selected = cursor.min(count - 1);
+    let last_error = |tenant: &str, session: &str| {
+        snap.session_usage
+            .iter()
+            .find(|u| u.tenant_id == tenant && u.session_id == session)
+            .and_then(|u| u.last_error.as_ref())
+    };
+    // Selecting a row reveals a full-width preview, also available on narrow screens.
+    let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
+        .then(|| {
+            live.iter()
+                .chain(offline.iter().map(|(key, _)| key))
+                .nth(selected)
+        })
+        .flatten()
+        .and_then(|(t, s)| last_error(t, s));
+    let height = height.saturating_sub(usize::from(detail.is_some()));
     let first = (selected + 1).saturating_sub(height);
     for (idx, ((tenant, session), status, age)) in live
         .into_iter()
@@ -552,6 +578,9 @@ pub(super) fn render_session_rows(
         } else {
             String::new()
         };
+        let error_cell = usage
+            .and_then(|u| u.last_error.as_ref())
+            .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
         let mut line = columns.row(
             [
                 &label,
@@ -573,6 +602,7 @@ pub(super) fn render_session_rows(
                     .and_then(|u| u.execution_env.as_deref())
                     .unwrap_or("-"),
                 &hardware,
+                error_cell.as_deref().unwrap_or("-"),
             ],
             width,
             false,
@@ -587,5 +617,28 @@ pub(super) fn render_session_rows(
         }
         lines.push(line);
     }
+    if let Some(e) = detail {
+        lines.push(Line::from(s(
+            clip_str(
+                &format!(
+                    "Last error ({} ago): {}",
+                    error_age(now, e.at_unix_s),
+                    e.message
+                ),
+                width,
+            ),
+            BAD,
+        )));
+    }
     lines
+}
+
+fn error_age(now: u64, at: u64) -> String {
+    let seconds = now.saturating_sub(at);
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
 }

@@ -24,10 +24,19 @@ pub struct TurnUsage {
     pub api_cost_usd: Option<f64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionErrorSnapshot {
+    pub message: String,
+    pub at_unix_s: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionUsageSnapshot {
     pub tenant_id: String,
     pub session_id: String,
+    /// Most recent client-facing turn error. Admin only, retained across successes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<SessionErrorSnapshot>,
     /// Last named dispatch target observed online at a successful turn end.
     /// Admin only. Not an attachment inventory or proof a tool ran there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +163,7 @@ impl UsageRecords {
             .map(|r| {
                 let mut row = r.row.clone();
                 if !authenticated_admin {
+                    row.last_error = None;
                     row.last_prompt = None;
                     row.execution_env = None;
                     row.plan_title = None;
@@ -178,6 +188,7 @@ impl UsageRecords {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
                 last_prompt: None,
+                last_error: None,
                 execution_env: None,
                 runtime_version: None,
                 stable_version_at_use: None,
@@ -198,6 +209,19 @@ impl UsageRecords {
         record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
         record.row.client_os = client_os.map(str::to_owned);
         record.row.client_version = client_version.map(str::to_owned);
+        self.store(key, record);
+    }
+    pub(super) fn served_error(&mut self, tenant: &str, session: &str, status: &str, detail: &str) {
+        let key = (tenant.to_owned(), session.to_owned());
+        // Rejected submissions must not allocate durable rows for arbitrary session IDs.
+        let Some(mut record) = self.rows.remove(&key) else {
+            return;
+        };
+        let code = status.split_whitespace().next().unwrap_or(status);
+        record.row.last_error = Some(SessionErrorSnapshot {
+            message: preview(&format!("{code}: {detail}"), 600).unwrap_or_else(|| status.into()),
+            at_unix_s: super::now_unix_s(),
+        });
         self.store(key, record);
     }
     pub(super) fn record(&mut self, turn: CompletedTurn) {
@@ -229,6 +253,7 @@ impl UsageRecords {
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
             client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
+            last_error: previous.and_then(|p| p.row.last_error.clone()),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
             session_id: turn.session,
@@ -340,10 +365,21 @@ mod tests {
             }),
         };
         rows.record(turn("a", 1, Some(10), Some(0.1)));
+        rows.served_error("a", "same", "502 Bad Gateway", "earlier");
+        rows.served_error("a", "same", "409 Conflict", "latest");
         rows.record(turn("b", 1, Some(0), Some(0.0)));
         rows.record(turn("c", 2, Some(1), Some(0.1)));
         let mut restored = UsageRecords::load(dir.path());
         restored.record(turn("a", 2, Some(2), None));
+        assert_eq!(
+            restored.snapshot(true)[0]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .message,
+            "409: latest"
+        );
+        assert!(restored.snapshot(true)[1].last_error.is_none());
         assert_eq!(
             restored.snapshot(true)[0].execution_env.as_deref(),
             Some("station")

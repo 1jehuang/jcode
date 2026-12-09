@@ -84,6 +84,38 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
 }
 
 #[test]
+fn last_error_shows_age_and_selected_detail_even_on_narrow_terminals() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].last_error.as_mut().unwrap().at_unix_s = 100;
+    let key = (
+        &*snap.session_usage[0].tenant_id,
+        &*snap.session_usage[0].session_id,
+    );
+    let cursor = live_sessions(&snap).iter().position(|k| *k == key).unwrap();
+    for (width, now, age) in [(135, 225, "2m"), (60, 3700, "1h"), (120, 90, "0s")] {
+        let rows = session_lines(&snap, width, 4, cursor, true, now);
+        assert!(rows.len() <= 5);
+        if width >= 110 {
+            assert!(rows[0].to_string().contains("LAST ERROR"));
+            assert!(
+                rows.iter()
+                    .any(|r| r.to_string().contains(&format!("{age} ago 409")))
+            );
+        }
+        assert!(rows.last().unwrap().to_string().starts_with(&format!(
+            "Last error ({age} ago): 409: selected serverless account"
+        )));
+    }
+    snap.session_usage[0].last_error = None;
+    let rows = session_lines(&snap, 135, 4, cursor, true, 225);
+    assert!(
+        rows.iter()
+            .skip(1)
+            .all(|r| r.to_string().trim_end().ends_with('-'))
+    );
+}
+
+#[test]
 fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;

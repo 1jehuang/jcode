@@ -460,9 +460,13 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         status.runtime_semver.as_deref(),
         Some(jcode_build_meta::semver())
     );
+    let last_error = status.session_usage[0].last_error.clone().unwrap();
+    assert_eq!(last_error.message, "429: tenant rate limit exceeded");
+    assert!(last_error.at_unix_s > 0);
     assert_eq!(
         status.session_usage,
         vec![SessionUsageSnapshot {
+            last_error: Some(last_error),
             execution_env: Some("private-station".into()),
             last_prompt: Some("2".into()),
             stable_version_at_use: None,

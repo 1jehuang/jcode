@@ -245,6 +245,36 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
 }
 
 #[tokio::test]
+async fn missing_vault_account_is_recorded_only_in_admin_session_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor = Arc::new(|_, _, _| {
+        Box::pin(async {
+            anyhow::bail!(
+                "token=test-secret: selected serverless account is not in the uploaded vault"
+            )
+        })
+    });
+    let (response, metrics) = live_turn(ctx, Some(executor)).await;
+    assert!(response.starts_with("HTTP/1.1 409"));
+    let metrics = metrics.lock().unwrap();
+    let error = metrics.session_usage.snapshot(true)[0]
+        .last_error
+        .clone()
+        .unwrap();
+    assert_eq!(
+        error.message,
+        "409: [redacted] selected serverless account is not in the uploaded vault"
+    );
+    assert!(error.at_unix_s <= now_unix_s());
+    assert!(
+        metrics.session_usage.snapshot(false)[0]
+            .last_error
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     let root = tempfile::tempdir().unwrap();
     let mut ctx = context(root.path());
