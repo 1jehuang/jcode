@@ -12,8 +12,11 @@ use poll_policy::{
 };
 
 mod debug_events;
+#[path = "backend_rewind.rs"]
+mod rewind;
 #[path = "backend_screen.rs"]
 mod screen;
+mod sessions;
 mod ssh_sessions;
 
 pub use debug_events::{DebugEvent, DebugMessage};
@@ -191,6 +194,7 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    server_accepts_rewind: bool,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -371,6 +375,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_rewind: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -616,6 +621,24 @@ impl RemoteConnection {
             .await
     }
 
+    pub async fn stop_swarm_member(&mut self, target_session: String) -> Result<u64> {
+        let session_id = self
+            .session_id()
+            .ok_or_else(|| anyhow::anyhow!("no session yet"))?
+            .to_string();
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::CommStop {
+            id,
+            session_id,
+            target_session,
+            force: None,
+        })
+        .await?;
+        self.pending_runtime_commands.insert(id);
+        Ok(id)
+    }
+
     /// Execute a daemon-owned command without submitting a conversation turn.
     pub async fn runtime_command(&mut self, command: &str, args: Vec<String>) -> Result<u64> {
         let id = self.next_request_id;
@@ -784,6 +807,9 @@ impl RemoteConnection {
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {
+        self.server_accepts_rewind |= capabilities
+            .iter()
+            .any(|value| value == "rewind_checkpoints");
         if capabilities
             .iter()
             .any(|capability| capability == crate::protocol::CLIENT_FOCUS_CAPABILITY)
@@ -859,39 +885,6 @@ impl RemoteConnection {
         self.send_request(Request::AccountUsage { id }).await
     }
 
-    /// Resume a specific session by ID
-    pub async fn resume_session(&mut self, session_id: &str) -> Result<()> {
-        if self.session_id.as_deref() != Some(session_id) {
-            let had_cloud_authority = self.cloud_authority.is_some()
-                || self.jarvis_tools_configured
-                || self.local_tools_request.is_some();
-            self.revoke_cloud_authority();
-            if had_cloud_authority {
-                self.clear_local_tools().await?;
-            }
-        }
-        let request = Request::ResumeSession {
-            id: self.next_request_id,
-            session_id: session_id.to_string(),
-            client_instance_id: self.client_instance_id.clone(),
-            client_has_local_history: false,
-            allow_session_takeover: false,
-            client_name: None,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        // An explicit picker/workspace switch must accept the target's History
-        // even when a SessionId event (or reload-time local restore) associated
-        // this connection with the target before History arrived. Otherwise
-        // `has_loaded_history` still describes the source session and the TUI
-        // drops the target replay as a duplicate, leaving an orphan resume with
-        // an empty transcript despite its intact persisted messages (#753).
-        // History application replaces the display vector, so repeated payloads
-        // remain idempotent rather than appending duplicate messages.
-        self.has_loaded_history = false;
-        Ok(())
-    }
-
     /// Request a wider compacted-history window for the active session.
     pub async fn get_compacted_history(
         &mut self,
@@ -906,32 +899,6 @@ impl RemoteConnection {
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Ask the server to truncate the active session to a 1-based message index.
-    pub async fn rewind(&mut self, message_index: usize) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::Rewind { id, message_index };
-        self.next_request_id += 1;
-
-        // The server responds by sending a fresh History payload for the same
-        // session. Allow that payload to replace the current display state even
-        // though this connection has already completed its initial bootstrap.
-        self.has_loaded_history = false;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Ask the server to undo the most recent rewind for the active session.
-    pub async fn rewind_undo(&mut self) -> Result<u64> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-
-        // The server responds by sending a fresh History payload for the same
-        // session. Allow that payload to replace the current display state.
-        self.has_loaded_history = false;
-        self.send_request(Request::RewindUndo { id }).await?;
         Ok(id)
     }
 
@@ -1340,6 +1307,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_rewind: false,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,

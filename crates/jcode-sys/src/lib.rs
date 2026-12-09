@@ -29,3 +29,12 @@ pub use macos::*;
 pub mod macos_frameworks;
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_xattrs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use unix_xattrs::*;
+#[cfg(target_os = "macos")]
+mod macos_acl;
+#[cfg(target_os = "macos")]
+pub use macos_acl::*;

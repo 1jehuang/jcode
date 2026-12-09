@@ -1,8 +1,6 @@
 #[path = "turn_system_reminder.rs"]
 pub(super) mod system_reminder;
 use super::*;
-#[path = "turn_prepared_turn.rs"]
-mod prepared_turn;
 
 use crate::message::ToolDefinition;
 
@@ -18,6 +16,7 @@ impl App {
         event_stream: &mut EventStream,
         mut bus_receiver: Option<&mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>>,
     ) -> Result<()> {
+        self.ensure_local_rewind_provider_reset().await?;
         let eager_stream_redraw = !crate::perf::tui_policy().enable_decorative_animations;
         let mut redraw_period = crate::tui::redraw_interval(self);
         let mut redraw_interval = super::run_shell::redraw_timer(redraw_period);

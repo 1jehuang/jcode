@@ -10,6 +10,9 @@
 //! client is a handle both can hold: one reader thread owns the stream and
 //! fans frames out to whoever asked for them.
 
+#[path = "client/rewind.rs"]
+mod rewind;
+
 use crate::errors::{Error, ErrorKind, Result};
 use crate::launch::{LaunchOptions, LaunchedInstance, ensure_runtime, launch_instance};
 use crate::ssh::{SshConnectOptions, SshProcess, SshTransport};
@@ -1693,47 +1696,6 @@ use global_session_workers::discover_global_sessions;
 #[path = "client_reader.rs"]
 mod reader;
 use reader::*;
-/// The session an event belongs to, when it names one.
-fn event_session(event: &ApiEvent) -> Option<&str> {
-    use ApiEvent::*;
-    match event {
-        TextDelta { session_id, .. }
-        | TextDone { session_id, .. }
-        | TextReplace { session_id, .. }
-        | ReasoningDelta { session_id, .. }
-        | McpReady { session_id, .. }
-        | ReasoningDone { session_id, .. }
-        | ToolStart { session_id, .. }
-        | ToolInputDelta { session_id, .. }
-        | ToolExec { session_id, .. }
-        | ToolOutputDelta { session_id, .. }
-        | ToolDone { session_id, .. }
-        | ToolCall { session_id, .. }
-        | Tools { session_id, .. }
-        | SidePanelState { session_id, .. }
-        | TokenUsage { session_id, .. }
-        | ContextCapChanged { session_id, .. }
-        | KvCacheMiss { session_id, .. }
-        | TurnDone { session_id, .. }
-        | SoftInterruptInjected { session_id, .. }
-        | TurnStopped { session_id, .. }
-        | BackgroundProgress { session_id, .. }
-        | MessageAccepted { session_id, .. }
-        | PermissionRequest { session_id, .. }
-        | SessionStatus { session_id, .. }
-        | SessionRecovery { session_id, .. }
-        | ModelInfo { session_id, .. }
-        | RuntimeInfo { session_id, .. }
-        | ConnectionPhase { session_id, .. }
-        | Models { session_id, .. }
-        | Compacted { session_id, .. }
-        | SessionRenamed { session_id, .. }
-        | History { session_id, .. } => Some(session_id.as_str()),
-        Attached { session } => Some(session.session_id.as_str()),
-        _ => None,
-    }
-}
-
 fn closed_error() -> Error {
     Error::new(ErrorKind::Disconnected, "harness connection closed")
 }

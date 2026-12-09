@@ -427,6 +427,7 @@ where
     ));
     let user_connections_supported = daemon_caps.iter().any(|cap| cap == "session_connections");
     let runtime_commands_supported = daemon_caps.iter().any(|cap| cap == "runtime_commands");
+    let rewind_checkpoints_supported = daemon_caps.iter().any(|cap| cap == "rewind_checkpoints");
     let session_tools_supported = daemon_caps.iter().any(|cap| cap == "session_tools");
     let soft_interrupt_ids_supported = daemon_caps.iter().any(|cap| cap == "soft_interrupt_ids");
     let hello_ok = ServerFrame::reply(
@@ -464,6 +465,7 @@ where
             )
             .chain(user_connections_supported.then(|| "session_connections".to_string()))
             .chain(runtime_commands_supported.then(|| "runtime_commands".to_string()))
+            .chain(rewind_checkpoints_supported.then(|| "rewind_checkpoints".to_string()))
             .chain(session_tools_supported.then(|| "session_tools".to_string()))
             .chain(
                 daemon_caps

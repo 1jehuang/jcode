@@ -128,11 +128,10 @@ fn test_rewind_undo_restores_truncated_messages() {
 
     assert_eq!(app.session.visible_conversation_message_count(), 3);
     assert_eq!(app.messages.len(), 3);
-    assert_eq!(app.provider_session_id.as_deref(), Some("provider-session"));
-    assert_eq!(
-        app.session.provider_session_id.as_deref(),
-        Some("provider-session")
-    );
+    // Undo must rebuild the provider context instead of resuming its discarded branch.
+    assert!(app.provider_session_id.is_none());
+    assert!(app.session.provider_session_id.is_none());
+    assert!(app.rewind_ui.local_provider_reset_pending);
     assert!(
         app.display_messages()
             .last()
@@ -145,7 +144,6 @@ fn test_rewind_undo_restores_truncated_messages() {
 #[test]
 fn test_rewind_lists_visible_messages_when_initial_session_context_is_hidden() {
     let mut app = create_test_app();
-
     for idx in 1..=2 {
         app.session.add_message(
             Role::User,
@@ -155,39 +153,14 @@ fn test_rewind_lists_visible_messages_when_initial_session_context_is_hidden() {
             }],
         );
     }
-
     app.input = "/rewind".to_string();
     app.submit_input();
-
-    let last = app.display_messages().last().expect("history message");
-    assert!(last.content.contains("Conversation history:"));
-    assert!(last.content.contains("1 👤 User - msg-1"));
-    assert!(last.content.contains("2 👤 User - msg-2"));
-    assert_eq!(last.title.as_deref(), Some("Rewind"));
-    let rows: Vec<String> =
-        crate::tui::ui::render_system_message(last, 100, crate::config::DiffDisplayMode::default())
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect();
-    let first = rows
-        .iter()
-        .position(|row| row.contains("1 👤 User - msg-1"))
-        .expect("first entry visible");
-    let second = rows
-        .iter()
-        .position(|row| row.contains("2 👤 User - msg-2"))
-        .expect("second entry visible");
-    assert!(
-        first < second,
-        "rewind entries must occupy separate ordered rows: {rows:?}"
-    );
-    assert!(!last.content.contains("Session Context"));
-    assert!(!last.content.contains("No messages in conversation"));
+    let dialog = app.dialog.as_ref().expect("rewind selector");
+    let text = crate::tui::dialog::tests::screen(dialog, 120, 40);
+    assert!(text.contains("Rewind"));
+    assert!(text.find("msg-1").unwrap() < text.find("msg-2").unwrap());
+    assert!(text.contains("(current)"));
+    assert!(!text.contains("Session Context"));
 }
 
 #[test]

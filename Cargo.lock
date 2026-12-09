@@ -4657,6 +4657,7 @@ dependencies = [
  "jcode-sys",
  "memchr",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

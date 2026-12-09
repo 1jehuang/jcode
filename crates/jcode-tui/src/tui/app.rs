@@ -92,6 +92,7 @@ mod idle_hibernation;
 mod inline_interactive;
 mod input;
 mod input_help;
+mod input_images;
 mod jarvis;
 mod jarvis_listen;
 mod jarvis_status;
@@ -130,6 +131,7 @@ mod voice_input;
 pub(crate) use state_ui_input_helpers::{registered_command_entries, registered_command_names};
 mod binary_watch;
 mod justrust_status;
+mod rewind;
 mod state_ui_history_marker;
 mod state_ui_maintenance;
 mod state_ui_messages;
@@ -138,6 +140,8 @@ mod state_ui_storage;
 mod subscribe_nudge;
 mod support;
 mod swarm_hint;
+mod swarm_navigation;
+mod tasks_dialog;
 mod terminal_liveness;
 mod terminal_setup_command;
 mod terminal_title;
@@ -208,8 +212,6 @@ struct TurnReasoningTrace {
 #[derive(Debug, Clone)]
 struct LocalRewindUndoSnapshot {
     messages: Vec<StoredMessage>,
-    provider_session_id: Option<String>,
-    session_provider_session_id: Option<String>,
     visible_message_count: usize,
 }
 
@@ -1255,9 +1257,7 @@ pub struct App {
     pasted_contents: Vec<String>,
     // Pending pasted images (media_type, base64_data) attached to next message
     pending_images: Vec<(String, String)>,
-    // Payloads of images whose `[image N]` marker left the composer, keyed by
-    // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
-    detached_images: std::collections::HashMap<usize, (String, String)>,
+    input_image_markers: input_images::InputImageMarkers,
     // Expanded prompt history (Alt+E) backfill: (transcript rows when the last
     // older-history load was requested, loads requested since the toggle).
     prompt_history_backfill: (Option<usize>, u8),
@@ -1526,6 +1526,10 @@ pub struct App {
     debug_force_inline_gallery: bool,
     // Currently selected agent index in the inline swarm panel (display order).
     swarm_panel_selected: usize,
+    swarm_navigation: swarm_navigation::SwarmNavigation,
+    dialog: Option<crate::tui::dialog::Dialog>,
+    tasks_ui: tasks_dialog::TasksUiState,
+    rewind_ui: rewind::RewindUiState,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
     // Whether the focused swarm panel owns the main transcript viewport.
@@ -1753,13 +1757,13 @@ pub struct App {
     // Scroll bookmark: stashed scroll position for quick teleport back
     scroll_bookmark: Option<usize>,
     // Stashed input: saved via Ctrl+S for later retrieval
-    stashed_input: Option<(String, usize)>,
+    stashed_input: Option<input_images::InputUndoSnapshot>,
     // Undo history for in-progress input editing (Ctrl+Z)
-    input_undo_stack: Vec<(String, usize)>,
+    input_undo_stack: Vec<input_images::InputUndoSnapshot>,
     input_typing_undo: Option<(Instant, usize)>,
     // Draft replaced by an explicit jump into prompt history (Ctrl+Up),
     // restored when Down walks back past the newest entry
-    history_draft: Option<(String, usize)>,
+    history_draft: Option<input_images::InputUndoSnapshot>,
     // Short-lived notice for status feedback (model switch, cycle diff mode, etc.)
     status_notice: Option<(String, Instant)>,
     // Distinct learned-keybinding nudge ("you keep doing X the slow way, press
@@ -1875,6 +1879,7 @@ pub struct App {
     // input box if the turn fails (e.g. "token refresh needed") so the user does not
     // lose what they typed and can resend after recovering.
     last_submitted_input: Option<String>,
+    last_submitted_draft: Option<(Option<u64>, input::PreparedInput)>,
     // Prompt restored after a turn error, withdrawn if the server later resumes
     // that turn (e.g. after a reload) so it does not linger in the input line.
     restored_failed_input: Option<String>,
@@ -1951,9 +1956,9 @@ pub struct App {
     workspace_client: super::workspace_client::WorkspaceClientState,
     /// Reverse prompt-history search overlay state (Ctrl+R). None = closed.
     prompt_history_search: Option<prompt_history::PromptHistorySearchState>,
-    /// Lazily-loaded persisted cross-session prompt history (oldest first,
-    /// deduped). None until first use; see `prompt_history.rs`.
+    /// Active session's independent prompt journal (oldest first, deduped).
     persisted_prompt_history: Option<Vec<String>>,
+    prompt_history_scope: prompt_history::PromptHistoryScope,
 }
 
 /// Inert provider used by runtime modes whose output is supplied by another source.
@@ -2090,37 +2095,6 @@ impl App {
             baseline,
             cache_generation: self.kv_cache.cache_generation,
         });
-    }
-
-    /// Session id the next KV-cache baseline should be tagged with.
-    ///
-    /// A single `App` can stream several sessions over its lifetime (remote
-    /// session switches, local handoffs). The baseline must only be compared
-    /// against requests from the same session, so we capture the active id here.
-    fn kv_cache_session_id(&self) -> Option<String> {
-        if self.is_remote {
-            self.remote_session_id.clone()
-        } else {
-            Some(self.session.id.clone())
-        }
-    }
-
-    /// Return the stored baseline only when it belongs to the active session.
-    ///
-    /// Diffing a request against a baseline captured for a different (often
-    /// larger) session makes the new history look like a broken prefix and
-    /// emits a spurious `harness:_prefix_changed` miss. Treat a foreign baseline
-    /// as absent (warmup) instead.
-    fn kv_cache_baseline_for_current_session(&self) -> Option<KvCacheBaseline> {
-        let baseline = self.kv_cache.kv_cache_baseline.clone()?;
-        let current = self.kv_cache_session_id();
-        if baseline.session_id == current
-            && baseline.cache_generation == self.kv_cache.cache_generation
-        {
-            Some(baseline)
-        } else {
-            None
-        }
     }
 
     fn maybe_push_cold_cache_warning(

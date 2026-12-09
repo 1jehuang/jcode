@@ -155,60 +155,7 @@ fn queue_prepared_remote_input(app: &mut App, prepared: input::PreparedInput) {
 }
 
 #[cfg(test)]
-mod recovery_queue_guard_tests {
-    use super::*;
-
-    #[test]
-    fn image_queue_preserves_payload_and_order() {
-        let mut app = app_mod::tests::create_test_app();
-        app.queued_messages.push("already queued".to_string());
-        let images = vec![("image/png".to_string(), "private image payload".to_string())];
-        queue_prepared_remote_input(
-            &mut app,
-            input::PreparedInput {
-                raw_input: "[pasted text]".to_string(),
-                expanded: "expanded private prompt".to_string(),
-                images: images.clone(),
-            },
-        );
-        assert!(app.input.is_empty());
-        assert_eq!(app.queued_images, images);
-        assert_eq!(
-            app.queued_messages,
-            vec!["already queued", "expanded private prompt"]
-        );
-    }
-
-    #[test]
-    fn image_queue_recall_preserves_distinct_markers_and_payloads() {
-        let mut app = app_mod::tests::create_test_app();
-        for data in ["first", "second"] {
-            app.input = "inspect [image 1]".into();
-            app.pending_images.push(("image/png".into(), data.into()));
-            input::queue_message(&mut app);
-        }
-        assert!(input::retrieve_pending_message_for_edit(&mut app));
-        assert_eq!(app.input, "inspect [image 1]\n\ninspect [image 2]");
-        assert_eq!(app.pending_images[0].1, "first");
-        assert_eq!(app.pending_images[1].1, "second");
-        assert!(app.queued_images.is_empty());
-    }
-
-    #[test]
-    fn text_queue_staging_preserves_submission_order() {
-        let mut app = app_mod::tests::create_test_app();
-        app.queued_messages.push("first".to_string());
-        queue_prepared_remote_input(
-            &mut app,
-            input::PreparedInput {
-                raw_input: "second".to_string(),
-                expanded: "expanded second".to_string(),
-                images: Vec::new(),
-            },
-        );
-        assert_eq!(app.queued_messages, vec!["first", "expanded second"]);
-    }
-}
+mod recovery_queue_guard_tests;
 
 /// Everything a plain Enter does with the composer contents in a remote
 /// session: slash commands, shell commands, and prompts. Shared by the key
@@ -235,6 +182,9 @@ pub(in crate::tui::app) async fn submit_remote_enter_input(
             );
             return Ok(());
         }
+        if command == "/clear" && app.wait_for_prompt_history_switch() {
+            return Ok(());
+        }
         let prepared = input::take_prepared_input(app);
         return submit_prepared_remote_enter_input(app, remote, prepared).await;
     }
@@ -248,10 +198,21 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    if app.rewind_ui.restore_request.is_some()
+        || (app.rewind_ui.replaced_session.is_some()
+            && !matches!(
+                prepared.routing_input().trim(),
+                "/reload" | "/server-reload"
+            ))
+    {
+        super::input_dispatch::restore_prepared_remote_input(app, prepared);
+        app.set_status_notice("Wait for the checkpoint restore result");
+        return Ok(());
+    }
     {
         if !prepared.images.is_empty()
             && matches!(
-                app_mod::commands_cloud::parse_cloud_command(prepared.expanded.trim()),
+                app_mod::commands_cloud::parse_cloud_command(prepared.routing_input().trim()),
                 Some(
                     app_mod::commands_cloud::CloudCommand::Move { .. }
                         | app_mod::commands_cloud::CloudCommand::MoveSelected { .. }
@@ -267,12 +228,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             ));
             return Ok(());
         }
-        if !app_mod::commands_cloud::check_cloud_handoff_input(app, prepared.expanded.trim()) {
+        if !app_mod::commands_cloud::check_cloud_handoff_input(app, prepared.routing_input().trim())
+        {
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
             return Ok(());
         }
         if app.cloud_handoff_blocks_work()
-            && app_mod::commands_cloud::parse_cloud_command(prepared.expanded.trim()).is_none()
+            && app_mod::commands_cloud::parse_cloud_command(prepared.routing_input().trim())
+                .is_none()
         {
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
             app.set_status_notice(
@@ -280,7 +243,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             );
             return Ok(());
         }
-        let trimmed = prepared.expanded.trim();
+        if prepared.routing_input().trim() == "/clear" && app.wait_for_prompt_history_switch() {
+            super::input_dispatch::restore_prepared_remote_input(app, prepared);
+            return Ok(());
+        }
+        let trimmed = prepared.routing_input().trim();
 
         // Before the SSH gate: `/local` must work from a client attached
         // to the cloud copy, because the return is coordinated locally.
@@ -350,6 +317,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.save_input_for_reload(&session_id);
             app.reload_requested = Some(session_id);
             app.should_quit = true;
+            return Ok(());
+        }
+        if crate::tui::dialog::is_command(trimmed) && !prepared.images.is_empty() {
+            super::input_dispatch::restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Send or stash attached images before opening the dialog");
+            return Ok(());
+        }
+        if app.handle_tasks_command(trimmed) {
             return Ok(());
         }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
@@ -1124,28 +1099,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         if trimmed == "/clear" {
-            remote.clear().await?;
-            app.clear_provider_messages();
-            app.clear_display_messages();
-            app.queued_messages.clear();
-            app.queued_images.clear();
-            app.queued_commands.clear();
-            app.pasted_contents.clear();
-            app.pending_images.clear();
-            app.clear_inline_image_state();
-            app.clear_streaming_render_state();
-            app.clear_live_usage_state();
-            // Full transcript discard: diagrams and side panel pages
-            // are both orphaned (same rationale as
-            // reset_current_session; side panel is #605).
-            crate::tui::mermaid::clear_active_diagrams();
-            app.swarm_plan_items.clear();
-            app.swarm_plan_version = None;
-            app.swarm_plan_swarm_id = None;
-            super::super::commands_review::clear_side_panel_for_new_session(app);
-            app.is_processing = false;
-            app.status = ProcessingStatus::Idle;
-            app.set_status_notice("Session cleared");
+            app.clear_session(remote).await?;
             return Ok(());
         }
 
@@ -1171,6 +1125,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             // parent's next message.
             let images = app.take_pending_image_payloads();
             let prepared = input::PreparedInput {
+                image_markers: Default::default(),
+                routing_input: None,
+                pasted_contents: Vec::new(),
                 raw_input: prompt.to_string(),
                 expanded: prompt.to_string(),
                 images,
@@ -1986,4 +1943,25 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
     }
     Ok(())
+}
+
+pub(super) fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
+    if crate::tui::dialog::is_command(trimmed) && !app.pending_images.is_empty() {
+        app.set_status_notice("Send or stash attached images before opening the dialog");
+        return true;
+    }
+    let handled = crate::tui::app::commands_dispatch::dispatch_local_command(app, trimmed);
+
+    if handled {
+        if trimmed.starts_with('/') {
+            crate::telemetry::record_command_family(trimmed);
+        }
+        app.input.clear();
+        app.cursor_pos = 0;
+        app.reset_tab_completion();
+        app.sync_model_picker_preview_from_input();
+        app.clear_input_undo_history();
+    }
+
+    handled
 }

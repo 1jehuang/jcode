@@ -5,6 +5,9 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
+    if event.code == KeyCode::Esc && event.kind == crossterm::event::KeyEventKind::Repeat {
+        return Ok(());
+    }
     handle_remote_key_internal(
         app,
         event.code,
@@ -23,6 +26,7 @@ pub(super) async fn handle_remote_key_internal(
     text_input: Option<String>,
 ) -> Result<()> {
     app.wake_idle_hibernation();
+    let previous_empty_escape = app.rewind_ui.last_empty_escape.take();
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
@@ -34,6 +38,7 @@ pub(super) async fn handle_remote_key_internal(
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
         return Ok(());
     }
+
     // A local login picker preview must not capture native SSH /login.
     if code == KeyCode::Enter && crate::tui::is_ssh_remote() {
         let input = app.input.clone();
@@ -66,6 +71,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_dialog_key_remote(code, modifiers, remote).await {
+        return Ok(());
+    }
+
     if app.prompt_history_search.is_some() {
         app.handle_prompt_history_search_key(code, modifiers);
         return Ok(());
@@ -88,6 +97,10 @@ pub(super) async fn handle_remote_key_internal(
             app.handle_account_picker_command_remote(remote, command)
                 .await?;
         }
+        return Ok(());
+    }
+
+    if app.handle_task_pill_key(code, modifiers) {
         return Ok(());
     }
 
@@ -229,6 +242,10 @@ pub(super) async fn handle_remote_key_internal(
             return Ok(());
         }
         app.accept_update_merge_offer();
+        return Ok(());
+    }
+
+    if app.handle_swarm_return_shortcut(code, modifiers) {
         return Ok(());
     }
 
@@ -399,7 +416,7 @@ pub(super) async fn handle_remote_key_internal(
                 if app.cursor_pos < end {
                     app.remember_input_undo_state();
                 }
-                app.input.drain(app.cursor_pos..end);
+                app.remove_input_range(app.cursor_pos, end);
                 return Ok(());
             }
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('\u{7f}') => {
@@ -737,8 +754,7 @@ pub(super) async fn handle_remote_key_internal(
             if app.cursor_pos > 0 {
                 let prev = core::prev_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
+                app.remove_input_range(prev, app.cursor_pos);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -747,7 +763,7 @@ pub(super) async fn handle_remote_key_internal(
             if app.cursor_pos < app.input.len() {
                 let next = core::next_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
+                app.remove_input_range(app.cursor_pos, next);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -787,13 +803,10 @@ pub(super) async fn handle_remote_key_internal(
             app.scroll_down(dec);
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
+                input::clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 input::clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit
@@ -823,6 +836,15 @@ pub(super) async fn handle_remote_key_internal(
                     app.set_status_notice("Interrupting... Auto-poke paused");
                 } else {
                     app.set_status_notice("Interrupting...");
+                }
+            } else if modifiers.is_empty()
+                && app.inline_view_state.is_none()
+                && app.rewind_empty_escape(previous_empty_escape, Instant::now())
+            {
+                if remote.supports_rewind_checkpoints() {
+                    app_mod::rewind::open_remote(app, remote).await;
+                } else {
+                    show_remote_rewind_history(app);
                 }
             } else {
                 app.follow_chat_bottom();

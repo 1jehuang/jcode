@@ -154,3 +154,6 @@ fn cancel_aborts_detached_streaming_turn_with_stale_stop_signal() -> anyhow::Res
     });
     Ok(())
 }
+
+#[path = "client_checkpoint_tests.rs"]
+mod checkpoint;

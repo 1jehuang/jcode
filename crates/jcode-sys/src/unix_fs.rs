@@ -90,6 +90,12 @@ pub fn fchmod(fd: impl AsFd, mode: u32) -> io::Result<()> {
     check(unsafe { libc::fchmod(fd.as_fd().as_raw_fd(), mode as libc::mode_t) }).map(drop)
 }
 
+/// Create a named pipe without opening it.
+pub fn mkfifo(path: &CStr, mode: u32) -> io::Result<()> {
+    // SAFETY: path is NUL-terminated and lives through the call; mode is an integer.
+    check(unsafe { libc::mkfifo(path.as_ptr(), mode as libc::mode_t) }).map(drop)
+}
+
 /// `unlinkat(2)`. `flags` may be `libc::AT_REMOVEDIR`.
 pub fn unlinkat(dir: impl AsFd, name: &CStr, flags: i32) -> io::Result<()> {
     // SAFETY: live descriptor and NUL-terminated name.

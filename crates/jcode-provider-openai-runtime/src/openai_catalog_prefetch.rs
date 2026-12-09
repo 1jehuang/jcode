@@ -96,3 +96,10 @@ impl OpenAIProvider {
         Ok(())
     }
 }
+
+/// Whether a model catalog fetch error is an auth rejection (401/403) that a
+/// token force-refresh may fix, as opposed to a network/server failure.
+fn catalog_error_is_auth_rejection(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<jcode_base::provider::ModelCatalogHttpStatus>()
+        .is_some_and(|status| status.0 == 401 || status.0 == 403)
+}

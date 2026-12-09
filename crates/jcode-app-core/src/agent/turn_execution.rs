@@ -18,6 +18,7 @@ impl Agent {
         let _turn = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(user_message, false, false);
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         let input_id = self.add_message(
@@ -30,6 +31,7 @@ impl Agent {
                 cache_control: None,
             }],
         );
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         if !user_message.trim().is_empty() {
             self.begin_model_usage_turn(&input_id);
         }
@@ -60,6 +62,11 @@ impl Agent {
         let _turn = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(
+            user_message,
+            false,
+            display_role.is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser),
+        );
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         let input_id = self.add_message_with_display_role(
@@ -73,6 +80,7 @@ impl Agent {
             }],
             display_role,
         );
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         if !user_message.trim().is_empty() {
             self.begin_model_usage_turn(&input_id);
         }
@@ -134,6 +142,11 @@ impl Agent {
         self.validate_server_turn(lease)?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
+        let rewind_checkpoint = self.checkpoint_user_input(
+            user_message,
+            !images.is_empty(),
+            display_role.is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser),
+        );
         // Inject any pending notifications before the user message
         let alert_start = self.session.messages.len();
         let alerts = self.take_alerts();
@@ -171,7 +184,6 @@ impl Agent {
             ),
         };
         let announcement_start = self.session.messages.len();
-        self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.messages.len();
@@ -181,6 +193,7 @@ impl Agent {
             display_role,
             continues_turn,
         )?;
+        self.bind_user_checkpoint(rewind_checkpoint)?;
         // Jarvis input already has a user echo (or a turn-start pickup).
         if continues_turn
             || display_role
@@ -198,6 +211,9 @@ impl Agent {
             self.append_turn_system_reminder(&reminder)?;
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
+        let mcp_announcement_start = self.session.messages.len();
+        self.announce_late_mcp_tools().await;
+        self.emit_context_messages_since(mcp_announcement_start, &event_tx);
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
@@ -305,7 +321,9 @@ impl Agent {
         user_message: &str,
         images: Vec<(String, String)>,
     ) -> Result<()> {
-        self.append_user_context_message_with_display_role(user_message, images, None, false)
+        let checkpoint = self.checkpoint_user_input(user_message, !images.is_empty(), false);
+        self.append_user_context_message_with_display_role(user_message, images, None, false)?;
+        self.bind_user_checkpoint(checkpoint)
     }
 
     fn append_user_context_message_with_display_role(
@@ -441,17 +459,6 @@ impl Agent {
                 || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
             "Restricted sessions require a provider that executes tools through Jcode"
         );
-        Ok(())
-    }
-
-    pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
-        self.invalidate_sdk_tools();
-        self.session.tool_allowlist = Some(names);
-        crate::tool::install_creation_ceiling(
-            &self.session.id,
-            self.session.tool_allowlist.as_deref(),
-        );
-        self.session.save()?;
         Ok(())
     }
 

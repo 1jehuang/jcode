@@ -1037,10 +1037,9 @@ fn history_prefix_fingerprint_is_stable_and_streaming_consistent() {
 
 #[test]
 fn history_delta_fields_are_backward_compatible() {
-    let event: ServerEvent = serde_json::from_str(
-        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
-    )
-    .expect("legacy History without messages_base_count");
+    let event: ServerEvent =
+        serde_json::from_str(r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#)
+            .expect("legacy History without messages_base_count");
     let ServerEvent::History {
         messages_base_count,
         ..
@@ -1049,4 +1048,137 @@ fn history_delta_fields_are_backward_compatible() {
         panic!("expected history");
     };
     assert_eq!(messages_base_count, None);
+}
+
+#[test]
+fn checkpoint_rewind_requests_roundtrip() -> Result<()> {
+    let list = parse_request_json(r#"{"type":"list_rewind_checkpoints","id":41}"#)?;
+    assert!(matches!(list, Request::ListRewindCheckpoints { id: 41 }));
+    assert_eq!(list.id(), 41);
+    for mode in [
+        RewindMode::ConversationAndFiles,
+        RewindMode::ConversationOnly,
+        RewindMode::FilesOnly,
+    ] {
+        let request = Request::RewindCheckpoint {
+            id: 42,
+            checkpoint_id: "checkpoint-stable-id".into(),
+            mode,
+        };
+        let encoded = serde_json::to_string(&request)?;
+        let decoded = parse_request_json(&encoded)?;
+        assert_eq!(decoded.id(), 42);
+        let Request::RewindCheckpoint {
+            checkpoint_id,
+            mode: decoded_mode,
+            ..
+        } = decoded
+        else {
+            return Err(anyhow!("wrong checkpoint request type"));
+        };
+        assert_eq!(checkpoint_id, "checkpoint-stable-id");
+        assert_eq!(decoded_mode, mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_rewind_events_roundtrip() -> Result<()> {
+    let replaced = ServerEvent::ConversationReplaced { session_id: "session-a".into() };
+    let value = serde_json::to_value(&replaced)?;
+    assert_eq!(value, serde_json::json!({"type":"conversation_replaced","session_id":"session-a"}));
+    assert!(matches!(serde_json::from_value::<ServerEvent>(value)?, ServerEvent::ConversationReplaced { session_id } if session_id == "session-a"));
+    let checkpoint = RewindCheckpoint {
+        target_kind: Default::default(),
+        id: "checkpoint-stable-id".into(),
+        message_index: 8,
+        prompt: "Try a different approach\nwith Unicode: 日本語".into(),
+        timestamp: Some("2026-10-22T17:16:53Z".into()),
+        can_restore_files: true,
+        changed_file_count: 2,
+    };
+    let event = ServerEvent::RewindCheckpoints {
+        id: 41,
+        session_id: "session-a".into(),
+        checkpoints: vec![checkpoint.clone()],
+    };
+    let decoded: ServerEvent = serde_json::from_str(&encode_event(&event))?;
+    let ServerEvent::RewindCheckpoints {
+        id,
+        session_id,
+        checkpoints,
+    } = decoded
+    else {
+        return Err(anyhow!("wrong checkpoint list event"));
+    };
+    assert_eq!(id, 41);
+    assert_eq!(session_id, "session-a");
+    assert_eq!(checkpoints, vec![checkpoint]);
+
+    let result = RewindResult {
+        target_kind: Default::default(),
+        mode: RewindMode::FilesOnly,
+        prompt: "original prompt".into(),
+        removed_messages: 0,
+        restored_files: 2,
+        skipped_files: Vec::new(),
+        images: Vec::new(),
+    };
+    let event = ServerEvent::RewindComplete {
+        id: 42,
+        session_id: "session-a".into(),
+        result: result.clone(),
+    };
+    let decoded: ServerEvent = serde_json::from_str(&encode_event(&event))?;
+    let ServerEvent::RewindComplete {
+        id,
+        result: decoded_result,
+        ..
+    } = decoded
+    else {
+        return Err(anyhow!("wrong checkpoint completion event"));
+    };
+    assert_eq!(id, 42);
+    assert_eq!(decoded_result, result);
+    Ok(())
+}
+
+#[test]
+fn rewind_target_kind_payloads_preserve_legacy_wire_shape() -> Result<()> {
+    for target_kind in [None, Some("assistant_message")] {
+        let mut checkpoint = serde_json::json!({
+            "id": "cp1", "message_index": 2, "prompt": "selected message",
+            "can_restore_files": true, "changed_file_count": 1
+        });
+        let mut result = serde_json::json!({
+            "mode": "conversation_only", "prompt": "", "removed_messages": 2,
+            "restored_files": 0, "images": [["image/png", "aW1hZ2U="]]
+        });
+        if let Some(kind) = target_kind {
+            checkpoint["target_kind"] = kind.into();
+            result["target_kind"] = kind.into();
+        }
+        let expected_kind = if target_kind.is_some() {
+            jcode_session_types::RewindTargetKind::AssistantMessage
+        } else {
+            jcode_session_types::RewindTargetKind::UserPrompt
+        };
+        let decoded_checkpoint: RewindCheckpoint = serde_json::from_value(checkpoint.clone())?;
+        let decoded_result: RewindResult = serde_json::from_value(result.clone())?;
+        assert_eq!(decoded_checkpoint.target_kind, expected_kind);
+        assert_eq!(decoded_result.target_kind, expected_kind);
+        assert_eq!(serde_json::to_value(decoded_checkpoint)?, checkpoint);
+        assert_eq!(serde_json::to_value(decoded_result)?, result);
+        for wire in [
+            serde_json::json!({"type": "rewind_checkpoints", "id": 41, "session_id": "s1", "checkpoints": [checkpoint]}),
+            serde_json::json!({"type": "rewind_complete", "id": 42, "session_id": "s1", "result": result}),
+        ] {
+            let event = parse_event_json(&wire.to_string())?;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&encode_event(&event))?,
+                wire
+            );
+        }
+    }
+    Ok(())
 }

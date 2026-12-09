@@ -50,6 +50,14 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("CancelSoftInterrupts", Covered),
     ("Clear", Covered),
     ("ClientDebugResponse", ClientInternal),
+    // Per-connection terminal visibility controls transport batching only.
+    ("ClientFocus", ClientInternal),
+    (
+        "CommStop",
+        Gap(
+            "clients cannot directly stop a selected spawned swarm session; Cancel interrupts only the attached session's turn",
+        ),
+    ),
     ("Compact", Covered),
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),
@@ -62,6 +70,7 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("InputShell", ClientInternal),
     ("InvalidateAnthropicUsage", Covered),
     ("InvalidateOpenAiUsage", Covered),
+    ("ListRewindCheckpoints", Covered),
     ("Message", Covered),
     ("NotifyAuthChanged", Covered),
     ("PersistSession", ClientInternal),
@@ -73,10 +82,15 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("ResumeAllSessions", ClientInternal),
     ("ResumeSession", ClientInternal),
     ("Rewind", Covered),
+    ("RewindCheckpoint", Covered),
     ("RewindUndo", Covered),
     ("RunSubagent", ClientInternal),
     // The same typed runtime-command gateway is exposed by ApiRequest.
     ("RuntimeCommand", Covered),
+    (
+        "ScreenContext",
+        Gap("clients cannot publish passive screen observations through the live Jarvis owner"),
+    ),
     ("SetAgentModel", Covered),
     ("SetCompactionMode", ClientInternal),
     ("SetFeature", ClientInternal),

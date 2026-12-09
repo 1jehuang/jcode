@@ -80,6 +80,10 @@ impl Default for JcodeProvider {
 
 #[async_trait]
 impl Provider for JcodeProvider {
+    async fn reset_conversation_state(&self) -> Result<()> {
+        self.inner.reset_conversation_state().await
+    }
+
     async fn complete(
         &self,
         messages: &[Message],
@@ -264,6 +268,10 @@ impl Provider for JcodeProvider {
 
     fn context_window(&self) -> usize {
         self.inner.context_window()
+    }
+
+    fn input_token_limit(&self) -> usize {
+        self.inner.input_token_limit()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {

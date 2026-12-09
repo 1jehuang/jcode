@@ -38,7 +38,11 @@ pub(super) async fn handle_remote_rewind_command(
     trimmed: &str,
 ) -> Result<bool> {
     if trimmed == "/rewind" {
-        show_remote_rewind_history(app);
+        if remote.supports_rewind_checkpoints() {
+            app_mod::rewind::open_remote(app, remote).await;
+        } else {
+            show_remote_rewind_history(app);
+        }
         return Ok(true);
     }
 

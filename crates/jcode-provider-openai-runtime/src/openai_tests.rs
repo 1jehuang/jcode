@@ -382,3 +382,6 @@ include!("openai_tests/persistent_cancellation.rs");
 
 include!("openai_tests/http_idle.rs");
 include!("openai_tests/overload_retry.rs");
+
+#[path = "openai_tests/conversation_reset.rs"]
+mod conversation_reset;

@@ -172,6 +172,25 @@ pub enum ServerEvent {
     #[serde(rename = "ack")]
     Ack { id: u64 },
 
+    #[serde(rename = "rewind_checkpoints")]
+    RewindCheckpoints {
+        id: u64,
+        session_id: String,
+        checkpoints: Vec<RewindCheckpoint>,
+    },
+
+    /// Session-wide invalidation; clients must refresh history and preserve held input as drafts.
+    #[serde(rename = "conversation_replaced")]
+    ConversationReplaced { session_id: String },
+
+    /// Follows replacement History when the conversation was restored.
+    #[serde(rename = "rewind_complete")]
+    RewindComplete {
+        id: u64,
+        session_id: String,
+        result: RewindResult,
+    },
+
     /// Authoritative worker routing after a successful session preference update.
     #[serde(rename = "agent_models_changed")]
     AgentModelsChanged {
@@ -551,7 +570,12 @@ pub enum ServerEvent {
     /// message. Sent to every other live attachment so each window shows the
     /// prompt (or the auto-poke notice) instead of only the sender seeing it.
     #[serde(rename = "peer_user_message")]
-    PeerUserMessage { content: String },
+    PeerUserMessage {
+        content: String,
+        /// Captured owner: a target can publish before its History is delivered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
 
     /// Error occurred
     #[serde(rename = "error")]

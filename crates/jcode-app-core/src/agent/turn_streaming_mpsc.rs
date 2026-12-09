@@ -29,6 +29,7 @@ impl Agent {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
+        self.ensure_provider_conversation_reset().await?;
         self.set_log_context();
         let usage_turn_id = self.model_usage_turn_id();
         // Mark this session as actively streaming for presence UIs (e.g. the
@@ -873,9 +874,7 @@ impl Agent {
                         cache_read_input_tokens,
                         cache_creation_input_tokens,
                     } => {
-                        if let Some(input) = input_tokens {
-                            usage_input = Some(input);
-                        }
+                        usage_input = input_tokens.or(usage_input);
                         if let Some(output) = output_tokens {
                             usage_output = Some(output);
                         }

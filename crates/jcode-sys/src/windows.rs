@@ -815,3 +815,6 @@ pub mod power {
         check(code, "PowerSetActiveScheme")
     }
 }
+
+#[path = "windows_metadata.rs"]
+pub mod metadata;
