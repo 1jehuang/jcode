@@ -1121,9 +1121,12 @@ async fn send_turn_detailed(
             );
         }
         let status = effective_turn_failure_status(status, &body);
-        if let Some(notice) = usage_notice::from_response(status, &body) {
-            // The next launch must reverify account entitlements after an
-            // upgrade instead of reusing a still-fresh free-tier grant.
+        let missing_account = status == reqwest::StatusCode::CONFLICT
+            && body.trim() == "turn execution or persistence failed: selected serverless account is not in the uploaded vault";
+        let notice = usage_notice::from_response(status, &body);
+        if missing_account || notice.is_some() {
+            // A valid grant does not guarantee the tenant still has the same
+            // vault inventory. Force the next launch to exchange local routes.
             if let Some(path) = grant_cache_path()
                 && let Err(error) = std::fs::remove_file(path)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -1132,6 +1135,11 @@ async fn send_turn_detailed(
                     "could not invalidate serverless grant cache: {error}"
                 ));
             }
+        }
+        if missing_account {
+            anyhow::bail!("The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault.");
+        }
+        if let Some(notice) = notice {
             anyhow::bail!("{notice}");
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
