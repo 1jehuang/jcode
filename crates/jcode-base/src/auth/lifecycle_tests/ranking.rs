@@ -393,6 +393,13 @@ fn frontier_version_parsing_and_compare() {
             flagship_token: None,
         },
     ];
+    for malformed in [
+        "gpt-invalid",
+        "gpt-18446744073709551616",
+        "gpt-5-18446744073709551616",
+    ] {
+        assert!(model_routing_policy::parse_gpt_frontier_version(malformed).is_none());
+    }
     // Clean flagship ids parse with a version vector.
     let opus = parse_frontier_model("claude-opus-4-8", fams).expect("opus parses");
     assert_eq!(opus.family, "claude-opus");
@@ -912,5 +919,65 @@ fn onboarding_frontier_provider_preference_matrix() {
         preferred_frontier_auth_provider(&openai_api_and_oauth),
         Some("openai"),
         "OAuth is preferred over an API key within one provider family"
+    );
+}
+
+#[test]
+fn named_future_openai_flagships_beat_bundled_defaults_in_every_catalog_order() {
+    for future in ["gpt-6.2-astra", "gpt-42.7-aurora", "gpt-6.10-horizon"] {
+        for models in [vec!["gpt-6.1-sol", future], vec![future, "gpt-6.1-sol"]] {
+            assert_eq!(
+                preferred_model_for_provider("openai", &models).as_deref(),
+                Some(future),
+            );
+            let routes: Vec<_> = models
+                .iter()
+                .map(|model| route(model, "OpenAI", "openai-oauth@fox", true))
+                .collect();
+            let selected = globally_preferred_default_route(&routes).unwrap();
+            assert_eq!(selected.model, future);
+            assert_eq!(selected.api_method, "openai-oauth@fox");
+        }
+    }
+}
+
+#[test]
+fn named_frontier_promotion_preserves_explicit_models_and_excludes_specialists() {
+    let activation = activation_for_provider_id("openai");
+    let routes = vec![
+        route("gpt-6.1-sol", "OpenAI", "openai", true),
+        route("gpt-6.2-astra", "OpenAI", "openai", true),
+    ];
+    assert_eq!(
+        provider_model_to_select_after_auth_with_configured_default(
+            &activation,
+            Some("gpt-6.1-sol"),
+            None,
+            &routes,
+        )
+        .as_deref(),
+        Some("gpt-6.1-sol"),
+    );
+    for specialist in [
+        "gpt-99-astra-mini",
+        "gpt-99-aurora-codex",
+        "gpt-99-pro",
+        "gpt-99-spark",
+    ] {
+        assert_eq!(
+            preferred_model_for_provider("openai", &["gpt-6.1-sol", specialist]).as_deref(),
+            Some("gpt-6.1-sol"),
+            "specialist {specialist} is not a newer general flagship",
+        );
+    }
+    let unavailable = vec![
+        route("gpt-6.1-sol", "OpenAI", "openai", true),
+        route("gpt-6.2-astra", "OpenAI", "openai", false),
+    ];
+    assert_eq!(
+        globally_preferred_default_route(&unavailable)
+            .unwrap()
+            .model,
+        "gpt-6.1-sol"
     );
 }

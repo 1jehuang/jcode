@@ -171,12 +171,10 @@ pub fn reload_process_alive(pid: u32) -> bool {
 
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(pid as i32, 0) };
-        if rc == 0 {
-            return true;
+        match jcode_sys::kill(pid as i32, 0) {
+            Ok(()) => true,
+            Err(err) => err.raw_os_error() == Some(libc::EPERM),
         }
-        let err = std::io::Error::last_os_error();
-        matches!(err.raw_os_error(), Some(libc::EPERM))
     }
 
     #[cfg(not(unix))]
@@ -337,9 +335,6 @@ fn wait_for_reload_handoff_event_blocking(
     reloading_pid: Option<u32>,
 ) {
     use std::collections::HashSet;
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
     let mut watch_paths: HashSet<std::path::PathBuf> = HashSet::new();
     if let Some(parent) = marker_path.parent() {
         watch_paths.insert(parent.to_path_buf());
@@ -367,71 +362,59 @@ fn wait_for_reload_handoff_event_blocking(
         watch_paths
     ));
 
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_CLOEXEC);
-        if fd < 0 {
+    let inotify = match jcode_sys::Inotify::new() {
+        Ok(inotify) => inotify,
+        Err(err) => {
             crate::logging::warn(&format!(
                 "wait_for_reload_handoff_event_blocking: inotify_init1 failed: {} ({})",
-                std::io::Error::last_os_error(),
+                err,
                 crate::util::process_fd_diagnostic_snapshot()
             ));
             return;
         }
+    };
 
-        let mask = libc::IN_CREATE
-            | libc::IN_MOVED_TO
-            | libc::IN_ATTRIB
-            | libc::IN_MODIFY
-            | libc::IN_CLOSE_WRITE
-            | libc::IN_DELETE
-            | libc::IN_MOVE_SELF
-            | libc::IN_DELETE_SELF;
+    let mask = libc::IN_CREATE
+        | libc::IN_MOVED_TO
+        | libc::IN_ATTRIB
+        | libc::IN_MODIFY
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_DELETE
+        | libc::IN_MOVE_SELF
+        | libc::IN_DELETE_SELF;
 
-        let mut has_watch = false;
-        for path in watch_paths {
-            let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-                continue;
-            };
-            if libc::inotify_add_watch(fd, path.as_ptr(), mask) >= 0 {
-                has_watch = true;
-            }
+    let mut has_watch = false;
+    for path in watch_paths {
+        if inotify.add_watch(&path, mask).is_ok() {
+            has_watch = true;
         }
+    }
 
-        if !has_watch {
-            crate::logging::warn(
-                "wait_for_reload_handoff_event_blocking: failed to register any inotify watches",
-            );
-            let _ = libc::close(fd);
-            return;
-        }
+    if !has_watch {
+        crate::logging::warn(
+            "wait_for_reload_handoff_event_blocking: failed to register any inotify watches",
+        );
+        return;
+    }
 
-        let mut poll_fd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-
-        loop {
-            let ready = libc::poll(&mut poll_fd, 1, RELOAD_HANDOFF_EVENT_POLL_MS);
-            if ready > 0 && (poll_fd.revents & libc::POLLIN) != 0 {
+    loop {
+        match jcode_sys::poll_pollin(&inotify, RELOAD_HANDOFF_EVENT_POLL_MS) {
+            Ok(true) => {
                 let mut buf = [0u8; 512];
-                let _ = libc::read(fd, buf.as_mut_ptr() as *mut _, buf.len());
+                let _ = inotify.read_events(&mut buf);
                 crate::logging::info(
                     "wait_for_reload_handoff_event_blocking: observed filesystem/process event",
                 );
                 break;
             }
-            if ready == 0 {
+            Ok(false) => {
                 crate::logging::info(
                     "wait_for_reload_handoff_event_blocking: timed poll elapsed; rechecking reload state",
                 );
                 break;
             }
-            if ready < 0 {
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => {
                 crate::logging::warn(&format!(
                     "wait_for_reload_handoff_event_blocking: poll failed: {}",
                     err
@@ -439,8 +422,6 @@ fn wait_for_reload_handoff_event_blocking(
                 break;
             }
         }
-
-        let _ = libc::close(fd);
     }
 }
 
@@ -643,7 +624,7 @@ mod tests {
     impl EnvGuard {
         fn set_runtime_dir(path: &std::path::Path) -> Self {
             let key = "JCODE_RUNTIME_DIR";
-            let old = std::env::var_os(key);
+            let old = jcode_env::var_os(key);
             crate::env::set_var(key, path);
             Self { key, old }
         }
@@ -780,9 +761,8 @@ mod tests {
     /// test thread's process.
     #[cfg(unix)]
     fn spawn_and_reap_dead_pid() -> u32 {
-        use std::process::Command;
         for _ in 0..16 {
-            let mut child = Command::new("/bin/sh")
+            let mut child = jcode_env::command("/bin/sh")
                 .arg("-c")
                 .arg("exit 0")
                 .spawn()

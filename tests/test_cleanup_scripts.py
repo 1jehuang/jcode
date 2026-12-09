@@ -185,6 +185,30 @@ class CleanupScriptTests(unittest.TestCase):
         result = self.run_script("--apply", "--sweep-only", "--sweep", "2")
         self.assertEqual((result.returncode, old.exists()), (0, True))
 
+    def test_failed_dependency_removal_is_preserved_and_retried(self):
+        deps = self.target / "debug" / "deps"
+        deps.mkdir(parents=True)
+        paths = []
+        for index, age in enumerate((12, 10)):
+            path = deps / ("libcrate-" + str(index) * 16 + ".rlib")
+            path.write_bytes(b"artifact")
+            stamp = time.time() - age * 86400
+            os.utime(path, (stamp, stamp))
+            paths.append(path)
+        tools = self.root / "failing-tools"
+        tools.mkdir()
+        rm = tools / "rm"
+        rm.write_text("#!/bin/sh\nexit 73\n")
+        rm.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(tools) + os.pathsep + os.environ["PATH"]}):
+            result = self.run_script("--apply", "--sweep-only", "--sweep", "2")
+        self.assertEqual((result.returncode, paths[0].exists(), paths[1].exists()),
+                         (0, True, True), result.stderr)
+        self.assertIn("swept 0 stale dep generations", result.stderr)
+        result = self.run_script("--apply", "--sweep-only", "--sweep", "2")
+        self.assertEqual((result.returncode, paths[0].exists(), paths[1].exists()),
+                         (0, False, True), result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

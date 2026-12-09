@@ -597,6 +597,14 @@ pub enum ServerEvent {
     #[serde(rename = "debug_response")]
     DebugResponse { id: u64, ok: bool, output: String },
 
+    /// All enabled startup MCP servers have finished discovery for this session.
+    #[serde(rename = "mcp_ready")]
+    McpReady {
+        session_id: String,
+        tool_count: usize,
+        failed_servers: Vec<String>,
+    },
+
     /// MCP status update (sent after background MCP connections complete)
     #[serde(rename = "mcp_status")]
     McpStatus {

@@ -1,4 +1,5 @@
 //! Official Antigravity agent transport. Authentication and tools belong to agy.
+#![deny(unsafe_code)]
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use jcode_message_types::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
@@ -41,7 +42,7 @@ impl AntigravityProvider {
         // Legacy private-API snapshots are deliberately not reused for ACP.
         Self {
             model: Arc::new(RwLock::new(
-                std::env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| "default".into()),
+                jcode_env::var("JCODE_ANTIGRAVITY_MODEL").unwrap_or_else(|_| "default".into()),
             )),
             catalog: Arc::new(RwLock::new(CatalogSnapshot::default())),
             refreshed: Arc::new(RwLock::new(None)),
@@ -71,7 +72,7 @@ impl AntigravityProvider {
     async fn start_agent(&self, cwd: &std::path::Path) -> Result<Agent> {
         #[cfg(test)]
         if let Some(path) = &self.test_command {
-            return Agent::start_command(tokio::process::Command::new(path), cwd).await;
+            return Agent::start_command(jcode_env::tokio_command(path), cwd).await;
         }
         Agent::start(cwd).await
     }
@@ -87,7 +88,7 @@ impl AntigravityProvider {
                 .context("Synthetic ACP executable parent")?
                 .join("session-state");
             return Agent::start_command_session(
-                tokio::process::Command::new(path),
+                jcode_env::tokio_command(path),
                 cwd,
                 Some(app_session),
                 Some(&state),
@@ -267,8 +268,10 @@ impl Provider for AntigravityProvider {
                 } => result
             };
             if let Err(error) = result {
-                if !prompt_started && slot.is_some() {
-                    // Local input rejection did not touch the agent's session.
+                if slot.is_some()
+                    && (!prompt_started || error.is::<transport::ServiceUnavailable>())
+                {
+                    // Local rejection or a complete 503 RPC response leaves the transport usable.
                     // Retain it even when the server cannot load old sessions.
                     let _ = tx.send(Err(error)).await;
                     return;
