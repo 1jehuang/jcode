@@ -9,6 +9,7 @@ name = "jcode-serverless-tui"
 path = "src/main.rs"
 
 [dependencies]
+jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 jcode-env = { path = "../jcode-env" }
 chrono = "0.4"
 anyhow = "1"

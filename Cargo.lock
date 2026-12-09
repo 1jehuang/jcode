@@ -4639,6 +4639,7 @@ dependencies = [
  "chrono",
  "crossterm 0.28.1",
  "jcode-env",
+ "jcode-provider-metadata",
  "jcode-serverless",
  "ratatui 0.29.0",
  "semver",

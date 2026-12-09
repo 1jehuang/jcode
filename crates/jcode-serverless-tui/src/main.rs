@@ -705,13 +705,13 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &client.tenant_id);
                 row.push(s(
-                    format!(
-                        " {:<12} {:<24} {:<16} ",
-                        clip_str(&client.kind, 12),
-                        clip_str(tenant_label, 24),
-                        clip_str(&client.session_id, 16)
-                    ),
-                    INK,
+                    format!(" {:<12}", clip_str(&client.kind, 12)),
+                    INPUT_TINT,
+                ));
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
+                row.push(s(
+                    format!(" {:<16} ", clip_str(&client.session_id, 16)),
+                    ACCENT,
                 ));
                 row.push(s(client.detail.clone(), MUTED));
                 let mut line = fit_line(row, w);
@@ -740,18 +740,15 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &worker.tenant_id);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
                 row.push(s(
-                    format!(
-                        " {:<24} {:<16} ",
-                        clip_str(tenant_label, 24),
-                        clip_str(&worker.session_id, 16)
-                    ),
-                    INK,
+                    format!(" {:<16} ", clip_str(&worker.session_id, 16)),
+                    ACCENT,
                 ));
-                row.push(s(
-                    worker.workdir.clone().unwrap_or_else(|| "-".to_string()),
-                    MUTED,
-                ));
+                row.push(match &worker.workdir {
+                    Some(dir) => s(dir, HEADER),
+                    None => s("-", MUTED),
+                });
                 let mut line = fit_line(row, w);
                 if focused && idx == selected {
                     line = line.style(Style::default().bg(SELECTION));
@@ -969,13 +966,14 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 ));
                 for entry in snap.vault.iter().take(8) {
                     let label = tenant_email(snap, &entry.tenant_id);
-                    lines.push(fit_line(
-                        vec![
-                            s(format!("{:<36} ", clip_str(label, 36)), INK),
-                            bold(entry.providers.join(", "), ACCENT),
-                        ],
-                        w,
-                    ));
+                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), INK)];
+                    for (i, provider) in entry.providers.iter().enumerate() {
+                        if i > 0 {
+                            spans.push(s(", ", MUTED));
+                        }
+                        spans.push(bold(provider, provider_color(provider)));
+                    }
+                    lines.push(fit_line(spans, w));
                 }
             }
         } else {

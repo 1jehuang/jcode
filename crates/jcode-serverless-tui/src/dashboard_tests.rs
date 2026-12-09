@@ -297,3 +297,49 @@ fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_wid
         text.contains("Linux") && text.contains("demo-runner")
     }));
 }
+
+#[test]
+fn provider_tones_follow_login_catalog_including_custom_aliases() {
+    for (id, color) in [
+        ("OpenAI", GOOD),
+        ("anthropic", GOOD),
+        ("antigravity", GOOD),
+        ("google", GOOD),
+        ("groq", WARN),
+        ("openrouter", WARN),
+        ("compat", BAD),
+        ("my-endpoint", BAD),
+        ("", MUTED),
+    ] {
+        assert_eq!(provider_color(id), color, "{id}");
+    }
+}
+
+#[test]
+fn hours_and_subscription_colors_use_entitlement_values_before_clipping() {
+    let mut snap = demo_snapshot();
+    for (left, plan, quota_color, tier_color) in [
+        (0, "free", BAD, WARN),
+        (20, "pro", BAD, GOOD),
+        (21, "plus", WARN, GOOD),
+        (50, "max", WARN, GOOD),
+        (51, "unrecognized", GOOD, ACCENT),
+    ] {
+        let e = &mut snap.tenant_entitlements[0];
+        e.remaining_seconds = Some(left * 3600);
+        e.limit_seconds = Some(100 * 3600);
+        e.plan = Some(plan.into());
+        let rows = session_columns::account_lines(&snap, 100, 30, 0, true, now_unix_s());
+        for (text, fg) in [
+            (format!("{left}h/100h"), quota_color),
+            (plan.into(), tier_color),
+        ] {
+            assert!(
+                rows.iter()
+                    .flat_map(|r| &r.spans)
+                    .any(|s| s.content == text && s.style.fg == Some(fg)),
+                "{text}"
+            );
+        }
+    }
+}

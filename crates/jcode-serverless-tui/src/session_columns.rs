@@ -2,7 +2,7 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-const INPUT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(106, 213, 222);
+const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
 
@@ -100,6 +100,8 @@ impl Columns {
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
+        route_color: ratatui::style::Color,
+        hours_color: ratatui::style::Color,
         version_colors: [ratatui::style::Color; 2],
     ) -> Line<'static> {
         let mut spans = Vec::new();
@@ -154,9 +156,19 @@ impl Columns {
                     } else {
                         match i {
                             0 => color,
-                            1 => MUTED,
+                            1 => HEADER,
                             3 => INPUT_COLOR,
-                            4 => COST_COLOR,
+                            4 | 13 => COST_COLOR,
+                            5 => route_color,
+                            7 | 12 => ACCENT,
+                            8 => INPUT_COLOR,
+                            9 => HEADER,
+                            10 => hours_color,
+                            11 => match value {
+                                "free" => WARN,
+                                "plus" | "pro" | "max" | "ultra" | "flagship" => GOOD,
+                                _ => ACCENT,
+                            },
                             14 => BAD,
                             _ => INK,
                         }
@@ -260,6 +272,8 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
             120,
             false,
             GOOD,
+            MUTED,
+            MUTED,
             [MUTED; 2],
         )
     };
@@ -449,6 +463,8 @@ pub(super) fn render_session_rows(
         width,
         true,
         HEADER,
+        MUTED,
+        MUTED,
         [MUTED; 2],
     )];
     let live = live_sessions(snap);
@@ -607,6 +623,18 @@ pub(super) fn render_session_rows(
             width,
             false,
             color,
+            provider.map_or(MUTED, provider_color),
+            entitlement
+                .and_then(|e| {
+                    let (left, total) = (e.remaining_seconds?, e.limit_seconds?);
+                    if total == 0 {
+                        return Some(if left == 0 { BAD } else { MUTED });
+                    }
+                    Some(health_color(
+                        (100 * u128::from(left.min(total))).div_ceil(u128::from(total)) as u8,
+                    ))
+                })
+                .unwrap_or(MUTED),
             [
                 freshness(usage.and_then(|u| u.runtime_version.as_deref()), baseline),
                 freshness(usage.and_then(|u| u.client_version.as_deref()), baseline),
