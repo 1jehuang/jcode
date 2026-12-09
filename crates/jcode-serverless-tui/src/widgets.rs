@@ -27,6 +27,7 @@ pub const BAD: Color = Color::Rgb(255, 100, 100);
 pub const BORDER: Color = Color::Rgb(100, 100, 110);
 pub const ACCENT: Color = Color::Rgb(186, 139, 255);
 pub const SELECTION: Color = Color::Rgb(60, 60, 80);
+pub const INPUT_TINT: Color = Color::Rgb(106, 213, 222);
 pub const HEADER: Color = Color::Rgb(190, 210, 235);
 
 pub type Spans = Vec<Span<'static>>;
@@ -62,16 +63,31 @@ pub fn pill(text: impl Into<String>, t: Tone) -> Spans {
     vec![s(dot, dot_color), s(text, tone_color(t))]
 }
 
+pub fn provider_color(provider: &str) -> Color {
+    match jcode_provider_metadata::resolve_login_provider_loose(provider).map(|p| p.id) {
+        Some(
+            "openai" | "openai-api" | "claude" | "anthropic-api" | "google" | "gemini"
+            | "gemini-api" | "antigravity",
+        ) => GOOD,
+        Some("openai-compatible" | "auto-import") => BAD,
+        Some(_) => WARN,
+        None if provider.trim().is_empty() || provider == "-" => MUTED,
+        None => BAD,
+    }
+}
+
+pub fn health_color(pct: u8) -> Color {
+    match pct {
+        0..=20 => BAD,
+        21..=50 => WARN,
+        _ => GOOD,
+    }
+}
+
 /// Limit/health bar matching jcode info_widget thresholds and glyphs.
 pub fn limit_bar(ok_pct: u8, cells: usize) -> Spans {
     let pct = ok_pct.min(100);
-    let color = if pct <= 20 {
-        BAD
-    } else if pct <= 50 {
-        WARN
-    } else {
-        GOOD
-    };
+    let color = health_color(pct);
     let filled = ((pct as usize) * cells + 50) / 100;
     let filled = filled.min(cells);
     let empty = cells.saturating_sub(filled);

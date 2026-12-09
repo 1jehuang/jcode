@@ -172,7 +172,7 @@ impl ProviderActivation {
                 crate::env::set_var("JCODE_OPENROUTER_TRANSPORT_STATE", "direct-api-key")
             }
             RuntimeProviderId::OpenAiCompatible => {
-                if std::env::var_os("JCODE_OPENROUTER_TRANSPORT_STATE").is_none() {
+                if jcode_env::var_os("JCODE_OPENROUTER_TRANSPORT_STATE").is_none() {
                     crate::env::set_var("JCODE_OPENROUTER_TRANSPORT_STATE", "direct-api-key");
                 }
             }
@@ -269,7 +269,7 @@ mod tests {
         fn new(keys: &[&'static str]) -> Self {
             let saved = keys
                 .iter()
-                .map(|key| (*key, std::env::var(key).ok()))
+                .map(|key| (*key, jcode_env::var(key).ok()))
                 .collect();
             for key in keys {
                 crate::env::remove_var(key);
@@ -302,11 +302,11 @@ mod tests {
         select_initial_runtime_provider_key("custom-provider-key");
 
         assert_eq!(
-            std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
             Ok("custom-provider-key")
         );
         assert_eq!(
-            std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
             Ok("custom-provider-key")
         );
     }
@@ -329,19 +329,19 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
             Ok("azure-openai")
         );
         assert_eq!(
-            std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
             Ok("openrouter")
         );
         assert_eq!(
-            std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
+            jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
             Ok("1")
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_MODEL").as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_MODEL").as_deref(),
             Ok("gpt-4.1-mini")
         );
     }

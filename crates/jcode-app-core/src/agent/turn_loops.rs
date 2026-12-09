@@ -45,6 +45,7 @@ impl Agent {
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
             // (issue #732, regression of #428).
@@ -69,10 +70,7 @@ impl Agent {
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
                 (
                     Vec::new(),
-                    crate::prompt::SplitSystemPrompt {
-                        static_part: String::new(),
-                        dynamic_part: String::new(),
-                    },
+                    self.native_agent_system_prompt(),
                     self.native_agent_messages(),
                 )
             } else {

@@ -1,45 +1,13 @@
 //! Frozen pre-ownership request oracle and isolated per-thread allocation/CPU probe.
 use super::*;
 use serde_json::json;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 
-thread_local! { static COUNTS: Cell<Option<(usize, usize)>> = const { Cell::new(None) }; }
-struct CountingAllocator;
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTS.with(|c| {
-            if let Some((calls, bytes)) = c.get() {
-                c.set(Some((calls + 1, bytes + layout.size())))
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        COUNTS.with(|c| {
-            if let Some((calls, bytes)) = c.get() {
-                c.set(Some((calls + 1, bytes + size)))
-            }
-        });
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
 pub(crate) fn measure_allocations<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
-    COUNTS.with(|counts| {
-        assert!(
-            counts.replace(Some((0, 0))).is_none(),
-            "nested allocation measurement"
-        );
-    });
-    let result = f();
-    let counts = COUNTS.with(|counts| counts.replace(None).expect("active allocation measurement"));
-    (result, counts)
+    let (result, c) = jcode_alloc_counter::count_thread(f);
+    (result, (c.calls as usize, c.bytes as usize))
 }
 
 // Frozen original request builder from d521b8240, before moving owned input.
@@ -194,6 +162,8 @@ pub(crate) fn thread_cpu_ns() -> u64 {
         fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
     }
     let mut time = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut time) }, 0);
     time.sec as u64 * 1_000_000_000 + time.nsec as u64
 }

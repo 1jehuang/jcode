@@ -12,7 +12,7 @@
 
 use anyhow::{Result, bail};
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Default wall-clock limit for a scripting call.
@@ -94,7 +94,7 @@ pub fn run_command_timed(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, String, String)> {
-    let mut child = Command::new(program)
+    let mut child = jcode_env::command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
