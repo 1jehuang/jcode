@@ -186,6 +186,7 @@ async fn live_turn(
             br#"{"prompt":"hello"}"#,
             None,
             None,
+            None,
             executor,
             task_metrics,
         )

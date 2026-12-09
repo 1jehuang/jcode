@@ -111,7 +111,7 @@ mod tests {
         .unwrap();
         let keys = stored_sessions(root.path());
         let mut records = UsageRecords::load(root.path());
-        records.submitted("a", "live", "new", None, None);
+        records.submitted("a", "live", "new", None, None, None);
         for _ in 0..2 {
             records.backfill(root.path(), &keys);
         }
@@ -139,7 +139,7 @@ mod tests {
             rows[1].runtime_version.as_deref(),
             Some(jcode_build_meta::semver())
         );
-        records.submitted("a", "legacy", "next", None, None);
+        records.submitted("a", "legacy", "next", None, None, None);
         records.record(CompletedTurn {
             tenant: "a".into(),
             session: "legacy".into(),

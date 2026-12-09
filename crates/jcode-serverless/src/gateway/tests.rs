@@ -48,6 +48,13 @@ fn client_version_is_a_bounded_ascii_token() {
     }
 }
 
+#[test]
+fn os_allowlist_rejects_unrecognized_or_oversized_values() {
+    for invalid in ["", "linux/amd64", "linux\x1b", "Línux", &"a".repeat(128)] {
+        assert_eq!(client_os(invalid), None);
+    }
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,
@@ -55,19 +62,23 @@ async fn http_call(
     grant: Option<&str>,
     body: &str,
 ) -> String {
-    http_call_with_version(addr, method, path, grant, body, None).await
+    http_call_with_client_headers(addr, method, path, grant, body, None, None).await
 }
 
-async fn http_call_with_version(
+async fn http_call_with_client_headers(
     addr: SocketAddr,
     method: &str,
     path: &str,
     grant: Option<&str>,
     body: &str,
     version: Option<&str>,
+    os: Option<&str>,
 ) -> String {
     let mut sock = TcpStream::connect(addr).await.unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    if let Some(os) = os {
+        req.push_str(&format!("X-Jcode-Client-OS: {os}\r\n"));
+    }
     if let Some(v) = version {
         req.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
     }
@@ -414,13 +425,14 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         r#"{"prompt":"1"}"#,
     )
     .await;
-    let r2 = http_call_with_version(
+    let r2 = http_call_with_client_headers(
         gw.addr(),
         "POST",
         "/v1/sessions/s1/turn",
         Some(grant.expose()),
         r#"{"prompt":"2","plan_title":"A plan","runtime_version":"impersonated"}"#,
         Some("v1.2.3-dev+abc"),
+        Some("WiNdOwS"),
     )
     .await;
     let r3 = http_call(
@@ -453,6 +465,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             runtime_version: Some(jcode_build_meta::semver().to_owned()),
             plan_title: Some("A plan".into()),
             client_version: Some("v1.2.3-dev+abc".into()),
+            client_os: Some("windows".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),
             provider: Some("anthropic".into()),

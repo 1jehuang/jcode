@@ -31,6 +31,9 @@ pub struct SessionUsageSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Self-reported submitting client OS, never inferred from the gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_os: Option<String>,
     pub runtime_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_title: Option<String>,
@@ -157,6 +160,7 @@ impl UsageRecords {
                 runtime_version: None,
                 plan_title: None,
                 client_version: None,
+        client_os: Option<&str>,
                 provider: None,
                 model: None,
                 tokens: None,
@@ -170,6 +174,7 @@ impl UsageRecords {
         record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
         record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
+                client_os: None,
     }
     pub(super) fn record(&mut self, turn: CompletedTurn) {
         if !valid_session_id(&turn.tenant) || !valid_session_id(&turn.session) {
@@ -182,6 +187,7 @@ impl UsageRecords {
             Some(p) if p.count == Some(0) && turn.count == 1 => {
                 (Some(0), Some(0), Some(0), Some(0.0))
             }
+        record.row.client_os = client_os.map(str::to_owned);
             Some(p) if p.count.and_then(|n| n.checked_add(1)) == Some(turn.count) => (
                 p.row.tokens,
                 p.row.input_tokens,
@@ -209,6 +215,7 @@ impl UsageRecords {
                 .zip(usage.and_then(|u| u.api_cost_usd).filter(|n| *n >= 0.0))
                 .map(|(a, b)| a + b)
                 .filter(|n| n.is_finite()),
+            client_os: previous.and_then(|p| p.row.client_os.clone()),
         };
         let record = Record {
             count: Some(turn.count),
@@ -252,11 +259,19 @@ mod tests {
             Some("1.2.3"),
             Some(&format!("  {}\n😀", "字".repeat(85))),
         );
-        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)), None, None);
+        records.submitted(
+            "b",
+            "s",
+            &format!("{}😀", "字".repeat(53)),
+            None,
+            None,
+            None,
+        );
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
         assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
+        assert_eq!(legacy.client_os, None);
         assert_eq!(
             rows[0].runtime_version,
             Some(jcode_build_meta::semver().to_owned())
@@ -265,12 +280,18 @@ mod tests {
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
         assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
-        records.submitted("a", "s", "\u{200f}\n", None, None);
+            Some("macos"),
+        records.submitted("a", "s", "\u{200f}\n", None, None, None);
+        assert_eq!(
+            UsageRecords::load(dir.path()).snapshot(true)[0].client_os,
+            None
+        );
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_version,
             None
         );
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
+        assert_eq!(rows[0].client_os.as_deref(), Some("macos"));
         assert_eq!(records.snapshot(true)[0].plan_title, None);
     }
     #[test]

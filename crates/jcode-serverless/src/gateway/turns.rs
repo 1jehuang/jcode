@@ -176,6 +176,7 @@ pub(super) async fn handle_live_turn(
     body: &[u8],
     turn_id: Option<&str>,
     client_version: Option<&str>,
+    client_os: Option<&str>,
     executor: Option<TurnExecutor>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
@@ -223,6 +224,7 @@ pub(super) async fn handle_live_turn(
             session_id,
             &req.prompt,
             client_version,
+            client_os,
             req.plan_title.as_deref(),
         );
         m.active_turns += 1;
