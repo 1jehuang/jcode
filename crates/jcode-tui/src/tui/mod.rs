@@ -16,23 +16,7 @@ pub struct ContextSnapshot {
     pub fresh: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BackgroundTaskRowStatus {
-    Running,
-    Completed,
-    Failed,
-}
-
-/// Compact presentation state for one retained background task.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BackgroundTaskRow {
-    pub task_id: String,
-    pub label: String,
-    pub percent: Option<f32>,
-    pub status: BackgroundTaskRowStatus,
-    /// When a successful task stopped being actionable, retained until session closure.
-    pub completed_at: Option<std::time::Instant>,
-}
+pub use dialog::{BackgroundTaskRow, BackgroundTaskRowStatus};
 
 pub mod backend;
 mod cloud_git;
@@ -40,6 +24,7 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod core;
+pub mod dialog;
 pub(crate) mod fuzzy;
 pub mod herdr;
 mod info_widget_cloud;
@@ -781,6 +766,13 @@ pub trait TuiState {
         None
     }
     /// Running and recently completed background tasks for the session.
+    fn dialog(&self) -> Option<&dialog::Dialog> {
+        None
+    }
+    fn task_pill_selected(&self) -> bool {
+        false
+    }
+
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }

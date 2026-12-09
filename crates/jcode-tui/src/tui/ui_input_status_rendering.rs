@@ -362,6 +362,8 @@ pub(in super::super) fn draw_status(
     let line = status_with_background_tasks(
         line,
         app.background_task_rows(),
+        &app.inline_swarm_members(),
+        app.task_pill_selected(),
         area.width as usize,
         app.is_processing(),
     );

@@ -321,79 +321,7 @@ use paste_guard::load_dropped_image;
 #[cfg(test)]
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
-pub(super) fn handle_paste(app: &mut App, text: String) {
-    if app.append_ssh_login_input(&text) {
-        return;
-    }
-    paste_guard::note_paste();
-    if crate::tui::is_ssh_remote() {
-        // Text paths refer to the remote machine. Do not stat/read laptop
-        // files or download image URLs automatically while attached over SSH.
-        handle_text_paste(app, text);
-        app.set_status_notice("SSH paste: text only. File paths refer to the remote host; paste image bytes from the clipboard to attach an image.");
-        return;
-    }
-    // Note: clipboard_image() is NOT checked here. Bracketed paste events from the
-    // terminal always deliver text. Checking clipboard_image() here caused a bug where
-    // text pastes were misidentified as images when the clipboard also had image data
-    // (common on Wayland where apps advertise multiple MIME types). Image pasting is
-    // handled by explicit clipboard shortcuts instead (Ctrl+V/Alt+V/Cmd+V smart-paste).
-    if let Some(paths) = parse_dropped_paths(&text) {
-        let item_count = paths.len();
-        let mut image_count = 0;
-        let mut file_count = 0;
-
-        for (index, path) in paths.into_iter().enumerate() {
-            if index > 0 {
-                insert_input_text(app, " ");
-            }
-
-            if let Some((media_type, data)) = load_dropped_image(&path) {
-                attach_image(
-                    app,
-                    media_type,
-                    base64::engine::general_purpose::STANDARD.encode(data),
-                );
-                image_count += 1;
-            } else {
-                insert_input_text(app, &format_dropped_path(&path, item_count > 1));
-                file_count += 1;
-            }
-        }
-
-        let notice = match (image_count, file_count) {
-            (images, 0) => format!(
-                "Dropped {images} image{}",
-                if images == 1 { "" } else { "s" }
-            ),
-            (0, files) => format!("Dropped {files} file{}", if files == 1 { "" } else { "s" }),
-            (images, files) => format!(
-                "Dropped {images} image{} and {files} file{}",
-                if images == 1 { "" } else { "s" },
-                if files == 1 { "" } else { "s" }
-            ),
-        };
-        app.set_status_notice(notice);
-    } else if let Some(url) = super::extract_image_url(&text) {
-        crate::logging::info(&format!("Downloading image from pasted URL: {}", url));
-        app.set_status_notice("Downloading image...");
-        let session_id = active_clipboard_session_id(app);
-        spawn_blocking_or_thread(move || {
-            let content = download_image_url_content(&url).unwrap_or_else(|| {
-                ClipboardPasteContent::Error("Failed to download image".to_string())
-            });
-            publish_clipboard_result(
-                session_id,
-                ClipboardPasteKind::ImageUrl {
-                    fallback_text: Some(text),
-                },
-                content,
-            );
-        });
-    } else {
-        handle_text_paste(app, text);
-    }
-}
+pub(super) use paste_guard::handle_paste;
 
 /// Terminal emulators normally send file drops as bracketed paste, but some send
 /// the path as ordinary key events. Prepare a complete path-only composer before
@@ -1767,7 +1695,7 @@ impl App {
 
     /// Fingerprint of the current open todos, matching the one auto-poke
     /// records when it nudges, so a poke sent elsewhere can be credited here.
-    fn current_incomplete_poke_fingerprint(&self) -> Option<String> {
+    pub(super) fn current_incomplete_poke_fingerprint(&self) -> Option<String> {
         let incomplete: Vec<_> = super::commands::poke_todos(self)
             .into_iter()
             .filter(super::commands::is_incomplete_poke_todo)
@@ -1777,55 +1705,6 @@ impl App {
             return None;
         }
         serde_json::to_string(&incomplete).ok()
-    }
-
-    /// Another window attached to this session started a turn. Show what it
-    /// sent, and when it was an auto-poke, treat the nudge as already given so
-    /// this window does not send a duplicate one for the same open work.
-    pub(super) fn handle_peer_user_message(&mut self, content: &str) {
-        let text = content.trim();
-        if text.is_empty() {
-            return;
-        }
-        if !super::commands::is_poke_message(text) {
-            if let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(text) {
-                self.push_display_message(swarm);
-                return;
-            }
-            self.push_display_message(DisplayMessage::user(text.to_string()));
-            return;
-        }
-        let notice = crate::todo::auto_poke_display_summary(text)
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                let count = text
-                    .strip_prefix("You have ")
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .and_then(|n| n.parse::<usize>().ok());
-                match count {
-                    Some(count) => format!(
-                        "👉 {} incomplete todo{}. We poked it for you. /poke off to stop.",
-                        count,
-                        if count == 1 { "" } else { "s" },
-                    ),
-                    None => text.to_string(),
-                }
-            });
-        self.push_display_message(DisplayMessage::system(notice));
-        // Drop an identical continuation this window queued but has not sent.
-        let before = self.queued_messages.len();
-        self.queued_messages.retain(|queued| queued.trim() != text);
-        if self.queued_messages.len() != before && !self.has_queued_followups() {
-            self.pending_queued_dispatch = false;
-        }
-        if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
-        {
-            // A peer owns continuation for this unchanged state. Do not send
-            // competing retries from every attached window.
-            self.last_auto_poke_fingerprint = Some(fingerprint);
-            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
-        }
     }
 
     pub(super) fn schedule_queued_dispatch_after_interrupt(&mut self) {
@@ -2902,17 +2781,14 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
             true
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
                 app.inline_view_state = None;
                 clear_input_for_escape(app);
             } else if app.inline_view_state.is_some() {
                 app.inline_view_state = None;
+                clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit
@@ -3711,6 +3587,10 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
+        if command.split_whitespace().next() == Some("/tasks") && !self.pending_images.is_empty() {
+            self.set_status_notice("Send or stash attached images before opening tasks");
+            return;
+        }
         if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
             return;
         }

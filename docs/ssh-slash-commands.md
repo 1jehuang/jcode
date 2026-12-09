@@ -73,6 +73,7 @@ A blocked command must not silently execute against the laptop.
 | `/swarm-prompt` | Runtime | View effective host prompt or persist `set global|project <text>`. `edit` displays the host content and command-based editing instructions, never a laptop editor. |
 | `/observe`, `/splitview`, `/split-view` | UI | Client side panels use the rendered remote conversation and tool events. |
 | `/btw` | Wire | Create a daemon-side child session, switch in this terminal, then send the side question after its history loads. |
+| `/tasks` | Wire + UI | Browse observed session shells and managed agents; stop through the daemon. Output unavailable on this client is labelled explicitly; SSH never reads laptop task files. |
 | `/todos`, `/todo` | Wire + UI | Fetch the attached daemon's todo card. No laptop todo-file lookup. |
 | `/ssh` | Blocked | Nested SSH connection setup is not supported. |
 | `/remote` | Runtime | Manage the VM gateway status, pairing and config. Changes may require coordinated server restart, never automatic laptop restart. |

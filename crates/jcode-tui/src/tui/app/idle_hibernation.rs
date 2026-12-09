@@ -55,6 +55,7 @@ impl App {
     /// Rechecked at the point of eviction, not just when scheduling a frame.
     fn hibernation_has_work(&self) -> bool {
         self.is_processing()
+            || self.dialog.is_some()
             || self.justrust_status.row().is_some()
             || self.pending_turn
             || self.session_save_pending
@@ -360,6 +361,18 @@ mod tests {
         assert!(app.poll_idle_hibernation_at(now, 1800));
         app.enter_idle_hibernation(Some(&Buffer::empty(Rect::new(0, 0, 100, 30))));
         assert!(app.hibernation_frame().is_some());
+    }
+
+    #[test]
+    fn tasks_dialog_remains_live_past_idle_timeout() {
+        let mut app = app();
+        let now = expire_idle_timer(&mut app);
+        app.open_tasks_dialog();
+        assert!(!app.poll_idle_hibernation_at(now, 60));
+        assert!(!app.idle_hibernation.pending);
+        app.dialog = None;
+        let now = expire_idle_timer(&mut app);
+        assert!(app.poll_idle_hibernation_at(now, 60));
     }
 
     #[test]
