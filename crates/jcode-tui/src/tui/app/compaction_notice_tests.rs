@@ -65,3 +65,28 @@ fn compaction_notice_preserves_known_usage_and_handles_missing_metadata() {
         "📦 Compacted (automatic recovery): ~123,456 tokens (61.7%) → ~4,321 tokens (2.2%)"
     );
 }
+
+#[test]
+fn compaction_notice_distinguishes_known_zero_dropped_count_from_unknown() {
+    let mut event = crate::compaction::CompactionEvent {
+        trigger: "auto_recovery".into(),
+        pre_tokens: None,
+        post_tokens: None,
+        tokens_saved: None,
+        duration_ms: None,
+        messages_dropped: Some(0),
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+    };
+    assert_eq!(event.messages_dropped, Some(0));
+    assert_eq!(
+        App::format_compaction_complete_message(&event, 200_000),
+        "📦 Compacted (automatic recovery): 0 messages dropped"
+    );
+    event.messages_dropped = None;
+    assert_eq!(
+        App::format_compaction_complete_message(&event, 200_000),
+        "📦 Compacted (automatic recovery)"
+    );
+}

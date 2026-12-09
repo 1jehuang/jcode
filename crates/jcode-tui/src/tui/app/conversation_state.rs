@@ -119,7 +119,7 @@ impl App {
                     Self::format_compaction_number(count as u64),
                     if count == 1 { "" } else { "s" },
                 ),
-                None => match event.messages_dropped.filter(|count| *count > 0) {
+                None => match event.messages_dropped {
                     Some(count) => format!(
                         "📦 Compacted ({strategy}): {} message{} dropped",
                         Self::format_compaction_number(count as u64),

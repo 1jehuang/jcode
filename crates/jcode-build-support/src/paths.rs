@@ -7,12 +7,11 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use jcode_storage as storage;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 /// Get the jcode repository directory
 pub fn get_repo_dir() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_REPO_DIR") {
+    if let Ok(path) = jcode_env::var("JCODE_REPO_DIR") {
         let path = PathBuf::from(path);
         if is_jcode_repo(&path) {
             return Some(path);
@@ -279,7 +278,7 @@ fn display_build_command(program: &str, specs: &[(&str, &str)]) -> String {
 }
 
 fn infer_selfdev_build_target(repo_dir: &Path) -> SelfDevBuildTarget {
-    let output = Command::new("git")
+    let output = jcode_env::command("git")
         .args(["status", "--porcelain=v1", "--untracked-files=all"])
         .current_dir(repo_dir)
         .output();
@@ -324,7 +323,7 @@ fn shell_escape(value: &str) -> String {
 pub fn run_selfdev_build(repo_dir: &Path) -> Result<SelfDevBuildCommand> {
     let source = super::current_source_state(repo_dir)?;
     let build = selfdev_build_command(repo_dir);
-    let status = Command::new(&build.program)
+    let status = jcode_env::command(&build.program)
         .args(&build.args)
         .current_dir(repo_dir)
         .status()?;
@@ -362,14 +361,14 @@ pub fn find_dev_binary(repo_dir: &Path) -> Option<PathBuf> {
 }
 
 fn home_dir() -> Result<PathBuf> {
-    std::env::var("HOME")
+    jcode_env::var("HOME")
         .map(PathBuf::from)
-        .or_else(|_| std::env::var("USERPROFILE").map(PathBuf::from))
+        .or_else(|_| jcode_env::var("USERPROFILE").map(PathBuf::from))
         .map_err(|_| anyhow::anyhow!("HOME/USERPROFILE not set"))
 }
 
 fn non_empty_env_path(name: &str) -> Option<PathBuf> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -391,7 +390,7 @@ pub fn launcher_dir() -> Result<PathBuf> {
 
     #[cfg(windows)]
     {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if let Ok(local) = jcode_env::var("LOCALAPPDATA") {
             return Ok(PathBuf::from(local).join("jcode").join("bin"));
         }
         Ok(home_dir()?

@@ -645,7 +645,7 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
-            (Some(ActiveProvider::Antigravity), _) => Some("https".to_string()),
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
             (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
             (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
             (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
@@ -1279,11 +1279,28 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {

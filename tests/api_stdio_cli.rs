@@ -3,7 +3,7 @@
 use jcode_harness_api::{API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ServerFrame};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn exercise_stdio(close_daemon_first: bool) {
+fn exercise_stdio(close_daemon_first: bool, cleanup_case: Option<(bool, bool)>) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let runtime = root.path().join("run");
@@ -25,7 +25,7 @@ fn exercise_stdio(close_daemon_first: bool) {
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_jcode"))
+        jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
             .current_dir(root.path())
             .env_clear()
             .env("HOME", root.path())
@@ -39,6 +39,11 @@ fn exercise_stdio(close_daemon_first: bool) {
             .env("XDG_CACHE_HOME", root.path().join("cache"))
             .env("PATH", "/usr/bin:/bin")
             .args(["--no-update", "api", "--stdio"])
+            .args(
+                cleanup_case
+                    .filter(|(enabled, _)| *enabled)
+                    .map(|_| "--cleanup-on-eof"),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -78,6 +83,7 @@ fn exercise_stdio(close_daemon_first: bool) {
             min_version: API_VERSION_MAJOR,
             max_version: API_VERSION_MAJOR,
             client: "isolated-stdio-cli-test".into(),
+            supports_tool_output_delta: false,
             supports_user_response: false,
         },
     );
@@ -105,7 +111,57 @@ fn exercise_stdio(close_daemon_first: bool) {
     let pong: ServerFrame =
         serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
     assert!(matches!(pong.event, ApiEvent::Pong));
-    if close_daemon_first {
+    if let Some((enabled, owned)) = cleanup_case {
+        let session = "test-owned-or-attached";
+        let create = if owned {
+            serde_json::json!({"req":"create_session"})
+        } else {
+            serde_json::json!({"req":"attach_session", "session_id":session})
+        };
+        let mut create = create;
+        create["id"] = 3.into();
+        writeln!(input, "{create}").unwrap();
+        input.flush().unwrap();
+        let stream = connections.last_mut().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut native = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        for kind in ["subscribe", "state", "get_model_catalog"] {
+            line.clear();
+            native.read_line(&mut line).unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["type"], kind);
+            if kind == "state" {
+                writeln!(stream, "{}", serde_json::json!({"type":"state","id":frame["id"],"session_id":session,"is_processing":true})).unwrap();
+            }
+        }
+        let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ev"],
+            "attached"
+        );
+        drop(input);
+        let expect_cleanup = enabled && owned;
+        line.clear();
+        let bytes = native.read_line(&mut line).unwrap();
+        if expect_cleanup {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+                "cancel"
+            );
+            line.clear();
+            assert_eq!(native.read_line(&mut line).unwrap(), 0);
+            let archive: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(home.join("sdk-archive.json")).unwrap())
+                    .unwrap();
+            assert!(archive["sessions"][session].is_number());
+        } else {
+            assert_eq!(bytes, 0);
+            assert!(!home.join("sdk-archive.json").exists());
+        }
+    } else if close_daemon_first {
         drop(connections);
     } else {
         drop(input);
@@ -132,10 +188,17 @@ fn exercise_stdio(close_daemon_first: bool) {
 
 #[test]
 fn api_stdio_cli_serves_protocol_and_exits_when_stdin_closes() {
-    exercise_stdio(false);
+    exercise_stdio(false, None);
 }
 
 #[test]
 fn api_stdio_cli_exits_on_daemon_eof_even_with_stdin_open() {
-    exercise_stdio(true);
+    exercise_stdio(true, None);
+}
+
+#[test]
+fn api_stdio_eof_cleanup_requires_opt_in_and_session_ownership() {
+    for case in [(true, true), (true, false), (false, true)] {
+        exercise_stdio(false, Some(case));
+    }
 }
