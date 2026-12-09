@@ -18,6 +18,8 @@ The actual subtotal spans consecutive non-estimated reporting periods from START
 
 The header's `Runtime` identifies the gateway answering the status request. The session column `RUNTIME/CLIENT` pairs the gateway that accepted its last turn with the submitting client version, in that order (for example, `1.4.0/1.5.0`). Either half can independently be `-`. Only semantic versions are displayed. A legacy record containing only a commit hash shows `-` for that side. `PLAN TITLE` is the session plan title when supplied, not a summary inferred from the prompt. These values are diagnostic metadata, never proof of identity or authorization. Missing or unreported values show `-`. The version and plan columns are hidden below 74 terminal columns to avoid wrapping.
 
+Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray, and offline with unknown close time is red.
+
 Dashboard colors: OpenAI, Anthropic, and Google routes are green, other login catalog providers are yellow, and custom endpoints are red. Hours left are red at or below 20%, yellow through 50%, and green above 50%. Free subscriptions are yellow, recognized paid tiers green, and other plan labels purple. The last prompt starts with its per-session submission number when known: `1>` through `9>` green, `10>` through `49>` yellow, and `50>` onward red. Older gateways still show the preview without a number. Missing values stay muted; prompt and error text remain readable without relying on color.
 
 

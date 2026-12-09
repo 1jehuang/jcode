@@ -84,6 +84,35 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
 }
 
 #[test]
+fn session_status_colors_distinguish_live_closed_and_unconfirmed_offline() {
+    let mut snap = demo_snapshot();
+    snap.recent_turns[0].session_id = "legacy_session".into();
+    let check = |snap: &GatewayStatusSnapshot, label: &str, color| {
+        for width in [60, 170] {
+            let rows = session_lines(snap, width, 40, 0, true, now_unix_s());
+            assert!(
+                rows.iter()
+                    .skip(1)
+                    .filter_map(|row| row.spans.first())
+                    .any(|s| s.content.contains(label) && s.style.fg == Some(color)),
+                "{label} at {width}"
+            );
+        }
+    };
+    for (label, color) in [
+        ("Working", GOOD),
+        ("Idle", WARN),
+        ("Closed", MUTED),
+        ("Offline", BAD),
+    ] {
+        check(&snap, label, color);
+    }
+    snap.working_sessions = None;
+    snap.active_turns = 1;
+    check(&snap, "Connected", INPUT_TINT);
+}
+
+#[test]
 fn last_error_shows_age_and_selected_detail_even_on_narrow_terminals() {
     let mut snap = demo_snapshot();
     snap.session_usage[0].last_error.as_mut().unwrap().at_unix_s = 100;

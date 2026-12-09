@@ -593,12 +593,12 @@ pub(super) fn render_session_rows(
                 (format!("{} Working", frames[frame as usize]), GOOD)
             }
             "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (idle::label(snap, tenant, session, now), INK)
+                (idle::label(snap, tenant, session, now), WARN)
             }
-            "live" => ("● Connected".into(), INK),
+            "live" => ("● Connected".into(), INPUT_TINT),
             "closed" => (format!("Closed {age} ago"), MUTED),
-            _ if width < 72 => ("Offline (?)".into(), MUTED),
-            _ => ("Offline · unknown".into(), MUTED),
+            _ if width < 72 => ("Offline (?)".into(), BAD),
+            _ => ("Offline · unknown".into(), BAD),
         };
         let usage = snap
             .session_usage
