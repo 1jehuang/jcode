@@ -9,6 +9,7 @@ name = "jcode_provider_openrouter_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 futures = "0.3"
@@ -30,8 +31,12 @@ tokio-stream = "0.1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 # The migrated openrouter tests use jcode-base's test-env sandbox.
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 tempfile = "3"
 toml = "0.8"
+
+[lints]
+workspace = true

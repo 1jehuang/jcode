@@ -49,11 +49,11 @@ fn gate_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
     let reset = EnvReset(vec![
         (
             "JCODE_HOOK_PRE_TOOL",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL"),
         ),
         (
             "JCODE_HOOK_PRE_TOOL_TIMEOUT_MS",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS"),
         ),
     ]);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", hook);
@@ -77,11 +77,11 @@ fn transform_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
     let reset = EnvReset(vec![
         (
             "JCODE_HOOK_PRE_TOOL_TRANSFORM",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM"),
         ),
         (
             "JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS",
-            std::env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS"),
+            jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS"),
         ),
     ]);
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TRANSFORM", hook);
@@ -426,7 +426,7 @@ fn observer_dispatch_runs_hook_with_event_env() {
         ),
     );
 
-    let prev = std::env::var_os("JCODE_HOOK_TURN_END");
+    let prev = jcode_env::var_os("JCODE_HOOK_TURN_END");
     crate::env::set_var("JCODE_HOOK_TURN_END", script.to_string_lossy().to_string());
 
     dispatch_observer(
@@ -467,7 +467,7 @@ fn observer_dispatch_reaps_completed_hook() {
         ),
     );
 
-    let previous = std::env::var_os("JCODE_HOOK_TURN_END");
+    let previous = jcode_env::var_os("JCODE_HOOK_TURN_END");
     crate::env::set_var("JCODE_HOOK_TURN_END", script.to_string_lossy().to_string());
     dispatch_observer(HookEvent::new("turn_end").session_id("ses_reap"));
 
@@ -520,7 +520,7 @@ fn observer_dispatch_runs_each_configured_command() {
             crate::terminal_launch::sh_escape(&second_record.to_string_lossy())
         ),
     );
-    let previous = std::env::var_os("JCODE_HOOK_SESSION_START");
+    let previous = jcode_env::var_os("JCODE_HOOK_SESSION_START");
     crate::env::set_var(
         "JCODE_HOOK_SESSION_START",
         format!(
@@ -581,8 +581,8 @@ async fn hook_process_replaces_daemon_terminal_env_with_client_snapshot() {
         "env.sh",
         "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$TMUX_PANE\" \"$HERDR_PANE_ID\" \"$JCODE_CLIENT_TMUX_PANE\" \"$JCODE_CLIENT_HERDR_PANE_ID\"\n",
     );
-    let previous_tmux = std::env::var_os("TMUX_PANE");
-    let previous_herdr = std::env::var_os("HERDR_PANE_ID");
+    let previous_tmux = jcode_env::var_os("TMUX_PANE");
+    let previous_herdr = jcode_env::var_os("HERDR_PANE_ID");
     crate::env::set_var("TMUX_PANE", "daemon-pane");
     crate::env::set_var("HERDR_PANE_ID", "daemon-herdr");
 

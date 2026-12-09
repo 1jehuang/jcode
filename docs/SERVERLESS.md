@@ -1,8 +1,10 @@
 # Serverless Jcode
 
-Status: exploration with a working prototype of the execution seam, November
-2026. Nothing here is deployed. Each claim below is marked as measured,
-or as a proposal that still needs proof.
+Status: the shared gateway and worker protocol are implemented. The December 2026
+[elastic Linux sandbox canary](elastic-linux-sandbox.md) runs conventional Linux
+workers on demand on a single trusted Docker host. It is not a production pool or
+a migration of existing customers. The November measurements and AWS microVM
+design below give historical context and the direction for the managed service.
 
 ## Goal
 
@@ -134,21 +136,36 @@ sandbox itself, so sandbox size is still a per-project setting.
 
 ## Where the execution environment runs
 
-The account backend already runs on Cloudflare, so Cloudflare Containers and
-the Sandbox SDK are the first candidate. From their documentation, not yet
-tried here:
+Decision (2026-12-04): everything runs on our own AWS infrastructure, not a
+third-party sandbox platform. Execution environments are microVMs on the same
+kind of pool hosts the hosted justrust fleet already runs
+(`~/justrust-cloud/docs/shared-build-pool.md`): large EC2 hosts running Cloud
+Hypervisor, one microVM per active environment.
 
-| Property | Cloudflare Containers / Sandbox | Effect |
+| Property | Plan on the AWS pool | Reused from the build pool |
 | --- | --- | --- |
-| Start | on demand from a Durable Object, sleeps when idle | fits per-session lifetime |
-| Size cap | custom types up to 4 vCPU, 12 GiB, 20 GB disk | enough for edit and grep, not for large builds |
-| Disk | fresh after sleep | workspace must be restored: snapshot or re-clone |
-| Exec | `exec()` with stdout, stderr, exit code | carries the worker's stdio |
+| Isolation | one Cloud Hypervisor microVM per environment, account-scoped | slot launcher, isolation tests |
+| Start | on demand when a session needs tools, stopped when idle | warm pool hosts, no per-user EC2 boot |
+| Size | small by default (edit, grep, light commands), per-project override | balloon with free page reporting |
+| Disk | per-account encrypted image, kept across sleeps | elastic pool storage, workspace snapshots |
+| Builds | Rust goes to the build fleet over the private network | same hosts or same VPC |
+| Exec | worker stdio carried by the pool agent to the runtime | pool agent and router |
 
-Alternatives: the existing ephemeral machines API (already built, full VMs,
-slow to start, no per-request billing), Fly Machines, Modal, or a Firecracker
-pool on the build fleet. The seam does not care, which is the point: pick by
-cost and start time after measuring.
+Because the disk image persists per account, workspace persistence becomes
+"reattach the image", not "restore a snapshot or re-clone". Snapshots to EBS
+or S3 are backups and the path for moving an account between hosts.
+
+Long-term target: the sandbox is Framekernel (`~/rust-kernel`,
+github.com/1jehuang/framekernel), a Rust kernel running directly on AWS
+`.metal` hosts with tenants isolated by the kernel instead of per-tenant VMs.
+It gives ~0-5 MB idle RAM per tenant, one shared page cache, and CoW
+snapshots for freeze/thaw. It is not production ready (P0 isolation not
+verified end to end, Jcode not yet run in the guest). The microVM pool above is
+the interim host. Keep the worker protocol unchanged so the swap only replaces
+what starts the worker.
+
+Alternative kept for comparison: the existing ephemeral machines API (full
+EC2 VMs, already built, slow to start). The seam does not care.
 
 The agent runtime is a long-lived Rust process holding a streaming model
 connection, a session and MCP children. It does not fit a Worker isolate. It
@@ -157,11 +174,10 @@ session state written to durable storage so it can stop between turns.
 
 ## Open problems, in order
 
-1. **Workspace persistence.** With ephemeral disk, every wake needs the
-   checkout back, including uncommitted changes and untracked files. Options:
-   platform snapshots, an object-store tarball per session, or a git ref the
-   sandbox pushes to on idle. This decides cold-start time more than anything
-   else.
+1. **Workspace persistence.** Per-account disk images on the pool keep
+   uncommitted and untracked files across sleeps. Open: image placement when
+   a pool host is full or lost, and backup cadence. Measure wake time with a
+   reattached image.
 2. **Runtime placement and state.** Sessions are files under `~/.jcode` and
    in-memory state in one server. A stoppable runtime needs them in a store.
 3. **Credentials.** The sandbox needs git and build credentials but no model
@@ -169,8 +185,42 @@ session state written to durable storage so it can stop between turns.
    fetch protocol that fits.
 4. **Latency.** Every tool call gains a network round trip. Unmeasured.
    `docker exec` locally says nothing about a real relay.
-5. **Cost.** No numbers yet. The comparison is VM-hours per user against
-   sandbox-seconds plus runtime-seconds plus builds.
+5. **Cost.** End-to-end cost is unknown. The dashboard can estimate one
+   component of a shared EC2 runtime's running-hour price, not the cost of a
+   user's sandbox, builds, or model calls.
+
+### Last error in the Sessions dashboard
+
+**Last error** shows when the gateway last sent a turn error for that session,
+its HTTP status code, and a preview of the client-facing reason. Select the row
+for a wider preview, including on narrow terminals. A later successful turn does
+not clear it. A dash means no recorded error is available, not that the session
+has never failed. Older gateways do not report these errors. The gateway keeps
+only the latest error per tracked session and includes it only in authenticated
+admin status.
+
+### Interpreting the shared-runtime hardware estimate
+
+Authenticated admin status may include `tenant_hardware`. On Linux the gateway
+times each tenant executor future's polls with the thread CPU clock. For the
+last complete 10-second window, a tenant's share is its observed CPU seconds
+divided by `(10 seconds × host logical CPU count)`. A poll crossing the window
+boundary is omitted. Time asleep, other processes, separately scheduled tasks,
+and remote workers are not charged to that turn. With no usable window, report
+unknown. In a valid idle window, the observed component is zero.
+
+The dashboard multiplies that share by the existing Cost tab's bundled EC2
+running-hour rate only when its observed running instance ID matches the
+gateway's locally cached cloud-init instance ID. This is a CPU-based allocation
+of the host price, not a separate AWS CPU price, an additional charge on top of
+the host, or a tenant bill. There is no per-tenant RSS measurement or RAM charge.
+Missing rates and unmatched hosts remain unknown. This calculation adds no AWS
+requests to a status poll.
+
+`tenant_session_disk_bytes` counts logical bytes of regular session files, not
+allocated EBS capacity. The gateway samples directory metadata in the background
+at most once per five minutes, with a tenant and entry limit. Missing entries
+are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
 
 ## Next steps
 
@@ -179,6 +229,10 @@ session state written to durable storage so it can stop between turns.
 2. Stream tool output over the protocol, and forward commands that outlive
    the worker's foreground limit.
 3. Per-session workers and an environment-aware system prompt.
-4. Deploy the worker in one Cloudflare sandbox behind a relay, and measure
+4. Run the worker in one microVM on an AWS pool host behind the runtime, and measure
    cold start, per-call latency and workspace restore time.
 5. Decide workspace persistence from those measurements.
+
+### Optional idle worker auto-close
+
+Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.

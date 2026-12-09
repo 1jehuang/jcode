@@ -94,6 +94,23 @@ where
     efforts
 }
 
+/// Claude effort choices in picker order, including the local swarm mode.
+pub fn anthropic_selectable_efforts(model: &str) -> Vec<&'static str> {
+    let caps = crate::anthropic_reasoning_caps(model);
+    if !caps.supports_reasoning_effort() {
+        return Vec::new();
+    }
+    let mut efforts = vec!["none", "low", "medium", "high"];
+    if caps.xhigh_effort {
+        efforts.push("xhigh");
+    }
+    if caps.max_effort {
+        efforts.push("max");
+    }
+    efforts.push("swarm");
+    efforts
+}
+
 /// Infer the selectable effort ladder for an Antigravity model when the live
 /// catalog is not yet available (for example during remote TUI bootstrap).
 fn inferred_antigravity_efforts(model: &str) -> Vec<&'static str> {
@@ -179,19 +196,7 @@ pub fn inferred_reasoning_efforts(
         || provider.contains("claude")
         || model.starts_with("claude-");
     if is_anthropic {
-        let caps = crate::anthropic_reasoning_caps(&model);
-        if !caps.supports_reasoning_effort() {
-            return Vec::new();
-        }
-        let mut efforts = vec!["none", "low", "medium", "high"];
-        if caps.xhigh_effort {
-            efforts.push("xhigh");
-        }
-        if caps.max_effort {
-            efforts.push("max");
-        }
-        efforts.push("swarm");
-        return efforts;
+        return anthropic_selectable_efforts(&model);
     }
 
     let is_openai = provider.contains("openai") || provider.contains("codex") || is_openai_model;

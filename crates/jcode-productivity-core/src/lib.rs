@@ -5,6 +5,7 @@
 //! and a PNG dashboard suitable for sharing.
 //!
 //! High-level entry point: [`generate`].
+#![deny(unsafe_code)]
 
 mod aggregate;
 mod dashboard;

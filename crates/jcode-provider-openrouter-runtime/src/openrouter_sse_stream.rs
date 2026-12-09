@@ -37,32 +37,8 @@ fn endpoint_attempt_limit(api_base: &str, configured: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod vsllm_timeout_tests {
-    use super::*;
-
-    #[test]
-    fn stalled_vsllm_channels_have_bounded_waits_for_named_and_builtin_profiles() {
-        let configured = std::time::Duration::from_secs(300);
-        assert_eq!(
-            endpoint_idle_timeout("https://vsllm.cc/v1", configured).as_secs(),
-            60
-        );
-        assert_eq!(endpoint_attempt_limit("https://vsllm.cc/v1", 8), 2);
-        assert_eq!(
-            endpoint_idle_timeout("https://vsllm.cc/v1", std::time::Duration::from_secs(25))
-                .as_secs(),
-            25
-        );
-        for url in [
-            "https://other.test/v1",
-            "https://vsllm.cc.other.test/v1",
-            "not a valid URL",
-        ] {
-            assert_eq!(endpoint_idle_timeout(url, configured), configured);
-            assert_eq!(endpoint_attempt_limit(url, 8), 8);
-        }
-    }
-}
+#[path = "vsllm_timeout_tests.rs"]
+mod vsllm_timeout_tests;
 
 fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static str {
     let lower = api_base.to_ascii_lowercase();

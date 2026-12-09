@@ -42,13 +42,15 @@ static LLM_PROMPT_TOK: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 static LLM_OUTPUT_TOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn bench_root() -> PathBuf {
-    std::env::var("MEMORY_BENCH_DIR")
+    jcode_env::var("MEMORY_BENCH_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| dirs_home().join("jcode-memory-bench"))
 }
 
 fn dirs_home() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
+    jcode_env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// A queued extraction job: (session id, transcript, expected (id, content) pairs).
@@ -1035,7 +1037,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         let tmp = std::env::temp_dir().join(format!("memrecall-prod-{}", std::process::id()));
         std::fs::create_dir_all(&tmp)?;
         // SAFETY: single-threaded setup before any embedding work.
-        unsafe { std::env::set_var("JCODE_HOME", &tmp) };
+        jcode_env::set_var("JCODE_HOME", &tmp);
         let project_dir = "/bench/prod-validate";
         let mgr = jcode::memory::MemoryManager::new().with_project_dir(project_dir);
         let graph = load_graph(Path::new(&graph_file))?;
@@ -1089,7 +1091,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         let key = opts
             .get("openai_key")
             .cloned()
-            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+            .or_else(|| jcode_env::var("OPENAI_API_KEY").ok())
             .or_else(|| {
                 jcode::provider_catalog::load_api_key_from_env_or_config(
                     "OPENAI_API_KEY",
@@ -2118,40 +2120,9 @@ fn recall_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
 /// Precision@k = fraction of the top-k SURFACED items that are relevant.
 /// Denominator is min(k, results) so a config that returns fewer than k items is
 /// not unfairly penalized for empty slots.
-fn precision_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
-    let denom = ranked.len().min(k);
-    if denom == 0 {
-        return 0.0;
-    }
-    let hit = ranked.iter().take(k).filter(|id| rel.contains(id)).count();
-    hit as f32 / denom as f32
-}
-
-fn reciprocal_rank(ranked: &[String], rel: &HashSet<&String>) -> f32 {
-    for (i, id) in ranked.iter().enumerate() {
-        if rel.contains(id) {
-            return 1.0 / (i as f32 + 1.0);
-        }
-    }
-    0.0
-}
-
-fn ndcg_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
-    let mut dcg = 0.0;
-    for (i, id) in ranked.iter().take(k).enumerate() {
-        if rel.contains(id) {
-            dcg += 1.0 / ((i as f32 + 2.0).ln() / 2f32.ln());
-        }
-    }
-    let ideal_hits = rel.len().min(k);
-    let mut idcg = 0.0;
-    for i in 0..ideal_hits {
-        idcg += 1.0 / ((i as f32 + 2.0).ln() / 2f32.ln());
-    }
-    if idcg == 0.0 { 0.0 } else { dcg / idcg }
-}
-
-// ---------------- helpers ----------------
+#[path = "memory_recall_bench/ranking_metrics.rs"]
+mod ranking_metrics;
+use ranking_metrics::{ndcg_at, precision_at, reciprocal_rank};
 
 fn cmd_probe(args: &[String]) -> Result<()> {
     let opts = parse_kv(args);

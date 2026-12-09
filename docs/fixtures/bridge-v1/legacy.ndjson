@@ -1,0 +1,2 @@
+{"v":1,"ev":"tool_done","session_id":"tool-fixture","call_id":"read-1","name":"read","output":"first line\nsecond line"}
+{"v":1,"ev":"token_usage","session_id":"tool-fixture","input":10,"output":3,"cache_read_input":2}

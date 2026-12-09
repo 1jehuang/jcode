@@ -645,7 +645,7 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
-            (Some(ActiveProvider::Antigravity), _) => Some("https".to_string()),
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
             (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
             (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
             (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
@@ -1279,11 +1279,47 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
+    }
+
+    /// Attach router chrome to the originating notice only, not to every
+    /// subsequent retry/fallback message that mentions the same failure.
+    pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
+        if (crate::provider::error_looks_like_credential_failure(cause)
+            || jcode_provider_core::is_definitive_usage_exhaustion(cause)
+            || cause.contains("selected account is missing from the cloud vault")
+            || cause.to_ascii_lowercase().contains("rate limit"))
+            && !self
+                .display_messages()
+                .iter()
+                .rev()
+                .take_while(|m| m.role != "user")
+                .any(|m| m.title.as_deref() == Some("Account router"))
+        {
+            notice.title = Some("Account router".into());
+        }
+        self.push_display_message(notice);
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
@@ -1348,15 +1384,18 @@ impl App {
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {}",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!("Error: {}", visible_error)),
+                    &error,
+                );
             } else {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {} Run /fix to attempt recovery.",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!(
+                        "Error: {} Run /fix to attempt recovery.",
+                        visible_error
+                    )),
+                    &error,
+                );
             }
             super::commands::stop_auto_poke_for_non_retryable_error(self, &error);
             self.stop_overnight_auto_poke_for_non_retryable_error(&error);
