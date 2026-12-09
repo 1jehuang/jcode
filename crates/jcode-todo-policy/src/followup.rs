@@ -28,10 +28,17 @@ pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 10;
 
 /// Visible only for pokes that consume the unchanged-work retry budget.
 pub fn incomplete_poke_notice(count: usize, attempts_used: u8) -> String {
+    let countdown = retry_countdown(attempts_used);
+    format!(
+        "👉 {count} incomplete todo{}. {countdown} /poke off to stop.",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+fn retry_countdown(attempts_used: u8) -> String {
     let left = INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(attempts_used);
     format!(
-        "👉 {count} incomplete todo{}. Auto-poke {attempts_used}/{INCOMPLETE_TODO_MAX_ATTEMPTS}: {left} left if todos stay unchanged. /poke off to stop.",
-        if count == 1 { "" } else { "s" }
+        "Auto-poke {attempts_used}/{INCOMPLETE_TODO_MAX_ATTEMPTS}: {left} left if todos stay unchanged."
     )
 }
 
@@ -43,6 +50,14 @@ pub struct IncompleteTodoBudget {
 }
 
 impl IncompleteTodoBudget {
+    pub fn countdown(&self) -> String {
+        retry_countdown(self.attempts)
+    }
+
+    pub fn attempts_used(&self) -> u8 {
+        self.attempts
+    }
+
     /// Consume an incomplete follow-up attempt. Completed/empty lists clear
     /// the cycle and return true so unrelated completion gates can proceed.
     pub fn allow_follow_up(&mut self, todos: &[TodoItem]) -> bool {
