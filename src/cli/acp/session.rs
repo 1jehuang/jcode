@@ -227,6 +227,8 @@ impl DaemonSession {
                 | ServerEvent::TextReplace { .. }
                 | ServerEvent::TextSuffixReplace { .. }
                 | ServerEvent::ReasoningDelta { .. }
+                | ServerEvent::GeneratedImage { .. }
+                | ServerEvent::MemoryInjected { .. }
                 | ServerEvent::ToolStart { .. }
                 | ServerEvent::ToolInput { .. }
                 | ServerEvent::ToolExec { .. }

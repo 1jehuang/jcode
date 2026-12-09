@@ -370,3 +370,82 @@ async fn compaction_updates_forward_for_capability_clients() {
     }
     assert!(forwarded, "compaction event must arrive through the pump");
 }
+
+#[test]
+fn session_list_cwd_filter_skips_indexed_sessions_in_snapshot_scan() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = super::tests::AcpTestHome::new();
+    let match_dir = tempfile::tempdir().expect("cwd filter match dir");
+    let working_dir = match_dir
+        .path()
+        .canonicalize()
+        .expect("canonical working dir")
+        .to_str()
+        .expect("utf-8 working dir")
+        .to_string();
+    let other_dir = tempfile::tempdir().expect("other project dir");
+    let other_dir = other_dir
+        .path()
+        .canonicalize()
+        .expect("canonical other dir")
+        .to_str()
+        .expect("utf-8 other dir")
+        .to_string();
+    // Both sessions are persisted and indexed. A snapshot whose parse would
+    // fail (invalid JSON) proves the scan never opened it: before the fix
+    // the cwd-skipped other-project session was reread from disk.
+    super::tests::save_session_with_working_dir("session_list_scan_match", None, &working_dir);
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    super::tests::save_session_with_working_dir("session_list_scan_other", None, &other_dir);
+    let snapshot_path = crate::storage::jcode_dir()
+        .expect("home dir")
+        .join("sessions")
+        .join("session_list_scan_other.json");
+    let journal_path = crate::session::session_journal_path_from_snapshot(&snapshot_path);
+    std::fs::write(&snapshot_path, b"{ not valid json").expect("poison snapshot");
+    std::fs::write(&journal_path, b"{ not valid json either").expect("poison journal");
+
+    let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
+        .expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    assert_eq!(
+        sessions.len(),
+        1,
+        "only the cwd-matching indexed session must be listed"
+    );
+    assert_eq!(sessions[0]["sessionId"], "session_list_scan_match");
+
+    // The scan itself is filtered: an unindexed snapshot for the matching
+    // dir is still found, and an unindexed snapshot for the other dir is
+    // still excluded by the filter.
+    let unindexed = serde_json::json!({
+        "id": "session_list_scan_unindexed",
+        "working_dir": working_dir,
+        "title": "unindexed title",
+        "messages": [],
+    });
+    let unindexed_path = crate::storage::jcode_dir()
+        .expect("home dir")
+        .join("sessions")
+        .join("session_list_scan_unindexed.json");
+    std::fs::write(
+        &unindexed_path,
+        serde_json::to_vec(&unindexed).expect("json"),
+    )
+    .expect("write unindexed snapshot");
+
+    let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
+        .expect("session/list result");
+    let sessions = result["sessions"].as_array().expect("sessions");
+    let mut ids: Vec<&str> = sessions
+        .iter()
+        .map(|s| s["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec!["session_list_scan_match", "session_list_scan_unindexed"],
+        "unindexed snapshot for the matching dir must be found; the poisoned \
+         other-project snapshot must never be parsed"
+    );
+}
