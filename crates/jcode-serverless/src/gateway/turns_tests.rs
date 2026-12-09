@@ -30,6 +30,7 @@ fn successful_executor(calls: Arc<AtomicUsize>) -> TurnExecutor {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 context: None,
                 response: "answer".into(),
@@ -131,6 +132,7 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
         assert_eq!(serde_json::to_value(&req.context).unwrap(), expected);
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 response: "native answer".into(),
                 context: req.context,
@@ -182,6 +184,8 @@ async fn live_turn(
             &ctx,
             "session",
             br#"{"prompt":"hello"}"#,
+            None,
+            None,
             None,
             executor,
             task_metrics,
@@ -238,6 +242,40 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
     assert!(!metrics.recent_turns[0].ok);
     assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn missing_vault_account_is_recorded_only_in_admin_session_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor = Arc::new(|_, _, _| {
+        Box::pin(async {
+            anyhow::bail!(
+                "token=test-secret: selected serverless account is not in the uploaded vault"
+            )
+        })
+    });
+    let (response, metrics) = live_turn(ctx, Some(executor)).await;
+    assert!(response.starts_with("HTTP/1.1 409"));
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(
+        metrics.session_usage.snapshot(true)[0].prompt_count,
+        Some(1)
+    );
+    let error = metrics.session_usage.snapshot(true)[0]
+        .last_error
+        .clone()
+        .unwrap();
+    assert_eq!(
+        error.message,
+        "409: [redacted] selected serverless account is not in the uploaded vault"
+    );
+    assert!(error.at_unix_s <= now_unix_s());
+    assert!(
+        metrics.session_usage.snapshot(false)[0]
+            .last_error
+            .is_none()
+    );
 }
 
 #[tokio::test]

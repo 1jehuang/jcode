@@ -36,6 +36,7 @@ async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
                 "tier": "none", "status": "active"
             });
             if let Some(seconds) = allowance {
+                body["tier"] = "plus".into();
                 body["serverless"] = serde_json::json!({"limit_seconds": seconds});
             }
             let body = body.to_string();
@@ -51,10 +52,13 @@ async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
     let allowance: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(allowance["limit_seconds"], 360000);
+    assert_eq!(allowance["plan"], "plus");
+    assert_eq!(allowance["active"], true);
     verifier("account-test-token".into()).await.unwrap();
-    assert!(
-        !path.exists(),
-        "a missing paid entitlement must remove the stale override"
+    let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        updated,
+        serde_json::json!({"limit_seconds":null,"active":true,"plan":"none"})
     );
     server.await.unwrap();
 }

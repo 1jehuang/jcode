@@ -39,6 +39,22 @@ fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
     );
 }
 
+#[test]
+fn client_version_is_a_bounded_ascii_token() {
+    let limit = "a".repeat(64);
+    assert_eq!(client_version(&limit), Some(limit.as_str()));
+    for invalid in ["", "1 2", "1\t2", "1/2", "版", &"a".repeat(65)] {
+        assert_eq!(client_version(invalid), None);
+    }
+}
+
+#[test]
+fn os_allowlist_rejects_unrecognized_or_oversized_values() {
+    for invalid in ["", "linux/amd64", "linux\x1b", "Línux", &"a".repeat(128)] {
+        assert_eq!(client_os(invalid), None);
+    }
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,
@@ -46,8 +62,26 @@ async fn http_call(
     grant: Option<&str>,
     body: &str,
 ) -> String {
+    http_call_with_client_headers(addr, method, path, grant, body, None, None).await
+}
+
+async fn http_call_with_client_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    grant: Option<&str>,
+    body: &str,
+    version: Option<&str>,
+    os: Option<&str>,
+) -> String {
     let mut sock = TcpStream::connect(addr).await.unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    if let Some(os) = os {
+        req.push_str(&format!("X-Jcode-Client-OS: {os}\r\n"));
+    }
+    if let Some(v) = version {
+        req.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
+    }
     if let Some(g) = grant {
         req.push_str(&format!("{GRANT_HEADER}: {g}\r\n"));
     }
@@ -106,6 +140,24 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
 
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
+
+    // A transcript upload must not be able to forge a gateway checkpoint.
+    for id in ["s1.checkpoint", "s1%2echeckpoint"] {
+        let forged = http_call(
+            gw.addr(),
+            "PUT",
+            &format!("/v1/sessions/{id}"),
+            Some(grant_a.expose()),
+            "{}",
+        )
+        .await;
+        assert!(forged.contains("400 Bad Request"));
+    }
+    assert!(
+        !dir.path()
+            .join("tenants/tenant-a/sessions/s1.checkpoint.json")
+            .exists()
+    );
 
     let put_a = http_call(
         gw.addr(),
@@ -260,6 +312,9 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
     );
 
     // 4. Verify persisted transcripts in TenantStore are strictly isolated.
+    let public = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(public.contains("200 OK") && public.contains("session_usage"));
+    assert!(!public.contains("last_prompt") && !public.contains("hello from"));
     let saved_a = http_call(
         gw.addr(),
         "GET",
@@ -294,6 +349,15 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
         Box::pin(async {
             Ok(TurnResult {
+                usage: Some(TurnUsage {
+                    execution_env: Some("private-station".into()),
+                    execution_env_local: Some(false),
+                    model: "measured-model".into(),
+                    tokens: Some(25),
+                    input_tokens: Some(23),
+                    output_tokens: Some(2),
+                    api_cost_usd: Some(0.125),
+                }),
                 served_account: None,
                 context: None,
                 response: "ok".to_string(),
@@ -363,12 +427,14 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         r#"{"prompt":"1"}"#,
     )
     .await;
-    let r2 = http_call(
+    let r2 = http_call_with_client_headers(
         gw.addr(),
         "POST",
         "/v1/sessions/s1/turn",
         Some(grant.expose()),
-        r#"{"prompt":"2"}"#,
+        r#"{"prompt":"2","plan_title":"A plan","runtime_version":"impersonated"}"#,
+        Some("v1.2.3-dev+abc"),
+        Some("WiNdOwS"),
     )
     .await;
     let r3 = http_call(
@@ -380,8 +446,48 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     )
     .await;
     assert!(r1.contains("200 OK"), "{r1}");
+    assert!(!r1.contains("private-station"));
+    assert!(!r1.contains("execution_env_local"));
     assert!(r2.contains("200 OK"), "{r2}");
     assert!(r3.contains("429 Too Many Requests"), "{r3}");
+
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    sock.write_all(ok_req.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    sock.read_to_string(&mut response).await.unwrap();
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let status: GatewayStatusSnapshot = serde_json::from_str(body).unwrap();
+    assert_eq!(status.version, metrics::deployment_revision());
+    assert_eq!(
+        status.runtime_semver.as_deref(),
+        Some(jcode_build_meta::semver())
+    );
+    let last_error = status.session_usage[0].last_error.clone().unwrap();
+    assert_eq!(last_error.message, "429: tenant rate limit exceeded");
+    assert!(last_error.at_unix_s > 0);
+    assert_eq!(
+        status.session_usage,
+        vec![SessionUsageSnapshot {
+            prompt_count: Some(2),
+            last_error: Some(last_error),
+            execution_env: Some("private-station".into()),
+            execution_env_local: Some(false),
+            last_prompt: Some("2".into()),
+            stable_version_at_use: None,
+            runtime_version: Some(jcode_build_meta::semver().to_owned()),
+            plan_title: Some("A plan".into()),
+            client_os: Some("windows".into()),
+            client_version: Some("v1.2.3-dev+abc".into()),
+            tenant_id: "rate-tenant".into(),
+            session_id: "s1".into(),
+            provider: Some("anthropic".into()),
+            model: Some("measured-model".into()),
+            tokens: Some(50),
+            input_tokens: Some(46),
+            output_tokens: Some(4),
+            api_cost_usd: Some(0.25),
+        }]
+    );
 }
 
 #[tokio::test]
@@ -571,6 +677,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 context: None,
                 response: format!("resumed:{sid}:{}", req.prompt),

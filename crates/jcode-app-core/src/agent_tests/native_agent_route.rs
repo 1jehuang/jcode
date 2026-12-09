@@ -9,12 +9,17 @@ struct NativeAgentProvider {
     calls: AtomicUsize,
     cwd: Mutex<Option<std::path::PathBuf>>,
     fail: bool,
+    antigravity: bool,
 }
 
 #[async_trait]
 impl Provider for NativeAgentProvider {
     fn name(&self) -> &str {
-        "native-agent-test"
+        if self.antigravity {
+            "Antigravity"
+        } else {
+            "native-agent-test"
+        }
     }
     fn owns_agent_loop(&self) -> bool {
         true
@@ -61,6 +66,27 @@ fn user_text(text: &str) -> Vec<ContentBlock> {
         text: text.into(),
         cache_control: None,
     }]
+}
+
+#[tokio::test]
+async fn creation_policy_rejects_native_agent_before_dispatch() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(NativeAgentProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        agent.set_creation_tool_allowlist(vec![]).unwrap();
+        agent.add_message(Role::User, user_text("actual user task"));
+        let err = if streaming {
+            agent
+                .run_turn_streaming_mpsc(tokio_mpsc::unbounded_channel().0)
+                .await
+                .unwrap_err()
+        } else {
+            agent.run_turn(false).await.unwrap_err()
+        };
+        assert!(err.to_string().contains("Restricted sessions"), "{err}");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]
@@ -223,4 +249,32 @@ async fn serverless_relay_outer_agent_forwards_native_history_and_saved_system()
             }
         }
     }
+}
+
+#[tokio::test]
+async fn antigravity_handoff_only_on_first_turn_after_a_provider_switch() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(NativeAgentProvider {
+        antigravity: true,
+        ..Default::default()
+    });
+    let mut agent = Agent::new(provider, Registry::empty());
+    agent.log_env_snapshot("old-provider");
+    agent.session.env_snapshots.last_mut().unwrap().provider = "Gemini".into();
+    agent.add_message(Role::Assistant, user_text("previous decision"));
+    agent.add_message_with_display_role(
+        Role::User,
+        user_text("background secret"),
+        Some(StoredDisplayRole::BackgroundTask),
+    );
+    agent.log_env_snapshot("set_route_selection");
+    agent.add_message(Role::User, user_text("continue"));
+    let messages = agent.native_agent_messages();
+    assert!(
+        matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains("previous decision") && !text.contains("background secret"))
+    );
+    assert_eq!(messages[0].content.len(), 2);
+    agent.add_message(Role::Assistant, user_text("native answer"));
+    agent.add_message(Role::User, user_text("next"));
+    assert_eq!(agent.native_agent_messages()[0].content.len(), 1);
 }

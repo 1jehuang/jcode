@@ -99,11 +99,13 @@ fn plugin_registry_dialog_browse_is_inert_and_actual_frame_is_interactive() {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
+        app.queued_messages.push("queued-after-dialog".into());
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 25)).unwrap();
         let screen = render_and_snap(&app, &mut terminal);
         assert!(screen.contains("Plugins"), "{screen}");
         assert!(screen.contains("No plugins discovered"), "{screen}");
+        assert!(screen.contains("queued-after-dialog"), "{screen}");
         app.handle_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
         app.handle_key(KeyCode::Char('Z'), KeyModifiers::SHIFT)
             .unwrap();
@@ -111,6 +113,7 @@ fn plugin_registry_dialog_browse_is_inert_and_actual_frame_is_interactive() {
         assert!(app.dialog.is_some());
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.dialog.is_none());
+        assert_eq!(app.queued_messages, ["queued-after-dialog"]);
         let home = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap());
         assert!(
             !home.join("plugin-catalogs").exists(),

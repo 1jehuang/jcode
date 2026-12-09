@@ -3626,7 +3626,7 @@ checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 
 [[package]]
 name = "jcode"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4614,15 +4614,20 @@ name = "jcode-serverless"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "hex",
+ "jcode-build-meta",
  "jcode-env",
  "jcode-provider-core",
  "reqwest 0.12.28",
+ "rustix 1.1.3",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "unicode-general-category",
  "zeroize",
 ]
 
@@ -4634,8 +4639,10 @@ dependencies = [
  "chrono",
  "crossterm 0.28.1",
  "jcode-env",
+ "jcode-provider-metadata",
  "jcode-serverless",
  "ratatui 0.29.0",
+ "semver",
  "serde_json",
  "unicode-width 0.2.0",
 ]

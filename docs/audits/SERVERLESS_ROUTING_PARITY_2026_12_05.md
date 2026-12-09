@@ -123,3 +123,19 @@ This rollout supplies native Anthropic/OpenAI routing, same-provider consented
 account failover, strict manual pins, reasoning controls, OAuth renewal, and
 restart-safe tenant state. It does not claim native transport parity for every
 other local provider. Unsupported provider requests still fail explicitly.
+
+## Generation 20261208, 2026-12-08 23:19 UTC
+
+Production was still serving the 2026-12-06 build from `3724c3fa6`, so clients
+saw the pre-`835999a37` catch-all `exact route account unavailable` error.
+New generation built from `157530238` (includes `835999a37`), runtime binary
+SHA-256 `bd28044388043c1bfb6615994f55f91df7213eb4d5b5e4b79b0f33b472b69903`,
+installed at `/opt/jcode-serverless/releases/parity-runtime-bin-<sha>` with the
+previous bundled loader and libraries. It runs as
+`jcode-serverless-gen20261208.service` on `127.0.0.1:8794` against the same
+parity auth proxy `8792` and vault. `jcode-serverless-gen20261208-switch`
+redirects only new Caddy connections. The 8793 generation and its existing
+connections were left running. Real public `PARITY_OK` round trips passed for
+OpenAI and Anthropic after the switch.
+
+Rollback new traffic with `systemctl stop jcode-serverless-gen20261208-switch`.
