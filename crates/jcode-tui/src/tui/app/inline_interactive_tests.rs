@@ -661,6 +661,12 @@ fn remote_model_catalog_cache_rejects_forged_or_oversized_routes() {
     );
     assert!(remote_model_catalog_snapshot_is_safe(&safe_snapshot));
 
+    let mut acp = safe_snapshot.clone();
+    acp.model_routes[0] = model_route("gemini-future", "Antigravity", "acp");
+    assert!(remote_model_catalog_snapshot_is_safe(&acp));
+    acp.model_routes[0].provider = "Unknown".into();
+    assert!(!remote_model_catalog_snapshot_is_safe(&acp));
+
     let mut forged = safe_snapshot.clone();
     forged.model_routes[0].api_method = "shell:steal-credentials".to_string();
     assert!(!remote_model_catalog_snapshot_is_safe(&forged));

@@ -11,7 +11,7 @@ fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_core::env::set_var("JCODE_HOME", temp_home.path());
     let result = f();
     if let Some(prev_home) = prev_home {
@@ -30,27 +30,27 @@ fn create_git_repo_fixture() -> tempfile::TempDir {
         "[package]\nname = \"jcode\"\nversion = \"0.0.0\"\n",
     )
     .expect("write Cargo.toml");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["init"])
         .current_dir(temp.path())
         .output()
         .expect("git init");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.email", "test@example.com"])
         .current_dir(temp.path())
         .output()
         .expect("git config email");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.name", "Test User"])
         .current_dir(temp.path())
         .output()
         .expect("git config name");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["add", "Cargo.toml"])
         .current_dir(temp.path())
         .output()
         .expect("git add");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["commit", "-m", "init"])
         .current_dir(temp.path())
         .output()
@@ -192,7 +192,7 @@ fn test_find_repo_in_ancestors_walks_upward() {
 fn test_client_update_candidate_prefers_dev_binary_for_selfdev() {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_core::env::set_var("JCODE_HOME", temp_home.path());
 
     let version = "test-current";
@@ -953,4 +953,35 @@ fn detects_dynamic_loader_paths_and_ignores_real_jcode_binaries() {
     assert!(!is_dynamic_loader_path(Path::new(
         "/home/user/.jcode/builds/versions/1.0.1/jcode-linux-x86_64.bin"
     )));
+}
+
+#[test]
+fn source_labels_track_changes_but_ignore_ignored_inputs() {
+    let repo = create_git_repo_fixture();
+    let initial = current_source_state(repo.path()).expect("initial source");
+    let unchanged = current_source_state(repo.path()).expect("unchanged source");
+    assert!(!initial.dirty);
+    assert_eq!(initial.fingerprint, unchanged.fingerprint);
+    assert_eq!(initial.version_label, unchanged.version_label);
+
+    std::fs::write(repo.path().join("Cargo.toml"), "[workspace]\n").expect("change tracked source");
+    let changed = current_source_state(repo.path()).expect("changed source");
+    assert!(changed.dirty);
+    assert_ne!(initial.fingerprint, changed.fingerprint);
+    assert_ne!(initial.version_label, changed.version_label);
+    assert!(ensure_source_state_matches(repo.path(), &initial).is_err());
+    assert!(ensure_source_state_matches(repo.path(), &changed).is_ok());
+
+    std::fs::write(repo.path().join(".git/info/exclude"), "ignored-input\n")
+        .expect("ignore fixture input");
+    std::fs::write(repo.path().join("ignored-input"), "different build input\n")
+        .expect("write ignored input");
+    let ignored = current_source_state(repo.path()).expect("ignored input source");
+    assert_eq!(changed.fingerprint, ignored.fingerprint);
+    assert_eq!(changed.version_label, ignored.version_label);
+    std::fs::write(repo.path().join("untracked-source"), "source\n")
+        .expect("write untracked source");
+    let untracked = current_source_state(repo.path()).expect("untracked source");
+    assert_ne!(ignored.fingerprint, untracked.fingerprint);
+    assert_ne!(ignored.version_label, untracked.version_label);
 }

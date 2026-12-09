@@ -141,9 +141,17 @@ fn account_routing_fixture(
     AccountRoutingFixtureCleanup,
 ) {
     let provider = test_multi_provider_with_openai();
-    for label in ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"] {
-        auth::codex::upsert_account_from_tokens(label, "fake-access", "fake-refresh", None, None)
-            .expect("save fixture login");
+    let labels = ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"];
+    // Import named logins explicitly. New-login allocation generates numbered IDs.
+    let template = auth::codex::list_accounts().unwrap().remove(0);
+    auth::codex::save_auth_file(&auth::codex::JcodeOpenAiAuthFile {
+        active_openai_account: Some(labels[0].into()),
+        openai_accounts: labels.iter().map(|label| auth::codex::OpenAiAccount {
+            label: (*label).into(),
+            ..template.clone()
+        }).collect(),
+    }).unwrap();
+    for label in labels {
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
     }
@@ -928,6 +936,40 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                     Some("openai-otter")
                 );
             }
+        });
+    });
+}
+
+#[test]
+fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let provider = test_multi_provider_with_openai();
+            let personal = auth::codex::upsert_account_from_tokens("personal", "a", "ra", None, None).unwrap();
+            let work = auth::codex::upsert_account_from_tokens("work", "b", "rb", None, None).unwrap();
+            bind_fixture_account(&provider, &Arc::new(Mutex::new(Vec::new())), &work, &[]);
+            models::persist_openai_model_catalog_for_scope(&personal, &models::OpenAIModelCatalog {
+                available_models: vec!["gpt-5.4".into()],
+                context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
+                ..Default::default()
+            });
+            let mut pool = crate::auth::account_pool::AccountPool::default();
+            pool.members = vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()];
+            for key in pool.members.clone() {
+                pool.set_priority(&key, 0);
+            }
+            pool.save().unwrap();
+            let prompt = provider.cross_provider_pool_prompt(
+                ActiveProvider::OpenAI,
+                ActiveProvider::OpenAI,
+                "OAuth usage exhausted".into(),
+                0,
+                0,
+            ).expect("available pooled credential");
+            assert_eq!(
+                prompt.target_route,
+                Some(format!("openai-oauth@{personal}:gpt-5.4"))
+            );
         });
     });
 }
