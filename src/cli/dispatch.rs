@@ -120,6 +120,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(mcp_tools) = args.mcp_tools.as_deref() {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
+    if let Some(max_tokens) = args.max_tokens {
+        crate::env::set_var("JCODE_MAX_TOKENS", max_tokens.to_string());
+    }
+    if let Some(max_cost_usd) = args.max_cost_usd {
+        crate::env::set_var("JCODE_MAX_COST_USD", max_cost_usd.to_string());
+    }
 
     // Serverless is opt-in until its onboarding flow is ready for everyone.
     // Opt in with --serverless or JCODE_SERVERLESS=1.

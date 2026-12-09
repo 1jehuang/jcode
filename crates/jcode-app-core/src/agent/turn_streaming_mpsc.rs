@@ -68,6 +68,22 @@ impl Agent {
                 ));
                 break;
             }
+            if let Some(cap) = super::turn_execution::turn_usage::session_budget_cap_from_env() {
+                if let jcode_swarm_core::BudgetStatus::Exceeded { reason, .. } =
+                    super::turn_execution::turn_usage::evaluate_session_budget(
+                        &self.session.messages,
+                        cap,
+                    )
+                {
+                    let notice = format!("[Budget cap reached] {reason}");
+                    logging::warn(&notice);
+                    let _ = event_tx.send(ServerEvent::TextDelta {
+                        text: format!("{notice}\n"),
+                    });
+                    let _ = event_tx.send(ServerEvent::TextDone);
+                    break 'turn_loop;
+                }
+            }
             let repaired = self.repair_missing_tool_outputs();
             if repaired > 0 {
                 logging::warn(&format!(

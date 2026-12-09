@@ -162,6 +162,14 @@ pub(crate) struct Args {
     #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
+    /// Hard token budget ceiling for this session or swarm run.
+    #[arg(long, global = true, value_name = "TOKENS")]
+    pub(crate) max_tokens: Option<u64>,
+
+    /// Hard estimated USD cost ceiling for this session or swarm run.
+    #[arg(long, global = true, value_name = "USD")]
+    pub(crate) max_cost_usd: Option<f64>,
+
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
     #[arg(long, global = true, value_name = "TOKENS")]
     pub(crate) mcp_tools_token_threshold: Option<usize>,

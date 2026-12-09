@@ -798,6 +798,13 @@ mod tests {
     }
 
     #[test]
+    fn parses_budget_cap_flags() {
+        let args = parse_args(&["jcode", "--max-tokens", "150000", "--max-cost-usd", "2.5"]);
+        assert_eq!(args.max_tokens, Some(150_000));
+        assert_eq!(args.max_cost_usd, Some(2.5));
+    }
+
+    #[test]
     fn hidden_spawn_hotkey_argument_is_global_and_preserves_canonical_text() {
         let args = parse_args(&["jcode", "--spawn-hotkey", "shift+cmd+'", "self-dev"]);
         assert_eq!(args.spawn_hotkey.as_deref(), Some("shift+cmd+'"));
