@@ -83,6 +83,8 @@ fn selectors_reject_unknown_empty_duplicate_and_ambiguous_workspace_email() {
 fn selector_pin_survives_rename_and_refresh_but_rejects_reused_label() {
     let _home = Home::new();
     let selected = claude_account("selected", "selected@example.test");
+    claude::rename_account(&selected, "selector-original").unwrap();
+    let selected = "selector-original".to_owned();
     let pin = resolve(&[selected.clone()])
         .unwrap()
         .remove("claude")
@@ -133,15 +135,19 @@ fn qualified_model_capture_rejects_conflicting_flags_and_retains_identity_across
                 openai_account("model-other", "other"),
             ),
         };
-        let pins = resolve(&[selected.clone()]).unwrap();
+        let mut pins = resolve(&[selected.clone()]).unwrap();
         let captured = capture_model(
             &format!("{}-oauth@{selected}:future-model", kind.key()),
-            &pins,
+            &mut pins,
         )
         .unwrap();
         assert_eq!(captured, format!("{}-oauth:future-model", kind.key()));
         assert!(
-            capture_model(&format!("{}-oauth@{other}:future-model", kind.key()), &pins).is_err()
+            capture_model(
+                &format!("{}-oauth@{other}:future-model", kind.key()),
+                &mut pins
+            )
+            .is_err()
         );
         match kind {
             Kind::Claude => {
@@ -158,9 +164,94 @@ fn qualified_model_capture_rejects_conflicting_flags_and_retains_identity_across
         assert!(
             capture_model(
                 &format!("{}-oauth@{selected}:future-model", kind.key()),
-                &pins
+                &mut pins
             )
             .is_err()
         );
+    }
+}
+
+fn capture_model_without_provider_selector(kind: Kind) {
+    let _home = Home::new();
+    let (selected, other) = match kind {
+        Kind::Claude => (
+            claude_account("qualified-model", "model@example.test"),
+            openai_account("explicit-other", "other-workspace"),
+        ),
+        Kind::OpenAi => (
+            openai_account("qualified-model", "model-workspace"),
+            claude_account("explicit-other", "other@example.test"),
+        ),
+    };
+    let original = resolve(std::slice::from_ref(&selected)).unwrap()[kind.key()].clone();
+    let mut pins = resolve(&[other]).unwrap();
+    let other_pin = pins.clone();
+    let model = capture_model(
+        &format!("{}-oauth@{selected}:future-model", kind.key()),
+        &mut pins,
+    )
+    .unwrap();
+    assert_eq!(model, format!("{}-oauth:future-model", kind.key()));
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins[kind.key()], original);
+    for (family, pin) in other_pin {
+        assert_eq!(pins[&family], pin);
+    }
+    account_pins::rename_saved_account(kind.key(), &selected, "qualified-renamed").unwrap();
+    match kind {
+        Kind::Claude => {
+            claude_account(&selected, "replacement@example.test");
+        }
+        Kind::OpenAi => {
+            openai_account(&selected, "replacement-workspace");
+        }
+    }
+    let renamed = normalize(&pins).unwrap();
+    assert_eq!(renamed[kind.key()].label, "qualified-renamed");
+    assert_eq!(renamed[kind.key()].record_id, original.record_id);
+    match kind {
+        Kind::Claude => claude::remove_account("qualified-renamed"),
+        Kind::OpenAi => codex::remove_account("qualified-renamed"),
+    }
+    .unwrap();
+    assert!(
+        normalize(&pins).is_err(),
+        "the replacement must not satisfy the captured UUID"
+    );
+}
+
+#[test]
+fn qualified_model_without_provider_selector_captures_claude_identity() {
+    capture_model_without_provider_selector(Kind::Claude);
+}
+
+#[test]
+fn qualified_model_without_provider_selector_captures_openai_identity() {
+    capture_model_without_provider_selector(Kind::OpenAi);
+}
+
+#[test]
+fn qualified_model_without_provider_selector_rejects_missing_login() {
+    let _home = Home::new();
+    for (kind, other) in [
+        (
+            Kind::Claude,
+            openai_account("explicit-openai", "other-workspace"),
+        ),
+        (
+            Kind::OpenAi,
+            claude_account("explicit-claude", "other@example.test"),
+        ),
+    ] {
+        let mut pins = resolve(&[other]).unwrap();
+        let before = pins.clone();
+        assert!(
+            capture_model(
+                &format!("{}-oauth@missing-login:future-model", kind.key()),
+                &mut pins
+            )
+            .is_err()
+        );
+        assert_eq!(pins, before);
     }
 }

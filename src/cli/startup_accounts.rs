@@ -19,7 +19,7 @@ pub(super) fn prepare(args: &mut Args) -> Result<BTreeMap<String, AccountPin>> {
     args.model = args
         .model
         .as_deref()
-        .map(|model| account_selectors::capture_model(model, &pins))
+        .map(|model| account_selectors::capture_model(model, &mut pins))
         .transpose()?;
     Ok(pins)
 }

@@ -54,7 +54,7 @@ impl Agent {
             .map(|kind| (kind.key(), self.provider.account_pin(kind)))
             .collect();
         let mut route = if let Some(model) = model {
-            let model = crate::auth::account_selectors::capture_model(model, &selected)?;
+            let model = crate::auth::account_selectors::capture_model(model, &mut selected)?;
             match crate::provider::account_routes::startup_model_route(
                 self.provider.as_ref(),
                 &model,

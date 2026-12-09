@@ -1,6 +1,68 @@
 use super::*;
 
 #[tokio::test]
+async fn startup_qualified_model_with_other_provider_selector_keeps_the_captured_login() {
+    for removed in [false, true] {
+        let _home = Home::new();
+        let label = saved(Kind::OpenAi, "qualified-work", "offline-qualified-original");
+        let other = saved(Kind::Claude, "explicit-claude", "offline-other-provider");
+        let original = auth::account_pins::openai_pin(&label).unwrap();
+        let sessions = Arc::new(crate::server::session_manager::SessionManager::new());
+        let mut input = input(vec![other], None);
+        input.model = Some(format!("openai-oauth@{label}:future-qualified-model"));
+        let receipt = capture(&request(&input, false), &sessions).unwrap();
+        let captured = receipt.captured.as_ref().unwrap();
+        assert_eq!(
+            captured.model.as_deref(),
+            Some("openai-oauth:future-qualified-model")
+        );
+        assert_eq!(captured.pins["openai"].record_id, original.record_id);
+        assert!(captured.pins.contains_key("claude"));
+        rename(Kind::OpenAi, &label, "qualified-renamed");
+        saved(Kind::OpenAi, &label, "offline-qualified-replacement");
+        if removed {
+            remove(Kind::OpenAi, "qualified-renamed");
+        }
+        let recovered = capture(&request(&input, true), &sessions).unwrap();
+        assert!(Arc::ptr_eq(&receipt, &recovered));
+        let provider = Arc::new(Api {
+            family: Kind::OpenAi,
+            oauth: true,
+            pins: Default::default(),
+            model: StdMutex::new("initial".into()),
+        });
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        let session = agent.session_id().to_string();
+        let _bound = bind(recovered, &input, "qualified-startup", &session).await;
+        let before = SavedChoice::of(agent.session_for_split());
+        let applied = apply(&receipt, "qualified-startup", &mut agent);
+        if removed {
+            assert!(applied.is_err());
+            assert!(SavedChoice::of(agent.session_for_split()) == before);
+            assert!(provider.account_pin(Kind::OpenAi).is_none());
+            assert!(receipt.state.lock().unwrap().applied.is_none());
+        } else {
+            applied.unwrap();
+            let selected = &agent.session_for_split().account_pins["openai"];
+            assert_eq!(selected.label, "qualified-renamed");
+            assert_eq!(selected.record_id, original.record_id);
+            assert_eq!(provider.account_pin(Kind::OpenAi), Some(selected.clone()));
+            assert_eq!(agent.provider_model(), "future-qualified-model");
+            assert_eq!(
+                agent.session_for_split().route_api_method.as_deref(),
+                Some("openai-oauth@qualified-renamed")
+            );
+            assert!(
+                agent
+                    .session_for_split()
+                    .account_pins
+                    .contains_key("claude")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn prepared_session_default_initialization_preserves_later_saved_and_live_choices() {
     for change in ["unchanged", "saved", "live"] {
         let _home = Home::new();

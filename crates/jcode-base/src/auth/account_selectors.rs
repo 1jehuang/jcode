@@ -102,14 +102,11 @@ pub fn normalize(requested: &BTreeMap<String, AccountPin>) -> Result<BTreeMap<St
 }
 
 /// Capture a qualified model's account before startup can wait or labels can change.
-pub fn capture_model(model: &str, pins: &BTreeMap<String, AccountPin>) -> Result<String> {
+pub fn capture_model(model: &str, pins: &mut BTreeMap<String, AccountPin>) -> Result<String> {
     let Some((prefix, model_id)) = model.split_once(':') else {
         return Ok(model.to_owned());
     };
     let Some(kind) = crate::provider::account_routes::oauth_account_family(prefix) else {
-        return Ok(model.to_owned());
-    };
-    let Some(pin) = pins.get(kind.key()) else {
         return Ok(model.to_owned());
     };
     let Some(label) = jcode_provider_core::oauth_account_label(prefix) else {
@@ -119,10 +116,14 @@ pub fn capture_model(model: &str, pins: &BTreeMap<String, AccountPin>) -> Result
         Kind::Claude => account_pins::claude_pin(label)?,
         Kind::OpenAi => account_pins::openai_pin(label)?,
     };
-    anyhow::ensure!(
-        qualified == *pin || (pin.record_id.is_some() && qualified.record_id == pin.record_id),
-        "The model's saved account conflicts with --account"
-    );
+    if let Some(pin) = pins.get(kind.key()) {
+        anyhow::ensure!(
+            qualified == *pin || (pin.record_id.is_some() && qualified.record_id == pin.record_id),
+            "The model's saved account conflicts with --account"
+        );
+    } else {
+        pins.insert(kind.key().into(), qualified);
+    }
     Ok(format!("{}-oauth:{model_id}", kind.key()))
 }
 

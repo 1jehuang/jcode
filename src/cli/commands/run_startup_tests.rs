@@ -336,6 +336,30 @@ fn cli_startup_choices_override_one_family_and_capture_repl_identity_before_wait
             let claude = save(Kind::Claude, "cli-claude");
             let first = save(Kind::OpenAi, "cli-first");
             let second = save(Kind::OpenAi, "cli-second");
+            for (kind, selected, other) in [
+                (Kind::OpenAi, &first, &claude),
+                (Kind::Claude, &claude, &first),
+            ] {
+                let mut qualified = crate::cli::args::Args::try_parse_from([
+                    "jcode",
+                    "--account",
+                    other,
+                    "--model",
+                    &format!(
+                        "{}-oauth@{selected}:future-cross-provider-model",
+                        kind.key()
+                    ),
+                    "repl",
+                ])
+                .unwrap();
+                let captured = crate::cli::startup_accounts::prepare(&mut qualified).unwrap();
+                assert_eq!(captured.len(), 2);
+                assert_eq!(captured[kind.key()], pin(kind, selected));
+                assert_eq!(
+                    qualified.model,
+                    Some(format!("{}-oauth:future-cross-provider-model", kind.key()))
+                );
+            }
             let mut args = crate::cli::args::Args::try_parse_from([
                 "jcode",
                 "--account",

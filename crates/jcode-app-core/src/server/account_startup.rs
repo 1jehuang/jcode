@@ -227,11 +227,11 @@ fn capture(request: &Request, sessions: &SessionAgents) -> Result<Arc<Receipt>> 
     // Capture before resolving credentials or waiting for the Agent lock.
     let captured = (|| -> Result<Captured> {
         let (target, origin) = pending_origin?;
-        let pins = account_selectors::resolve(&input.selectors)?;
+        let mut pins = account_selectors::resolve(&input.selectors)?;
         let model = input
             .model
             .as_deref()
-            .map(|model| account_selectors::capture_model(model, &pins))
+            .map(|model| account_selectors::capture_model(model, &mut pins))
             .transpose()?;
         Ok(Captured {
             target,

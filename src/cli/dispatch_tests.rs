@@ -9,7 +9,7 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
     crate::env::set_var("OPENAI_API_KEY", "fixture-openai-api");
     crate::env::set_var("ANTHROPIC_API_KEY", "fixture-claude-api");
     for label in ["otter", "fox"] {
-        auth::claude::upsert_account(auth::claude::AnthropicAccount {
+        let stored = auth::claude::upsert_account(auth::claude::AnthropicAccount {
             record_id: None,
             label: format!("claude-{label}"),
             access: format!("claude-access-{label}"),
@@ -20,7 +20,9 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
             scopes: vec!["user:inference".into()],
         })
         .unwrap();
-        auth::codex::upsert_account(auth::codex::OpenAiAccount {
+        auth::account_pins::rename_saved_account("claude", &stored, &format!("claude-{label}"))
+            .unwrap();
+        let stored = auth::codex::upsert_account(auth::codex::OpenAiAccount {
             record_id: None,
             label: format!("openai-{label}"),
             access_token: format!("openai-access-{label}"),
@@ -31,6 +33,8 @@ async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
             email: None,
         })
         .unwrap();
+        auth::account_pins::rename_saved_account("openai", &stored, &format!("openai-{label}"))
+            .unwrap();
     }
     for (choice, family, model, resume) in [
         (ProviderChoice::OpenaiApi, "openai", "gpt-5.4", true),

@@ -18,10 +18,10 @@ pub(super) async fn init_provider_with_model_policy(
     // OpenRouter/OpenAI-compatible factory) and their model-picker routes.
     crate::cli::startup::register_external_provider_runtimes();
 
-    let pins = auth::account_selectors::normalize(requested)?;
+    let mut pins = auth::account_selectors::normalize(requested)?;
     let captured_model = model
         .or_else(|| env_model_for_choice(choice))
-        .map(|model| auth::account_selectors::capture_model(model, &pins))
+        .map(|model| auth::account_selectors::capture_model(model, &mut pins))
         .transpose()?;
     let model = captured_model.as_deref();
     let multi = |prefer_openai| -> Result<provider::MultiProvider> {
