@@ -142,6 +142,11 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) provider_profile: Option<String>,
 
+    /// Named agentic mode from built-in presets (`coding`, `research`, `daily`)
+    /// or `[modes.<name>]` in config.toml.
+    #[arg(long, global = true, value_name = "MODE")]
+    pub(crate) mode: Option<String>,
+
     /// Tool profile to expose to the model: full, minimal/lite, or none.
     #[arg(long, global = true)]
     pub(crate) tool_profile: Option<String>,

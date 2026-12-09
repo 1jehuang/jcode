@@ -873,3 +873,42 @@ fn prompt_guidance_missing_or_unreadable_project_keeps_global_content() {
         }
     });
 }
+
+#[test]
+fn prompt_overlay_includes_active_agentic_mode_guidance_and_approval_policy() {
+    with_prompt_guidance_home(|_home| {
+        let project = tempfile::TempDir::new().unwrap();
+        let prev_mode = jcode_env::var_os("JCODE_AGENT_MODE");
+        let prev_append = jcode_env::var_os("JCODE_MODE_SYSTEM_PROMPT_APPEND");
+        let prev_approval = jcode_env::var_os("JCODE_MODE_REQUIRE_APPROVAL_TOOLS");
+
+        crate::env::set_var("JCODE_AGENT_MODE", "research");
+        crate::env::set_var(
+            "JCODE_MODE_SYSTEM_PROMPT_APPEND",
+            "Cite every primary source and keep claims verifiable.",
+        );
+        crate::env::set_var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS", "bash,write");
+
+        let (content, size) = load_prompt_overlay_files_from_dir(Some(project.path()));
+
+        match prev_mode {
+            Some(v) => crate::env::set_var("JCODE_AGENT_MODE", v),
+            None => crate::env::remove_var("JCODE_AGENT_MODE"),
+        }
+        match prev_append {
+            Some(v) => crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_APPEND", v),
+            None => crate::env::remove_var("JCODE_MODE_SYSTEM_PROMPT_APPEND"),
+        }
+        match prev_approval {
+            Some(v) => crate::env::set_var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS", v),
+            None => crate::env::remove_var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS"),
+        }
+
+        let content = content.expect("mode prompt overlay should be present");
+        assert!(content.contains("# Agentic Mode (research)"));
+        assert!(content.contains("Cite every primary source"));
+        assert!(content.contains("# Agentic Mode Approval Policy"));
+        assert!(content.contains("bash,write"));
+        assert!(size > 0);
+    });
+}

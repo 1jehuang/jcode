@@ -1018,6 +1018,30 @@ fn load_prompt_overlay_files_from_dir(working_dir: Option<&Path>) -> (Option<Str
         contents.push(content);
     }
 
+    if let Ok(mode_append) = jcode_env::var("JCODE_MODE_SYSTEM_PROMPT_APPEND") {
+        let trimmed = mode_append.trim();
+        if !trimmed.is_empty() {
+            let mode_name = jcode_env::var("JCODE_AGENT_MODE")
+                .ok()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "custom".to_string());
+            total_chars += trimmed.len();
+            contents.push(format!("# Agentic Mode ({mode_name})\n\n{trimmed}"));
+        }
+    }
+
+    if let Ok(approval_tools) = jcode_env::var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS") {
+        let trimmed = approval_tools.trim();
+        if !trimmed.is_empty() {
+            let policy = format!(
+                "# Agentic Mode Approval Policy\n\nAsk the user for explicit confirmation before invoking these tools: {trimmed}."
+            );
+            total_chars += policy.len();
+            contents.push(policy);
+        }
+    }
+
     if contents.is_empty() {
         (None, 0)
     } else {

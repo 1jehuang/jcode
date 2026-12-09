@@ -798,6 +798,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_agentic_mode_flag() {
+        let args = parse_args(&["jcode", "--mode", "research"]);
+        assert_eq!(args.mode.as_deref(), Some("research"));
+        let daily = parse_args(&["jcode", "--mode", "daily", "run", "summarize inbox"]);
+        assert_eq!(daily.mode.as_deref(), Some("daily"));
+    }
+
+    #[test]
     fn hidden_spawn_hotkey_argument_is_global_and_preserves_canonical_text() {
         let args = parse_args(&["jcode", "--spawn-hotkey", "shift+cmd+'", "self-dev"]);
         assert_eq!(args.spawn_hotkey.as_deref(), Some("shift+cmd+'"));

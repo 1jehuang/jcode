@@ -823,6 +823,7 @@ impl JcodeClient {
                 system_prompt: options.system_prompt,
                 tool_allowlist: options.tool_allowlist,
                 read_only: options.read_only,
+                mode: None,
             })?
             .event
         {

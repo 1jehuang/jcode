@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod modes;
+pub use modes::{AgentModeConfig, builtin_mode_presets, list_available_modes, resolve_mode};
 mod display;
 mod update_policy;
 pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};

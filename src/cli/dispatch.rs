@@ -105,6 +105,55 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         args.provider = provider_choice_for_named_profile(profile_name);
     }
 
+    // Apply named agentic mode defaults (`--mode <name>` or `default_mode` in config.toml)
+    // before explicit CLI flags so explicit CLI flags always take precedence.
+    // Load config directly (without warming CONFIG_CACHE) so subsequent JCODE_TOOLS /
+    // JCODE_DISABLED_TOOLS / JCODE_TOOL_PROFILE / JCODE_MCP_TOOLS env vars are observed.
+    if let Some((mode_name, mode_cfg)) =
+        crate::config::Config::load().resolve_mode(args.mode.as_deref())
+    {
+        crate::env::set_var("JCODE_AGENT_MODE", &mode_name);
+        if args.tool_profile.is_none() {
+            if let Some(tp) = mode_cfg.tool_profile.as_deref() {
+                args.tool_profile = Some(tp.to_string());
+            }
+        }
+        if args.tools.is_none() {
+            if let Some(allowlist) = mode_cfg.effective_tool_allowlist() {
+                args.tools = Some(allowlist.join(","));
+            }
+        }
+        if args.mcp_tools.is_none() {
+            if let Some(mcp) = mode_cfg.mcp_tools.as_deref() {
+                args.mcp_tools = Some(mcp.to_string());
+            }
+        }
+        if args.model.is_none() {
+            if let Some(model) = mode_cfg.model.as_deref() {
+                args.model = Some(model.to_string());
+            }
+        }
+        if let Some(append) = mode_cfg.system_prompt_append.as_deref() {
+            crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_APPEND", append);
+        }
+        if !mode_cfg.require_approval_tools.is_empty() {
+            crate::env::set_var(
+                "JCODE_MODE_REQUIRE_APPROVAL_TOOLS",
+                mode_cfg.require_approval_tools.join(","),
+            );
+        }
+        if let Some(max_tokens) = mode_cfg.max_tokens {
+            crate::env::set_var("JCODE_MODE_MAX_TOKENS", max_tokens.to_string());
+        }
+        if let Some(max_cost_usd) = mode_cfg.max_cost_usd {
+            crate::env::set_var("JCODE_MODE_MAX_COST_USD", max_cost_usd.to_string());
+        }
+    } else if let Some(unknown) = args.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        anyhow::bail!(
+            "unknown mode `{unknown}` (built-in modes: coding, research, daily; or define [modes.{unknown}] in config.toml)"
+        );
+    }
+
     if let Some(tool_profile) = args.tool_profile.as_deref() {
         crate::env::set_var("JCODE_TOOL_PROFILE", tool_profile);
     }
