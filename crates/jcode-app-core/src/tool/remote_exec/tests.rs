@@ -127,11 +127,17 @@ async fn call(
         message_id: "m".into(),
         tool_call_id: format!("call-{id}"),
         working_dir: Some(dir.to_path_buf()),
+        outer_handoff: true,
     };
     let line = serde_json::to_string(&frame).unwrap() + "\n";
     to_worker.write_all(line.as_bytes()).await.unwrap();
-    let line = from_worker.next_line().await.unwrap().unwrap();
-    serde_json::from_str(&line).unwrap()
+    loop {
+        let line = from_worker.next_line().await.unwrap().unwrap();
+        match serde_json::from_str(&line).unwrap() {
+            Frame::HandoffRequest { id: requested } => assert_eq!(requested, id),
+            result => return result,
+        }
+    }
 }
 
 /// The worker performs file and shell work in its own directory, and
@@ -166,12 +172,17 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         "from the worker\n"
     );
 
+    let command = if cfg!(unix) {
+        "sleep 0.1; cat note.txt && pwd"
+    } else {
+        "cat note.txt && pwd"
+    };
     let ran = call(
         &mut to_worker,
         &mut from_worker,
         2,
         "bash",
-        serde_json::json!({"command": "cat note.txt && pwd"}),
+        serde_json::json!({"command": command, "timeout": 1}),
         dir.path(),
     )
     .await;
@@ -261,4 +272,19 @@ async fn per_session_worker_registration_isolates_routing() {
     assert!(!has_remote_worker("session-local-only"));
     unregister_session_worker("session-remote-1").await;
     assert!(!has_remote_worker("session-remote-1"));
+}
+
+#[test]
+fn worker_call_ownership_defaults_for_older_clients_and_roundtrips() {
+    let mut value = serde_json::json!({
+        "type":"call", "id":1, "name":"agentgrep", "input":{},
+        "session_id":"worker-session", "message_id":"message", "tool_call_id":"call",
+    });
+    let Frame::Call { outer_handoff, .. } = serde_json::from_value(value.clone()).unwrap() else {
+        panic!("call frame")
+    };
+    assert!(!outer_handoff);
+    value["outer_handoff"] = Value::Bool(true);
+    let frame: Frame = serde_json::from_value(value).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap()["outer_handoff"], true);
 }

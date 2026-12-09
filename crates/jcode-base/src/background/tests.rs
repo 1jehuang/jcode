@@ -624,7 +624,7 @@ async fn wait_returns_on_timeout() -> Result<()> {
     Ok(())
 }
 
-fn running_status_fixture(task_id: &str, session_id: &str) -> TaskStatusFile {
+pub(super) fn running_status_fixture(task_id: &str, session_id: &str) -> TaskStatusFile {
     TaskStatusFile {
         task_id: task_id.to_string(),
         tool_name: "swarm".to_string(),
