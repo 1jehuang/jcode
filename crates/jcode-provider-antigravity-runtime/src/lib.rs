@@ -268,8 +268,10 @@ impl Provider for AntigravityProvider {
                 } => result
             };
             if let Err(error) = result {
-                if !prompt_started && slot.is_some() {
-                    // Local input rejection did not touch the agent's session.
+                if slot.is_some()
+                    && (!prompt_started || error.is::<transport::ServiceUnavailable>())
+                {
+                    // Local rejection or a complete 503 RPC response leaves the transport usable.
                     // Retain it even when the server cannot load old sessions.
                     let _ = tx.send(Err(error)).await;
                     return;

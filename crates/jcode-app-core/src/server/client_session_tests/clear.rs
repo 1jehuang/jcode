@@ -284,6 +284,11 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
             client_event_rx.recv().await,
             Some(ServerEvent::Done { id: 7 })
         ));
+        assert!(matches!(
+            client_event_rx.recv().await,
+            Some(ServerEvent::McpReady { session_id, tool_count: 0, failed_servers })
+                if session_id == client_session_id && failed_servers.is_empty()
+        ));
         assert!(client_event_rx.try_recv().is_err());
         crate::session_env::remove_session_env(old_session_id);
         crate::session_env::remove_session_env(&client_session_id);
@@ -384,5 +389,10 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         .await
         .ok_or_else(|| anyhow!("done event"))?;
     assert!(matches!(terminal, ServerEvent::Done { id: 7 }));
+    assert!(matches!(
+        client_event_rx.recv().await,
+        Some(ServerEvent::McpReady { session_id, tool_count: 0, failed_servers })
+            if session_id == client_session_id && failed_servers.is_empty()
+    ));
     Ok(())
 }

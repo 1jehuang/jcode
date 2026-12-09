@@ -578,6 +578,8 @@ anthropic_retry_recoverable_rate_limits = true
 # Preserve earned resets while another approved pool route is ready (default: true).
 # Set false to redeem before account/provider failover instead.
 # auto_reset_only_when_no_routes = true
+# Optional: try routes below this priority first, then an earned reset, then remaining routes.
+# auto_reset_before_priority = 4
 cross_provider_failover = "countdown"
 # Copilot premium mode: "normal" (default), "one" (first msg only), "zero" (all free)
 # Set to "zero" if you have premium Copilot and want free requests

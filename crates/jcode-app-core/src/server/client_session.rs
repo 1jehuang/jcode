@@ -335,6 +335,18 @@ pub(super) async fn handle_clear_session(
             info.last_seen = Instant::now();
         }
     }
+    let _ = client_event_tx.send(ServerEvent::SessionId {
+        session_id: new_id.clone(),
+    });
+    let observer = new_agent.lock().await.server_turn_observer();
+    let (latest_turn_id, _) = observer.snapshot();
+    let _ = client_event_tx.send(ServerEvent::TurnState {
+        session_id: new_id.clone(),
+        runtime_generation: observer.runtime_generation().to_string(),
+        latest_turn_id,
+        turn_id: None,
+    });
+    let _ = client_event_tx.send(ServerEvent::Done { id });
     new_registry
         .register_mcp_tools_for_dir(
             Some(client_event_tx.clone()),
@@ -343,18 +355,6 @@ pub(super) async fn handle_clear_session(
             working_dir.as_deref().map(PathBuf::from),
         )
         .await;
-    let _ = client_event_tx.send(ServerEvent::SessionId {
-        session_id: new_id.clone(),
-    });
-    let observer = new_agent.lock().await.server_turn_observer();
-    let (latest_turn_id, _) = observer.snapshot();
-    let _ = client_event_tx.send(ServerEvent::TurnState {
-        session_id: new_id,
-        runtime_generation: observer.runtime_generation().to_string(),
-        latest_turn_id,
-        turn_id: None,
-    });
-    let _ = client_event_tx.send(ServerEvent::Done { id });
     crate::logging::event_info(
         "SESSION_LIFECYCLE",
         vec![

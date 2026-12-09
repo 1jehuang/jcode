@@ -380,6 +380,10 @@ impl Tool for McpCallTool {
             .find(|((server, tool), _)| server == &params.server && tool.name == params.tool)
             .map(|(_, alias)| alias.as_str())
             .unwrap_or(&dispatched_name);
+        anyhow::ensure!(
+            super::creation_allows(&ctx.session_id, alias),
+            "MCP tool is not allowed by session creation policy"
+        );
         let allowed = self
             .registry
             .as_ref()
@@ -922,7 +926,6 @@ impl McpManagementTool {
 
         let manager = self.manager.read().await;
 
-        // Check if already connected
         let connected = manager.connected_servers().await;
         if connected.contains(&server_name) {
             return Ok(ToolOutput::new(format!(
@@ -933,7 +936,6 @@ impl McpManagementTool {
         }
         drop(manager);
 
-        // Connect
         let manager = self.manager.read().await;
         match crate::mcp::interactive_connect(manager.connect(&server_name, &config)).await {
             Ok(()) => {

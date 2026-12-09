@@ -911,16 +911,24 @@ fn router_provider_name(app: &dyn TuiState) -> String {
         .unwrap_or(name)
 }
 
-fn build_header_lines_with_auth(
+pub(super) fn inline_account_router_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
+    fit_header_lines(
+        account_router_lines(
+            app,
+            &app.auth_status(),
+            ActiveCredentialOverrides::from_app(app),
+        ),
+        width,
+    )
+}
+
+fn account_router_lines(
     app: &dyn TuiState,
-    width: u16,
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
 ) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = Vec::new();
-    let align = ratatui::layout::Alignment::Left;
-    let w = width as usize;
-
+    let mut lines = Vec::new();
+    let align = Alignment::Left;
     // Local startup inventory uses saved metadata only. SSH must never present
     // this machine's credentials as the remote server's inventory.
     let (login_heading, auth_lines) = if let Some(host) = crate::tui::ssh_remote_host() {
@@ -959,6 +967,21 @@ fn build_header_lines_with_auth(
     for line in auth_lines {
         lines.push(line.alignment(align));
     }
+
+    lines
+}
+
+fn build_header_lines_with_auth(
+    app: &dyn TuiState,
+    width: u16,
+    auth: &AuthStatus,
+    active: ActiveCredentialOverrides,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    let align = ratatui::layout::Alignment::Left;
+    let w = width as usize;
+
+    lines.extend(account_router_lines(app, auth, active));
 
     let mcps = app.mcp_servers();
     if !mcps.is_empty() {

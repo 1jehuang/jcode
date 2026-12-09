@@ -399,7 +399,15 @@ pub async fn connect_worker_to_gateway(
     grant: &str,
     working_dir: Option<&std::path::Path>,
 ) -> Result<()> {
-    connect_worker_to_gateway_ready(gateway_addr, session_id, grant, working_dir, None).await
+    connect_worker_to_gateway_ready(
+        gateway_addr,
+        session_id,
+        grant,
+        working_dir,
+        uuid::Uuid::new_v4(),
+        None,
+    )
+    .await
 }
 
 /// Like `connect_worker_to_gateway`, notifying only after upgrade and tool initialization.
@@ -409,6 +417,7 @@ pub async fn connect_worker_to_gateway_ready(
     session_id: &str,
     grant: &str,
     working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
     ready: Option<oneshot::Sender<()>>,
 ) -> Result<()> {
     if session_id.is_empty()
@@ -468,9 +477,27 @@ pub async fn connect_worker_to_gateway_ready(
             .connect(name, tcp)
             .await
             .with_context(|| format!("TLS handshake with {host} failed"))?;
-        upgrade_and_serve_ready(stream, &host, session_id, grant, working_dir, ready).await
+        upgrade_and_serve_ready(
+            stream,
+            &host,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            ready,
+        )
+        .await
     } else {
-        upgrade_and_serve_ready(tcp, &addr, session_id, grant, working_dir, ready).await
+        upgrade_and_serve_ready(
+            tcp,
+            &addr,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            ready,
+        )
+        .await
     }
 }
 
@@ -480,6 +507,7 @@ async fn upgrade_and_serve_ready<S>(
     session_id: &str,
     grant: &str,
     working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
     ready: Option<oneshot::Sender<()>>,
 ) -> Result<()>
 where
@@ -503,6 +531,10 @@ where
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
+    req.push_str(&format!(
+        "{}: {client_env}\r\n",
+        jcode_serverless::gateway::CLIENT_ENV_HEADER
+    ));
     let env_name = worker_env_name();
     if let Some(name) = env_name
         .map(|n| sanitize_env_name(&n))

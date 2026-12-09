@@ -34,6 +34,7 @@ pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
 pub mod mcp;
+mod mcp_registration;
 mod memory;
 mod name_suggestions;
 mod panel;
@@ -112,6 +113,7 @@ pub(crate) use session_search::spawn_recent_index_warmup;
 
 #[derive(Clone, Debug, Default)]
 struct SessionToolPolicy {
+    creation_ceiling: Option<HashSet<String>>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
     owner: Option<u64>,
@@ -157,6 +159,7 @@ pub(crate) fn register_session_tool_policy(
     policies.insert(
         session_id.to_string(),
         SessionToolPolicy {
+            creation_ceiling: None,
             allowed_tools,
             disabled_tools,
             owner: Some(owner),
@@ -180,6 +183,7 @@ pub(crate) fn set_session_tool_policy(
     policies.insert(
         session_id.to_string(),
         SessionToolPolicy {
+            creation_ceiling: None,
             allowed_tools,
             disabled_tools,
             owner: None,
@@ -193,6 +197,26 @@ pub(crate) fn clear_session_tool_policy(session_id: &str) {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     policies.remove(session_id);
+}
+
+pub(crate) fn install_creation_ceiling(session_id: &str, names: Option<&[String]>) {
+    if let Some(policy) = SESSION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(session_id)
+    {
+        policy.creation_ceiling = names.map(|names| names.iter().cloned().collect());
+    }
+}
+
+pub(crate) fn creation_allows(session_id: &str, name: &str) -> bool {
+    let policies = SESSION_TOOL_POLICIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    policies
+        .get(session_id)
+        .and_then(|p| p.creation_ceiling.as_ref())
+        .is_none_or(|names| names.contains(name) && !sdk::custom(session_id, name))
 }
 
 fn session_tool_policy(session_id: &str) -> Option<SessionToolPolicy> {
@@ -713,6 +737,7 @@ impl Registry {
             defs.retain(|def| !self.tool_is_disabled(&policy.disabled_tools, &def.name));
         }
         defs.retain(|def| !is_fixed_mcp_tool(&def.name));
+        defs.retain(|def| creation_allows(session_id, &def.name));
         defs
     }
 
@@ -825,6 +850,11 @@ impl Registry {
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         let is_custom = sdk::custom(&ctx.session_id, resolved_name);
+        anyhow::ensure!(
+            creation_allows(&ctx.session_id, resolved_name),
+            "Tool '{}' is not allowed by session creation policy",
+            resolved_name
+        );
         if is_custom && let Some(config) = sdk::config(&ctx.session_id) {
             let disabled = config.disabled.into_iter().collect();
             anyhow::ensure!(
@@ -1407,20 +1437,6 @@ impl Registry {
         });
         self.record_mcp_surface(&tools);
         removed
-    }
-
-    /// Register MCP tools (MCP management and server tools)
-    /// Connections happen in background to avoid blocking startup.
-    /// If `event_tx` is provided, sends an McpStatus event when connections complete.
-    /// If `shared_pool` is provided, shared servers reuse processes from the pool.
-    pub async fn register_mcp_tools(
-        &self,
-        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
-        shared_pool: Option<std::sync::Arc<crate::mcp::SharedMcpPool>>,
-        session_id: Option<String>,
-    ) {
-        self.register_mcp_tools_for_dir(event_tx, shared_pool, session_id, None)
-            .await
     }
 
     /// Register self-dev tools (only for canary/self-dev sessions)

@@ -36,6 +36,8 @@ pub enum RuntimeCommand {
     Subagent,
     Auth,
     Logout,
+    /// Credential-free OAuth account usage for every routed account.
+    Usage,
 }
 
 /// Structured runtime data plus a human-readable rendering. Data is command
