@@ -558,7 +558,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         },
         Some(Command::Mobile { action }) => account::run_mobile(action).await?,
         Some(Command::Repl) => {
-            let (provider, registry) = if startup_pins.is_empty() {
+            let (provider, registry) = if startup_pins.is_empty() && !args.serverless {
                 provider_init::init_provider_and_registry(&args.provider, args.model.as_deref())
                     .await?
             } else {

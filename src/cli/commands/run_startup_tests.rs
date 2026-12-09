@@ -22,6 +22,8 @@ impl Home {
             "JCODE_OPENAI_MODEL",
             "JCODE_RUN_MCP",
             "JCODE_TEST_SESSION",
+            crate::serverless_client::SERVERLESS_RUNTIME_ENV,
+            crate::serverless_client::SERVERLESS_GRANT_ENV,
         ] {
             saved.push((key, jcode_env::var_os(key)));
             crate::env::remove_var(key);
@@ -327,6 +329,61 @@ fn local_run_accounts_reject_serverless_and_resume_picker_before_auth_reads() {
 }
 
 #[test]
+fn serverless_repl_requires_gateway_grant_even_with_matching_local_accounts() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            let _home = Home::new();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    for local_accounts in [false, true] {
+                        if local_accounts {
+                            for kind in Kind::ALL {
+                                let stored = save(kind, "WORK");
+                                crate::auth::account_pins::rename_saved_account(
+                                    kind.key(),
+                                    &stored,
+                                    "WORK",
+                                )
+                                .unwrap();
+                            }
+                        }
+                        for kind in Kind::ALL {
+                            let model = format!("{}-oauth@WORK:future-gateway-model", kind.key());
+                            let mut args = crate::cli::args::Args::try_parse_from([
+                                "jcode",
+                                "--serverless",
+                                "--model",
+                                &model,
+                                "repl",
+                            ])
+                            .unwrap();
+                            // An explicit private socket skips grant exchange and daemon startup.
+                            args.socket = Some(format!(
+                                "{}/unused.sock",
+                                jcode_env::var("JCODE_HOME").unwrap()
+                            ));
+                            let error = crate::cli::dispatch::run_main(args).await.unwrap_err();
+                            assert!(
+                                error
+                                    .to_string()
+                                    .contains("refusing local provider initialization"),
+                                "{model}, local_accounts={local_accounts}: {error:#}"
+                            );
+                        }
+                    }
+                });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn serverless_qualified_models_preserve_gateway_labels_without_local_pins() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
@@ -335,8 +392,15 @@ fn serverless_qualified_models_preserve_gateway_labels_without_local_pins() {
             let _home = Home::new();
             for local_accounts in [false, true] {
                 if local_accounts {
-                    save(Kind::Claude, "WORK");
-                    save(Kind::OpenAi, "WORK");
+                    for kind in Kind::ALL {
+                        let stored = save(kind, "WORK");
+                        crate::auth::account_pins::rename_saved_account(
+                            kind.key(),
+                            &stored,
+                            "WORK",
+                        )
+                        .unwrap();
+                    }
                 }
                 for kind in Kind::ALL {
                     let model = format!("{}-oauth@WORK:future-gateway-model", kind.key());

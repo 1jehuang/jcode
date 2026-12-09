@@ -222,6 +222,7 @@ fn native_server_stdio_preserves_socket_override() {
     on_cli_parser_stack(check_native_server_stdio_preserves_socket_override);
 }
 
+#[cfg(unix)]
 fn check_native_server_stdio_preserves_socket_override() {
     let args =
         Args::try_parse_from(["jcode", "--socket", "/run/native.sock", "server", "stdio"]).unwrap();
