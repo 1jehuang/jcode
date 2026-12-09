@@ -279,14 +279,14 @@ LogLevel VERBOSE
         # client, not transcript text that is also visible on the old client.
         def attached():
             frame = self.frame()
-            # Scrolling history (auto-poke notices, runtime updates) can push
-            # stale header lines into the captured scrollback ahead of the
-            # live pane, and capture-pane yields oldest first. The newest
-            # "server:" line is the current client's header; matching the
-            # first line would test a pre-handoff header forever.
-            header = next((line.strip() for line in reversed(frame.splitlines())
-                           if line.strip().startswith("server:")), "")
-            if not header or header.startswith("server: SSH ") != cloud:
+            # The `server:` banner scrolls with the transcript, so a notice
+            # flood (auto-poke retries, runtime overlays) can push it out of
+            # the captured pane entirely. The bottom status line is pinned
+            # chrome and always answers which machine this client runs on:
+            # the `☁ <host>` prefix renders only when the client itself is
+            # the SSH-attached one, which in this harness is exclusively the
+            # cloud client.
+            if ("\u2601 cloud-acceptance" in frame) != cloud:
                 return False
             state = self.state()
             return state.get("remote_session_id") == self.sid
