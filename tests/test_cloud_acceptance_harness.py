@@ -152,6 +152,42 @@ class Isolation(unittest.TestCase):
                 with patch("cloud_acceptance_tui.wait_for", side_effect=poll):
                     acceptance.CloudTUI.wait_attachment(fixture, cloud=cloud)
 
+    def test_attachment_matches_newest_server_header_when_scroll_history_stales(self):
+        from unittest.mock import Mock
+
+        # Auto-poke notices and runtime updates scroll the pre-handoff header
+        # into capture scrollback; the first "server:" line is stale, the newest
+        # one is the reattached client's.
+        stale = "server: local"
+        destination = "server: SSH cloud-acceptance"
+        for cloud, stale_header, fresh_header in ((True, stale, destination),
+                                                  (False, destination, stale)):
+            with self.subTest(cloud=cloud):
+                fixture = Mock(sid="moved-session")
+                fixture.frame.return_value = stale_header + ("\nfiller\n" * 60) + fresh_header
+                fixture.state.return_value = {"remote": True, "remote_session_id": fixture.sid}
+                with patch("cloud_acceptance_tui.wait_for", side_effect=lambda predicate, _: predicate()):
+                    acceptance.CloudTUI.wait_attachment(fixture, cloud=cloud)
+
+    def test_attachment_rejects_stale_only_frames_even_with_flood(self):
+        from unittest.mock import Mock
+
+        # If every "server:" line in the frame is the pre-handoff header, the
+        # wait must keep polling: the reattached client has not rendered yet.
+        fixture = Mock(sid="moved-session")
+        fixture.frame.return_value = ("Auto-poke 9/10: retry\n" * 40) + "server: local"
+        fixture.state.return_value = {"remote": True, "remote_session_id": fixture.sid}
+        result = {}
+
+        def poll(predicate, description):
+            self.assertIn("TUI reattachment", description)
+            result["ready"] = predicate()
+            return True
+
+        with patch("cloud_acceptance_tui.wait_for", side_effect=poll):
+            acceptance.CloudTUI.wait_attachment(fixture, cloud=True)
+        self.assertIs(result["ready"], False, "stale-only frame must not count as attached")
+
     def test_cloud_continuation_waits_for_new_client_before_idle(self):
         from unittest.mock import Mock, call
 
