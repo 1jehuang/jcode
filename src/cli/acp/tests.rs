@@ -2071,7 +2071,7 @@ async fn wait_loops_forward_notifications_instead_of_dropping() {
     assert_eq!(value["params"]["update"]["sessionUpdate"], "notice");
 }
 
-fn save_session_with_working_dir(id: &str, title: Option<&str>, working_dir: &str) {
+pub(super) fn save_session_with_working_dir(id: &str, title: Option<&str>, working_dir: &str) {
     let mut session =
         crate::session::Session::create_with_id(id.into(), None, title.map(str::to_string));
     session.working_dir = Some(working_dir.to_string());
