@@ -406,3 +406,58 @@ fn remote_account_switch_corrects_provisional_zero_read_in_place() {
         KvCacheMissReason::AccountSwitch
     );
 }
+
+#[test]
+fn compaction_drop_counts_survive_local_and_remote_event_dispatch() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (dropped, expected) in [
+        (None, "📦 Compacted (automatic)"),
+        (Some(0), "📦 Compacted (emergency): 0 messages dropped"),
+        (Some(1), "📦 Compacted (emergency): 1 message dropped"),
+        (
+            Some(1_234),
+            "📦 Compacted (emergency): 1,234 messages dropped",
+        ),
+    ] {
+        for remote in [true, false] {
+            let mut app = create_test_app();
+            app.is_remote = remote;
+            app.streaming.streaming_text = "response before compaction".into();
+            if remote {
+                let event = ServerEvent::Compaction {
+                    trigger: "automatic".into(),
+                    pre_tokens: None,
+                    post_tokens: None,
+                    tokens_saved: None,
+                    duration_ms: None,
+                    messages_dropped: dropped,
+                    messages_compacted: None,
+                    summary_chars: None,
+                    active_messages: None,
+                };
+                let event = serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+                handle_server_event(&mut app, event, &mut RemoteConnection::dummy());
+            } else {
+                app.handle_compaction_event(crate::compaction::CompactionEvent {
+                    trigger: "automatic".into(),
+                    pre_tokens: None,
+                    post_tokens: None,
+                    tokens_saved: None,
+                    duration_ms: None,
+                    messages_dropped: dropped,
+                    messages_compacted: None,
+                    summary_chars: None,
+                    active_messages: None,
+                });
+            }
+            let count = app.display_messages.len();
+            assert_eq!(
+                app.display_messages[count - 2].content,
+                "response before compaction"
+            );
+            assert_eq!(app.display_messages[count - 1].content, expected);
+            assert!(app.streaming.streaming_text.is_empty());
+        }
+    }
+}
