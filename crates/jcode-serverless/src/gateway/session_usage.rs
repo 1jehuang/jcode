@@ -1,5 +1,6 @@
 //! Completed-turn telemetry. Only the executor can supply usage. The compact
 //! records live outside tenant storage and status never parses transcript bodies.
+mod backfill;
 use super::valid_session_id;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,7 +20,7 @@ pub struct TurnUsage {
     pub api_cost_usd: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionUsageSnapshot {
     pub tenant_id: String,
     pub session_id: String,
@@ -33,7 +34,7 @@ pub struct SessionUsageSnapshot {
     pub runtime_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_title: Option<String>,
-    /// Route for the most recently completed turn, not a billing attribution.
+    /// Provider route from the latest completion or historical checkpoint. Not a resolved model.
     pub provider: Option<String>,
     pub model: Option<String>,
     /// Cumulative measured tokens and API-equivalent cost for completed turns.
@@ -57,7 +58,8 @@ pub(super) struct CompletedTurn {
 
 #[derive(Serialize, Deserialize)]
 struct Record {
-    count: usize,
+    // None for historical checkpoints, which do not attest to a turn count.
+    count: Option<usize>,
     row: SessionUsageSnapshot,
 }
 
@@ -147,7 +149,7 @@ impl UsageRecords {
     ) {
         let key = (tenant.to_owned(), session.to_owned());
         let mut record = self.rows.remove(&key).unwrap_or_else(|| Record {
-            count: 0,
+            count: Some(0),
             row: SessionUsageSnapshot {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
@@ -177,8 +179,10 @@ impl UsageRecords {
         let previous = self.rows.get(&key);
         let (tokens, input, output, cost) = match previous {
             None if turn.count == 1 => (Some(0u64), Some(0u64), Some(0u64), Some(0.0)),
-            Some(p) if p.count == 0 && turn.count == 1 => (Some(0), Some(0), Some(0), Some(0.0)),
-            Some(p) if p.count.checked_add(1) == Some(turn.count) => (
+            Some(p) if p.count == Some(0) && turn.count == 1 => {
+                (Some(0), Some(0), Some(0), Some(0.0))
+            }
+            Some(p) if p.count.and_then(|n| n.checked_add(1)) == Some(turn.count) => (
                 p.row.tokens,
                 p.row.input_tokens,
                 p.row.output_tokens,
@@ -207,7 +211,7 @@ impl UsageRecords {
                 .filter(|n| n.is_finite()),
         };
         let record = Record {
-            count: turn.count,
+            count: Some(turn.count),
             row,
         };
         self.store(key, record);

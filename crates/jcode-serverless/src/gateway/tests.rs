@@ -130,6 +130,24 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
+    // A transcript upload must not be able to forge a gateway checkpoint.
+    for id in ["s1.checkpoint", "s1%2echeckpoint"] {
+        let forged = http_call(
+            gw.addr(),
+            "PUT",
+            &format!("/v1/sessions/{id}"),
+            Some(grant_a.expose()),
+            "{}",
+        )
+        .await;
+        assert!(forged.contains("400 Bad Request"));
+    }
+    assert!(
+        !dir.path()
+            .join("tenants/tenant-a/sessions/s1.checkpoint.json")
+            .exists()
+    );
+
     let put_a = http_call(
         gw.addr(),
         "PUT",

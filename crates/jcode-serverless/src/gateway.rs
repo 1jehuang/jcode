@@ -261,6 +261,19 @@ pub struct GatewayHandlers {
 
 /// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
 /// from an interrupted reload or crash.
+#[cfg(unix)]
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    inventory::stored_sessions(storage_root)
+        .into_iter()
+        .filter_map(|(tenant, id)| {
+            let bytes = inventory::checkpoint_bytes(storage_root, &tenant, &id)?;
+            let cp: TurnCheckpoint = serde_json::from_slice(&bytes).ok()?;
+            (cp.tenant_id == tenant && cp.session_id == id && cp.in_flight).then_some(cp)
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
 pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
     let mut found = Vec::new();
     let tenants_dir = storage_root.join("tenants");

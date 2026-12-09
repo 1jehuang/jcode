@@ -314,6 +314,9 @@ pub(super) struct GatewayMetrics {
 
 impl GatewayMetrics {
     pub(super) fn new(proxy_endpoint: String, storage_root: PathBuf) -> Self {
+        let stored = super::inventory::stored_sessions(&storage_root);
+        let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
+        session_usage.backfill(&storage_root, &stored);
         Self {
             idle: Default::default(),
             started_at: Instant::now(),
@@ -326,10 +329,10 @@ impl GatewayMetrics {
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
-            session_usage: super::session_usage::UsageRecords::load(&storage_root),
+            session_usage,
             disk_cache: Default::default(),
             active_workers: Vec::new(),
-            closed_sessions: Self::load_closed(&storage_root),
+            closed_sessions: Self::load_closed(&storage_root, stored),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
@@ -337,7 +340,10 @@ impl GatewayMetrics {
         }
     }
 
-    fn load_closed(root: &std::path::Path) -> Vec<ClosedSessionSnapshot> {
+    fn load_closed(
+        root: &std::path::Path,
+        stored: Vec<(String, String)>,
+    ) -> Vec<ClosedSessionSnapshot> {
         let mut rows: Vec<ClosedSessionSnapshot> =
             match std::fs::File::open(root.join("closed_sessions.json")) {
                 Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
@@ -355,16 +361,13 @@ impl GatewayMetrics {
             .iter()
             .map(|c| (c.tenant_id.clone(), c.session_id.clone()))
             .collect();
-        rows.extend(
-            super::inventory::stored_sessions(root)
-                .into_iter()
-                .filter(|key| !known.contains(key))
-                .map(|(tenant_id, session_id)| ClosedSessionSnapshot {
-                    tenant_id,
-                    session_id,
-                    closed_at_unix_s: None,
-                }),
-        );
+        rows.extend(stored.into_iter().filter(|key| !known.contains(key)).map(
+            |(tenant_id, session_id)| ClosedSessionSnapshot {
+                tenant_id,
+                session_id,
+                closed_at_unix_s: None,
+            },
+        ));
         rows
     }
 
