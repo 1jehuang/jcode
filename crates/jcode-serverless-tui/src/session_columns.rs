@@ -2,27 +2,26 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-struct Columns([usize; 10]);
+struct Columns([usize; 9]);
 
 impl Columns {
     fn new(width: usize) -> Self {
         // Keep versions, plan, and prompt on one row at normal terminal sizes.
-        let (status, email, client, runtime, plan, dir) = match width {
-            148.. => (20, 24, 11, 11, (width / 8).min(32), (width / 12).min(30)),
-            110.. => (12, 20, 9, 9, 11, 0),
-            86.. => (14, 10, 9, 9, 10, 0),
-            72.. => (13, 0, 9, 9, 10, 0),
-            _ => (12, 0, 0, 0, 0, 0),
+        let (status, email, versions, plan, dir) = match width {
+            148.. => (20, 24, 23, (width / 8).min(32), (width / 12).min(30)),
+            110.. => (12, 20, 19, 11, 0),
+            86.. => (14, 10, 19, 10, 0),
+            72.. => (13, 0, 19, 10, 0),
+            _ => (12, 0, 0, 0, 0),
         };
-        let fixed = [status, email, client, runtime, 8, 9, plan, dir];
+        let fixed = [status, email, versions, 8, 9, plan, dir];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         let route = free.div_ceil(2).min(38);
         Self([
             status,
             email,
-            client,
-            runtime,
+            versions,
             8,
             9,
             route,
@@ -34,7 +33,7 @@ impl Columns {
 
     fn row(
         &self,
-        cells: [&str; 10],
+        cells: [&str; 9],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -67,6 +66,36 @@ impl Columns {
         }
         fit_line(spans, width)
     }
+}
+
+fn version_pair(runtime: Option<&str>, client: Option<&str>, width: usize) -> String {
+    fn label(v: Option<&str>) -> &str {
+        let v = v.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("-");
+        v.strip_prefix('v')
+            .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(v)
+    }
+    let (r, c) = (label(runtime), label(client));
+    let budget = width.saturating_sub(1);
+    let left = budget
+        .saturating_sub(c.width().min(budget / 2))
+        .min(r.width());
+    format!("{}/{}", clip_str(r, left), clip_str(c, budget - left))
+}
+
+#[test]
+fn paired_versions_keep_order_and_unknowns() {
+    assert_eq!(
+        version_pair(Some("v1.4.0"), Some("v1.5.0"), 19),
+        "1.4.0/1.5.0"
+    );
+    assert_eq!(version_pair(None, Some("1.5.0"), 19), "-/1.5.0");
+    assert_eq!(version_pair(Some("ba4233477"), None, 19), "ba4233477/-");
+    assert_eq!(version_pair(None, None, 19), "-/-");
+    assert_eq!(
+        version_pair(Some("1234567890abcdefgh"), Some("1.4.0"), 12),
+        "12345…/1.4.0"
+    );
 }
 
 fn tokens(n: u64) -> String {
@@ -106,8 +135,7 @@ pub(super) fn session_lines(
         [
             "SESSION STATUS",
             "TENANT EMAIL",
-            "CLIENT",
-            "RUNTIME",
+            "RUNTIME/CLIENT",
             "TOKENS",
             "API EST $",
             "PROVIDER/MODEL",
@@ -202,16 +230,16 @@ pub(super) fn session_lines(
             .max_by_key(|w| w.connected_at_unix_s)
             .and_then(|w| w.workdir.as_deref())
             .unwrap_or("-");
+        let versions = version_pair(
+            usage.and_then(|u| u.runtime_version.as_deref()),
+            usage.and_then(|u| u.client_version.as_deref()),
+            columns.0[2],
+        );
         let mut line = columns.row(
             [
                 &label,
                 tenant_email(snap, tenant),
-                usage
-                    .and_then(|u| u.client_version.as_deref())
-                    .unwrap_or("-"),
-                usage
-                    .and_then(|u| u.runtime_version.as_deref())
-                    .unwrap_or("-"),
+                &versions,
                 tokens.as_deref().unwrap_or("-"),
                 cost.as_deref().unwrap_or("-"),
                 &route,
