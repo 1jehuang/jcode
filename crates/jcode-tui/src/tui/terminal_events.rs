@@ -84,6 +84,48 @@ impl ColorReports {
         }
     }
 
+    /// A missing terminator makes trailing hex keys ambiguous. Terminal
+    /// replies normally use the same precision for every channel, so keep
+    /// that complete prefix and replay any extra keys if no terminator arrives.
+    /// Explicitly terminated replies may still use mixed channel widths.
+    fn completed_uniform_color_len(&self) -> Option<usize> {
+        let (rgb, count) = if let Some(rgb) = self.body.strip_prefix("11;rgb:") {
+            (rgb, 3)
+        } else {
+            (self.body.strip_prefix("11;rgba:")?, 4)
+        };
+        let mut components = rgb.split('/');
+        let width = components.next()?.len();
+        if width == 0
+            || !(1..count - 1).all(|_| components.next().is_some_and(|c| c.len() == width))
+        {
+            return None;
+        }
+        let last = components.next()?;
+        if components.next().is_some() || last.len() < width {
+            return None;
+        }
+        Some(self.body.len() - (last.len() - width))
+    }
+
+    fn finish_unterminated(&mut self) {
+        let body_end = self
+            .completed_uniform_color_len()
+            .unwrap_or(self.body.len());
+        if let Some(mode) = parse_background_report(&self.body[..body_end]) {
+            self.mode = Some(mode);
+        }
+        let extra = self.body.len() - body_end;
+        if extra > 0 {
+            // held contains one event per ASCII body character, possibly
+            // followed by a split ESC that is not part of the color body.
+            let end = self.held.len() - usize::from(self.split_escape);
+            self.ready.extend(self.held.drain(end - extra..end));
+        }
+        self.expecting_until = None;
+        self.reset(false);
+    }
+
     fn reset(&mut self, replay: bool) {
         if replay {
             self.ready.extend(self.held.drain(..));
@@ -108,14 +150,20 @@ impl ColorReports {
     fn expire(&mut self, now: Instant) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
             // Replay an ordinary Alt+] chord, but never replay half a report.
-            self.reset(!self.recognized());
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
         }
     }
 
     fn push(&mut self, event: Event, now: Instant) {
         self.expire(now);
         let Event::Key(key) = &event else {
-            if !self.recognized() {
+            if self.recognized() && matches!(event, Event::Paste(_)) {
+                self.finish_unterminated();
+            } else if !self.recognized() {
                 self.reset(true);
             }
             self.ready.push_back(event);
@@ -143,7 +191,8 @@ impl ColorReports {
             }
             if self.recognized() {
                 let escape = self.held.pop();
-                self.reset(false);
+                self.split_escape = false;
+                self.finish_unterminated();
                 if let Some(escape) = escape {
                     self.ready.push_back(escape);
                 }
@@ -173,7 +222,11 @@ impl ColorReports {
         if key.code == KeyCode::Char(']')
             && (key.modifiers == KeyModifiers::ALT || console_introducer)
         {
-            self.reset(!self.recognized());
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
             self.started = Some(now);
             self.held.push(event);
             return;
@@ -200,9 +253,7 @@ impl ColorReports {
             && ch.is_ascii()
         {
             if self.recognized() && !self.accepts_color_character(ch) {
-                self.mode = parse_background_report(&self.body);
-                self.expecting_until = None;
-                self.reset(false);
+                self.finish_unterminated();
                 self.ready.push_back(event);
                 return;
             }
@@ -213,7 +264,11 @@ impl ColorReports {
                 self.reset(!self.recognized());
             }
         } else {
-            self.reset(!self.recognized());
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
             self.ready.push_back(event);
         }
     }

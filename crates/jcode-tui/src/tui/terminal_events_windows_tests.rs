@@ -34,6 +34,20 @@ fn text(value: &str) -> Vec<Event> {
         .collect()
 }
 
+fn explicit_terminators() -> [(&'static str, Vec<Event>); 3] {
+    [
+        ("BEL", vec![character('g', KeyModifiers::CONTROL)]),
+        (
+            "ST",
+            vec![
+                record(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press),
+                character('\\', KeyModifiers::NONE),
+            ],
+        ),
+        ("native ST", text("\\")),
+    ]
+}
+
 fn feed(filter: &mut ColorReports, events: &[Event], now: Instant) {
     for event in events {
         filter.push(event.clone(), now);
@@ -247,6 +261,76 @@ fn windows_partial_report_releases_first_invalid_color_character_immediately() {
 }
 
 #[test]
+fn windows_missing_bel_preserves_hex_leading_typing_for_all_channel_widths() {
+    let now = Instant::now();
+    for width in 1..=4 {
+        for channels in [3, 4] {
+            let component = "f".repeat(width);
+            let space = if channels == 3 { "rgb" } else { "rgba" };
+            let body = format!("]11;{space}:{}", vec![component; channels].join("/"));
+            for suffix in ["explain", "cafe", "abcdef", "ABCDEF"] {
+                // Exercise both contiguous input and a new batch arriving before
+                // any timeout. A missing BEL is not an invitation to eat hex text.
+                for fragmented in [false, true] {
+                    let mut filter = expecting(now);
+                    if fragmented {
+                        for ch in body.chars() {
+                            feed(&mut filter, &text(&ch.to_string()), now);
+                            assert!(filter.ready.is_empty(), "{body}");
+                        }
+                        for ch in suffix.chars() {
+                            feed(
+                                &mut filter,
+                                &text(&ch.to_string()),
+                                now + Duration::from_millis(1),
+                            );
+                        }
+                    } else {
+                        feed(&mut filter, &text(&format!("{body}{suffix}")), now);
+                    }
+                    // All-hex typing is indistinguishable from a wider final
+                    // component until a terminator, invalid character or timeout.
+                    if suffix.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                        filter.expire(now + REPORT_TIMEOUT);
+                    }
+                    assert_eq!(
+                        output(&mut filter),
+                        text(suffix),
+                        "{body}, suffix={suffix}, fragmented={fragmented}"
+                    );
+                    assert_eq!(filter.mode, Some(ThemeMode::Light), "{body}");
+                    filter.expire(now + REPORT_TIMEOUT);
+                    assert!(filter.ready.is_empty(), "late replay: {body}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn windows_explicit_terminators_preserve_hex_leading_typing_for_all_widths() {
+    let now = Instant::now();
+    for width in 1..=4 {
+        for channels in [3, 4] {
+            let component = "f".repeat(width);
+            let space = if channels == 3 { "rgb" } else { "rgba" };
+            let body = format!("]11;{space}:{}", vec![component; channels].join("/"));
+            for (terminator, terminator_events) in explicit_terminators() {
+                let mut filter = expecting(now);
+                for event in text(&body).into_iter().chain(terminator_events) {
+                    filter.push(event, now);
+                    assert!(filter.ready.is_empty(), "{body}, {terminator:?}");
+                }
+                let suffix = text("explain cafe abcdef ABCDEF");
+                feed(&mut filter, &suffix, now + Duration::from_millis(1));
+                assert_eq!(output(&mut filter), suffix, "{body}, {terminator:?}");
+                assert_eq!(filter.mode, Some(ThemeMode::Light), "{body}");
+            }
+        }
+    }
+}
+
+#[test]
 fn windows_expired_query_does_not_capture_literal_report_or_backslash() {
     let now = Instant::now();
     let mut filter = expecting(now);
@@ -255,4 +339,131 @@ fn windows_expired_query_does_not_capture_literal_report_or_backslash() {
     filter.expire(now + REPORT_TIMEOUT + PREFIX_TIMEOUT);
     assert_eq!(output(&mut filter), events);
     assert_eq!(filter.mode, None);
+}
+
+#[test]
+fn windows_explicit_terminators_preserve_mixed_channel_widths() {
+    let now = Instant::now();
+    // Components independently permit 1-4 hex digits. A native missing-BEL
+    // heuristic must not redefine the grammar of explicitly terminated replies.
+    for body in [
+        "]11;rgb:f/ff/fff",
+        "]11;rgb:ff/ff/ffff",
+        "]11;rgb:ffff/fff/f",
+        "]11;rgba:f/ff/fff/ffff",
+        "]11;rgba:ff/ff/ff/ffff",
+        "]11;rgba:ffff/fff/ff/f",
+    ] {
+        for (terminator, terminator_events) in explicit_terminators() {
+            let mut filter = expecting(now);
+            for event in text(body).into_iter().chain(terminator_events) {
+                filter.push(event, now);
+                assert!(filter.ready.is_empty(), "{body}, {terminator:?}");
+            }
+            let suffix = text("explain cafe abcdef ABCDEF");
+            feed(&mut filter, &suffix, now + Duration::from_millis(1));
+            assert_eq!(output(&mut filter), suffix, "{body}, {terminator:?}");
+            assert_eq!(filter.mode, Some(ThemeMode::Light), "{body}");
+        }
+    }
+}
+
+fn ambiguous_hex_tail() -> Vec<Event> {
+    vec![
+        character('A', KeyModifiers::SHIFT),
+        Event::Key(KeyEvent::new_with_kind_and_state(
+            KeyCode::Char('B'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+            KeyEventState::CAPS_LOCK,
+        )),
+    ]
+}
+
+#[test]
+fn windows_missing_bel_replays_exact_hex_events_before_input_boundaries() {
+    let now = Instant::now();
+    for body in ["]11;rgb:ff/ff/ff", "]11;rgba:ff/ff/ff/ff"] {
+        for boundary in [
+            Event::Paste("cafe /model".into()),
+            character('r', KeyModifiers::CONTROL),
+            record(KeyCode::Left, KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            let mut filter = expecting(now);
+            let mut expected = ambiguous_hex_tail();
+            feed(&mut filter, &text(body), now);
+            feed(&mut filter, &expected, now);
+            assert!(filter.ready.is_empty());
+            filter.push(boundary.clone(), now + Duration::from_millis(1));
+            expected.push(boundary);
+            assert_eq!(output(&mut filter), expected, "{body}");
+            assert_eq!(filter.mode, Some(ThemeMode::Light));
+            filter.expire(now + REPORT_TIMEOUT);
+            assert!(filter.ready.is_empty());
+        }
+    }
+}
+
+#[test]
+fn windows_missing_bel_replays_hex_tail_before_split_escape_mismatch() {
+    let now = Instant::now();
+    let mut filter = expecting(now);
+    let mut expected = ambiguous_hex_tail();
+    feed(&mut filter, &text("]11;rgb:ff/ff/ff"), now);
+    feed(&mut filter, &expected, now);
+    let escape = record(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press);
+    filter.push(escape.clone(), now + Duration::from_millis(1));
+    assert!(filter.ready.is_empty());
+    let mismatch = character('x', KeyModifiers::NONE);
+    filter.push(mismatch.clone(), now + Duration::from_millis(2));
+    expected.extend([escape, mismatch]);
+    assert_eq!(output(&mut filter), expected);
+    assert_eq!(filter.mode, Some(ThemeMode::Light));
+    assert!(filter.deadline().is_none());
+}
+
+#[test]
+fn windows_missing_bel_split_escape_timeout_replays_only_hex_tail() {
+    let now = Instant::now();
+    let mut filter = expecting(now);
+    let expected = ambiguous_hex_tail();
+    feed(&mut filter, &text("]11;rgba:ff/ff/ff/ff"), now);
+    feed(&mut filter, &expected, now);
+    filter.push(
+        record(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press),
+        now + Duration::from_millis(1),
+    );
+    assert!(filter.ready.is_empty());
+    // A held ESC may be a partial ST terminator, not a trailing hex key.
+    filter.expire(now + REPORT_TIMEOUT);
+    assert_eq!(output(&mut filter), expected);
+    assert_eq!(filter.mode, Some(ThemeMode::Light));
+    assert!(filter.deadline().is_none());
+    let command = text("/help");
+    feed(&mut filter, &command, now + REPORT_TIMEOUT);
+    assert_eq!(output(&mut filter), command);
+}
+
+#[test]
+fn windows_new_report_replays_prior_hex_tail_and_still_parses_reply() {
+    let now = Instant::now();
+    let mut filter = expecting(now);
+    let expected = ambiguous_hex_tail();
+    feed(&mut filter, &text("]11;rgb:ff/ff/ff"), now);
+    feed(&mut filter, &expected, now);
+    assert!(filter.ready.is_empty());
+    filter.push(
+        character(']', KeyModifiers::ALT),
+        now + Duration::from_millis(1),
+    );
+    assert_eq!(output(&mut filter), expected);
+    assert_eq!(filter.mode, Some(ThemeMode::Light));
+    feed(
+        &mut filter,
+        &text("11;rgb:00/00/00\\"),
+        now + Duration::from_millis(2),
+    );
+    assert!(filter.ready.is_empty());
+    assert_eq!(filter.mode, Some(ThemeMode::Dark));
+    assert!(filter.deadline().is_none());
 }
