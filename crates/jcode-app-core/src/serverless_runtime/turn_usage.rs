@@ -92,18 +92,15 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
 }
 
 fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
-    let mut tokens = (!attempts.is_empty()).then_some(0u64);
+    let mut input_tokens = (!attempts.is_empty()).then_some(0u64);
+    let mut output_tokens = input_tokens;
     let mut cost = (!attempts.is_empty()).then_some(0.0);
     for a in attempts {
-        let (Some(input), Some(output)) = (a.input, a.output) else {
-            tokens = None;
-            cost = None;
-            break;
-        };
-        let prompt = crate::compaction::effective_context_tokens_from_usage(
-            provider, input, a.read, a.write,
-        );
-        tokens = tokens.and_then(|n| n.checked_add(prompt)?.checked_add(output));
+        let prompt = a.input.map(|input| {
+            crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
+        });
+        input_tokens = input_tokens.and_then(|n| n.checked_add(prompt?));
+        output_tokens = output_tokens.and_then(|n| n.checked_add(a.output?));
         // API-equivalent list price, even for an OAuth/subscription account.
         let source = match provider {
             "anthropic" => Some("claude:api-key"),
@@ -116,8 +113,8 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
                     + crate::provider::pricing::metered_usage_cost_usd(
                         source?,
                         &a.model,
-                        input,
-                        output,
+                        a.input?,
+                        a.output?,
                         a.read.unwrap_or(0),
                         a.write.unwrap_or(0),
                     )?,
@@ -125,8 +122,12 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         });
     }
     TurnUsage {
+        execution_env: None,
+        execution_env_local: None,
         model: attempts.last().map_or(model, |a| &a.model).to_owned(),
-        tokens,
+        tokens: input_tokens.and_then(|n| n.checked_add(output_tokens?)),
+        input_tokens,
+        output_tokens,
         api_cost_usd: cost,
     }
 }
@@ -168,6 +169,10 @@ mod tests {
         })
         .await;
         assert_eq!(totals.model, "claude-sonnet-4-5");
+        assert_eq!(
+            (totals.input_tokens, totals.output_tokens),
+            (Some(127), Some(6))
+        );
         assert_eq!(totals.tokens, Some(133));
         assert!((totals.api_cost_usd.unwrap() - 0.000417).abs() < 1e-12);
     }
@@ -193,6 +198,10 @@ mod tests {
             ),
         )
         .await;
+        assert_eq!(
+            (partial.input_tokens, partial.output_tokens),
+            (Some(27), None)
+        );
         assert_eq!((partial.tokens, partial.api_cost_usd), (None, None));
     }
 }

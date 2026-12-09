@@ -515,3 +515,39 @@ fn peer_rewind_preserves_held_prompts_and_refreshes_loaded_history() {
         });
     }
 }
+
+#[test]
+fn checkpoint_dialog_survives_master_queue_frame_layout() {
+    for queued in [false, true] {
+        let mut app = client();
+        if queued {
+            app.queued_messages.push("next task".into());
+        }
+        app.dialog = Some(crate::tui::dialog::Dialog::rewind_loading());
+        app.apply_rewind_checkpoints(vec![crate::protocol::RewindCheckpoint {
+            id: "render-checkpoint".into(),
+            target_kind: Default::default(),
+            message_index: 1,
+            prompt: "rendered rewind checkpoint".into(),
+            timestamp: None,
+            can_restore_files: false,
+            changed_file_count: 0,
+        }]);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &app))
+            .unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            rendered.contains("rendered rewind checkpoint"),
+            "checkpoint picker missing from actual frame, queued={queued}: {rendered}"
+        );
+    }
+}

@@ -66,6 +66,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            submitting_client_env: None,
             route: None,
             allow_account_failover: false,
             reasoning_effort: None,
@@ -156,17 +157,23 @@ mod tests {
             model: "claude-opus-5-5".into(),
             api_method: Some("claude-oauth@claude-otter".into()),
         });
-        let expected = serde_json::to_value(expected_context).unwrap();
+        let mut expected = serde_json::to_value(expected_context).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut worker = BufReader::new(stream);
-            assert!(
-                headers(&mut worker)
-                    .await
-                    .starts_with("POST /v1/sessions/native-session/worker ")
-            );
+            let head = headers(&mut worker).await;
+            assert!(head.starts_with("POST /v1/sessions/native-session/worker "));
+            let id = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case(jcode_serverless::gateway::CLIENT_ENV_HEADER))
+                .unwrap()
+                .1
+                .trim();
+            expected["submitting_client_env"] =
+                uuid::Uuid::parse_str(id).unwrap().to_string().into();
             worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut health = BufReader::new(stream);
@@ -279,6 +286,7 @@ mod tests {
             "anthropic",
             "prompt",
             Some(TurnContext {
+                submitting_client_env: None,
                 allow_account_failover: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),
                 route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {

@@ -118,6 +118,17 @@ impl MultiProvider {
         chars: usize,
         tokens: usize,
     ) -> Option<ProviderFailoverPrompt> {
+        self.pool_prompt_before_priority(from, reason, chars, tokens, None)
+    }
+
+    pub(super) fn pool_prompt_before_priority(
+        &self,
+        from: ActiveProvider,
+        reason: String,
+        chars: usize,
+        tokens: usize,
+        cutoff: Option<u32>,
+    ) -> Option<ProviderFailoverPrompt> {
         let from_provider = Self::provider_key(from);
         let from_label = self.selected_account_for_provider(from).or_else(|| {
             self.provider_uses_oauth_accounts(from)
@@ -260,7 +271,7 @@ impl MultiProvider {
         let configured_model = crate::config::Config::load().provider.default_model;
         let target = order
             .into_iter()
-            .filter(|key| *key != source_key)
+            .filter(|key| *key != source_key && cutoff.is_none_or(|tier| pool.priority(key) < tier))
             .find_map(|key| {
                 let group: Vec<_> = candidates
                     .iter()

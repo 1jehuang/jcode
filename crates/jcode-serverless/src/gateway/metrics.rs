@@ -98,9 +98,14 @@ pub struct VaultTenantSummary {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_hardware: Option<TenantHardwareSnapshot>,
     pub ok: bool,
     #[serde(default)]
-    pub version: String,
+    pub version: String, // Deployment revision retained for existing status consumers.
+    /// Semantic version of the running gateway, independent of the deployment revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_semver: Option<String>,
     #[serde(default)]
     pub binary_updated_at_unix_s: Option<u64>,
     pub uptime_secs: u64,
@@ -121,6 +126,8 @@ pub struct GatewayStatusSnapshot {
     pub session_usage: Vec<SessionUsageSnapshot>,
     #[serde(default)]
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_entitlements: Vec<TenantEntitlementSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -291,6 +298,7 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) hardware: super::hardware::Hardware,
     pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
     pub(super) proxy_endpoint: String,
@@ -303,6 +311,7 @@ pub(super) struct GatewayMetrics {
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
     pub(super) session_usage: super::session_usage::UsageRecords,
+    entitlement_cache: usage::EntitlementCache,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -314,7 +323,11 @@ pub(super) struct GatewayMetrics {
 
 impl GatewayMetrics {
     pub(super) fn new(proxy_endpoint: String, storage_root: PathBuf) -> Self {
+        let stored = super::inventory::stored_sessions(&storage_root);
+        let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
+        session_usage.backfill(&storage_root, &stored);
         Self {
+            hardware: Default::default(),
             idle: Default::default(),
             started_at: Instant::now(),
             proxy_endpoint,
@@ -326,10 +339,11 @@ impl GatewayMetrics {
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
-            session_usage: super::session_usage::UsageRecords::load(&storage_root),
+            session_usage,
+            entitlement_cache: Default::default(),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
-            closed_sessions: Self::load_closed(&storage_root),
+            closed_sessions: Self::load_closed(&storage_root, stored),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
@@ -337,7 +351,10 @@ impl GatewayMetrics {
         }
     }
 
-    fn load_closed(root: &std::path::Path) -> Vec<ClosedSessionSnapshot> {
+    fn load_closed(
+        root: &std::path::Path,
+        stored: Vec<(String, String)>,
+    ) -> Vec<ClosedSessionSnapshot> {
         let mut rows: Vec<ClosedSessionSnapshot> =
             match std::fs::File::open(root.join("closed_sessions.json")) {
                 Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
@@ -355,16 +372,13 @@ impl GatewayMetrics {
             .iter()
             .map(|c| (c.tenant_id.clone(), c.session_id.clone()))
             .collect();
-        rows.extend(
-            super::inventory::stored_sessions(root)
-                .into_iter()
-                .filter(|key| !known.contains(key))
-                .map(|(tenant_id, session_id)| ClosedSessionSnapshot {
-                    tenant_id,
-                    session_id,
-                    closed_at_unix_s: None,
-                }),
-        );
+        rows.extend(stored.into_iter().filter(|key| !known.contains(key)).map(
+            |(tenant_id, session_id)| ClosedSessionSnapshot {
+                tenant_id,
+                session_id,
+                closed_at_unix_s: None,
+            },
+        ));
         rows
     }
 
@@ -466,16 +480,7 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = match jcode_env::var("JCODE_RUNTIME_VERSION") {
-            Ok(value) if !value.trim().is_empty() => value,
-            Ok(_) | Err(std::env::VarError::NotPresent) => {
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-            Err(error) => {
-                eprintln!("gateway runtime version unavailable: {error}");
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-        };
+        let version = deployment_revision();
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
@@ -484,8 +489,13 @@ impl GatewayMetrics {
             }
         };
         GatewayStatusSnapshot {
+            tenant_hardware: authenticated_admin.then(|| {
+                self.hardware
+                    .snapshot(std::path::Path::new(&self.storage_root))
+            }),
             ok: true,
             version,
+            runtime_semver: Some(jcode_build_meta::semver().to_owned()),
             binary_updated_at_unix_s,
             uptime_secs: self.started_at.elapsed().as_secs(),
             proxy_endpoint: self.proxy_endpoint.clone(),
@@ -501,6 +511,10 @@ impl GatewayMetrics {
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
             session_usage: self.session_usage.snapshot(authenticated_admin),
+            tenant_entitlements: self.entitlement_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -571,12 +585,25 @@ mod closure_tests {
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();
+        assert!(legacy.get("tenant_entitlements").is_none());
+        legacy.as_object_mut().unwrap().remove("runtime_semver");
         legacy.as_object_mut().unwrap().remove("closed_sessions");
-        assert!(
-            serde_json::from_value::<GatewayStatusSnapshot>(legacy)
-                .unwrap()
-                .closed_sessions
-                .is_empty()
-        );
+        let legacy: GatewayStatusSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.closed_sessions.is_empty());
+        assert!(legacy.tenant_entitlements.is_empty());
+        assert_eq!(legacy.runtime_semver, None);
+    }
+}
+
+pub(super) fn deployment_revision() -> String {
+    match jcode_env::var("JCODE_RUNTIME_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) => {
+            eprintln!("gateway runtime version unavailable: {error}");
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
     }
 }

@@ -1160,7 +1160,7 @@ fn handle_server_event_inner(
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
                 let (rate_limit_line, nudged) =
                     app.rate_limit_notice_with_nudge(reset_duration.as_secs());
-                app.push_display_message(DisplayMessage::system(rate_limit_line));
+                app.push_turn_notice(DisplayMessage::system(rate_limit_line), &message);
                 if !nudged {
                     if is_system {
                         app.set_status_notice("Rate limited; queued system retry");
@@ -1194,14 +1194,10 @@ fn handle_server_event_inner(
                 }
             });
             if !is_failover_prompt {
-                app.push_display_message(DisplayMessage {
-                    role: "error".to_string(),
-                    content: App::compact_provider_failure(&message),
-                    tool_calls: vec![],
-                    duration_secs: None,
-                    title: None,
-                    tool_data: None,
-                });
+                app.push_turn_notice(
+                    DisplayMessage::error(App::compact_provider_failure(&message)),
+                    &message,
+                );
             }
             app.is_processing = false;
             app.status = ProcessingStatus::Idle;

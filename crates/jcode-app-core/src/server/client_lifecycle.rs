@@ -2331,6 +2331,13 @@ pub(super) async fn handle_client(
                         } else { serde_json::json!({"signed_in": false, "status": "not_signed_in"}) };
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
                     }
+                    if parsed == jcode_harness_api::RuntimeCommand::Usage {
+                        // Account usage never needs the session lock, so it
+                        // stays available while a turn is retrying.
+                        let (anthropic, openai) = super::account_usage::runtime_snapshot().await;
+                        let message = super::runtime_commands::usage_report(&anthropic, &openai);
+                        return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
+                    }
                     let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
                     super::runtime_commands::execute(&mut guard, parsed, &args, swarm_enabled, serde_json::Value::Null).await
                 }.await;
