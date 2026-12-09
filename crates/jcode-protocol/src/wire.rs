@@ -944,7 +944,10 @@ pub enum Request {
 }
 
 mod events;
-pub use events::{AccountUsageSnapshot, AccountUsageWindow, ServerEvent, TurnIdentity};
+pub use events::{
+    AccountUsageRecovery, AccountUsageSnapshot, AccountUsageWindow, ServerEvent, TurnIdentity,
+    UsageRecoveryCursor,
+};
 
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

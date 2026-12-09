@@ -52,12 +52,11 @@ impl Agent {
 
         'turn_loop: loop {
             self.ensure_creation_policy_provider()?;
-            // Never open a new provider request after a cancel. Several paths
-            // `continue` this loop (compaction retry, incomplete/stranded
-            // continuation, empty-response recovery, soft-interrupt injection),
-            // and without this check an Esc that landed during a stream could
-            // be followed by another full request, which looks to the user like
-            // the interrupt was ignored (issue #732, regression of #428).
+            // Never open a new provider request after a cancel. Several paths `continue`
+            // this loop (compaction retry, incomplete/stranded continuation, empty-response
+            // recovery, soft-interrupt injection), and without this check an Esc that
+            // landed during a stream could be followed by another full request, which looks
+            // to the user like the interrupt was ignored (issue #732, regression of #428).
             if self.is_graceful_shutdown() {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
@@ -238,7 +237,7 @@ impl Agent {
                                 Err(e) => {
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
-                                        self.record_failed_account_route(&err_chain);
+                                        self.record_failed_account_route(&err_chain, false);
                                         context_limit_retries += 1;
                                         if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
                                             logging::warn(
@@ -278,7 +277,7 @@ impl Agent {
                                             NetworkRecoveryAction::GiveUp => {}
                                         }
                                     }
-                                    self.record_failed_account_route(&err_chain);
+                                    self.record_failed_account_route(&err_chain, false);
                                     return Err(e);
                                 }
                             }
@@ -462,7 +461,7 @@ impl Agent {
                         usage_recorder.finish();
                         let err_str = crate::util::format_error_chain(&e);
                         if self.try_auto_compact_after_context_limit(&err_str) {
-                            self.record_failed_account_route(&err_str);
+                            self.record_failed_account_route(&err_str, true);
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
                                 self,
@@ -529,7 +528,7 @@ impl Agent {
                                 NetworkRecoveryAction::GiveUp => {}
                             }
                         }
-                        self.record_failed_account_route(&err_str);
+                        self.record_failed_account_route(&err_str, true);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,
@@ -1183,6 +1182,7 @@ impl Agent {
                                 NetworkRecoveryAction::GiveUp => {}
                             }
                         }
+                        self.record_failed_account_route(&message, true);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,

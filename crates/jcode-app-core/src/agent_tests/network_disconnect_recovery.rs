@@ -348,3 +348,100 @@ async fn blocking_run_turn_waits_for_network_and_resumes() {
     assert_eq!(*calls.lock().unwrap(), 2);
     assert_eq!(output, "blocking turn recovered");
 }
+
+#[derive(Clone)]
+struct LateQuotaProvider;
+
+#[async_trait]
+impl Provider for LateQuotaProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Ok(Box::pin(futures::stream::iter(vec![
+            Ok(StreamEvent::ConnectionPhase {
+                phase: jcode_message_types::ConnectionPhase::WaitingForResponse,
+            }),
+            Ok(StreamEvent::Error {
+                message: "usage_limit_reached; resets in 1h".into(),
+                retry_after_secs: Some(3600),
+            }),
+        ])))
+    }
+
+    fn name(&self) -> &str {
+        "OpenAI"
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        Some("late-stream-quota-test".into())
+    }
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        Some(jcode_provider_core::ResolvedCredential::Oauth)
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn late_quota_stream_error_records_recovery_for_both_loops() {
+    let _guard = crate::storage::lock_test_env();
+    for streaming in [true, false] {
+        let previous = crate::provider::record_provider_rejection_for_account_label(
+            "openai",
+            Some("late-stream-quota-test"),
+            "usage_limit_reached",
+        )
+        .unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(LateQuotaProvider);
+        let registry = Registry::new(provider.clone()).await;
+        let mut agent = Agent::new(provider, registry);
+        let lease = agent.claim_server_turn().unwrap();
+        let pin = lease.publication_pin();
+        assert!(pin.usage_recovery_cursor().is_none());
+        let error = if streaming {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            agent
+                .run_reserved_streaming_mpsc(&lease, "continue", Vec::new(), None, tx, None)
+                .await
+        } else {
+            agent.add_message(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "continue".into(),
+                    cache_control: None,
+                }],
+            );
+            agent.run_turn(false).await.map(|_| ())
+        }
+        .expect_err("structured quota error must end the turn");
+        assert_eq!(
+            error
+                .downcast_ref::<StreamError>()
+                .unwrap()
+                .retry_after_secs,
+            Some(3600)
+        );
+        let cursor = pin
+            .usage_recovery_cursor()
+            .expect("late quota denial must reach the turn envelope");
+        assert!(
+            cursor.sequence > previous.sequence,
+            "a real provider reply must advance the previous account denial"
+        );
+        assert_eq!(
+            crate::provider::record_provider_rejection_for_account_label(
+                "openai",
+                Some("late-stream-quota-test"),
+                "usage_limit_reached"
+            ),
+            Some(cursor)
+        );
+        crate::provider::models::clear_openai_provider_unavailability_for_account_label(Some(
+            "late-stream-quota-test",
+        ));
+    }
+}

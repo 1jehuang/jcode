@@ -101,6 +101,7 @@ fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
+    usage_recovery: Option<crate::protocol::UsageRecoveryCursor>,
 ) -> bool {
     // Pure presence/catalog/telemetry traffic must not defeat a 30-minute idle
     // period. Every other event may mutate the transcript or start active work.
@@ -366,9 +367,7 @@ fn handle_server_event_inner(
         ServerEvent::ToolStart { id, name } => {
             app.streaming.response_output.tool();
             app.usage_reset.openai_quota_rejected = false;
-            // Tool-call JSON is provider-generated output and is included in output-token
-            // usage. Keep the TPS timer running until the server reports ToolExec; actual
-            // tool execution time is excluded after that point.
+            // Count provider-generated tool-call JSON in TPS until ToolExec.
             app.resume_streaming_tps();
             app.clear_active_experimental_feature_notice();
             remote.handle_tool_start(&id, &name);
@@ -403,9 +402,7 @@ fn handle_server_event_inner(
             // A reconnect can resume during execution, without replaying the
             // ToolStart event that normally marks this response as tool work.
             app.streaming.response_output.tool();
-            // Provider output generation for this tool call is complete, but final usage
-            // snapshots often arrive later. Keep collecting deltas while excluding tool
-            // runtime from the elapsed TPS denominator.
+            // Collect late usage deltas while excluding tool runtime from TPS.
             app.pause_streaming_tps(true);
             let parsed_input = remote.get_tool_input(&id);
             let tool_call = ToolCall {
@@ -1138,8 +1135,8 @@ fn handle_server_event_inner(
                 crate::provider::parse_failover_prompt_message(&message).is_some();
             let is_permanent_refresh_rejection =
                 crate::auth::refresh_state::error_is_permanent_rejection(&message);
-            let is_definitive_exhaustion =
-                jcode_provider_core::is_definitive_usage_exhaustion(&message);
+            let (is_definitive_exhaustion, subscription_route) =
+                app.classify_usage_exhaustion(&message);
             let reset_duration =
                 if is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion
                 {
@@ -1149,9 +1146,8 @@ fn handle_server_event_inner(
                         .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
                         .or_else(|| parse_rate_limit_error(&message))
                 };
-            // A stale reset or a limit that never clears must not resend the
-            // same turn forever. Rate-limit holds share the per-turn retry
-            // budget, which begin_remote_send carries across resends.
+            // Rate-limit holds share the per-turn retry budget, which
+            // begin_remote_send carries across resends.
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
@@ -1165,6 +1161,7 @@ fn handle_server_event_inner(
                 })
             {
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
+                app.watch_usage_recovery(subscription_route, usage_recovery);
                 let (rate_limit_line, nudged) =
                     app.rate_limit_notice_with_nudge(reset_duration.as_secs());
                 app.push_turn_notice(DisplayMessage::system(rate_limit_line), &message);
@@ -2703,13 +2700,7 @@ fn handle_server_event_inner(
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             true
         }
-        ServerEvent::AccountUsage {
-            anthropic, openai, ..
-        } => {
-            crate::usage::set_remote_account_usage(anthropic, openai);
-            crate::tui::ui::prepare::invalidate_header_prep_cache();
-            true
-        }
+        usage @ ServerEvent::AccountUsage { .. } => app.apply_account_usage(usage),
         ServerEvent::ModelUsageUpdated { route } => {
             for cached in &mut app.remote_model_options {
                 if cached.model == route.model

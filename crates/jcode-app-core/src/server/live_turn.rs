@@ -515,7 +515,19 @@ mod durable_error_tests {
             loop {
                 let event = event_rx.recv().await.expect("live turn event stream");
                 let payload = match event {
-                    ServerEvent::TurnEvent { event, .. } => *event,
+                    ServerEvent::TurnEvent {
+                        event,
+                        usage_recovery,
+                        ..
+                    } => {
+                        if matches!(*event, ServerEvent::Error { .. }) {
+                            assert!(
+                                usage_recovery.is_none(),
+                                "unrelated failures cannot invent a quota denial"
+                            );
+                        }
+                        *event
+                    }
                     event => event,
                 };
                 match payload {

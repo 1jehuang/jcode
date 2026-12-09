@@ -66,22 +66,59 @@ pub fn record_provider_unavailable_for_account_label(
     record_provider_unavailable_for_key(provider_runtime_scope_key(provider, label), reason);
 }
 
-pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
-    if key.trim().is_empty() {
-        return;
-    }
+/// A locally rejected request reuses the denial that caused its cooldown.
+/// Preserve its timestamps, including while a rejection waits to be handled.
+pub fn record_provider_rejection_for_account_label(
+    provider: &str,
+    label: Option<&str>,
+    reason: &str,
+) -> Option<jcode_protocol::UsageRecoveryCursor> {
+    record_provider_failure(provider_runtime_scope_key(provider, label), reason, true)
+}
 
-    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
-        unavailable.insert(
-            key,
-            RuntimeProviderUnavailability {
-                reason: reason.trim().to_string(),
-                recorded_at: Instant::now(),
-                observed_at: SystemTime::now(),
-            },
-        );
-        crate::provider::bump_catalog_generation();
+/// A real provider reply creates a fresh denial and fences earlier usage probes.
+pub fn record_provider_response_failure_for_account_label(
+    provider: &str,
+    label: Option<&str>,
+    reason: &str,
+) -> Option<jcode_protocol::UsageRecoveryCursor> {
+    record_provider_failure(provider_runtime_scope_key(provider, label), reason, false)
+}
+
+pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
+    drop(record_provider_failure(key, reason, false));
+}
+
+fn record_provider_failure(
+    key: String,
+    reason: &str,
+    preserve_existing: bool,
+) -> Option<jcode_protocol::UsageRecoveryCursor> {
+    if key.trim().is_empty() {
+        return None;
     }
+    let mut unavailable = match ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
+        Ok(unavailable) => unavailable,
+        Err(error) => {
+            crate::logging::warn(&format!("Provider availability lock poisoned: {error}"));
+            return None;
+        }
+    };
+    if preserve_existing && let Some(entry) = unavailable.get(&key) {
+        return Some(entry.recovery_cursor.clone());
+    }
+    let cursor = crate::usage::record_usage_denial(&key);
+    unavailable.insert(
+        key,
+        RuntimeProviderUnavailability {
+            reason: reason.trim().to_string(),
+            recorded_at: Instant::now(),
+            observed_at: SystemTime::now(),
+            recovery_cursor: cursor.clone(),
+        },
+    );
+    crate::provider::bump_catalog_generation();
+    Some(cursor)
 }
 
 pub fn clear_provider_unavailable_for_account(provider: &str) {
@@ -160,9 +197,15 @@ fn is_quota_failure(reason: &str) -> bool {
     {
         return false;
     }
-    ["quota", "usage_limit", "usage limit", "usage exhausted"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    [
+        "quota",
+        "usage_limit",
+        "usage limit",
+        "usage exhausted",
+        "out of usage",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// Clear the quota cooldown for the exact OpenAI account that was reset, even
@@ -241,6 +284,54 @@ mod quota_recovery_tests {
     use super::*;
 
     #[test]
+    fn local_rejections_preserve_cooldown_deadline_and_denial_order() {
+        for provider in ["openai", "claude"] {
+            let label = "local-rejection-cooldown-test";
+            let key = provider_runtime_scope_key(provider, Some(label));
+            record_provider_unavailable_for_account_label(
+                provider,
+                Some(label),
+                "authentication failed",
+            );
+            let original = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.read().unwrap()[&key].clone();
+            for _ in 0..3 {
+                assert_eq!(
+                    record_provider_rejection_for_account_label(
+                        provider,
+                        Some(label),
+                        "authentication failed (runtime-error, 1s ago)"
+                    ),
+                    Some(original.recovery_cursor.clone())
+                );
+            }
+            let after = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.read().unwrap()[&key].clone();
+            assert_eq!(after.recorded_at, original.recorded_at);
+            assert_eq!(after.observed_at, original.observed_at);
+            assert_eq!(after.reason, original.reason);
+            ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS
+                .write()
+                .unwrap()
+                .get_mut(&key)
+                .unwrap()
+                .recorded_at = Instant::now()
+                - PROVIDER_RUNTIME_UNAVAILABLE_TTL
+                - std::time::Duration::from_secs(1);
+            assert_eq!(
+                record_provider_rejection_for_account_label(
+                    provider,
+                    Some(label),
+                    "authentication failed"
+                ),
+                Some(original.recovery_cursor)
+            );
+            assert!(
+                runtime_provider_unavailability_for_key(&key).is_none(),
+                "local rejections cannot revive an expired cooldown"
+            );
+        }
+    }
+
+    #[test]
     fn pool_cooldown_snapshot_is_stable_account_scoped_and_expires() {
         let label = "routing-cooldown-snapshot-test";
         let key = format!("claude:{label}");
@@ -255,6 +346,7 @@ mod quota_recovery_tests {
                     reason: "429 quota exhausted".into(),
                     recorded_at: Instant::now(),
                     observed_at,
+                    recovery_cursor: crate::usage::usage_recovery_cursor(),
                 },
             );
         let expected = (1234 + PROVIDER_RUNTIME_UNAVAILABLE_TTL.as_secs()) * 1000;
@@ -367,6 +459,7 @@ mod quota_recovery_tests {
             "usage_limit_reached",
             "usage limit reached",
             "quota exhausted",
+            "account is out of usage",
         ] {
             assert!(is_quota_failure(reason), "{reason}");
         }

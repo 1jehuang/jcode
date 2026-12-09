@@ -124,10 +124,10 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
     needs_redraw |= app.poll_pending_startup_transcript();
+    needs_redraw |= app.poll_usage_reset();
+    let focused = app.client_focused() || app.usage_reset.limit_wait.is_some();
     if remote.has_loaded_history()
-        && let Err(error) = remote
-            .poll_account_usage_for_focus(app.client_focused())
-            .await
+        && let Err(error) = remote.poll_account_usage_for_focus(focused).await
     {
         crate::logging::warn(&format!("Failed to request daemon account usage: {error}"));
     }
@@ -140,7 +140,6 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
     }
     needs_redraw |= app.retire_expired_status_notice();
-    needs_redraw |= app.poll_usage_reset();
     needs_redraw |= app.poll_cloud_job();
     if app.take_cloud_remote_interrupt() {
         if let Err(error) = remote.cancel_with_reason("cloud_handoff_ready").await {
@@ -229,6 +228,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         let event = match app.deferred_stream_done_identity.clone() {
             Some(identity) => crate::protocol::ServerEvent::TurnEvent {
                 identity,
+                usage_recovery: None,
                 event: Box::new(event),
             },
             None => event,

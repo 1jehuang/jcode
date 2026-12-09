@@ -252,25 +252,12 @@ jobs:
         if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
         run: bash scripts/install_justrust_hosted_ci.sh
 
-      - name: Install mold linker (Linux)
-        if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mold
-
       - name: Build
         shell: bash
         env:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
-          mkdir -p .cargo
-          if [ "$RUNNER_OS" = "Linux" ] && [ -z "${JCODE_API_KEY:-}" ]; then
-            cat > .cargo/config.toml << 'EOF'
-          [target.x86_64-unknown-linux-gnu]
-          linker = "clang"
-          rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-          EOF
-          fi
+          # Stable Rust supplies the Linux linker without a distro mold package.
           # NOTE: intentionally NOT exporting RUSTC_WRAPPER=sccache here. Only this
           # step used sccache while the later `cargo test --no-run` steps did not,
           # so sccache emitted rlibs/rmetas stamped `<unknown rustc version>` that

@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// Causal order within one daemon lifetime, independent of host clocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRecoveryCursor {
+    pub daemon: String,
+    pub sequence: u64,
+}
+
+/// A live quota probe that confirmed headroom for one account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUsageRecovery {
+    pub provider: String,
+    pub account_label: String,
+    /// Zero prevents legacy clients from treating this as a wall-clock confirmation.
+    #[serde(default)]
+    pub checked_at_unix_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<UsageRecoveryCursor>,
+}
+
 /// A provider-reported account limit beyond the two legacy quota slots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountUsageWindow {
@@ -70,6 +89,15 @@ mod account_usage_tests {
             id: 71,
             anthropic: vec![snapshot.clone()],
             openai: Vec::new(),
+            recoveries: vec![AccountUsageRecovery {
+                provider: "openai".into(),
+                account_label: "remote-account".into(),
+                checked_at_unix_ms: 0,
+                cursor: Some(UsageRecoveryCursor {
+                    daemon: "daemon-id".into(),
+                    sequence: 17,
+                }),
+            }],
         };
         let decoded: ServerEvent =
             serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
@@ -77,6 +105,7 @@ mod account_usage_tests {
             id,
             anthropic,
             openai,
+            recoveries,
         } = decoded
         else {
             panic!("wrong response")
@@ -84,6 +113,15 @@ mod account_usage_tests {
         assert_eq!(id, 71);
         assert_eq!(anthropic, vec![snapshot.clone()]);
         assert!(openai.is_empty());
+        assert_eq!(recoveries[0].cursor.as_ref().unwrap().sequence, 17);
+        assert_eq!(recoveries[0].checked_at_unix_ms, 0);
+        let legacy: ServerEvent = serde_json::from_value(serde_json::json!({
+            "type": "account_usage", "id": 71, "anthropic": [], "openai": []
+        }))
+        .unwrap();
+        assert!(
+            matches!(legacy, ServerEvent::AccountUsage { recoveries, .. } if recoveries.is_empty())
+        );
         let mut legacy = serde_json::to_value(&snapshot).unwrap();
         legacy.as_object_mut().unwrap().remove("additional_windows");
         let legacy: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
@@ -122,6 +160,9 @@ pub enum ServerEvent {
     TurnEvent {
         identity: TurnIdentity,
         event: Box<ServerEvent>,
+        /// Recovery fence for a failed turn. Older daemons omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage_recovery: Option<UsageRecoveryCursor>,
     },
     /// Serialized todo card snapshot containing todos, plan, and goals.
     #[serde(rename = "todos")]
@@ -139,6 +180,8 @@ pub enum ServerEvent {
         id: u64,
         anthropic: Vec<AccountUsageSnapshot>,
         openai: Vec<AccountUsageSnapshot>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recoveries: Vec<AccountUsageRecovery>,
     },
     #[serde(rename = "runtime_command_result")]
     RuntimeCommandResult {
