@@ -954,3 +954,34 @@ fn detects_dynamic_loader_paths_and_ignores_real_jcode_binaries() {
         "/home/user/.jcode/builds/versions/1.0.1/jcode-linux-x86_64.bin"
     )));
 }
+
+#[test]
+fn source_labels_track_changes_but_ignore_ignored_inputs() {
+    let repo = create_git_repo_fixture();
+    let initial = current_source_state(repo.path()).expect("initial source");
+    let unchanged = current_source_state(repo.path()).expect("unchanged source");
+    assert!(!initial.dirty);
+    assert_eq!(initial.fingerprint, unchanged.fingerprint);
+    assert_eq!(initial.version_label, unchanged.version_label);
+
+    std::fs::write(repo.path().join("Cargo.toml"), "[workspace]\n").expect("change tracked source");
+    let changed = current_source_state(repo.path()).expect("changed source");
+    assert!(changed.dirty);
+    assert_ne!(initial.fingerprint, changed.fingerprint);
+    assert_ne!(initial.version_label, changed.version_label);
+    assert!(ensure_source_state_matches(repo.path(), &initial).is_err());
+    assert!(ensure_source_state_matches(repo.path(), &changed).is_ok());
+
+    std::fs::write(repo.path().join(".git/info/exclude"), "ignored-input\n")
+        .expect("ignore fixture input");
+    std::fs::write(repo.path().join("ignored-input"), "different build input\n")
+        .expect("write ignored input");
+    let ignored = current_source_state(repo.path()).expect("ignored input source");
+    assert_eq!(changed.fingerprint, ignored.fingerprint);
+    assert_eq!(changed.version_label, ignored.version_label);
+    std::fs::write(repo.path().join("untracked-source"), "source\n")
+        .expect("write untracked source");
+    let untracked = current_source_state(repo.path()).expect("untracked source");
+    assert_ne!(ignored.fingerprint, untracked.fingerprint);
+    assert_ne!(ignored.version_label, untracked.version_label);
+}
