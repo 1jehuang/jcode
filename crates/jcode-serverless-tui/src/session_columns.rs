@@ -2,6 +2,14 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
+fn account_age(now: u64, created: Option<u64>) -> String {
+    match created.filter(|&t| t > 0).and_then(|t| now.checked_sub(t)).map(|s| s / 86400) {
+        None => "-".into(),
+        Some(0) => "<1d".into(),
+        Some(days) => format!("{days}d"),
+    }
+}
+
 const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
@@ -96,15 +104,18 @@ impl Columns {
     }
     fn row(
         &self,
+        age: &str,
         cells: [&str; 15],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
         route_color: ratatui::style::Color,
         hours_color: ratatui::style::Color,
+        prompt_count: Option<u64>,
         version_colors: [ratatui::style::Color; 2],
     ) -> Line<'static> {
         let mut spans = Vec::new();
+        let show_age = self.0[1] >= 19;
         for (i, (&size, value)) in self.0.iter().zip(cells).enumerate() {
             if size == 0 {
                 continue;
@@ -112,6 +123,34 @@ impl Columns {
             if !spans.is_empty() {
                 spans.push(s(" ", MUTED));
             }
+            if !heading
+                && i == 6
+                && let Some(n) = prompt_count
+            {
+                let prefix = clip_str(&format!("#{n}"), size);
+                let remaining = size - prefix.width();
+                spans.push(bold(
+                    prefix,
+                    match n {
+                        0..=9 => GOOD,
+                        10..=49 => WARN,
+                        _ => BAD,
+                    },
+                ));
+                if remaining > 0 {
+                    let preview = if value == "-" {
+                        String::new()
+                    } else {
+                        clip_str(value, remaining - 1)
+                    };
+                    let pad = remaining - 1 - preview.width();
+                    spans.push(s(" ", MUTED));
+                    spans.push(s(preview, INK));
+                    spans.push(s(" ".repeat(pad), MUTED));
+                }
+                continue;
+            }
+            let size = if i == 1 && show_age { size - 8 } else { size };
             let text = clip_str(value, size);
             let pad = size.saturating_sub(text.width());
             match (heading, i) {
@@ -178,6 +217,10 @@ impl Columns {
             }
             if pad != 0 {
                 spans.push(s(" ".repeat(pad), MUTED));
+            }
+            if i == 1 && show_age {
+                let cell = format!(" {:<7}", clip_str(age, 7));
+                spans.push(if heading { bold(cell, HEADER) } else { s(cell, INK) });
             }
         }
         fit_line(spans, width)
@@ -266,6 +309,7 @@ fn paired_versions_keep_order_and_unknowns() {
 fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
     let draw = |tokens, cost| {
         Columns::new(120).row(
+            "-",
             [
                 "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "",
             ],
@@ -274,6 +318,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
             GOOD,
             MUTED,
             MUTED,
+            None,
             [MUTED; 2],
         )
     };
@@ -443,6 +488,7 @@ pub(super) fn render_session_rows(
         SessionPage::Environments => Columns::environments(width),
     };
     let mut lines = vec![columns.row(
+        "ACC AGE",
         [
             "SESSION STATUS",
             "TENANT EMAIL",
@@ -465,6 +511,7 @@ pub(super) fn render_session_rows(
         HEADER,
         MUTED,
         MUTED,
+        None,
         [MUTED; 2],
     )];
     let live = live_sessions(snap);
@@ -598,6 +645,7 @@ pub(super) fn render_session_rows(
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
         let mut line = columns.row(
+            &account_age(now, entitlement.and_then(|e| e.account_created_at_unix_s)),
             [
                 &label,
                 tenant_email(snap, tenant),
@@ -635,6 +683,7 @@ pub(super) fn render_session_rows(
                     ))
                 })
                 .unwrap_or(MUTED),
+            usage.and_then(|u| u.prompt_count),
             [
                 freshness(usage.and_then(|u| u.runtime_version.as_deref()), baseline),
                 freshness(usage.and_then(|u| u.client_version.as_deref()), baseline),

@@ -182,7 +182,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
-        "Run the tests",
+        "#3 Run the",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
@@ -199,7 +199,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "12K↑ 840↓",
         "$0.083",
         "LAST PRO",
-        "Run the",
+        "#3 Run",
     ] {
         assert!(narrow.contains(value), "{narrow}");
     }
@@ -342,4 +342,41 @@ fn hours_and_subscription_colors_use_entitlement_values_before_clipping() {
             );
         }
     }
+}
+
+#[test]
+fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
+    let mut snap = demo_snapshot();
+    for (n, fg) in [
+        (1, GOOD),
+        (9, GOOD),
+        (10, WARN),
+        (49, WARN),
+        (50, BAD),
+        (999, BAD),
+    ] {
+        snap.session_usage[0].prompt_count = Some(n);
+        let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
+        let line = rows
+            .iter()
+            .find(|line| line.to_string().contains("Run the tests"))
+            .unwrap();
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == format!("#{n}") && s.style.fg == Some(fg))
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == "Run the tests" && s.style.fg == Some(INK))
+        );
+    }
+    snap.session_usage[0].prompt_count = None;
+    let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
+    assert!(
+        rows.iter()
+            .any(|line| line.to_string().contains("Run the tests")
+                && !line.to_string().contains('#'))
+    );
 }

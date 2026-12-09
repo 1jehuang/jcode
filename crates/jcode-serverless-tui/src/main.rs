@@ -333,6 +333,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         tenant_hardware: None,
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
             tenant_id: "jeremy".into(),
+            account_created_at_unix_s: Some(now.saturating_sub(84 * 86400)),
             remaining_seconds: Some(153000),
             limit_seconds: Some(180000),
             plan: Some("Demo plan".into()),
@@ -346,6 +347,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             input_tokens: Some(12000),
             output_tokens: Some(840),
             api_cost_usd: Some(0.083),
+            prompt_count: Some(3),
             last_prompt: Some("Run the tests".into()),
             last_error: Some(jcode_serverless::gateway::SessionErrorSnapshot {
                 message: "409: selected serverless account is not in the uploaded vault".into(),
