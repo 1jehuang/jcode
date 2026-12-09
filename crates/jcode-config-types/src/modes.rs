@@ -152,6 +152,13 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
                 "Software engineering harness: index-first code navigation, compiler/test verification, and isolated parallel workers"
                     .to_string(),
             ),
+            system_prompt_append: Some(
+                "Efficiency: batch independent read/search calls in one turn (`batch`), prefer \
+                 `read`/`agentgrep` over `bash cat/ls/grep`, and avoid `bash sleep` polling loops. \
+                 If the user shifts cleanly into scientific research or executive/daily planning, \
+                 briefly offer once to switch via `/mode research` or `/mode daily`."
+                    .to_string(),
+            ),
             ..Default::default()
         },
     );
@@ -187,7 +194,13 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
                  code, numerical sanity, and provenance before integrating results.\n\n\
                  ## Safety\n\n\
                  Ask for explicit confirmation before irreversible external actions such as \
-                 sending emails, pushing repositories, or submitting external forms."
+                 sending emails, pushing repositories, or submitting external forms.\n\n\
+                 ## Efficiency & mode shifts\n\n\
+                 Batch independent source/file lookups in one turn (`batch`), prefer \
+                 `read`/`agentgrep` over `bash cat/ls/grep`, and avoid `bash sleep` polling loops. \
+                 If the conversation shifts cleanly into software implementation or daily \
+                 planning/email triage, briefly offer once to switch via `/mode coding` or \
+                 `/mode daily`."
                     .to_string(),
             ),
             swarm_prompt_override: Some(
@@ -247,7 +260,12 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
                  tradeoffs concretely, anticipate objections, and close with one clear next step.\n\n\
                  ## Approval safety\n\n\
                  External messages and schedule mutations cannot be reverted. Always draft emails, \
-                 replies, and calendar changes for explicit user approval before sending or writing."
+                 replies, and calendar changes for explicit user approval before sending or writing.\n\n\
+                 ## Efficiency & mode shifts\n\n\
+                 Batch independent read-only searches (email, calendar, memory, sessions) in one \
+                 turn (`batch`) so answers arrive in one step. If the conversation shifts cleanly \
+                 into deep literature/methodology research or coding, briefly offer once to switch \
+                 via `/mode research` or `/mode coding`."
                     .to_string(),
             ),
             swarm_prompt_override: Some(

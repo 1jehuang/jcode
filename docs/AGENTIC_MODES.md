@@ -12,6 +12,19 @@ jcode --mode research
 jcode --mode daily
 ```
 
+Switch or inspect modes mid-conversation inside the TUI without restarting:
+
+```text
+/mode
+/mode research
+/mode daily
+/mode coding
+```
+
+## Efficiency logging
+
+Every completed non-debug assistant turn appends a compact one-line JSON record to `~/.jcode/efficiency.jsonl` containing timestamp, session ID, active `mode`, provider, model, token/cache counts, latency, and tool fan-out (`tool_calls`, `parallel_tools`) so you can compare efficiency across modes over time.
+
 ## Built-in presets
 
 | Mode | Purpose | Tool policy | Parallelization topology | Default effort |

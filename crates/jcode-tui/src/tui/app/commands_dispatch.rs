@@ -295,6 +295,7 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands::handle_diff_command(app, trimmed)
         || super::commands::handle_model_status_command(app, trimmed)
         || super::debug::handle_debug_command(app, trimmed)
+        || handle_mode_command(app, trimmed)
         || super::model_context::handle_model_command(app, trimmed)
         || app.handle_usage_reset_command(trimmed)
         || super::commands::handle_usage_command(app, trimmed)
@@ -306,6 +307,62 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::auth::handle_auth_command(app, trimmed)
         || super::tui_lifecycle_runtime::handle_dev_command(app, trimmed)
         || app.handle_update_rehearsal_command(trimmed)
+}
+
+/// Handle `/mode` and `/mode <name>` in-chat so users can inspect or switch
+/// between `coding`, `research`, `daily`, and custom `[modes.<name>]` presets
+/// without restarting `jcode`.
+pub(super) fn handle_mode_command(app: &mut App, trimmed: &str) -> bool {
+    if trimmed != "/mode" && !trimmed.starts_with("/mode ") {
+        return false;
+    }
+    let cfg = crate::config::Config::load();
+    let requested = trimmed.strip_prefix("/mode").unwrap_or("").trim();
+    if requested.is_empty() {
+        let active = crate::config::active_agent_mode_name();
+        let modes = cfg.list_modes();
+        let mut lines = vec![format!("Active agentic mode: `{active}`\n\nAvailable modes:")];
+        for (name, m) in modes {
+            let marker = if name == active { " (active)" } else { "" };
+            let desc = m
+                .description
+                .as_deref()
+                .unwrap_or("Custom mode from config.toml");
+            lines.push(format!("- `{name}`{marker}: {desc}"));
+        }
+        lines.push("\nSwitch with `/mode <name>` (e.g. `/mode research`, `/mode daily`, `/mode coding`).".to_string());
+        app.push_display_message(super::DisplayMessage::system(lines.join("\n")));
+        return true;
+    }
+
+    match cfg.resolve_mode(Some(requested)) {
+        Some((mode_name, mode_cfg)) => {
+            crate::config::apply_agent_mode_env(&mode_name, &mode_cfg);
+            let desc = mode_cfg
+                .description
+                .as_deref()
+                .unwrap_or("Custom agentic mode");
+            let effort_note = mode_cfg
+                .reasoning_effort
+                .as_deref()
+                .map(|e| format!(" · effort: {e}"))
+                .unwrap_or_default();
+            let notice = format!("Mode: {mode_name}{effort_note}");
+            app.set_status_notice(notice);
+            app.push_display_message(super::DisplayMessage::system(format!(
+                "Switched agentic mode to `{mode_name}` — {desc}{effort_note}.\n\
+                 Applies to subsequent turns (prompt, tool policy, and efficiency logging)."
+            )));
+        }
+        None => {
+            let names: Vec<String> = cfg.list_modes().into_keys().collect();
+            app.push_display_message(super::DisplayMessage::error(format!(
+                "Unknown mode `{requested}`. Available modes: {} (or define [modes.{requested}] in config.toml).",
+                names.join(", ")
+            )));
+        }
+    }
+    true
 }
 
 /// Environment-mode tests run in their own process, so parallel local-mode
@@ -599,5 +656,41 @@ mod tests {
         assert_eq!(app.session.id, session_id);
         assert!(!app.pending_turn);
         assert!(app.queued_messages.is_empty());
+    }
+
+    #[test]
+    fn mode_command_lists_and_switches_agentic_modes_in_chat() {
+        let mut app = crate::tui::app::tests::create_test_app();
+        let prev_mode = jcode_env::var_os("JCODE_AGENT_MODE");
+
+        assert!(super::dispatch_local_command(&mut app, "/mode"));
+        let list_msg = app.display_messages.last().expect("list message").content.clone();
+        assert!(list_msg.contains("`coding`"));
+        assert!(list_msg.contains("`research`"));
+        assert!(list_msg.contains("`daily`"));
+
+        assert!(super::dispatch_local_command(&mut app, "/mode research"));
+        assert_eq!(crate::config::active_agent_mode_name(), "research");
+        assert!(
+            app.display_messages
+                .last()
+                .expect("switch message")
+                .content
+                .contains("Switched agentic mode to `research`")
+        );
+
+        assert!(super::dispatch_local_command(&mut app, "/mode nonexistent"));
+        assert!(
+            app.display_messages
+                .last()
+                .expect("error message")
+                .content
+                .contains("Unknown mode `nonexistent`")
+        );
+
+        match prev_mode {
+            Some(v) => crate::env::set_var("JCODE_AGENT_MODE", v),
+            None => crate::env::remove_var("JCODE_AGENT_MODE"),
+        }
     }
 }

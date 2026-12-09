@@ -270,6 +270,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     lines.push(help_entry("/model", "List or switch models"));
     lines.push(help_entry("/model <name>", "Switch to a different model"));
     lines.push(help_entry(
+        "/mode [name]",
+        "Show or switch agentic mode (coding|research|daily)",
+    ));
+    lines.push(help_entry(
         "/provider-test-coverage",
         "Show live-test evidence for the current provider/model",
     ));
