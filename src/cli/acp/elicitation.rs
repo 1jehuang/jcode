@@ -1,0 +1,277 @@
+//! Forwarding of daemon `ask_user` decisions to ACP clients as
+//! `elicitation/create` form requests, and the pending-request bookkeeping
+//! the forwarded elicitations rely on.
+
+use super::*;
+
+/// Result or error half of a client's JSON-RPC response, keyed by the id we
+/// sent in the outbound request.
+pub(super) type PendingResponse = Result<Value, (i64, String)>;
+
+/// Outbound JSON-RPC request entry: the owning session and the task waiting
+/// for the client's response.
+type PendingRequestEntry = (String, oneshot::Sender<PendingResponse>);
+
+pub(super) type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry>>>;
+
+/// The `clientCapabilities.elicitation.form` flag from an `initialize`
+/// payload: ACP v1 requires `form` to be present and non-null.
+pub(super) fn parse_elicitation_form(caps: Option<&Value>) -> bool {
+    caps.and_then(|caps| caps.get("elicitation"))
+        .and_then(|elicitation| elicitation.get("form"))
+        .is_some_and(|value| !value.is_null())
+}
+
+impl JsonRpcMessage {
+    /// Test-only construction from request parts, mirroring `parse` for a
+    /// request (no top-level result/error).
+    #[cfg(test)]
+    pub(super) fn from_request_parts(id: Option<Value>, method: &str, params: Value) -> Self {
+        Self {
+            id,
+            method: Some(method.to_string()),
+            params,
+            result: None,
+            error: None,
+        }
+    }
+
+    /// The response half of this message, if it is a response to a request
+    /// we sent: Ok(result) or Err(code, message) from the top-level fields.
+    pub(super) fn response(&self) -> Option<PendingResponse> {
+        if let Some(error) = &self.error {
+            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string();
+            return Some(Err((code, message)));
+        }
+        self.result
+            .as_ref()
+            .map(|result| Ok(result.clone()))
+            .or_else(|| {
+                // A response with neither result nor error is malformed, but
+                // resolving it as a null result still completes the waiter.
+                (self.method.is_none() && self.id.is_some()).then_some(Ok(Value::Null))
+            })
+    }
+}
+
+/// Map a client's elicitation reply onto the daemon's decision choice.
+/// Accept picks the matching option, anything else degrades to dismissed so
+/// the daemon's ask_user wait always completes.
+fn choice_from_elicitation(
+    result: &Value,
+    options: &[crate::protocol::DecisionOption],
+) -> crate::protocol::DecisionChoice {
+    let Some(answer) = result
+        .get("content")
+        .and_then(|content| content.get("answer"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return crate::protocol::DecisionChoice::Dismissed;
+    };
+    match options.iter().position(|option| option.label == answer) {
+        Some(index) => crate::protocol::DecisionChoice::Option {
+            index: index as u32 + 1,
+        },
+        None => crate::protocol::DecisionChoice::Text { text: answer },
+    }
+}
+
+impl AcpRuntime {
+    /// Whether the client advertised `clientCapabilities.elicitation.form`.
+    pub(super) fn elicitation_form(&self) -> bool {
+        self.elicitation_form.load(Ordering::SeqCst)
+    }
+
+    /// Forward an `ask_user` decision as an ACP `elicitation/create` form
+    /// request and relay the client's answer back to the daemon. Without the
+    /// form capability the decision is answered declined right away so the
+    /// daemon turn never hangs.
+    pub(super) async fn handle_decision_request(
+        &self,
+        session: &DaemonSession,
+        request_id: String,
+        question: String,
+        options: Vec<crate::protocol::DecisionOption>,
+    ) -> Result<()> {
+        if !self.elicitation_form() {
+            self.send_decision_response(
+                session,
+                &request_id,
+                crate::protocol::DecisionChoice::Dismissed,
+            )
+            .await?;
+            return Ok(());
+        }
+
+        // Single flat schema: one required "answer" property whose oneOf
+        // entries map to the offered options. Clients translate const/title
+        // and description; no x- prefixed keys.
+        let one_of: Vec<Value> = options
+            .iter()
+            .map(|option| {
+                let mut entry = json!({
+                    "const": option.label,
+                    "title": option.label,
+                });
+                if let Some(detail) = &option.detail {
+                    entry["description"] = json!(detail);
+                }
+                entry
+            })
+            .collect();
+        let params = json!({
+            "sessionId": session.session_id,
+            "mode": "form",
+            "message": question,
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "answer": {
+                        "type": "string",
+                        "oneOf": one_of,
+                    }
+                },
+                "required": ["answer"],
+            },
+        });
+        let response = match self
+            .write_request("elicitation/create", params, &session.session_id)
+            .await
+        {
+            Ok(receiver) => receiver,
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "Failed to send elicitation/create for decision {request_id}: {err:#}"
+                ));
+                self.send_decision_response(
+                    session,
+                    &request_id,
+                    crate::protocol::DecisionChoice::Dismissed,
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+
+        let answer = match response.await {
+            Ok(Ok(result)) => match result.get("action").and_then(Value::as_str) {
+                Some("accept") => choice_from_elicitation(&result, &options),
+                Some("decline") => crate::protocol::DecisionChoice::Dismissed,
+                // cancel and any other action degrade to dismissed so the
+                // daemon's ask_user wait completes either way.
+                _ => crate::protocol::DecisionChoice::Dismissed,
+            },
+            Ok(Err((code, message))) => {
+                // E.g. an older client that does not know the method; log and
+                // never let the daemon turn hang on the elicitation.
+                crate::logging::warn(&format!(
+                    "Elicitation for decision {request_id} failed ({code}): {message}"
+                ));
+                crate::protocol::DecisionChoice::Dismissed
+            }
+            Err(_) => crate::protocol::DecisionChoice::Dismissed,
+        };
+        self.send_decision_response(session, &request_id, answer)
+            .await?;
+        Ok(())
+    }
+
+    async fn send_decision_response(
+        &self,
+        session: &DaemonSession,
+        request_id: &str,
+        choice: crate::protocol::DecisionChoice,
+    ) -> Result<()> {
+        let id = session.next_id();
+        session
+            .send(&Request::DecisionResponse {
+                id,
+                request_id: request_id.to_string(),
+                choice,
+            })
+            .await
+    }
+
+    /// Resolve an incoming client response against an outbound request. A
+    /// missing pending entry is returned as `false` so the caller can reject
+    /// the message.
+    pub(super) async fn resolve_pending_response(&self, message: &JsonRpcMessage) -> bool {
+        let Some(id) = &message.id else {
+            return false;
+        };
+        let Some(response) = message.response() else {
+            return false;
+        };
+        let sender = self.pending_requests.lock().await.remove(id);
+        let Some((_, sender)) = sender else {
+            return false;
+        };
+        if sender.send(response).is_err() {
+            // The waiter is gone (turn already torn down); nothing to wake.
+            crate::logging::warn("Dropping client response for a discarded elicitation");
+        }
+        true
+    }
+
+    /// Send a JSON-RPC request and register the oneshot that receives its
+    /// response. Dropping the receiver cancels the pending entry.
+    pub(super) async fn write_request(
+        &self,
+        method: &str,
+        params: Value,
+        session_id: &str,
+    ) -> Result<oneshot::Receiver<PendingResponse>> {
+        let id = Value::from(self.next_request_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        self.pending_requests
+            .lock()
+            .await
+            .insert(id.clone(), (session_id.to_string(), tx));
+
+        self.write_value(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .await?;
+        Ok(rx)
+    }
+
+    /// Cancel the session's pending outbound requests so each waiter can
+    /// answer its daemon decision; used on session/cancel and turn teardown
+    /// so a client that never replies cannot hang the turn.
+    pub(super) async fn cancel_pending_requests(&self, session_id: &str) {
+        const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
+        // Retain other sessions' entries: only the target session's
+        // elicitations are cancelled, each to its own waiter.
+        let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
+        let mut pending = self.pending_requests.lock().await;
+        pending.retain(|_, (pending_session, sender)| {
+            if pending_session == session_id {
+                cancelled.push(std::mem::replace(sender, oneshot::channel().0));
+                false
+            } else {
+                true
+            }
+        });
+        for sender in cancelled {
+            if sender
+                .send(Err((
+                    JSONRPC_REQUEST_CANCELLED_BY_TURN,
+                    "cancelled".to_string(),
+                )))
+                .is_err()
+            {
+                // The waiter is gone; its turn loop already exited.
+                crate::logging::warn("Cancelled elicitation waiter already gone");
+            }
+        }
+    }
+}

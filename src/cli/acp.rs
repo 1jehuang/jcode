@@ -14,7 +14,6 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
-const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
@@ -74,94 +73,13 @@ impl AcpProfile {
     }
 }
 
-#[derive(Debug)]
-struct JsonRpcMessage {
-    id: Option<Value>,
-    method: Option<String>,
-    params: Value,
-    /// Top-level `result` of a client's response to a request we sent.
-    result: Option<Value>,
-    /// Top-level `error` of a client's response, kept whole so the code
-    /// and message both reach the pending-request waiter.
-    error: Option<Value>,
-}
+use jsonrpc::JsonRpcMessage;
 
-impl JsonRpcMessage {
-    fn parse(line: &str) -> std::result::Result<Self, (i64, String)> {
-        let value: Value =
-            serde_json::from_str(line).map_err(|err| (JSONRPC_PARSE_ERROR, err.to_string()))?;
-        let object = value.as_object().ok_or_else(|| {
-            (
-                JSONRPC_INVALID_REQUEST,
-                "JSON-RPC message must be an object".to_string(),
-            )
-        })?;
-        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Err((
-                JSONRPC_INVALID_REQUEST,
-                "JSON-RPC message must include jsonrpc=\"2.0\"".to_string(),
-            ));
-        }
-        Ok(Self {
-            id: object.get("id").cloned(),
-            method: object
-                .get("method")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            params: object.get("params").cloned().unwrap_or(Value::Null),
-            result: object.get("result").cloned(),
-            error: object.get("error").cloned(),
-        })
-    }
-
-    /// Test-only construction from request parts, mirroring `parse` for a
-    /// request (no top-level result/error).
-    #[cfg(test)]
-    fn from_request_parts(id: Option<Value>, method: &str, params: Value) -> Self {
-        Self {
-            id,
-            method: Some(method.to_string()),
-            params,
-            result: None,
-            error: None,
-        }
-    }
-
-    /// The response half of this message, if it is a response to a request
-    /// we sent: Ok(result) or Err(code, message) from the top-level fields.
-    fn response(&self) -> Option<PendingResponse> {
-        if let Some(error) = &self.error {
-            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
-            let message = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error")
-                .to_string();
-            return Some(Err((code, message)));
-        }
-        self.result
-            .as_ref()
-            .map(|result| Ok(result.clone()))
-            .or_else(|| {
-                // A response with neither result nor error is malformed, but
-                // resolving it as a null result still completes the waiter.
-                (self.method.is_none() && self.id.is_some()).then_some(Ok(Value::Null))
-            })
-    }
-}
-
-/// Result or error half of a client's JSON-RPC response, keyed by the id we
-/// sent in the outbound request.
-type PendingResponse = Result<Value, (i64, String)>;
-
-/// Outbound JSON-RPC request entry: the owning session and the task waiting
-/// for the client's response.
-type PendingRequestEntry = (String, oneshot::Sender<PendingResponse>);
-
-type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry>>>;
-
+mod elicitation;
+mod jsonrpc;
 mod session;
 
+use elicitation::{PendingRequestMap, parse_elicitation_form};
 use session::{
     DaemonSession, cleanup_prompt_state, read_stdin_lines, wait_for_effort_changed,
     wait_for_model_changed,
@@ -204,13 +122,7 @@ impl ClientCapabilities {
             plan: caps
                 .and_then(|caps| caps.get("plan"))
                 .is_some_and(|value| value.is_object()),
-            // ACP v1: elicitation support exists only when `form` is
-            // explicitly present and non-null; an omitted or null
-            // `elicitation` means unsupported.
-            elicitation_form: caps
-                .and_then(|caps| caps.get("elicitation"))
-                .and_then(|elicitation| elicitation.get("form"))
-                .is_some_and(|value| !value.is_null()),
+            elicitation_form: parse_elicitation_form(caps),
         }
     }
 }
@@ -451,16 +363,13 @@ struct AcpRuntime {
     /// Whether the client advertised the unstable `clientCapabilities.plan`
     /// capability, switching todo snapshots to `plan_update` output.
     plan_supported: Arc<AtomicBool>,
-    /// Whether the client advertised `clientCapabilities.elicitation.form`,
-    /// gating ask_user decision forwarding via `elicitation/create`.
+    /// Whether the client advertised `clientCapabilities.elicitation.form`.
     elicitation_form: Arc<AtomicBool>,
     /// Whether a valid `initialize` request has been processed. The spec
     /// requires rejecting every other request before initialization with
     /// JSON-RPC invalid request (-32600).
     initialized: Arc<AtomicBool>,
-    /// Outbound JSON-RPC request ids -> the session and task waiting for the
-    /// client's response. Keys live only while a response is genuinely
-    /// expected, so unknown ids in incoming responses still fail loudly.
+    /// Outbound request ids -> waiters; entries live only while expected.
     pending_requests: PendingRequestMap,
     next_request_id: Arc<AtomicU64>,
 }
@@ -505,11 +414,6 @@ impl AcpRuntime {
     /// Whether the client advertised the unstable ACP `plan` capability.
     fn plan_supported(&self) -> bool {
         self.plan_supported.load(Ordering::SeqCst)
-    }
-
-    /// Whether the client advertised `clientCapabilities.elicitation.form`.
-    fn elicitation_form(&self) -> bool {
-        self.elicitation_form.load(Ordering::SeqCst)
     }
 
     async fn run(self) -> Result<()> {
@@ -1370,8 +1274,6 @@ impl AcpRuntime {
                 supports_user_response: false,
                 supports_server_failover: true,
                 supports_turn_identity: false,
-                // ask_user decisions reach the client as elicitation/create
-                // when it advertised the form capability.
                 supports_decisions: self.elicitation_form(),
                 crash_on_disconnect: false,
                 continue_on_disconnect: false,
@@ -1786,19 +1688,10 @@ impl AcpRuntime {
                     request_id,
                     question,
                     options,
-                    tool_call_id,
+                    ..
                 } => {
-                    // ask_user blocks the daemon turn until answered; the
-                    // wait is bounded by this loop's lifetime because
-                    // turn teardown cancels pending elicitations.
-                    self.handle_decision_request(
-                        &session,
-                        request_id,
-                        question,
-                        options,
-                        tool_call_id,
-                    )
-                    .await?;
+                    self.handle_decision_request(&session, request_id, question, options)
+                        .await?
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
@@ -1981,136 +1874,6 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Forward an `ask_user` decision as an ACP `elicitation/create` form
-    /// request and relay the client's answer back to the daemon. Without the
-    /// form capability the decision is answered declined right away so the
-    /// daemon turn never hangs.
-    async fn handle_decision_request(
-        &self,
-        session: &DaemonSession,
-        request_id: String,
-        question: String,
-        options: Vec<crate::protocol::DecisionOption>,
-        tool_call_id: String,
-    ) -> Result<()> {
-        if !self.elicitation_form() {
-            self.send_decision_response(
-                session,
-                &request_id,
-                crate::protocol::DecisionChoice::Dismissed,
-            )
-            .await?;
-            return Ok(());
-        }
-
-        // Single flat schema: one required "answer" property whose oneOf
-        // entries map to the offered options. Clients translate const/title
-        // and description; no x- prefixed keys.
-        let one_of: Vec<Value> = options
-            .iter()
-            .map(|option| {
-                let mut entry = json!({
-                    "const": option.label,
-                    "title": option.label,
-                });
-                if let Some(detail) = &option.detail {
-                    entry["description"] = json!(detail);
-                }
-                entry
-            })
-            .collect();
-        let params = json!({
-            "sessionId": session.session_id,
-            "mode": "form",
-            "message": question,
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "answer": {
-                        "type": "string",
-                        "oneOf": one_of,
-                    }
-                },
-                "required": ["answer"],
-            },
-        });
-        let response = match self
-            .write_request("elicitation/create", params, &session.session_id)
-            .await
-        {
-            Ok(receiver) => receiver,
-            Err(err) => {
-                crate::logging::warn(&format!(
-                    "Failed to send elicitation/create for decision {request_id}: {err:#}"
-                ));
-                self.send_decision_response(
-                    session,
-                    &request_id,
-                    crate::protocol::DecisionChoice::Dismissed,
-                )
-                .await?;
-                return Ok(());
-            }
-        };
-
-        let answer = match response.await {
-            Ok(Ok(result)) => match result.get("action").and_then(Value::as_str) {
-                Some("accept") => {
-                    let chosen = result
-                        .get("content")
-                        .and_then(|content| content.get("answer"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    match chosen {
-                        Some(answer) => {
-                            match options.iter().position(|option| option.label == answer) {
-                                Some(index) => crate::protocol::DecisionChoice::Option {
-                                    index: index as u32 + 1,
-                                },
-                                // Free-form or unrecognized answer text.
-                                None => crate::protocol::DecisionChoice::Text { text: answer },
-                            }
-                        }
-                        None => crate::protocol::DecisionChoice::Dismissed,
-                    }
-                }
-                Some("decline") => crate::protocol::DecisionChoice::Dismissed,
-                // cancel and any other action degrade to dismissed so the
-                // daemon's ask_user wait completes either way.
-                _ => crate::protocol::DecisionChoice::Dismissed,
-            },
-            Ok(Err((code, message))) => {
-                // E.g. an older client that does not know the method; log and
-                // never let the daemon turn hang on the elicitation.
-                crate::logging::warn(&format!(
-                    "Elicitation for decision {request_id} failed ({code}): {message}"
-                ));
-                crate::protocol::DecisionChoice::Dismissed
-            }
-            Err(_) => crate::protocol::DecisionChoice::Dismissed,
-        };
-        self.send_decision_response(session, &request_id, answer)
-            .await?;
-        let _ = tool_call_id;
-        Ok(())
-    }
-
-    async fn send_decision_response(
-        &self,
-        session: &DaemonSession,
-        request_id: &str,
-        choice: crate::protocol::DecisionChoice,
-    ) -> Result<()> {
-        let id = session.next_id();
-        session
-            .send(&Request::DecisionResponse {
-                id,
-                request_id: request_id.to_string(),
-                choice,
-            })
-            .await
-    }
-
     /// Forward queued daemon events for sessions with no prompt in flight.
     /// Unmappable events are discarded, matching the turn loop.
     async fn drain_idle_sessions(&self) -> Result<()> {
@@ -2266,73 +2029,6 @@ impl AcpRuntime {
             "result": result,
         }))
         .await
-    }
-
-    /// Resolve an incoming client response against an outbound request. A
-    /// missing pending entry is returned as `false` so the caller can reject
-    /// the message.
-    async fn resolve_pending_response(&self, message: &JsonRpcMessage) -> bool {
-        let Some(id) = &message.id else {
-            return false;
-        };
-        let Some(response) = message.response() else {
-            return false;
-        };
-        let sender = self.pending_requests.lock().await.remove(id);
-        let Some((_, sender)) = sender else {
-            return false;
-        };
-        let _ = sender.send(response);
-        true
-    }
-
-    /// Send a JSON-RPC request and register the oneshot that receives its
-    /// response. Dropping the receiver cancels the pending entry.
-    async fn write_request(
-        &self,
-        method: &str,
-        params: Value,
-        session_id: &str,
-    ) -> Result<oneshot::Receiver<PendingResponse>> {
-        let id = Value::from(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = oneshot::channel();
-        self.pending_requests
-            .lock()
-            .await
-            .insert(id.clone(), (session_id.to_string(), tx));
-        self.write_value(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))
-        .await?;
-        Ok(rx)
-    }
-
-    /// Cancel the session's pending outbound requests so each waiter can
-    /// answer its daemon decision; used on session/cancel and turn teardown
-    /// so a client that never replies cannot hang the turn.
-    async fn cancel_pending_requests(&self, session_id: &str) {
-        const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
-        // Retain other sessions' entries: only the target session's
-        // elicitations are cancelled, each to its own waiter.
-        let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
-        let mut pending = self.pending_requests.lock().await;
-        pending.retain(|_, (pending_session, sender)| {
-            if pending_session == session_id {
-                cancelled.push(std::mem::replace(sender, oneshot::channel().0));
-                false
-            } else {
-                true
-            }
-        });
-        for sender in cancelled {
-            let _ = sender.send(Err((
-                JSONRPC_REQUEST_CANCELLED_BY_TURN,
-                "cancelled".to_string(),
-            )));
-        }
     }
 
     async fn write_error_value(&self, id: Value, code: i64, message: String) -> Result<()> {

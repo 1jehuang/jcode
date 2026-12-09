@@ -1,3 +1,4 @@
+use super::jsonrpc::JSONRPC_PARSE_ERROR;
 use super::session::DaemonSession;
 use super::*;
 use crate::protocol::{MemoryActivitySnapshot, MemoryInjectionEntry};
