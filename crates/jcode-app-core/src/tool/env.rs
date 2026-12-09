@@ -168,7 +168,7 @@ mod tests {
         let sid = "env-tool-test-session";
         let (a_rt, _a_worker) = tokio::io::duplex(1024);
         let (ar, aw) = tokio::io::split(a_rt);
-        remote_exec::attach_named_session_worker_stream(
+        let disconnected = remote_exec::attach_named_session_worker_stream(
             sid,
             Some("laptop".into()),
             None,
@@ -183,6 +183,12 @@ mod tests {
 
         // Laptop dies.
         drop(_a_worker);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), disconnected)
+                .await
+                .is_ok(),
+            "worker disconnection was not observed"
+        );
         let waiter = tokio::spawn(async move {
             remote_exec::wait_for_env(sid, Some("laptop"), Duration::from_secs(5)).await
         });
