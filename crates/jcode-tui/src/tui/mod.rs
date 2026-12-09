@@ -40,10 +40,12 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod core;
+pub mod dialog;
 pub(crate) mod fuzzy;
 pub mod herdr;
 mod info_widget_cloud;
 mod info_widget_cloud_directories;
+mod plugin_command;
 // Terminal image display + metadata helpers now live in the dependency-free
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
 // so existing `crate::tui::image` paths keep working.
@@ -781,6 +783,13 @@ pub trait TuiState {
         None
     }
     /// Running and recently completed background tasks for the session.
+    fn dialog(&self) -> Option<&dialog::Dialog> {
+        None
+    }
+    fn task_pill_selected(&self) -> bool {
+        false
+    }
+
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }
@@ -2207,23 +2216,7 @@ pub fn display_messages_from_session(session: &crate::session::Session) -> Vec<D
     messages
 }
 
-pub fn transcript_memory_profile(
-    session: &crate::session::Session,
-    resident_provider_messages: &[crate::message::Message],
-    materialized_provider_messages: &[crate::message::Message],
-    provider_view_source: &str,
-    display_messages: &[DisplayMessage],
-    side_panel: &crate::side_panel::SidePanelSnapshot,
-) -> serde_json::Value {
-    memory_profile::build_transcript_memory_profile(
-        session,
-        resident_provider_messages,
-        materialized_provider_messages,
-        provider_view_source,
-        display_messages,
-        side_panel,
-    )
-}
+pub use memory_profile::build_transcript_memory_profile as transcript_memory_profile;
 
 pub fn side_panel_debug_stats() -> SidePanelDebugStats {
     ui::side_panel_debug_stats()

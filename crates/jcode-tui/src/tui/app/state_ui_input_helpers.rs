@@ -21,14 +21,6 @@ impl RegisteredCommand {
         }
     }
 
-    const fn remote(name: &'static str, help: &'static str) -> Self {
-        Self {
-            name,
-            help,
-            hidden: false,
-        }
-    }
-
     const fn hidden(name: &'static str, help: &'static str) -> Self {
         Self {
             name,
@@ -44,6 +36,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/commands", "Alias for /help"),
     RegisteredCommand::public("/model", "List or switch models"),
     RegisteredCommand::public("/models", "Alias for /model"),
+    RegisteredCommand::public("/tasks", "Browse background shells and managed agents"),
     RegisteredCommand::public(
         "/provider-test-coverage",
         "Show live-test evidence for the current provider/model",
@@ -161,6 +154,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
     ),
+    RegisteredCommand::public("/plugin", "Manage local plugin catalogs and installations"),
     RegisteredCommand::public("/id", "Show and copy server, client, and session ID info"),
     RegisteredCommand::public("/version", "Show current version"),
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),
@@ -246,13 +240,13 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/screenshot-mode", "Toggle screenshot capture mode"),
     RegisteredCommand::public("/screenshot", "Capture a screenshot debug state"),
     RegisteredCommand::public("/record", "Record a demo capture"),
-    RegisteredCommand::remote("/client-reload", "Force reload client binary"),
-    RegisteredCommand::remote("/server-reload", "Force reload server binary"),
-    RegisteredCommand::remote(
+    RegisteredCommand::public("/client-reload", "Force reload client binary"),
+    RegisteredCommand::public("/server-reload", "Force reload server binary"),
+    RegisteredCommand::public(
         "/continue",
         "Continue every interrupted live session that would auto-resume",
     ),
-    RegisteredCommand::remote("/resumeall", "Alias for /continue"),
+    RegisteredCommand::public("/resumeall", "Alias for /continue"),
     RegisteredCommand::hidden("/resume-all", "Alias for /continue"),
     RegisteredCommand::hidden("/z", "Secret premium-mode command"),
     RegisteredCommand::hidden("/zz", "Secret premium-mode command"),

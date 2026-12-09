@@ -34,6 +34,7 @@ pub(super) async fn handle_remote_key_internal(
     if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
         return Ok(());
     }
+
     // A local login picker preview must not capture native SSH /login.
     if code == KeyCode::Enter && crate::tui::is_ssh_remote() {
         let input = app.input.clone();
@@ -66,6 +67,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_dialog_key_remote(code, modifiers, remote).await {
+        return Ok(());
+    }
+
     if app.prompt_history_search.is_some() {
         app.handle_prompt_history_search_key(code, modifiers);
         return Ok(());
@@ -88,6 +93,10 @@ pub(super) async fn handle_remote_key_internal(
             app.handle_account_picker_command_remote(remote, command)
                 .await?;
         }
+        return Ok(());
+    }
+
+    if app.handle_task_pill_key(code, modifiers) {
         return Ok(());
     }
 
@@ -229,6 +238,10 @@ pub(super) async fn handle_remote_key_internal(
             return Ok(());
         }
         app.accept_update_merge_offer();
+        return Ok(());
+    }
+
+    if app.handle_swarm_return_shortcut(code, modifiers) {
         return Ok(());
     }
 
@@ -787,13 +800,10 @@ pub(super) async fn handle_remote_key_internal(
             app.scroll_down(dec);
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
+                input::clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 input::clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit
