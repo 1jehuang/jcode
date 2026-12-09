@@ -1,4 +1,3 @@
-use super::jsonrpc::JSONRPC_PARSE_ERROR;
 use super::session::DaemonSession;
 use super::*;
 use crate::protocol::{MemoryActivitySnapshot, MemoryInjectionEntry};
@@ -353,7 +352,7 @@ fn acp_tool_kind_maps_core_tools() {
 #[test]
 fn json_rpc_parse_errors_use_standard_codes() {
     let (code, _) = JsonRpcMessage::parse("not json").unwrap_err();
-    assert_eq!(code, JSONRPC_PARSE_ERROR);
+    assert_eq!(code, -32700);
 
     let (code, message) = JsonRpcMessage::parse(r#"{"method":"initialize"}"#).unwrap_err();
     assert_eq!(code, JSONRPC_INVALID_REQUEST);
