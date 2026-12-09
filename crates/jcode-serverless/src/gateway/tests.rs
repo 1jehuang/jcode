@@ -260,6 +260,9 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
     );
 
     // 4. Verify persisted transcripts in TenantStore are strictly isolated.
+    let public = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(public.contains("200 OK") && public.contains("session_usage"));
+    assert!(!public.contains("last_prompt") && !public.contains("hello from"));
     let saved_a = http_call(
         gw.addr(),
         "GET",
@@ -294,6 +297,11 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
         Box::pin(async {
             Ok(TurnResult {
+                usage: Some(TurnUsage {
+                    model: "measured-model".into(),
+                    tokens: Some(25),
+                    api_cost_usd: Some(0.125),
+                }),
                 served_account: None,
                 context: None,
                 response: "ok".to_string(),
@@ -382,6 +390,25 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     assert!(r1.contains("200 OK"), "{r1}");
     assert!(r2.contains("200 OK"), "{r2}");
     assert!(r3.contains("429 Too Many Requests"), "{r3}");
+
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    sock.write_all(ok_req.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    sock.read_to_string(&mut response).await.unwrap();
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let status: GatewayStatusSnapshot = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        status.session_usage,
+        vec![SessionUsageSnapshot {
+            last_prompt: Some("2".into()),
+            tenant_id: "rate-tenant".into(),
+            session_id: "s1".into(),
+            provider: Some("anthropic".into()),
+            model: Some("measured-model".into()),
+            tokens: Some(50),
+            api_cost_usd: Some(0.25),
+        }]
+    );
 }
 
 #[tokio::test]
@@ -571,6 +598,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 context: None,
                 response: format!("resumed:{sid}:{}", req.prompt),

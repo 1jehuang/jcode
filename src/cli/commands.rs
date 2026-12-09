@@ -1802,24 +1802,6 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
 }
 
 #[derive(Debug, Serialize)]
-struct ModelListReport {
-    available_efforts: Vec<&'static str>,
-    reasoning_effort: Option<String>,
-    provider: String,
-    selected_model: String,
-    models: Vec<String>,
-    routes: Vec<ModelListRouteReport>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListRouteReport {
-    provider: String,
-    model: String,
-    method: String,
-    available: bool,
-}
-
-#[derive(Debug, Serialize)]
 struct RunCommandReport {
     session_id: String,
     provider: String,

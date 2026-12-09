@@ -1560,26 +1560,11 @@ pub(super) async fn handle_client(
                     });
                     continue;
                 }
-                // Overrides are creation-only. In particular, never apply one to
-                // a target attachment or a repeated Subscribe on this connection.
-                if let Some(names) = tool_allowlist {
-                    if !provisional_session || target_session_id.is_some() {
-                        let _ = client_event_tx.send(ServerEvent::Error {
-                            id, message: "Tool restrictions require a fresh session".into(), retry_after_secs: None,
-                        });
-                        break;
+                if let Err(error) = apply_creation_overrides(&agent, provisional_session, target_session_id.as_deref(), tool_allowlist, system_prompt.as_deref()).await {
+                    if let Err(send_error) = client_event_tx.send(ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None }) {
+                        crate::logging::debug(&format!("Client disconnected before creation policy rejection: {send_error}"));
                     }
-                    if let Err(err) = agent.lock().await.set_creation_tool_allowlist(names) {
-                        let _ = client_event_tx.send(ServerEvent::Error { id, message: err.to_string(), retry_after_secs: None });
-                        break;
-                    }
-                }
-                if let Some(prompt) = new_session_system_prompt(
-                    provisional_session,
-                    target_session_id.as_deref(),
-                    system_prompt.as_deref(),
-                ) {
-                    agent.lock().await.set_system_prompt(prompt);
+                    break;
                 }
                 // Every Subscribe carries an authoritative snapshot. An empty
                 // snapshot must clear terminal vars inherited by the daemon
