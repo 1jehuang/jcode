@@ -27,11 +27,11 @@ Every completed non-debug assistant turn appends a compact one-line JSON record 
 
 ## Built-in presets
 
-| Mode | Purpose | Tool policy | Parallelization topology | Default effort |
+| Mode | Purpose | Access & guardrails | Parallelization topology | Default effort |
 |---|---|---|---|---|
-| `coding` | Software engineering & implementation | Default full coding harness | Isolated implementation workers (default `swarm_prompt.md`) | User default |
-| `research` | Literature synthesis, empirical analysis, peer review, publishing, proposals & tenders | `full` + `mcp_tools = "on-demand"` | Fan-out/fan-in: parallel scouts, delegated coding workers for analysis scripts, independent verifiers | `high` |
-| `daily` | Project planning, fast email/calendar/session search, status reports & persuasive communication | Executive allow-list (`read`, `agentgrep`, `webfetch`, `websearch`, `gmail`, `calendar`, `schedule`, `memory`, `todo`, `conversation_search`, `session_search`, `batch`, `mcp`); blocks `bash`/`edit`/`write`/`apply_patch` | Fast, low-latency read-only batched lookups; external state stays read-only until approved | `medium` |
+| `coding` | Software engineering & implementation | Full tools, skills & memory; default coding harness | Isolated implementation workers (default `swarm_prompt.md`) | User default |
+| `research` | Literature synthesis, empirical analysis, peer review, publishing, proposals & tenders | Full tools, skills & memory (`mcp_tools = "on-demand"`); approval guardrails on `send_email`, `git_push` | Fan-out/fan-in: parallel scouts, delegated coding workers for analysis scripts, independent verifiers | `high` |
+| `daily` | Project planning, fast email/calendar/session search, status reports & persuasive communication | Full tools, skills & memory (`mcp_tools = "on-demand"`); draft-then-approve guardrails on `send_email`, `calendar_write`, `bash` (optional hard `tool_allowlist`/`read_only` in `config.toml`) | Fast, low-latency read-only batched lookups; external state stays read-only until approved | `medium` |
 
 ## Configuration (`config.toml`)
 

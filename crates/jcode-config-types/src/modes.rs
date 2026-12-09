@@ -224,21 +224,7 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
                 "Project planning, fast email/calendar/session search, reports & persuasive communication"
                     .to_string(),
             ),
-            tool_allowlist: Some(vec![
-                "read".to_string(),
-                "agentgrep".to_string(),
-                "webfetch".to_string(),
-                "websearch".to_string(),
-                "gmail".to_string(),
-                "calendar".to_string(),
-                "schedule".to_string(),
-                "memory".to_string(),
-                "todo".to_string(),
-                "conversation_search".to_string(),
-                "session_search".to_string(),
-                "batch".to_string(),
-                "mcp".to_string(),
-            ]),
+            tool_profile: Some("full".to_string()),
             mcp_tools: Some("on-demand".to_string()),
             reasoning_effort: Some("medium".to_string()),
             system_prompt_replace: Some(
@@ -354,33 +340,16 @@ mod tests {
         assert!(!research.requires_approval("read"));
 
         let daily = &presets["daily"];
+        assert_eq!(daily.tool_profile.as_deref(), Some("full"));
+        assert_eq!(daily.mcp_tools.as_deref(), Some("on-demand"));
         assert_eq!(daily.reasoning_effort.as_deref(), Some("medium"));
         assert!(daily.system_prompt_replace.is_some());
         assert!(daily.swarm_prompt_override.is_some());
         assert!(daily.requires_approval("bash"));
         assert!(daily.requires_approval("SEND_EMAIL"));
-        let daily_tools = daily
-            .effective_tool_allowlist()
-            .expect("daily allowlist should be set");
-        for expected in [
-            "read",
-            "gmail",
-            "calendar",
-            "todo",
-            "session_search",
-            "batch",
-        ] {
-            assert!(
-                daily_tools.iter().any(|t| t == expected),
-                "daily should expose {expected}"
-            );
-        }
-        for blocked in ["bash", "edit", "write", "apply_patch"] {
-            assert!(
-                !daily_tools.iter().any(|t| t == blocked),
-                "daily should not expose {blocked}"
-            );
-        }
+        // All built-in modes keep full access to information, skills, and tools by default;
+        // users can still opt into a strict tool_allowlist or read_only ceiling in config.toml.
+        assert_eq!(daily.effective_tool_allowlist(), None);
     }
 
     #[test]
