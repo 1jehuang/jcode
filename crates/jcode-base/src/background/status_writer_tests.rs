@@ -3,6 +3,208 @@ use crate::bus::BackgroundTaskStatus;
 use anyhow::Result;
 use tempfile::tempdir;
 
+#[cfg(unix)]
+#[test]
+fn reaped_detached_exit_survives_concurrent_status_reads() -> Result<()> {
+    use crate::{
+        background::TaskStatusFile,
+        bus::{Bus, BusEvent},
+    };
+    use std::{io::Write, process::Stdio, sync::Arc, time::Duration};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(8)
+        .build()?
+        .block_on(async {
+            let tmp = tempdir()?;
+            let manager = Arc::new(BackgroundTaskManager::with_output_dir(tmp.path().into()));
+            let info = manager.reserve_task_info();
+            assert!(jcode_env::command("mkfifo").arg(&info.output_file).status()?.success());
+            let mut child = jcode_env::command("/bin/sh").args(["-c", "exit 7"])
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            let result: Result<()> = async {
+                let pid = child.id();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    let state = jcode_env::command("ps").args(["-p", &pid.to_string(), "-o", "stat="]).output()?;
+                    if String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z') {
+                        break;
+                    }
+                    anyhow::ensure!(std::time::Instant::now() < deadline, "private child did not exit");
+                    tokio::task::yield_now().await;
+                }
+                let running: TaskStatusFile = serde_json::from_value(serde_json::json!({
+                    "task_id": info.task_id, "tool_name": "bash", "session_id": "reaped-output",
+                    "status": BackgroundTaskStatus::Running, "started_at": chrono::Utc::now().to_rfc3339(),
+                    "detached": true, "pid": pid, "notify": true, "wake": true,
+                }))?;
+                BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
+                let (release, blocked) = std::sync::mpsc::channel();
+                let (entered, started) = tokio::sync::oneshot::channel();
+                let output_file = info.output_file.clone();
+                let writer = tokio::task::spawn_blocking(move || -> Result<()> {
+                    let mut file = std::fs::OpenOptions::new().write(true).open(output_file)?;
+                    let _ = entered.send(());
+                    blocked.recv_timeout(Duration::from_secs(5))?;
+                    file.write_all(b"first reader output without an exit marker")?;
+                    Ok(())
+                });
+                let mut events = Bus::global().subscribe();
+                let reader_manager = Arc::clone(&manager);
+                let task_id = info.task_id.clone();
+                let first = tokio::spawn(async move { reader_manager.status(&task_id).await });
+                tokio::time::timeout(Duration::from_secs(5), started).await??;
+                std::fs::remove_file(&info.output_file)?;
+                std::fs::write(&info.output_file, "second reader output without an exit marker")?;
+                let second = tokio::time::timeout(Duration::from_secs(1), manager.status(&info.task_id)).await;
+                release.send(())?;
+                writer.await??;
+                let first = first.await?.unwrap();
+                let second = second?.unwrap();
+                let saved: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                assert_eq!(second.exit_code, Some(7), "concurrent reader lost the reaped exit code");
+                assert_eq!(first.exit_code, Some(7));
+                assert_eq!(saved.exit_code, Some(7));
+                let completions: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+                    .filter_map(|event| match event {
+                        BusEvent::BackgroundTaskCompleted(c) if c.task_id == info.task_id => Some(c),
+                        _ => None,
+                    }).collect();
+                assert_eq!(completions.len(), 1);
+                assert_eq!(completions[0].exit_code, Some(7));
+                Ok(())
+            }.await;
+            if let Err(error) = child.wait() {
+                assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+            }
+            result
+        })
+}
+
+#[cfg(unix)]
+fn check_status_output_read_keeps_other_tasks_responsive(detached: bool) -> Result<()> {
+    use crate::{
+        background::{TaskResult, TaskStatusFile},
+        bus::{Bus, BusEvent},
+    };
+    use std::{io::Write, sync::Arc, time::Duration};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(8)
+        .build()?
+        .block_on(async {
+            for change in ["delivery", "terminal", "replacement", "removed"] {
+                let tmp = tempdir()?;
+                let manager = Arc::new(BackgroundTaskManager::with_output_dir(tmp.path().into()));
+                let info = manager.reserve_task_info();
+                let running: TaskStatusFile = serde_json::from_value(serde_json::json!({
+                    "task_id": info.task_id, "tool_name": "bash", "session_id": "slow-output",
+                    "status": BackgroundTaskStatus::Running, "started_at": chrono::Utc::now().to_rfc3339(),
+                    "detached": detached, "pid": if detached { Some(100_000_000) } else { None },
+                    "owner_pid": std::process::id(), "owner_instance": "previous-process-image",
+                    "notify": false, "wake": false,
+                }))?;
+                assert!(!crate::platform::is_process_running(100_000_000));
+                BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
+                assert!(jcode_env::command("mkfifo").arg(&info.output_file).status()?.success());
+                let other = manager.spawn_with_notify("bash", None, "other-session", false, false, |_| async {
+                    std::future::pending::<()>().await;
+                    Ok(TaskResult::completed(Some(0)))
+                }).await;
+                let output = format!("slow output\n{}0 ---\n", crate::background::model::EXIT_MARKER_PREFIX);
+                let (release, blocked) = std::sync::mpsc::channel();
+                let (entered, started) = tokio::sync::oneshot::channel();
+                let output_file = info.output_file.clone();
+                let bytes = output.clone();
+                let writer = tokio::task::spawn_blocking(move || -> Result<()> {
+                    let mut file = std::fs::OpenOptions::new().write(true).open(output_file)?;
+                    let _ = entered.send(());
+                    blocked.recv_timeout(Duration::from_secs(5))?;
+                    file.write_all(bytes.as_bytes())?;
+                    Ok(())
+                });
+                let reader_manager = Arc::clone(&manager);
+                let task_id = info.task_id.clone();
+                let reader = tokio::spawn(async move { reader_manager.status(&task_id).await });
+                tokio::time::timeout(Duration::from_secs(5), started).await??;
+                let mut events = Bus::global().subscribe();
+                let responsive = tokio::time::timeout(Duration::from_secs(1), async {
+                    anyhow::ensure!(manager.status(&other.task_id).await.is_some(), "other status missing");
+                    anyhow::ensure!(manager.update_delivery(&info.task_id, true, true).await?.is_some(), "delivery update refused");
+                    let registered = manager.spawn_with_notify("bash", None, "new-session", false, false, |_| async {
+                        std::future::pending::<()>().await;
+                        Ok(TaskResult::completed(Some(0)))
+                    }).await;
+                    anyhow::ensure!(manager.cancel(&registered.task_id).await?, "new task did not register");
+                    Ok::<_, anyhow::Error>(())
+                }).await;
+                let mut before = None;
+                if matches!(responsive, Ok(Ok(()))) && change != "delivery" {
+                    let _guard = manager.progress_updates.lock().await;
+                    if change == "removed" {
+                        std::fs::remove_file(&info.status_file)?;
+                    } else {
+                        let mut latest: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                        if change == "terminal" {
+                            latest.status = BackgroundTaskStatus::Completed;
+                            latest.exit_code = Some(77);
+                            latest.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                        } else {
+                            latest.owner_instance = Some(crate::background::model::process_instance_token().into());
+                            latest.pid = Some(std::process::id());
+                        }
+                        BackgroundTaskManager::persist_status_file(&info.status_file, &latest)?;
+                        before = Some(std::fs::read(&info.status_file)?);
+                    }
+                }
+                release.send(())?;
+                writer.await??;
+                let observed = reader.await?.unwrap();
+                anyhow::ensure!(manager.cancel(&other.task_id).await?, "other live task could not finish");
+                anyhow::ensure!(responsive.is_ok(), "slow output read blocked another session's status/registration");
+                responsive??;
+                if change == "removed" {
+                    assert!(!info.status_file.exists(), "stale output read recreated a deleted task");
+                } else if let Some(before) = before {
+                    assert_eq!(std::fs::read(&info.status_file)?, before, "stale output read overwrote a newer result or owner");
+                } else {
+                    let saved: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                    assert_eq!(observed.status, saved.status);
+                    assert_ne!(saved.status, BackgroundTaskStatus::Running);
+                    assert_eq!(saved.exit_code, detached.then_some(0));
+                    assert!(saved.notify && saved.wake, "output read lost newer delivery flags");
+                }
+                let completions: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+                    .filter_map(|event| match event {
+                        BusEvent::BackgroundTaskCompleted(c) if c.task_id == info.task_id => Some(c),
+                        _ => None,
+                    }).collect();
+                if change == "delivery" {
+                    assert_eq!(completions.len(), 1, "completion must have exactly one publisher");
+                    assert_eq!(completions[0].output_preview, output);
+                    assert!(completions[0].notify && completions[0].wake);
+                } else {
+                    assert!(completions.is_empty(), "stale output read published a completion");
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_status_output_read_keeps_other_tasks_responsive() -> Result<()> {
+    check_status_output_read_keeps_other_tasks_responsive(true)
+}
+
+#[cfg(unix)]
+#[test]
+fn orphan_status_output_read_keeps_other_tasks_responsive() -> Result<()> {
+    check_status_output_read_keeps_other_tasks_responsive(false)
+}
+
 #[test]
 fn adopted_task_status_writer_replaces_open_reader() -> Result<()> {
     use std::io::Read;
@@ -465,8 +667,8 @@ fn cancelled_status_read_still_delivers_detached_completion() -> Result<()> {
                 std::fs::write(&info.output_file, &output)?;
                 let mut events = Bus::global().subscribe();
                 let mut status = Box::pin(manager.status(&info.task_id));
-                // Complete the status and output reads before pausing the final write.
-                for _ in 0..2 {
+                // Complete the initial status, output and locked status reread before the write.
+                for _ in 0..3 {
                     let (release, blocked) = std::sync::mpsc::channel();
                     let (entered, started) = tokio::sync::oneshot::channel();
                     let blocker = tokio::task::spawn_blocking(move || {
@@ -533,7 +735,8 @@ fn cancelled_orphan_reconciliation_keeps_its_callers_status_lock() -> Result<()>
             BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
             std::fs::write(&info.output_file, "orphan output")?;
             let mut request = Box::pin(manager.status(&info.task_id));
-            for write_queued in [false, true] {
+            // Initial status, output and locked status reread precede the final write.
+            for stage in 0..4 {
                 let (release, blocked) = std::sync::mpsc::channel();
                 let (entered, started) = tokio::sync::oneshot::channel();
                 let blocker = tokio::task::spawn_blocking(move || {
@@ -542,7 +745,7 @@ fn cancelled_orphan_reconciliation_keeps_its_callers_status_lock() -> Result<()>
                 });
                 started.await?;
                 assert!(futures::poll!(&mut request).is_pending());
-                if write_queued {
+                if stage == 3 {
                     drop(request);
                     let retained = manager.progress_updates.try_lock().is_err();
                     let newer = manager.update_delivery(&info.task_id, true, true);
