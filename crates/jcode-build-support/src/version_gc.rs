@@ -34,7 +34,7 @@ pub struct VersionPruneReport {
 }
 
 fn keep_recent_from_env() -> Option<usize> {
-    let keep = std::env::var(KEEP_VERSIONS_ENV)
+    let keep = jcode_env::var(KEEP_VERSIONS_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_KEEP_RECENT_VERSIONS);
@@ -118,30 +118,19 @@ fn running_versions() -> HashSet<String> {
 /// `/proc`; libproc reports each process's executable path instead.
 #[cfg(target_os = "macos")]
 fn running_versions() -> HashSet<String> {
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: a null buffer only asks libproc for the number of pids.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let Ok(count) = usize::try_from(count) else {
-        return HashSet::new();
+    let output = match jcode_env::command("ps").args(["-A", "-o", "pid="]).output() {
+        Ok(output) if output.status.success() => output,
+        _ => return HashSet::new(),
     };
-    // Headroom for processes started between the two calls.
-    let mut pids: Vec<libc::c_int> = vec![0; count + 64];
-    let Ok(buffer_bytes) = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::c_int>())
-    else {
-        return HashSet::new();
-    };
-    // SAFETY: `pids` is writable for exactly `buffer_bytes` bytes.
-    let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buffer_bytes) };
-    pids.truncate(usize::try_from(filled).unwrap_or(0));
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    pids.into_iter()
-        .filter_map(|pid| {
-            // SAFETY: `path` is writable for its full length.
-            let len =
-                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
-            // A failed lookup (for example another user's process) returns 0 or less.
-            let exe = std::ffi::OsStr::from_bytes(path.get(..usize::try_from(len).unwrap_or(0))?);
-            version_from_binary_path(Path::new(exe))
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| match line.trim().parse::<i32>() {
+            Ok(pid) if pid > 0 => Some(pid),
+            _ => None,
+        })
+        .filter_map(|pid| match jcode_core::sys::proc_pidpath(pid) {
+            Ok(exe) => version_from_binary_path(&exe),
+            Err(_) => None,
         })
         .collect()
 }
@@ -289,20 +278,43 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn daily_pass_keeps_a_build_a_process_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::tests::test_env_lock();
         let temp = tempfile::tempdir().unwrap();
         // running_versions() matches `.../versions/<version>/<binary>`.
         let versions = &temp.path().join("versions");
         make_version(versions, "v-idle", DAY * 3);
         make_version(versions, "v-running", DAY * 3);
         let binary = versions.join("v-running").join("jcode");
-        fs::copy("/bin/sleep", &binary).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
         File::open(versions.join("v-running"))
             .and_then(|dir| dir.set_modified(SystemTime::now() - DAY * 3))
             .unwrap();
-        let mut child = std::process::Command::new(&binary)
-            .arg("30")
+        let mut child = jcode_env::command(&binary)
+            .args([
+                "--exact",
+                "version_gc::tests::private_running_build_fixture",
+                "--ignored",
+            ])
             .spawn()
             .unwrap();
+        let mock_ps = temp.path().join("ps");
+        fs::write(
+            &mock_ps,
+            format!(
+                r#"#!/bin/sh
+[ "$*" = "-A -o pid=" ] || exit 99
+printf '%s\n' '{}'
+"#,
+                child.id()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&mock_ps, fs::Permissions::from_mode(0o700)).unwrap();
+        let _path = jcode_env::EnvVarGuard::set("PATH", temp.path());
+        let outside = temp.path().join("outside/versions/v-idle/jcode");
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::write(&outside, b"outside fixture store").unwrap();
         // The executable path is visible once exec completes.
         let mut running = HashSet::new();
         for _ in 0..100 {
@@ -314,14 +326,53 @@ mod tests {
         }
 
         let report = prune_old_versions_in(versions, &running, 0, SystemTime::now()).unwrap();
+        let child_state = child.try_wait().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
+        assert!(child_state.is_none(), "private fixture must remain alive");
 
         assert_eq!(report.removed, vec!["v-idle".to_string()]);
+        assert_eq!(fs::read(outside).unwrap(), b"outside fixture store");
         assert!(
             versions.join("v-running").exists(),
             "a running build must be kept"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "spawned only as the private retention fixture"]
+    fn private_running_build_fixture() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mocked_process_lists_ignore_failures_and_nonversion_executables() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::tests::test_env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let ps = temp.path().join("ps");
+        let _path = jcode_env::EnvVarGuard::set("PATH", temp.path());
+        for (output, status) in [
+            (String::new(), 0),
+            (format!("invalid\n0\n-1\n{}\n", std::process::id()), 0),
+            (std::process::id().to_string(), 42),
+        ] {
+            fs::write(
+                &ps,
+                format!(
+                    r#"#!/bin/sh
+printf '%s\n' '{output}'
+exit {status}
+"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&ps, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(running_versions().is_empty());
+        }
+        assert!(version_from_binary_path(&temp.path().join("outside/jcode")).is_none());
     }
 
     #[test]

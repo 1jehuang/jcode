@@ -342,6 +342,12 @@ pub(super) async fn execute(
                 json!({"configured": false, "source": "local", "cached_tier": crate::subscription_catalog::cached_tier().map(|tier| tier.as_str()), "message": "Log in to Jcode to fetch live hosted usage and spending limit."})
             }
         }
+        RuntimeCommand::Usage => {
+            status_only(args)?;
+            let (anthropic, openai) = super::account_usage::runtime_snapshot().await;
+            let message = usage_report(&anthropic, &openai);
+            return Ok((json!({"anthropic": anthropic, "openai": openai}), message));
+        }
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity
         | RuntimeCommand::Initiatives
@@ -354,6 +360,50 @@ pub(super) async fn execute(
     };
     let message = serde_json::to_string_pretty(&data)?;
     Ok((data, message))
+}
+
+pub(super) fn usage_report(
+    anthropic: &[crate::protocol::AccountUsageSnapshot],
+    openai: &[crate::protocol::AccountUsageSnapshot],
+) -> String {
+    let left = |ratio: Option<f32>| {
+        ratio.map(|r| format!("{:.0}% left", ((1.0 - r) * 100.0).clamp(0.0, 100.0)))
+    };
+    let mut lines = vec!["Account router".to_string()];
+    for (provider, accounts) in [("anthropic", anthropic), ("openai", openai)] {
+        for account in accounts {
+            let name = account.email.as_deref().unwrap_or(&account.label);
+            let mut parts = vec![format!("{provider} {name}")];
+            if let Some(error) = &account.error {
+                parts.push(error.clone());
+            }
+            if let Some(text) = left(account.five_hour_ratio) {
+                parts.push(format!(
+                    "{} {text}",
+                    account.primary_label.as_deref().unwrap_or("5h")
+                ));
+            }
+            if let Some(text) = left(account.seven_day_ratio) {
+                parts.push(format!(
+                    "{} {text}",
+                    account.secondary_label.as_deref().unwrap_or("7d")
+                ));
+            }
+            for window in &account.additional_windows {
+                parts.extend(
+                    left(Some(window.usage_ratio)).map(|t| format!("{} {t}", window.label)),
+                );
+            }
+            if account.exhausted {
+                parts.push("exhausted".into());
+            }
+            lines.push(parts.join(" · "));
+        }
+    }
+    if lines.len() == 1 {
+        lines.push("No OAuth accounts".into());
+    }
+    lines.join("\n")
 }
 
 fn role_args(args: &[String], default_label: &str) -> Result<(Option<String>, String, String)> {
@@ -494,7 +544,7 @@ mod tests {
     async fn runtime_commands_read_actual_state_without_inference() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
@@ -656,5 +706,36 @@ mod tests {
         );
         assert!(role_args(&["--model".into()], "swarm").is_err());
         assert!(role_args(&["--continue".into(), "session".into()], "swarm").is_err());
+    }
+}
+
+#[cfg(test)]
+mod usage_report_tests {
+    use super::usage_report;
+    use crate::protocol::AccountUsageSnapshot;
+
+    #[test]
+    fn usage_report_lists_accounts_with_remaining_quota() {
+        let account = AccountUsageSnapshot {
+            additional_windows: vec![],
+            label: "otter".into(),
+            email: Some("j***5@gmail.com".into()),
+            exhausted: true,
+            primary_label: Some("5h".into()),
+            five_hour_ratio: Some(0.0),
+            secondary_label: Some("7d".into()),
+            seven_day_ratio: Some(1.0),
+            resets_at: None,
+            error: None,
+            banked_resets: None,
+            banked_expires_at: None,
+            banked_next_at: None,
+        };
+        let report = usage_report(&[account], &[]);
+        assert_eq!(
+            report,
+            "Account router\nanthropic j***5@gmail.com · 5h 100% left · 7d 0% left · exhausted"
+        );
+        assert!(usage_report(&[], &[]).contains("No OAuth accounts"));
     }
 }

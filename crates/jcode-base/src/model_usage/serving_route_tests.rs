@@ -297,3 +297,21 @@ fn paired_serving_route_benchmark() {
         );
     }
 }
+
+#[test]
+fn antigravity_accounting_tracks_the_actual_serving_route() {
+    let mut p = probe();
+    p.name = "antigravity".into();
+    p.display = "Antigravity".into();
+    for method in ["acp", "cli", "https"] {
+        p.routes = vec![
+            row(&p.model, "Gemini", "code-assist-oauth"),
+            row(&p.model, "Antigravity", method),
+        ];
+        let route = serving_route(&p, None).expect("record the serving provider, not Gemini");
+        assert_eq!(
+            key(&route.model, &route.provider, &route.api_method).2,
+            "antigravity"
+        );
+    }
+}
