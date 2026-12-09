@@ -679,6 +679,13 @@ pub(super) fn live_processing_status_line(
         )),
     };
     let mut spans = match status.phase.as_str() {
+        "serverless_wait" => vec![
+            Span::styled(spinner, Style::default().fg(ai_color())),
+            Span::styled(
+                format!(" waiting for serverless reply… {elapsed} · no live token counts"),
+                Style::default().fg(dim_color()),
+            ),
+        ],
         "running" => {
             let mut spans = vec![
                 Span::styled(spinner, Style::default().fg(ai_color())),
