@@ -25,6 +25,7 @@ fn pinned_session(id: &str) -> Session {
 fn account_pins_survive_normal_resume_and_both_startup_snapshots() {
     let _home = TestHome::new();
     let mut session = pinned_session("account_pin_snapshot_roundtrip");
+    session.tool_allowlist = Some(vec!["read".into(), "bash".into()]);
     session.save_prepared().unwrap();
     for restored in [
         Session::load(&session.id).unwrap(),
@@ -33,6 +34,7 @@ fn account_pins_survive_normal_resume_and_both_startup_snapshots() {
         Session::load_for_remote_startup(&session.id).unwrap(),
     ] {
         assert_eq!(restored.account_pins, session.account_pins);
+        assert_eq!(restored.tool_allowlist, session.tool_allowlist);
         assert_eq!(restored.route_api_method, session.route_api_method);
     }
 }

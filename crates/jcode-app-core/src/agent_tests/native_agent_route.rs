@@ -64,6 +64,27 @@ fn user_text(text: &str) -> Vec<ContentBlock> {
 }
 
 #[tokio::test]
+async fn creation_policy_rejects_native_agent_before_dispatch() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(NativeAgentProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        agent.set_creation_tool_allowlist(vec![]).unwrap();
+        agent.add_message(Role::User, user_text("actual user task"));
+        let err = if streaming {
+            agent
+                .run_turn_streaming_mpsc(tokio_mpsc::unbounded_channel().0)
+                .await
+                .unwrap_err()
+        } else {
+            agent.run_turn(false).await.unwrap_err()
+        };
+        assert!(err.to_string().contains("Restricted sessions"), "{err}");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let workspace = tempfile::tempdir().unwrap();

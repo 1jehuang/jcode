@@ -301,25 +301,33 @@ fn run_preparation_refuses_a_removed_captured_record_before_creating_an_agent() 
 
 #[test]
 fn local_run_accounts_reject_serverless_and_resume_picker_before_auth_reads() {
-    use clap::Parser;
-    for (flags, expected) in [
-        (vec!["--serverless"], "cannot be used with --serverless"),
-        (
-            vec!["--resume", ""],
-            "requires a concrete --resume session ID",
-        ),
-    ] {
-        let _home = Home::new();
-        let mut argv = vec!["jcode"];
-        argv.extend(flags);
-        argv.extend(["run", "--account", "not-a-local-account", "hello"]);
-        let args = crate::cli::args::Args::try_parse_from(argv).unwrap();
-        let error = futures::executor::block_on(crate::cli::dispatch::run_main(args)).unwrap_err();
-        assert!(error.to_string().contains(expected), "{error:#}");
-        let root = crate::storage::jcode_dir().unwrap();
-        assert!(!root.join("auth.json").exists());
-        assert!(!root.join("openai-auth.json").exists());
-    }
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            for (flags, expected) in [
+                (vec!["--serverless"], "cannot be used with --serverless"),
+                (
+                    vec!["--resume", ""],
+                    "requires a concrete --resume session ID",
+                ),
+            ] {
+                let _home = Home::new();
+                let mut argv = vec!["jcode"];
+                argv.extend(flags);
+                argv.extend(["run", "--account", "not-a-local-account", "hello"]);
+                let args = crate::cli::args::Args::try_parse_from(argv).unwrap();
+                let error =
+                    futures::executor::block_on(crate::cli::dispatch::run_main(args)).unwrap_err();
+                assert!(error.to_string().contains(expected), "{error:#}");
+                let root = crate::storage::jcode_dir().unwrap();
+                assert!(!root.join("auth.json").exists());
+                assert!(!root.join("openai-auth.json").exists());
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -467,4 +475,24 @@ fn api_only_constructor_and_run_keep_auto_credentials_and_their_future_catalog()
         agent.mark_closed();
     }
     assert!(crate::auth::codex::list_accounts().unwrap().is_empty());
+}
+
+#[test]
+fn run_entry_rejects_non_run_command_before_provider_startup() {
+    let _home = Home::new();
+    let error = futures::executor::block_on(crate::cli::commands::run_single_message_command(
+        &crate::cli::provider_init::ProviderChoice::Auto,
+        None,
+        None,
+        &crate::cli::args::Command::Connect,
+        &BTreeMap::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), "Expected a run command");
+    assert!(
+        !crate::storage::jcode_dir()
+            .unwrap()
+            .join("auth.json")
+            .exists()
+    );
 }

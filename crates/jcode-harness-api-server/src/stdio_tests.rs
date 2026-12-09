@@ -29,6 +29,7 @@ async fn stdio_stream_handshake_ping_and_eof_release_daemon_connection() {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: "stdio-test".into(),
+                supports_tool_output_delta: false,
                 supports_user_response: false,
             },
         ),
@@ -197,6 +198,21 @@ async fn session_tools_negotiation_and_stream_translation() {
                 .unwrap()
                 .contains(&json!("named_token_usage"))
         );
+        // These published golden transcripts are consumed by downstream decoder tests.
+        let fixture = if supported {
+            include_str!("../../../docs/fixtures/bridge-v1/named.ndjson")
+        } else {
+            include_str!("../../../docs/fixtures/bridge-v1/legacy.ndjson")
+        };
+        let mut frames = fixture
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap());
+        write_json_line(&mut daemon_write, &json!({"type":"tool_done","id":"read-1","name":"read","output":"first line\nsecond line"})).await.unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        assert_eq!(
+            Some(serde_json::from_str::<Value>(&line).unwrap()),
+            frames.next()
+        );
         write_json_line(
             &mut daemon_write,
             &json!({"type":"tokens","input":10,"output":3,"cache_read_input":2}),
@@ -205,6 +221,8 @@ async fn session_tools_negotiation_and_stream_translation() {
         .unwrap();
         read_frame(&mut read, &mut line).await.unwrap();
         let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(Some(&wire), frames.next().as_ref());
+        assert!(frames.next().is_none());
         let (input, output, absent) = if supported {
             ("input_tokens", "output_tokens", "output")
         } else {
