@@ -2,6 +2,10 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
+const INPUT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(106, 213, 222);
+const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
+const COST_COLOR: ratatui::style::Color = WARN;
+
 struct Columns([usize; 9]);
 
 impl Columns {
@@ -46,36 +50,74 @@ impl Columns {
             if !spans.is_empty() {
                 spans.push(s(" ", MUTED));
             }
-            let mut value = clip_str(value, size);
-            let pad = size.saturating_sub(UnicodeWidthStr::width(value.as_str()));
-            value.extend(std::iter::repeat_n(' ', pad));
-            spans.push(if heading {
-                bold(value, HEADER)
-            } else {
-                s(
-                    value,
-                    if i == 0 {
-                        color
-                    } else if i == 1 {
+            let text = clip_str(value, size);
+            let pad = size.saturating_sub(text.width());
+            match (heading, i) {
+                (true, _) => spans.push(bold(
+                    text,
+                    match i {
+                        3 => INPUT_COLOR,
+                        4 => COST_COLOR,
+                        _ => HEADER,
+                    },
+                )),
+                (false, 3)
+                    if let Some((input, output)) = text.split_once(' ')
+                        && input.ends_with('↑') =>
+                {
+                    spans.push(s(
+                        input,
+                        if input.starts_with('?') {
+                            MUTED
+                        } else {
+                            INPUT_COLOR
+                        },
+                    ));
+                    spans.push(s(" ", MUTED));
+                    spans.push(s(
+                        output,
+                        if output.starts_with('?') {
+                            MUTED
+                        } else {
+                            OUTPUT_COLOR
+                        },
+                    ));
+                }
+                (false, _) => {
+                    let fg = if text == "-" {
                         MUTED
                     } else {
-                        INK
-                    },
-                )
-            });
+                        match i {
+                            0 => color,
+                            1 => MUTED,
+                            3 => INPUT_COLOR,
+                            4 => COST_COLOR,
+                            _ => INK,
+                        }
+                    };
+                    spans.push(s(text, fg));
+                }
+            }
+            if pad != 0 {
+                spans.push(s(" ".repeat(pad), MUTED));
+            }
         }
         fit_line(spans, width)
     }
 }
 
+pub(super) fn semver_label(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let value = raw.strip_prefix('v').unwrap_or(raw);
+    semver::Version::parse(value).ok()?;
+    Some(value.split_once('+').map_or(value, |(core, _)| core))
+}
+
 fn version_pair(runtime: Option<&str>, client: Option<&str>, width: usize) -> String {
-    fn label(v: Option<&str>) -> &str {
-        let v = v.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("-");
-        v.strip_prefix('v')
-            .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
-            .unwrap_or(v)
-    }
-    let (r, c) = (label(runtime), label(client));
+    let (r, c) = (
+        runtime.and_then(semver_label).unwrap_or("-"),
+        client.and_then(semver_label).unwrap_or("-"),
+    );
     let budget = width.saturating_sub(1);
     let left = budget
         .saturating_sub(c.width().min(budget / 2))
@@ -90,12 +132,44 @@ fn paired_versions_keep_order_and_unknowns() {
         "1.4.0/1.5.0"
     );
     assert_eq!(version_pair(None, Some("1.5.0"), 19), "-/1.5.0");
-    assert_eq!(version_pair(Some("ba4233477"), None, 19), "ba4233477/-");
+    assert_eq!(version_pair(Some("ba4233477"), None, 19), "-/-");
     assert_eq!(version_pair(None, None, 19), "-/-");
     assert_eq!(
-        version_pair(Some("1234567890abcdefgh"), Some("1.4.0"), 12),
-        "12345…/1.4.0"
+        version_pair(Some("1.5.0-preview.12"), Some("1.4.0"), 12),
+        "1.5.0…/1.4.0"
     );
+}
+
+#[test]
+fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
+    let draw = |tokens, cost| {
+        Columns::new(120).row(
+            ["ok", "", "", tokens, cost, "", "", "", ""],
+            120,
+            false,
+            GOOD,
+        )
+    };
+    let line = draw("12K↑ 840↓", "$0.083");
+    for (value, color) in [
+        ("12K↑", INPUT_COLOR),
+        ("840↓", OUTPUT_COLOR),
+        ("$0.083", COST_COLOR),
+    ] {
+        assert!(
+            line.spans
+                .iter()
+                .any(|sp| sp.content == value && sp.style.fg == Some(color))
+        );
+    }
+    let line = draw("?↑ 0↓", "-");
+    for value in ["?↑", "-"] {
+        assert!(
+            line.spans
+                .iter()
+                .any(|sp| sp.content == value && sp.style.fg == Some(MUTED))
+        );
+    }
 }
 
 /// Decimal units with at most three significant digits; carry 1000K into 1M.

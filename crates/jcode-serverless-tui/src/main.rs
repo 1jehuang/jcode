@@ -277,7 +277,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
         ok: true,
-        version: "v1.2.2".to_string(),
+        version: "012345abc".to_string(),
+        runtime_semver: Some("1.2.2".into()),
         binary_updated_at_unix_s: Some(now.saturating_sub(420)),
         uptime_secs: 14_820,
         proxy_endpoint: "http://127.0.0.1:8787".to_string(),
@@ -550,9 +551,14 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     row1.push(s("  ", INK));
     row1.push(s(state.gateway_url.clone(), MUTED));
     if let Some(snap) = &state.snapshot {
-        if !snap.version.is_empty() {
+        if let Some(version) = snap
+            .runtime_semver
+            .as_deref()
+            .and_then(session_columns::semver_label)
+            .or_else(|| session_columns::semver_label(&snap.version))
+        {
             row1.push(s("  ·  Runtime ", FAINT));
-            row1.push(bold(snap.version.clone(), ACCENT));
+            row1.push(bold(format!("v{version}"), ACCENT));
         }
         if let Some(updated_at) = snap.binary_updated_at_unix_s {
             let ago = now_unix_s().saturating_sub(updated_at);
