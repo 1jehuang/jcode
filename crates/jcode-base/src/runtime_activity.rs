@@ -590,10 +590,11 @@ mod tests {
         let other_gate = gate.clone();
         let child = gate
             .spawn_session("selected", async move {
-                other_gate.spawn(std::future::pending::<()>()).unwrap()
+                other_gate.spawn(std::future::pending::<()>())
             })
             .unwrap()
             .await
+            .unwrap()
             .unwrap();
         assert!(gate.try_idle_sessions(&selected).is_none());
         assert!(
