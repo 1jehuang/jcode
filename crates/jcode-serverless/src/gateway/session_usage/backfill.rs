@@ -135,6 +135,10 @@ mod tests {
                 .all(|r| r.last_prompt.is_none())
         );
         assert_eq!(UsageRecords::load(root.path()).snapshot(true).len(), 1);
+        assert_eq!(
+            rows[1].runtime_version.as_deref(),
+            Some(jcode_build_meta::semver())
+        );
         records.submitted("a", "legacy", "next", None, None);
         records.record(CompletedTurn {
             tenant: "a".into(),

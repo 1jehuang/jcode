@@ -4615,6 +4615,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
+ "jcode-build-meta",
  "jcode-env",
  "jcode-provider-core",
  "reqwest 0.12.28",

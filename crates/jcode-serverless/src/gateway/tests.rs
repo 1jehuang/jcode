@@ -441,11 +441,16 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     sock.read_to_string(&mut response).await.unwrap();
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
     let status: GatewayStatusSnapshot = serde_json::from_str(body).unwrap();
+    assert_eq!(status.version, metrics::deployment_revision());
+    assert_eq!(
+        status.runtime_semver.as_deref(),
+        Some(jcode_build_meta::semver())
+    );
     assert_eq!(
         status.session_usage,
         vec![SessionUsageSnapshot {
             last_prompt: Some("2".into()),
-            runtime_version: Some(metrics::runtime_version()),
+            runtime_version: Some(jcode_build_meta::semver().to_owned()),
             plan_title: Some("A plan".into()),
             client_version: Some("v1.2.3-dev+abc".into()),
             tenant_id: "rate-tenant".into(),

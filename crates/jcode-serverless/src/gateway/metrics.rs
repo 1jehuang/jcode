@@ -100,7 +100,10 @@ pub struct VaultTenantSummary {
 pub struct GatewayStatusSnapshot {
     pub ok: bool,
     #[serde(default)]
-    pub version: String,
+    pub version: String, // Deployment revision retained for existing status consumers.
+    /// Semantic version of the running gateway, independent of the deployment revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_semver: Option<String>,
     #[serde(default)]
     pub binary_updated_at_unix_s: Option<u64>,
     pub uptime_secs: u64,
@@ -469,7 +472,7 @@ impl GatewayMetrics {
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = runtime_version();
+        let version = deployment_revision();
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
@@ -480,6 +483,7 @@ impl GatewayMetrics {
         GatewayStatusSnapshot {
             ok: true,
             version,
+            runtime_semver: Some(jcode_build_meta::semver().to_owned()),
             binary_updated_at_unix_s,
             uptime_secs: self.started_at.elapsed().as_secs(),
             proxy_endpoint: self.proxy_endpoint.clone(),
@@ -565,17 +569,15 @@ mod closure_tests {
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();
+        legacy.as_object_mut().unwrap().remove("runtime_semver");
         legacy.as_object_mut().unwrap().remove("closed_sessions");
-        assert!(
-            serde_json::from_value::<GatewayStatusSnapshot>(legacy)
-                .unwrap()
-                .closed_sessions
-                .is_empty()
-        );
+        let legacy: GatewayStatusSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.closed_sessions.is_empty());
+        assert_eq!(legacy.runtime_semver, None);
     }
 }
 
-pub(super) fn runtime_version() -> String {
+pub(super) fn deployment_revision() -> String {
     match jcode_env::var("JCODE_RUNTIME_VERSION") {
         Ok(value) if !value.trim().is_empty() => value,
         Ok(_) | Err(std::env::VarError::NotPresent) => {

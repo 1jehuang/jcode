@@ -166,7 +166,7 @@ impl UsageRecords {
             },
         });
         record.row.last_prompt = preview(prompt, 160);
-        record.row.runtime_version = Some(super::metrics::runtime_version());
+        record.row.runtime_version = Some(jcode_build_meta::semver().to_owned());
         record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
         record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
         assert_eq!(
             rows[0].runtime_version,
-            Some(super::super::metrics::runtime_version())
+            Some(jcode_build_meta::semver().to_owned())
         );
         assert_eq!(records.snapshot(false)[0].plan_title, None);
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
