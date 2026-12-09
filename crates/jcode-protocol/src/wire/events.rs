@@ -179,6 +179,10 @@ pub enum ServerEvent {
         checkpoints: Vec<RewindCheckpoint>,
     },
 
+    /// Session-wide invalidation; clients must refresh history and preserve held input as drafts.
+    #[serde(rename = "conversation_replaced")]
+    ConversationReplaced { session_id: String },
+
     /// Follows replacement History when the conversation was restored.
     #[serde(rename = "rewind_complete")]
     RewindComplete {

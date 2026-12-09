@@ -2158,6 +2158,14 @@ impl BridgeState {
                 .take_simple(event["id"].as_u64().unwrap_or(0), SimpleKind::Ping)
                 .map(|api_id| vec![ServerFrame::reply(api_id, ApiEvent::Pong)])
                 .unwrap_or_default(),
+            "conversation_replaced" => event["session_id"]
+                .as_str()
+                .map(|session_id| {
+                    vec![ServerFrame::event(ApiEvent::ConversationReplaced {
+                        session_id: session_id.into(),
+                    })]
+                })
+                .unwrap_or_default(),
             "rewind_checkpoints" | "rewind_complete" => self.rewind_event(event),
             "history" => self.history_event(event, history_activity),
             // The model can change mid-session (`/model`, a cycle, or an auth

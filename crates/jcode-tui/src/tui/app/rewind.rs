@@ -10,6 +10,7 @@ pub(super) struct RewindUiState {
     pub list_request: Option<(u64, String)>,
     pub restore_request: Option<(u64, String, RewindMode)>,
     pub restore_history_received: bool,
+    pub replaced_session: Option<String>,
     pub local_restore: Option<(String, RewindMode)>,
     pub local_provider_reset_pending: bool,
 }
@@ -21,10 +22,14 @@ impl App {
     }
 
     pub(super) fn checkpoint_conversation_restore_pending(&self, session_id: &str) -> bool {
-        self.rewind_ui
-            .restore_request
-            .as_ref()
-            .is_some_and(|(_, session, mode)| mode.restores_conversation() && session == session_id)
+        self.rewind_ui.replaced_session.as_deref() == Some(session_id)
+            || self
+                .rewind_ui
+                .restore_request
+                .as_ref()
+                .is_some_and(|(_, session, mode)| {
+                    mode.restores_conversation() && session == session_id
+                })
     }
 
     pub(super) fn finish_legacy_rewind_notice(&mut self) {
@@ -361,6 +366,7 @@ impl App {
             .map(|(_, prepared)| prepared)
             .into_iter()
             .chain(self.pending_prompt_after_model_switch.take())
+            .chain(self.pending_prompt_before_history.take())
             .filter(|prepared| {
                 crate::session::is_authentic_user_input(
                     &prepared.expanded,
@@ -545,6 +551,21 @@ pub(super) fn handle_checkpoint_event(
     remote: &mut impl RemoteEventState,
 ) -> bool {
     match event {
+        ServerEvent::ConversationReplaced { session_id } => {
+            if app.remote_session_id.as_ref() == Some(session_id) {
+                app.wake_idle_hibernation_for("conversation_replaced");
+                app.clear_rewind_continuation_state();
+                if app.rewind_ui.restore_request.is_none()
+                    && app.pending_remote_rewind_notice.is_none()
+                {
+                    app.rewind_ui.replaced_session = Some(session_id.clone());
+                    app.idle_hibernation.history_reload_needed = true;
+                }
+                remote.clear_pending();
+                remote.reset_call_output_tokens_seen();
+            }
+            true
+        }
         ServerEvent::RewindCheckpoints {
             id,
             session_id,

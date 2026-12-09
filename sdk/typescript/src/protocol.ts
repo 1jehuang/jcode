@@ -327,6 +327,7 @@ export type ApiEvent =
   | { ev: "session_forked"; session: SessionInfo }
   | { ev: "history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[] }
   | { ev: "rewind_checkpoints"; session_id: string; checkpoints: RewindCheckpoint[] }
+  | { ev: "conversation_replaced"; session_id: string }
   | { ev: "rewind_complete"; session_id: string; result: RewindResult }
   | { ev: "pong" }
   | { ev: "text_delta"; session_id: string; text: string; message_id?: string }
@@ -506,6 +507,7 @@ export type ServerFrame = { v: number; reply_to?: number } & UnknownApiEvent;
 export const KNOWN_EVENT_KINDS = [
   "rewind_checkpoints",
   "rewind_complete",
+  "conversation_replaced",
   "runtime_command_result",
   "hello_ok",
   "ok",

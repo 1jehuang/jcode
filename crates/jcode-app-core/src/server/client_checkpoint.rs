@@ -97,7 +97,17 @@ impl RestoreContext<'_> {
         );
     }
 
-    async fn history(&self, id: u64) -> Result<()> {
+    async fn history(&self, id: u64, conversation_changed: bool) -> Result<()> {
+        if conversation_changed {
+            crate::server::fanout_session_event(
+                self.members,
+                self.session_id,
+                ServerEvent::ConversationReplaced {
+                    session_id: self.session_id.to_owned(),
+                },
+            )
+            .await;
+        }
         handle_get_history(
             id,
             self.session_id,
@@ -161,7 +171,7 @@ impl RestoreContext<'_> {
         if result.is_ok() || changed {
             // A durable replacement may have committed before cleanup failed.
             // Always publish the installed transcript before a terminal error.
-            self.history(id).await?;
+            self.history(id, changed).await?;
             send_swarm_plan_to_session(self.session_id, self.members, self.plans).await;
         }
         if let Err(message) = result {
@@ -203,7 +213,7 @@ impl RestoreContext<'_> {
             Ok(result) => {
                 if mode.restores_conversation() {
                     // Replace the transcript before the editor is refilled.
-                    self.history(id).await?;
+                    self.history(id, conversation_changed).await?;
                     send_swarm_plan_to_session(self.session_id, self.members, self.plans).await;
                 }
                 self.events
@@ -220,7 +230,7 @@ impl RestoreContext<'_> {
                 // A durable commit can precede a failed sidecar cleanup. Show
                 // the actual transcript while reporting that recovery error.
                 if conversation_changed {
-                    self.history(id).await?;
+                    self.history(id, conversation_changed).await?;
                 }
                 self.events
                     .send(ServerEvent::Error {

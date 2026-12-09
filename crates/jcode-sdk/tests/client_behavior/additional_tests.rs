@@ -14,6 +14,12 @@ fn new_master_events_remain_session_filtered_after_reader_extraction() {
                     writer,
                 );
                 push(
+                    ApiEvent::ConversationReplaced {
+                        session_id: id.into(),
+                    },
+                    writer,
+                );
+                push(
                     ApiEvent::ToolOutputDelta {
                         session_id: id.into(),
                         call_id: "call".into(),
@@ -29,7 +35,7 @@ fn new_master_events_remain_session_filtered_after_reader_extraction() {
     client
         .send_message("s1", "private routing fixture", vec![], None)
         .unwrap();
-    for expected in ["mcp_ready", "tool_output_delta"] {
+    for expected in ["mcp_ready", "conversation_replaced", "tool_output_delta"] {
         let event = events
             .next_timeout(Duration::from_secs(2))
             .expect("session event");

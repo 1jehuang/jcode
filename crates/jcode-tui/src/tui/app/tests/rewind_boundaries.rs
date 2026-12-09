@@ -430,3 +430,88 @@ fn rewind_restored_image_prompts_keep_routing_when_the_text_starts_like_a_comman
         });
     }
 }
+
+#[test]
+fn peer_rewind_preserves_held_prompts_and_refreshes_loaded_history() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    for hold in ["history", "model", "login"] {
+        let mut app = client();
+        app.auto_poke_incomplete_todos = false;
+        app.remote_model_switch_in_flight = hold == "model";
+        app.auth_catalog_refresh_pending = hold == "login";
+        crate::tui::app::input::insert_input_text(&mut app, "held private draft");
+        crate::tui::app::input_images::attach_image(
+            &mut app,
+            "image/png".into(),
+            "held-image".into(),
+        );
+        let held = app.input_draft_snapshot();
+        let prepared = crate::tui::app::input::take_prepared_input(&mut app);
+        crate::tui::app::input::insert_input_text(&mut app, "current draft");
+        let current = app.input_draft_snapshot();
+        rt.block_on(async {
+            let mut remote = checkpoint_remote();
+            let _peer = remote.take_dummy_peer().unwrap();
+            if hold != "history" {
+                remote.mark_history_loaded();
+            }
+            crate::tui::app::remote::submit_prepared_remote_input(&mut app, &mut remote, prepared)
+                .await
+                .unwrap();
+            assert!(
+                app.pending_prompt_after_model_switch.is_some()
+                    || app.pending_prompt_before_history.is_some()
+            );
+            for session in ["different-session", "rewind-boundary"] {
+                let event: ServerEvent = serde_json::from_value(
+                    serde_json::json!({"type":"conversation_replaced","session_id":session}),
+                )
+                .unwrap();
+                app.handle_server_event(event, &mut remote);
+                if session == "different-session" {
+                    assert!(
+                        app.pending_prompt_after_model_switch.is_some()
+                            || app.pending_prompt_before_history.is_some()
+                    );
+                    assert!(!app.idle_hibernation.history_reload_needed);
+                }
+            }
+            assert!(app.pending_prompt_after_model_switch.is_none());
+            assert!(app.pending_prompt_before_history.is_none());
+            assert!(app.idle_hibernation.history_reload_needed);
+            assert!(app.input_undo_stack.contains(&held));
+            assert!(app.input_undo_stack.contains(&current));
+            assert_eq!(app.input_draft_snapshot(), current);
+            app.remote_model_switch_in_flight = false;
+            app.auth_catalog_refresh_pending = false;
+            crate::tui::app::remote::process_remote_followups(&mut app, &mut remote).await;
+            assert!(!app.is_processing);
+            let next = crate::tui::app::input::take_prepared_input(&mut app);
+            crate::tui::app::remote::submit_prepared_remote_input(&mut app, &mut remote, next)
+                .await
+                .unwrap();
+            assert!(
+                !app.is_processing,
+                "new input must wait for replacement history"
+            );
+            assert_eq!(app.input_draft_snapshot(), current);
+            app.push_display_message(DisplayMessage::user("discarded conversation"));
+            app.handle_server_event(empty_history(101, "rewind-boundary"), &mut remote);
+            assert!(
+                !app.display_messages
+                    .iter()
+                    .any(|message| message.content.contains("discarded conversation"))
+            );
+            assert!(!app.idle_hibernation.history_reload_needed);
+            crate::tui::app::remote::process_remote_followups(&mut app, &mut remote).await;
+            assert!(!app.is_processing);
+            assert!(app.pending_prompt_after_model_switch.is_none());
+            assert!(app.pending_prompt_before_history.is_none());
+            assert_eq!(app.input_draft_snapshot(), current);
+        });
+    }
+}

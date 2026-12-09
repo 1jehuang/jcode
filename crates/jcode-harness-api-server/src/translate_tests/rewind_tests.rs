@@ -24,6 +24,11 @@ fn rewind_checkpoint_translation_keeps_history_before_typed_completion() {
     };
     assert_eq!(rewind["checkpoint_id"], "cp1");
     assert_eq!(rewind["mode"], "conversation_only");
+    let replaced =
+        state.legacy_event_to_api(&json!({"type":"conversation_replaced","session_id":"s1"}));
+    assert!(
+        matches!(&replaced[..], [ServerFrame { reply_to: None, event: ApiEvent::ConversationReplaced { session_id }, .. }] if session_id == "s1")
+    );
     let history = state.legacy_event_to_api(&json!({"type": "history", "id": rewind["id"], "session_id": "s1", "messages": [{"role": "user", "content": "before"}]}));
     assert!(
         matches!(history.first(), Some(ServerFrame { reply_to: None, event: ApiEvent::History { messages, .. }, .. }) if messages.len() == 1)

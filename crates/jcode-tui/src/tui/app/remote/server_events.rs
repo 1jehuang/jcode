@@ -1561,13 +1561,12 @@ fn handle_server_event_inner(
             if !app.prompt_history_switch_accepts(&session_id, Some(id)) {
                 return false;
             }
-            let checkpoint_history =
-                app.rewind_ui
-                    .restore_request
-                    .as_ref()
-                    .is_some_and(|(request, session, mode)| {
+            let checkpoint_history = app.rewind_ui.replaced_session.as_ref() == Some(&session_id)
+                || app.rewind_ui.restore_request.as_ref().is_some_and(
+                    |(request, session, mode)| {
                         *request == id && session == &session_id && mode.restores_conversation()
-                    });
+                    },
+                );
             if app.checkpoint_conversation_restore_pending(&session_id) && !checkpoint_history {
                 return false;
             }
@@ -2209,6 +2208,8 @@ fn handle_server_event_inner(
                 crate::process_memory::release_retained_heap("client_history_loaded");
                 if checkpoint_history {
                     app.rewind_ui.restore_history_received = true;
+                    app.rewind_ui.replaced_session = None;
+                    app.idle_hibernation.history_reload_needed = false;
                 }
                 app.finish_legacy_rewind_notice();
             } else {

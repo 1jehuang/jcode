@@ -102,6 +102,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | SessionRenamed { session_id, .. }
         | RewindCheckpoints { session_id, .. }
         | RewindComplete { session_id, .. }
+        | ConversationReplaced { session_id, .. }
         | History { session_id, .. } => Some(session_id.as_str()),
         Attached { session } => Some(session.session_id.as_str()),
         _ => None,

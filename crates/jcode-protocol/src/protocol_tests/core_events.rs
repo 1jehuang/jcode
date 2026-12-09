@@ -1084,6 +1084,10 @@ fn checkpoint_rewind_requests_roundtrip() -> Result<()> {
 
 #[test]
 fn checkpoint_rewind_events_roundtrip() -> Result<()> {
+    let replaced = ServerEvent::ConversationReplaced { session_id: "session-a".into() };
+    let value = serde_json::to_value(&replaced)?;
+    assert_eq!(value, serde_json::json!({"type":"conversation_replaced","session_id":"session-a"}));
+    assert!(matches!(serde_json::from_value::<ServerEvent>(value)?, ServerEvent::ConversationReplaced { session_id } if session_id == "session-a"));
     let checkpoint = RewindCheckpoint {
         target_kind: Default::default(),
         id: "checkpoint-stable-id".into(),

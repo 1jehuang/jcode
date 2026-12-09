@@ -57,6 +57,9 @@ pub enum ApiEvent {
         checkpoints: Vec<crate::RewindCheckpoint>,
     },
 
+    /// Session history was replaced; refresh it and retain unsent prompts as drafts.
+    ConversationReplaced { session_id: String },
+
     /// Reply after checkpoint restoration and any refreshed History event.
     RewindComplete {
         session_id: String,

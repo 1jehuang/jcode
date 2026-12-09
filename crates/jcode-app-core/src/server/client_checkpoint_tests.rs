@@ -200,6 +200,7 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
     let provider: Arc<dyn Provider> = Arc::new(RewindEditingProvider::default());
     let sessions: SessionAgents = Arc::new(crate::server::session_manager::SessionManager::new());
     let connections = Arc::new(RwLock::new(HashMap::new()));
+    let members = Arc::new(RwLock::new(HashMap::new()));
     let (_, client_stream, server_task) = {
         let (server_stream, client_stream) = crate::transport::Stream::pair().unwrap();
         let (global_events, _) = broadcast::channel(8);
@@ -214,7 +215,7 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
             Arc::new(RwLock::new(String::new())),
             Arc::new(RwLock::new(0usize)),
             connections.clone(),
-            Arc::new(RwLock::new(HashMap::new())),
+            members.clone(),
             Arc::new(RwLock::new(HashMap::new())),
             Arc::new(RwLock::new(HashMap::new())),
             Arc::new(RwLock::new(HashMap::new())),
@@ -285,8 +286,26 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
     };
     assert_eq!(listed_session, session_id);
     assert_eq!(checkpoints.len(), 4);
+    let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
+    members
+        .write()
+        .await
+        .get_mut(&session_id)
+        .unwrap()
+        .event_txs
+        .insert("rewind-peer".into(), peer_tx);
     assistant_targets::restore_and_undo(&mut reader, &mut writer, &session_id, &checkpoints, &file)
         .await;
+    let mut replaced = 0;
+    while let Ok(event) = peer_rx.try_recv() {
+        if serde_json::to_value(event).unwrap()["type"] == "conversation_replaced" {
+            replaced += 1;
+        }
+    }
+    assert_eq!(
+        replaced, 2,
+        "conversation-only restore and its legacy undo must notify peers"
+    );
     let first = checkpoints
         .iter()
         .find(|point| point.prompt == "first checkpoint")
@@ -336,6 +355,14 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
     assert_eq!(result.removed_messages, 0);
     assert_eq!(result.restored_files, 1);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "version one\n");
+
+    while let Ok(event) = peer_rx.try_recv() {
+        assert_ne!(
+            serde_json::to_value(event).unwrap()["type"],
+            "conversation_replaced",
+            "files-only restore must leave peer conversation state alone"
+        );
+    }
 
     // External edits must not be overwritten by either half of a combined restore.
     std::fs::write(&file, "concurrent human edit\n").unwrap();
@@ -405,6 +432,19 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
         "leave this alone\n"
     );
 
+    let mut replaced = 0;
+    while let Ok(event) = peer_rx.try_recv() {
+        let event = serde_json::to_value(event).unwrap();
+        if event["type"] == "conversation_replaced" {
+            assert_eq!(event["session_id"], session_id);
+            replaced += 1;
+        }
+    }
+    assert_eq!(
+        replaced, 1,
+        "another attachment must learn the conversation was replaced"
+    );
+
     // Already-consumed IDs cannot accidentally target a new turn at the same index.
     for (id, mode) in [(10, "conversation_only"), (11, "files_only")] {
         send_checkpoint_request(
@@ -433,6 +473,7 @@ async fn checkpoint_socket_restores_files_and_conversation_and_rejects_conflicts
         checkpoints.is_empty(),
         "consumed checkpoints must leave the picker"
     );
+    drop(peer_rx);
     sessions.clear_for_test().await;
     drop(writer);
     drop(reader);
