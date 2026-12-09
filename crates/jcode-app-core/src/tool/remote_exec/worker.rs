@@ -96,6 +96,7 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                outer_handoff,
             }) => {
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
@@ -112,7 +113,23 @@ where
                             graceful_shutdown_signal: None,
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
-                        registry.execute_local(&name, input, ctx).await
+                        let call = registry.execute_local(&name, input, ctx);
+                        if outer_handoff {
+                            let handoff = jcode_agent_runtime::InterruptSignal::new();
+                            let (_owner, call) =
+                                super::super::handoff::scope_with_task(call, handoff.clone());
+                            tokio::pin!(call);
+                            tokio::select! {
+                                biased;
+                                result = &mut call => result,
+                                _ = handoff.notified() => {
+                                    if results.send(Frame::HandoffRequest { id }).is_err() { return; }
+                                    call.await
+                                }
+                            }
+                        } else {
+                            call.await
+                        }
                     } else {
                         Err(anyhow::anyhow!(
                             "tool `{name}` does not run in the execution environment"
@@ -201,6 +218,7 @@ where
                 Frame::Result { .. }
                 | Frame::EnvInfo { .. }
                 | Frame::HookResult { .. }
+                | Frame::HandoffRequest { .. }
                 | Frame::OutputChunk { .. },
             )
             | Err(_) => {}

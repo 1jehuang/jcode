@@ -134,3 +134,70 @@ async fn test_detached_promoted_command_reports_intermediate_progress() {
     let _ = tokio::fs::remove_file(output_file).await;
     let _ = tokio::fs::remove_file(status_file).await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_explicit_exit_status_survives_timeout_promotion() {
+    check_detached_explicit_exit_status(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_explicit_exit_status_survives_reload_persistence() {
+    check_detached_explicit_exit_status(true).await;
+}
+
+#[cfg(unix)]
+async fn check_detached_explicit_exit_status(reload: bool) {
+    for (command, code) in [
+        ("exit 0", 0),
+        ("exit 7", 7),
+        ("exec sh -c 'exit 0'", 0),
+        ("exec sh -c 'exit 7'", 7),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let release = directory.path().join("release");
+        let signal = jcode_agent_runtime::InterruptSignal::new();
+        if reload {
+            signal.fire();
+        }
+        let result = BashTool::new().execute(json!({
+            "command":format!("while [ -d '{}' ] && [ ! -f '{}' ]; do sleep 0.02; done; {command}", directory.path().display(), release.display()),
+            "timeout": if reload { 600000 } else { 20 },
+        }), make_agent_ctx(signal)).await.unwrap();
+        let metadata = result.metadata.unwrap();
+        assert_eq!(
+            metadata[if reload {
+                "reload_persisted"
+            } else {
+                "timeout_promoted"
+            }],
+            true
+        );
+        let id = metadata["task_id"].as_str().unwrap();
+        let pid = metadata["pid"].as_u64().unwrap() as u32;
+        tokio::fs::write(&release, "go").await.unwrap();
+        // Observe actual exit before asking the manager, allowing Tokio's orphan reaper to win.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while crate::platform::is_process_running(pid) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("detached fixture did not exit");
+        let done = crate::background::global().status(id).await.unwrap();
+        assert_eq!(
+            done.exit_code,
+            Some(code),
+            "detached exit status was lost after Tokio reaped the wrapper: {command}"
+        );
+        assert_eq!(
+            done.status,
+            if code == 0 {
+                BackgroundTaskStatus::Completed
+            } else {
+                BackgroundTaskStatus::Failed
+            }
+        );
+    }
+}

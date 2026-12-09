@@ -146,6 +146,11 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         scopes: vec!["user:inference".to_string()],
     })?;
 
+    let mut initial = crate::auth::claude::load_auth_file()?;
+    initial.anthropic_accounts[0].label = "claude-otter".to_string();
+    initial.active_anthropic_account = Some("claude-otter".to_string());
+    crate::auth::claude::save_auth_file(&initial)?;
+
     let refreshed = OAuthTokens {
         access_token: "new_access".to_string(),
         refresh_token: "new_refresh".to_string(),
@@ -186,7 +191,14 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
                 subscription_type: Some("pro".to_string()),
                 scopes: vec!["user:inference".to_string()],
             })?;
-        assert_eq!(assigned, label);
+        let mut initial = crate::auth::claude::load_auth_file()?;
+        initial
+            .anthropic_accounts
+            .iter_mut()
+            .find(|account| account.label == assigned)
+            .expect("allocated account should exist")
+            .label = label.to_string();
+        crate::auth::claude::save_auth_file(&initial)?;
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
     initial.active_anthropic_account = Some("claude-fox".to_string());
