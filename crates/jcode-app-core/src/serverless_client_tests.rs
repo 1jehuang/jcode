@@ -114,45 +114,133 @@ fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
     }
 }
 
+#[test]
+fn turn_plan_title_reads_only_current_explicit_session_title() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let path = home.path().join("todos");
+    std::fs::create_dir(&path).unwrap();
+    let file = path.join("session-a-plan.json");
+    for (plan, expected) in [
+        (r#"{"user_intention":"private prompt"}"#, None),
+        (r#"{"title":"First title"}"#, Some("First title")),
+        (r#"{"title":"New title"}"#, Some("New title")),
+    ] {
+        std::fs::write(&file, plan).unwrap();
+        assert_eq!(turn_plan_title("session-a").as_deref(), expected);
+        assert_eq!(turn_plan_title("session-b"), None);
+    }
+}
+
+#[test]
+fn turn_plan_title_is_optional_and_utf8_bounded() {
+    assert_eq!(bounded_plan_title(None), None);
+    assert_eq!(bounded_plan_title(Some(" \n")), None);
+    assert_eq!(bounded_plan_title(Some("  雨  ")).as_deref(), Some("雨"));
+    let prefix = "a".repeat(254);
+    assert_eq!(
+        bounded_plan_title(Some(&format!("{prefix}雨"))),
+        Some(prefix)
+    );
+    assert_eq!(turn_plan_title("../another-session"), None);
+}
+
 #[tokio::test]
-async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+async fn submitted_turn_reports_running_client_version() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0; 4096];
-        loop {
-            let n = socket.read(&mut buffer).await.unwrap();
-            assert!(n > 0);
-            request.extend_from_slice(&buffer[..n]);
-            if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&request[..header_end]);
-                let length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap();
-                if request.len() >= header_end + 4 + length {
-                    break;
-                }
+        let mut lines = BufReader::new(&mut socket).lines();
+        let mut versions = Vec::new();
+        let mut systems = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("x-jcode-client-version")
+            {
+                versions.push(value.trim().to_owned());
+            } else if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("x-jcode-client-os")
+            {
+                systems.push(value.trim().to_owned());
             }
         }
-        let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
-        socket.write_all(format!(
-            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(systems, [std::env::consts::OS]);
+        versions
+    });
+    let _ = send_turn(&url, "version-test", "grant", "anthropic", "hello").await;
+    assert_eq!(server.await.unwrap(), [jcode_build_meta::semver()]);
+}
+
+async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server =
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= header_end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            socket.write_all(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ).as_bytes()).await.unwrap();
-    });
+        });
     let error = send_turn(&url, "s-legacy", "test-grant", "anthropic", "hello")
         .await
         .unwrap_err()
         .to_string();
     server.await.unwrap();
+    error
+}
+
+#[tokio::test]
+async fn only_missing_vault_conflict_invalidates_cached_grant() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let cache = grant_cache_path().unwrap();
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, "cached grant fixture").unwrap();
+    mock_gateway_turn_error("409 Conflict", "session busy").await;
+    assert!(cache.exists());
+    let error = mock_gateway_turn_error("409 Conflict", "turn execution or persistence failed: selected serverless account is not in the uploaded vault").await;
+    assert!(error.contains("restart `jcode --serverless`"));
+    assert!(!cache.exists());
+}
+
+#[tokio::test]
+async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
+    let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
+    let error = mock_gateway_turn_error("502 Bad Gateway", body).await;
     assert!(
         error.starts_with("turn failed (429 Too Many Requests):"),
         "{error}"

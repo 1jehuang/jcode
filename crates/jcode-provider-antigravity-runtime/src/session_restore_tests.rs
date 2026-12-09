@@ -41,13 +41,16 @@ for line in sys.stdin:
         assert any(m['sessionId'] == p['sessionId'] for m in mappings), 'not persisted before first prompt'
         assert len(p['prompt']) == 1 and p['prompt'][0]['type'] == 'text'
         text = p['prompt'][0]['text']
+        if text == 'busy':
+            send({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32603,'message':'upstream error','data':{'status':503}}})
+            continue
         if text == 'fail-prompt':
             send({'jsonrpc':'2.0','id':req['id'],'error':{'code':-32000,'message':'synthetic prompt failure'}})
             continue
         update(p['sessionId'], text)
         if text == 'stall':
             while True: time.sleep(60)
-        result = {'stopReason':'end_turn'}
+        result = {'stopReason':'end_turn','usage':{'inputTokens':21,'outputTokens':6,'cachedReadTokens':8}}
     else:
         raise AssertionError(method)
     send({'jsonrpc':'2.0','id':req['id'],'result':result})
@@ -379,5 +382,40 @@ async fn malformed_mapping_and_persist_failure_send_no_prompt() {
         !requests(dir.path())
             .iter()
             .any(|r| r["method"] == "session/prompt")
+    );
+}
+
+#[tokio::test]
+async fn upstream_busy_keeps_live_session_without_replay_and_reports_actual_usage() {
+    let dir = fake();
+    std::fs::write(dir.path().join("unsupported"), "").unwrap();
+    let p = provider(dir.path());
+    assert!(
+        turn(&p, "busy")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("HTTP 503")
+    );
+    let events = turn(&p, "next").await.unwrap();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        StreamEvent::TokenUsage {
+            input_tokens: Some(21),
+            output_tokens: Some(6),
+            cache_read_input_tokens: Some(8),
+            cache_creation_input_tokens: None
+        }
+    )));
+    let log = requests(dir.path());
+    assert_eq!(
+        log.iter().filter(|r| r["method"] == "session/new").count(),
+        1
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|r| r["method"] == "session/prompt")
+            .count(),
+        2
     );
 }

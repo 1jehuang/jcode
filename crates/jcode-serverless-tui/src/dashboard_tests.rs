@@ -66,7 +66,7 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     let mut snap = demo_snapshot();
     snap.closed_sessions[0].closed_at_unix_s = Some(100);
     snap.recent_turns[0].session_id = "legacy_session".into();
-    let rows: Vec<_> = session_lines(&snap, 90, 40, 0, true, 225)
+    let rows: Vec<_> = session_lines(&snap, 170, 40, 0, true, 225)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -84,14 +84,75 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
 }
 
 #[test]
+fn session_status_colors_distinguish_live_closed_and_unconfirmed_offline() {
+    let mut snap = demo_snapshot();
+    snap.recent_turns[0].session_id = "legacy_session".into();
+    let check = |snap: &GatewayStatusSnapshot, label: &str, color| {
+        for width in [60, 170] {
+            let rows = session_lines(snap, width, 40, 0, true, now_unix_s());
+            assert!(
+                rows.iter()
+                    .skip(1)
+                    .filter_map(|row| row.spans.first())
+                    .any(|s| s.content.contains(label) && s.style.fg == Some(color)),
+                "{label} at {width}"
+            );
+        }
+    };
+    for (label, color) in [
+        ("Working", GOOD),
+        ("Idle", WARN),
+        ("Closed", MUTED),
+        ("Offline", BAD),
+    ] {
+        check(&snap, label, color);
+    }
+    snap.working_sessions = None;
+    snap.active_turns = 1;
+    check(&snap, "Connected", INPUT_TINT);
+}
+
+#[test]
+fn last_error_shows_age_and_selected_detail_even_on_narrow_terminals() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].last_error.as_mut().unwrap().at_unix_s = 100;
+    let key = (
+        &*snap.session_usage[0].tenant_id,
+        &*snap.session_usage[0].session_id,
+    );
+    let cursor = live_sessions(&snap).iter().position(|k| *k == key).unwrap();
+    for (width, now, age) in [(135, 225, "2m"), (60, 3700, "1h"), (120, 90, "0s")] {
+        let rows = session_lines(&snap, width, 4, cursor, true, now);
+        assert!(rows.len() <= 5);
+        if width >= 110 {
+            assert!(rows[0].to_string().contains("LAST ERROR"));
+            assert!(
+                rows.iter()
+                    .any(|r| r.to_string().contains(&format!("{age} ago 409")))
+            );
+        }
+        assert!(rows.last().unwrap().to_string().starts_with(&format!(
+            "Last error ({age} ago): 409: selected serverless account"
+        )));
+    }
+    snap.session_usage[0].last_error = None;
+    let rows = session_lines(&snap, 135, 4, cursor, true, 225);
+    assert!(
+        rows.iter()
+            .skip(1)
+            .all(|r| r.to_string().trim_end().ends_with('-'))
+    );
+}
+
+#[test]
 fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
-        (KeyCode::Left, Panel::Workers, "Tenants"),
+        (KeyCode::Left, Panel::Workers, "Environments"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),
-        (KeyCode::Tab, Panel::Workers, "Tenants"),
+        (KeyCode::Tab, Panel::Workers, "Environments"),
         (KeyCode::BackTab, Panel::Runtime, "Vault"),
     ] {
         assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
@@ -123,7 +184,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     };
     let view = View::default();
 
-    let wide = dump(&view, &state, 120, 34).unwrap();
+    let wide = dump(&view, &state, 135, 34).unwrap();
     assert!(wide.contains("Jcode Serverless Runtime"));
     assert!(wide.contains("Workers"));
     assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
@@ -132,23 +193,31 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         .lines()
         .find(|line| line.contains("Sessions ·"))
         .unwrap();
-    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
+    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(134));
     assert!(wide.contains("AWS Host"));
-    assert!(wide.contains("DIR / REPO"));
+    assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
     for value in [
         "TOKENS",
         "API EST $",
         "PROVIDER/MODEL",
-        "12840",
+        "12K↑ 840↓",
         "$0.083",
-        "anthropic/sonnet",
+        "anthropic/son",
         "LAST PROMPT",
-        "Run the tests",
+        "RUNTIME/CLIENT",
+        "1.2.1/1.5.0-dev",
+        "PLAN TITLE",
+        "Linux",
+        "Test suite",
+        "1.5.0-dev",
+        "Runtime v1.2.2",
+        "3> Run the",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
     assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
     assert!(wide.contains("jeremy@example.com"));
+    assert!(wide.contains("AGE") && wide.contains("84d"));
     assert_eq!(wide.lines().count(), 34);
 
     // Narrow terminal: must still render exact line count with zero wrapping panics.
@@ -157,10 +226,10 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     for value in [
         "TOKENS",
         "API EST $",
-        "12840",
+        "12K↑ 840↓",
         "$0.083",
-        "LAST PROMPT",
-        "Run the tes",
+        "LAST PRO",
+        "3> Run",
     ] {
         assert!(narrow.contains(value), "{narrow}");
     }
@@ -192,7 +261,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
 fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
     let mut snap = demo_snapshot();
     snap.session_usage[0].tenant_id = "another-tenant".into();
-    let rows = session_lines(&snap, 80, 20, 0, false, now_unix_s());
+    let rows = session_lines(&snap, 140, 20, 0, false, now_unix_s());
     let row = rows
         .iter()
         .map(ToString::to_string)
@@ -200,11 +269,172 @@ fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
         .unwrap();
     assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
     assert!(!row.contains("Run the tests"));
-    assert!(!row.contains("sonnet") && !row.contains("12840") && !row.contains('$'));
+    assert!(!row.contains("sonnet") && !row.contains("12K↑ 840↓") && !row.contains('$'));
     assert!(
         row.split_whitespace()
             .collect::<Vec<_>>()
             .windows(3)
             .any(|v| v == ["-", "-", "anthropic"])
+    );
+}
+
+#[test]
+fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan() {
+    let mut snap = demo_snapshot();
+    for w in [60, 100, 190] {
+        let rows = session_columns::account_lines(&snap, w, 30, 0, false, now_unix_s());
+        let line = rows
+            .iter()
+            .find(|l| l.to_string().contains("Demo plan"))
+            .unwrap()
+            .to_string();
+        assert!(
+            line.contains("42.5h/50h") && line.contains("Demo plan"),
+            "{line}"
+        );
+    }
+    let rows = session_lines(&snap, 190, 30, 0, false, now_unix_s());
+    assert!(rows[0].to_string().contains("HOURS LEFT/TOTAL"));
+    snap.tenant_entitlements[0].tenant_id = "unrelated".into();
+    assert!(
+        session_columns::account_lines(&snap, 100, 30, 0, false, now_unix_s())
+            .iter()
+            .all(|r| !r.to_string().contains("Demo plan"))
+    );
+    let mut view = View::default();
+    for tab in [4, 0] {
+        view.on_key(KeyCode::Char('u'), KeyModifiers::NONE, &mut false);
+        assert_eq!(view.tabs[0], tab);
+    }
+}
+
+#[test]
+fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_width() {
+    let snap = demo_snapshot();
+    let rows = session_columns::render_session_rows(
+        &snap,
+        58,
+        20,
+        0,
+        true,
+        now_unix_s(),
+        session_columns::SessionPage::Environments,
+        None,
+    );
+    assert!(rows[0].to_string().contains("EXEC ENV"));
+    assert!(rows.iter().any(|r| {
+        let text = r.to_string();
+        text.contains("Linux") && text.contains("[remote] demo-runner")
+    }));
+}
+
+#[test]
+fn execution_env_tags_follow_reported_locality_not_the_worker_name() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].execution_env = Some("jcode-cloud".into());
+    for (locality, label) in [
+        (Some(true), "[local] jcode-cloud"),
+        (Some(false), "[remote] jcode-cloud"),
+        (None, "jcode-cloud"),
+    ] {
+        snap.session_usage[0].execution_env_local = locality;
+        let rows = session_columns::render_session_rows(
+            &snap,
+            130,
+            20,
+            0,
+            true,
+            now_unix_s(),
+            session_columns::SessionPage::Environments,
+            None,
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.spans)
+                .any(|s| s.content == label)
+        );
+    }
+}
+
+#[test]
+fn provider_tones_follow_login_catalog_including_custom_aliases() {
+    for (id, color) in [
+        ("OpenAI", GOOD),
+        ("anthropic", GOOD),
+        ("antigravity", GOOD),
+        ("google", GOOD),
+        ("groq", WARN),
+        ("openrouter", WARN),
+        ("compat", BAD),
+        ("my-endpoint", BAD),
+        ("", MUTED),
+    ] {
+        assert_eq!(provider_color(id), color, "{id}");
+    }
+}
+
+#[test]
+fn hours_and_subscription_colors_use_entitlement_values_before_clipping() {
+    let mut snap = demo_snapshot();
+    for (left, plan, quota_color, tier_color) in [
+        (0, "free", BAD, WARN),
+        (20, "pro", BAD, GOOD),
+        (21, "plus", WARN, GOOD),
+        (50, "max", WARN, GOOD),
+        (51, "unrecognized", GOOD, ACCENT),
+    ] {
+        let e = &mut snap.tenant_entitlements[0];
+        e.remaining_seconds = Some(left * 3600);
+        e.limit_seconds = Some(100 * 3600);
+        e.plan = Some(plan.into());
+        let rows = session_columns::account_lines(&snap, 100, 30, 0, true, now_unix_s());
+        for (text, fg) in [
+            (format!("{left}h/100h"), quota_color),
+            (plan.into(), tier_color),
+        ] {
+            assert!(
+                rows.iter()
+                    .flat_map(|r| &r.spans)
+                    .any(|s| s.content == text && s.style.fg == Some(fg)),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
+    let mut snap = demo_snapshot();
+    for (n, fg) in [
+        (1, GOOD),
+        (9, GOOD),
+        (10, WARN),
+        (49, WARN),
+        (50, BAD),
+        (999, BAD),
+    ] {
+        snap.session_usage[0].prompt_count = Some(n);
+        let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
+        let line = rows
+            .iter()
+            .find(|line| line.to_string().contains("Run the tests"))
+            .unwrap();
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == format!("{n}>") && s.style.fg == Some(fg))
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == "Run the tests" && s.style.fg == Some(INK))
+        );
+    }
+    snap.session_usage[0].prompt_count = None;
+    let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
+    assert!(
+        rows.iter()
+            .any(|line| line.to_string().contains("Run the tests")
+                && !line.to_string().contains('>'))
     );
 }

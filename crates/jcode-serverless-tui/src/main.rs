@@ -9,6 +9,7 @@ mod cost;
 mod idle;
 mod runtime;
 mod session_columns;
+#[cfg(test)]
 use session_columns::session_lines;
 mod widgets;
 
@@ -40,7 +41,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · z zoom · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · e environments · r refresh · q quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -53,8 +54,22 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
-            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
+            Self::Workers => &[
+                "Sessions",
+                "Clients",
+                "Workers",
+                "Tenants",
+                "Accounts",
+                "Environments",
+            ],
+            Self::Runtime => &[
+                "AWS Host",
+                "Vault",
+                "Auth Proxy",
+                "Endpoints",
+                "Cost",
+                "Onboarding",
+            ],
         }
     }
 }
@@ -106,6 +121,14 @@ impl View {
             KeyCode::Right | KeyCode::Char('l') => self.tab_step(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
+            KeyCode::Char('u') => {
+                self.focus = Panel::Workers;
+                self.tabs[0] = if self.tabs[0] == 4 { 0 } else { 4 };
+            }
+            KeyCode::Char('e') => {
+                self.focus = Panel::Workers;
+                self.tabs[0] = if self.tabs[0] == 5 { 0 } else { 5 };
+            }
             KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('r') => *refresh = true,
             _ => {}
@@ -277,7 +300,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
         ok: true,
-        version: "v1.2.2".to_string(),
+        version: "012345abc".to_string(),
+        runtime_semver: Some("1.2.2".into()),
         binary_updated_at_unix_s: Some(now.saturating_sub(420)),
         uptime_secs: 14_820,
         proxy_endpoint: "http://127.0.0.1:8787".to_string(),
@@ -313,14 +337,36 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
+        tenant_hardware: None,
+        tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
+            tenant_id: "jeremy".into(),
+            account_created_at_unix_s: Some(now.saturating_sub(84 * 86400)),
+            remaining_seconds: Some(153000),
+            limit_seconds: Some(180000),
+            plan: Some("Demo plan".into()),
+        }],
         session_usage: vec![jcode_serverless::gateway::SessionUsageSnapshot {
             tenant_id: "jeremy".into(),
             session_id: "sess_jcode_main".into(),
             provider: Some("anthropic".into()),
             model: Some("sonnet".into()),
             tokens: Some(12840),
+            input_tokens: Some(12000),
+            output_tokens: Some(840),
             api_cost_usd: Some(0.083),
+            prompt_count: Some(3),
             last_prompt: Some("Run the tests".into()),
+            last_error: Some(jcode_serverless::gateway::SessionErrorSnapshot {
+                message: "409: selected serverless account is not in the uploaded vault".into(),
+                at_unix_s: now.saturating_sub(125),
+            }),
+            client_version: Some("1.5.0-dev".into()),
+            client_os: Some("linux".into()),
+            execution_env: Some("demo-runner".into()),
+            execution_env_local: Some(false),
+            stable_version_at_use: Some("1.2.1".into()),
+            runtime_version: Some("v1.2.1".into()),
+            plan_title: Some("Test suite".into()),
         }],
         recent_turns: vec![
             TurnSnapshot {
@@ -545,9 +591,14 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     row1.push(s("  ", INK));
     row1.push(s(state.gateway_url.clone(), MUTED));
     if let Some(snap) = &state.snapshot {
-        if !snap.version.is_empty() {
-            row1.push(s("  ·  ", FAINT));
-            row1.push(bold(snap.version.clone(), ACCENT));
+        if let Some(version) = snap
+            .runtime_semver
+            .as_deref()
+            .and_then(session_columns::semver_label)
+            .or_else(|| session_columns::semver_label(&snap.version))
+        {
+            row1.push(s("  ·  Runtime ", FAINT));
+            row1.push(bold(format!("v{version}"), ACCENT));
         }
         if let Some(updated_at) = snap.binary_updated_at_unix_s {
             let ago = now_unix_s().saturating_sub(updated_at);
@@ -630,19 +681,27 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
-    if tab == 0 {
-        lines = session_lines(
+    if matches!(tab, 0 | 4 | 5) {
+        use session_columns::SessionPage;
+        let page = match tab {
+            4 => SessionPage::Accounts,
+            5 => SessionPage::Environments,
+            _ => SessionPage::Activity,
+        };
+        lines = session_columns::render_session_rows(
             snap,
             w,
             inner.height.saturating_sub(1) as usize,
             cursor,
             focused,
             now_unix_s(),
+            page,
+            state.aws_host.as_ref(),
         );
     } else if tab == 1 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  KIND         TENANT EMAIL             SESSION          TARGET",
+                "STATUS  KIND         TENANT EMAIL             AGE     SESSION          TARGET",
                 HEADER,
             )],
             w,
@@ -656,13 +715,17 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &client.tenant_id);
                 row.push(s(
-                    format!(
-                        " {:<12} {:<24} {:<16} ",
-                        clip_str(&client.kind, 12),
-                        clip_str(tenant_label, 24),
-                        clip_str(&client.session_id, 16)
-                    ),
+                    format!(" {:<12}", clip_str(&client.kind, 12)),
+                    INPUT_TINT,
+                ));
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
+                row.push(s(
+                    format!(" {:<7}", tenant_age(snap, &client.tenant_id)),
                     INK,
+                ));
+                row.push(s(
+                    format!(" {:<16} ", clip_str(&client.session_id, 16)),
+                    ACCENT,
                 ));
                 row.push(s(client.detail.clone(), MUTED));
                 let mut line = fit_line(row, w);
@@ -675,7 +738,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     } else if tab == 2 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  TENANT EMAIL             SESSION          WORKDIR",
+                "STATUS  TENANT EMAIL             AGE     SESSION          WORKDIR",
                 HEADER,
             )],
             w,
@@ -691,18 +754,19 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &worker.tenant_id);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
                 row.push(s(
-                    format!(
-                        " {:<24} {:<16} ",
-                        clip_str(tenant_label, 24),
-                        clip_str(&worker.session_id, 16)
-                    ),
+                    format!(" {:<7}", tenant_age(snap, &worker.tenant_id)),
                     INK,
                 ));
                 row.push(s(
-                    worker.workdir.clone().unwrap_or_else(|| "-".to_string()),
-                    MUTED,
+                    format!(" {:<16} ", clip_str(&worker.session_id, 16)),
+                    ACCENT,
                 ));
+                row.push(match &worker.workdir {
+                    Some(dir) => s(dir, HEADER),
+                    None => s("-", MUTED),
+                });
                 let mut line = fit_line(row, w);
                 if focused && idx == selected {
                     line = line.style(Style::default().bg(SELECTION));
@@ -913,20 +977,25 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             } else {
                 lines.push(fit_line(
                     vec![bold(
-                        "TENANT EMAIL                         STORED PROVIDERS",
+                        "TENANT EMAIL                         AGE     STORED PROVIDERS",
                         HEADER,
                     )],
                     w,
                 ));
                 for entry in snap.vault.iter().take(8) {
                     let label = tenant_email(snap, &entry.tenant_id);
-                    lines.push(fit_line(
-                        vec![
-                            s(format!("{:<36} ", clip_str(label, 36)), INK),
-                            bold(entry.providers.join(", "), ACCENT),
-                        ],
-                        w,
+                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), INK)];
+                    spans.push(s(
+                        format!("{:<7} ", tenant_age(snap, &entry.tenant_id)),
+                        INK,
                     ));
+                    for (i, provider) in entry.providers.iter().enumerate() {
+                        if i > 0 {
+                            spans.push(s(", ", MUTED));
+                        }
+                        spans.push(bold(provider, provider_color(provider)));
+                    }
+                    lines.push(fit_line(spans, w));
                 }
             }
         } else {
@@ -958,6 +1027,12 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         } else {
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
+    } else if tab == 5 {
+        lines.push(fit_line(vec![bold("First serverless session", INK)], w));
+        lines.push(fit_line(
+            vec![s("First-run metrics are not collected yet.", MUTED)],
+            w,
+        ));
     } else if tab == 4 {
         lines.extend(state.billing.lines(w));
         lines.extend(cost::lines(state.aws_host.as_ref(), w));
@@ -996,6 +1071,10 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
     let zoom_label = if view.zoom { "unzoom" } else { "zoom" };
     let line = fit_line(
         vec![
+            bold("u", HEADER),
+            s(" accounts · ", MUTED),
+            bold("e", HEADER),
+            s(" env · ", MUTED),
             bold("tab", HEADER),
             s(" panel · ", MUTED),
             bold("h/l", HEADER),
@@ -1012,6 +1091,15 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
         w,
     );
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn tenant_age(snapshot: &GatewayStatusSnapshot, tenant: &str) -> String {
+    let created = snapshot
+        .tenant_entitlements
+        .iter()
+        .find(|e| e.tenant_id == tenant)
+        .and_then(|e| e.account_created_at_unix_s);
+    session_columns::account_age(now_unix_s(), created)
 }
 
 fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a str {
