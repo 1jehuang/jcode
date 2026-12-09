@@ -324,8 +324,36 @@ fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_wid
     assert!(rows[0].to_string().contains("EXEC ENV"));
     assert!(rows.iter().any(|r| {
         let text = r.to_string();
-        text.contains("Linux") && text.contains("demo-runner")
+        text.contains("Linux") && text.contains("[remote] demo-runner")
     }));
+}
+
+#[test]
+fn execution_env_tags_follow_reported_locality_not_the_worker_name() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].execution_env = Some("jcode-cloud".into());
+    for (locality, label) in [
+        (Some(true), "[local] jcode-cloud"),
+        (Some(false), "[remote] jcode-cloud"),
+        (None, "jcode-cloud"),
+    ] {
+        snap.session_usage[0].execution_env_local = locality;
+        let rows = session_columns::render_session_rows(
+            &snap,
+            130,
+            20,
+            0,
+            true,
+            now_unix_s(),
+            session_columns::SessionPage::Environments,
+            None,
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.spans)
+                .any(|s| s.content == label)
+        );
+    }
 }
 
 #[test]

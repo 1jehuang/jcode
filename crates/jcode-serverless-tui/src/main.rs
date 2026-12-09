@@ -356,6 +356,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             client_version: Some("1.5.0-dev".into()),
             client_os: Some("linux".into()),
             execution_env: Some("demo-runner".into()),
+            execution_env_local: Some(false),
             stable_version_at_use: Some("1.2.1".into()),
             runtime_version: Some("v1.2.1".into()),
             plan_title: Some("Test suite".into()),

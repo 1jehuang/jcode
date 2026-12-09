@@ -656,6 +656,14 @@ pub(super) fn render_session_rows(
         } else {
             String::new()
         };
+        let env_name = usage.and_then(|u| u.execution_env.as_deref());
+        let env_label = match (env_name, usage.and_then(|u| u.execution_env_local)) {
+            (Some(name), Some(local)) => {
+                format!("[{}] {name}", if local { "local" } else { "remote" })
+            }
+            (name, None) => name.unwrap_or("-").to_owned(),
+            (None, Some(_)) => "-".to_owned(),
+        };
         let error_cell = usage
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
@@ -677,9 +685,7 @@ pub(super) fn render_session_rows(
                 dir,
                 &quota,
                 entitlement.and_then(|e| e.plan.as_deref()).unwrap_or("-"),
-                usage
-                    .and_then(|u| u.execution_env.as_deref())
-                    .unwrap_or("-"),
+                &env_label,
                 &hardware,
                 error_cell.as_deref().unwrap_or("-"),
             ],
