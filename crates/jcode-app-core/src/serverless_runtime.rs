@@ -88,7 +88,12 @@ fn account_verifier_with_storage(
                 let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
                 let limit = me.serverless.map(|allowance| allowance.limit_seconds);
                 tokio::task::spawn_blocking(move || {
-                    jcode_serverless::gateway::set_verified_allowance(&store, limit)
+                    jcode_serverless::gateway::set_verified_account(
+                        &store,
+                        limit,
+                        &me.tier,
+                        me.status.eq_ignore_ascii_case("active"),
+                    )
                 })
                 .await??;
             }

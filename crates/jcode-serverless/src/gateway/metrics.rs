@@ -124,6 +124,8 @@ pub struct GatewayStatusSnapshot {
     pub session_usage: Vec<SessionUsageSnapshot>,
     #[serde(default)]
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_entitlements: Vec<TenantEntitlementSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -306,6 +308,7 @@ pub(super) struct GatewayMetrics {
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
     pub(super) session_usage: super::session_usage::UsageRecords,
+    entitlement_cache: usage::EntitlementCache,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -333,6 +336,7 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
             session_usage,
+            entitlement_cache: Default::default(),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
             closed_sessions: Self::load_closed(&storage_root, stored),
@@ -499,6 +503,10 @@ impl GatewayMetrics {
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
             session_usage: self.session_usage.snapshot(authenticated_admin),
+            tenant_entitlements: self.entitlement_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -569,10 +577,12 @@ mod closure_tests {
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();
+        assert!(legacy.get("tenant_entitlements").is_none());
         legacy.as_object_mut().unwrap().remove("runtime_semver");
         legacy.as_object_mut().unwrap().remove("closed_sessions");
         let legacy: GatewayStatusSnapshot = serde_json::from_value(legacy).unwrap();
         assert!(legacy.closed_sessions.is_empty());
+        assert!(legacy.tenant_entitlements.is_empty());
         assert_eq!(legacy.runtime_semver, None);
     }
 }
