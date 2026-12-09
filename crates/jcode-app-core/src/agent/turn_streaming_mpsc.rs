@@ -1736,33 +1736,23 @@ impl Agent {
                     self.publish_inline_tail();
                 }
                 let tool_start = Instant::now();
+                let (handoff, task_owner, mut tool_handle) = tool_handoff::spawn_owned_tool(
+                    &self.session.id,
+                    self.registry.clone(),
+                    tc.name.clone(),
+                    tc.input.clone(),
+                    ctx,
+                )?;
 
-                // Spawn independently so automatic and Alt+B handoffs keep it running.
-                let registry_clone = self.registry.clone();
-                let tool_name_for_spawn = tc.name.clone();
-                let tool_input_for_spawn = tc.input.clone();
-                let tool_handle =
-                    crate::runtime_activity::spawn_session(&self.session.id, async move {
-                        registry_clone
-                            .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
-                            .await
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                    })?;
-
-                // Reset background signal before waiting
                 self.background_tool_signal.reset();
 
-                // All tools share the same default foreground budget, including
-                // tools without their own background execution support.
                 let bg_signal = self.background_tool_signal.clone();
                 let shutdown_signal = self.graceful_shutdown.clone();
                 let foreground_budget = tool_handoff::foreground_budget();
-                let allow_reload_handoff = tc.name == "bash";
+                let allow_reload_handoff =
+                    Registry::resolve_tool_name_for_session(&self.session.id, &tc.name) == "bash";
                 let tool_result;
                 let mut automatic_background = false;
-                let mut tool_handle = tool_handle;
                 let running_tool_guard =
                     crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name);
                 tokio::select! {
@@ -1773,7 +1763,12 @@ impl Agent {
                             Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
                         });
                     }
-                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, auto_background_allowed(&tc.name, &tc.input), foreground_budget) => {
+                    automatic = async {
+                        tokio::select! {
+                            automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, auto_background_allowed(&tc.name, &tc.input), foreground_budget) => automatic,
+                            _ = handoff.notified() => true,
+                        }
+                    } => {
                         automatic_background = automatic;
                         if self.is_graceful_shutdown() && allow_reload_handoff {
                             tool_result = match tokio::time::timeout(
@@ -1918,34 +1913,39 @@ impl Agent {
                     self.session.save()?;
                     return Ok(());
                 } else {
-                    // Foreground budget expired or user pressed Alt+B.
                     logging::info(&format!(
                         "Tool '{}' moved to background after {:.1}s",
                         tc.name,
                         tool_elapsed.as_secs_f64()
                     ));
-
-                    let bg_info = crate::background::global()
-                        .adopt_with_options(
-                            &tc.name,
-                            tool_handoff::handoff_display_name(&tc.input),
-                            &self.session.id,
-                            true,
-                            false,
-                            tool_handle,
-                        )
-                        .await;
+                    let delivery =
+                        tool_handoff::handoff_delivery(&self.session.id, &tc.name, &tc.input);
+                    let (_, wake) = delivery;
+                    let bg_info = tool_handoff::adopt_tool_with_progress(
+                        &tc.name,
+                        tool_handoff::handoff_display_name(&tc.input),
+                        &self.session.id,
+                        delivery,
+                        tool_handle,
+                        task_owner,
+                    )
+                    .await;
 
                     let reason = if automatic_background {
-                        tool_handoff::automatic_handoff_reason(foreground_budget)
+                        tool_handoff::automatic_handoff_reason(if foreground_budget.is_zero() {
+                            tool_elapsed
+                        } else {
+                            foreground_budget.min(tool_elapsed)
+                        })
                     } else {
                         "by the user".to_string()
                     };
                     let bg_msg = format!(
-                        "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
+                        "Tool '{}' was moved to background {} (task_id: {}).\n\n{}\n{}",
                         tc.name,
                         reason,
                         bg_info.task_id,
+                        crate::tool::background_delivery_notice(wake),
                         crate::tool::BACKGROUND_WAIT_GUIDANCE
                     );
 

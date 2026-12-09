@@ -12,8 +12,6 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::path::Path;
-#[cfg(unix)]
-use std::process::Command as StdCommand;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -755,21 +753,10 @@ fn cloud_command_environment(
 }
 
 #[cfg(unix)]
-fn build_detached_shell_wrapper(command: &str) -> StdCommand {
-    let mut cmd = StdCommand::new("bash");
-    cmd.arg("-lc")
-        .arg(
-            r#"eval "$JCODE_RELOAD_DETACH_COMMAND"; status=$?; printf '\n--- Command finished with exit code: %s ---\n' "$status"; exit "$status""#,
-        )
-        .env("JCODE_RELOAD_DETACH_COMMAND", command)
-        .envs(NON_INTERACTIVE_ENV.iter().copied())
-        .env_remove("SSH_ASKPASS");
-    if let Some(dir) = tool_scratch_dir() {
-        cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
-    }
-    jcode_env::apply(&mut cmd);
-    cmd
-}
+#[path = "bash_detached.rs"]
+mod detached;
+#[cfg(unix)]
+use detached::build_detached_shell_wrapper;
 
 fn format_command_output(mut output: String, exit_code: Option<i32>) -> String {
     if output.len() > MAX_OUTPUT_LEN {
@@ -814,8 +801,10 @@ struct BashInput {
         deserialize_with = "deserialize_bool_or_default::<_, true>"
     )]
     notify: bool,
-    #[serde(default, deserialize_with = "deserialize_bool_or_default::<_, false>")]
-    wake: bool,
+    /// Omitted or null: follows `notify`, so a backgrounded task reports its
+    /// completion to the model unless the caller opted out.
+    #[serde(default)]
+    wake: Option<bool>,
     /// For background runs: wake the agent after this many seconds with no
     /// new output and no progress events. Resets on activity.
     #[serde(default)]
@@ -827,6 +816,12 @@ struct BashInput {
 
 fn default_true() -> bool {
     true
+}
+
+impl BashInput {
+    fn wake(&self) -> bool {
+        self.wake.unwrap_or(self.notify)
+    }
 }
 
 // OpenAI strict schemas represent omitted optional arguments as explicit null.
@@ -967,46 +962,57 @@ impl BashTool {
         let promoted_progress = std::sync::Arc::new(PromotedCommandProgress::default());
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
+        let outer_progress = std::sync::Arc::clone(&promoted_progress);
+        super::handoff::on_backgrounded(move |task_id| async move {
+            outer_progress.attach_task(&task_id).await;
+        });
 
-        // Run the command (read stdout/stderr, service stdin, wait for exit) in a
-        // dedicated task so that, if it exceeds the foreground timeout, we can hand
-        // the still-running task off to the background manager instead of killing it.
-        let mut work_handle: tokio::task::JoinHandle<Result<ToolOutput>> =
-            tokio::spawn(async move {
-                let stdout_task = tokio::spawn(collect_output_reporting_progress(
-                    stdout_handle,
-                    stdout_progress,
-                ));
+        // Keep execution alive across foreground timeout so background adoption owns the same task.
+        let work_handle: tokio::task::JoinHandle<Result<ToolOutput>> = tokio::spawn(async move {
+            let stdout_task = tokio::spawn(collect_output_reporting_progress(
+                stdout_handle,
+                stdout_progress,
+            ));
 
-                let stderr_task = tokio::spawn(collect_output_reporting_progress(
-                    stderr_handle,
-                    stderr_progress,
-                ));
+            let stderr_task = tokio::spawn(collect_output_reporting_progress(
+                stderr_handle,
+                stderr_progress,
+            ));
 
-                // Commands are always non-interactive: stdin is /dev/null, so
-                // anything that reads it gets EOF immediately.
-                drop(stdin_handle);
+            // Commands are always non-interactive: stdin is /dev/null, so
+            // anything that reads it gets EOF immediately.
+            drop(stdin_handle);
 
-                let status = child.wait().await?;
+            let status = child.wait().await?;
 
-                let stdout = stdout_task.await.unwrap_or_default();
-                let stderr = stderr_task.await.unwrap_or_default();
+            let stdout = stdout_task.await.unwrap_or_default();
+            let stderr = stderr_task.await.unwrap_or_default();
 
-                let mut output = String::new();
-                if !stdout.is_empty() {
-                    output.push_str(&stdout);
+            let mut output = String::new();
+            if !stdout.is_empty() {
+                output.push_str(&stdout);
+            }
+            if !stderr.is_empty() {
+                if !output.is_empty() {
+                    output.push('\n');
                 }
-                if !stderr.is_empty() {
-                    if !output.is_empty() {
-                        output.push('\n');
-                    }
-                    output.push_str(&stderr);
-                }
-                let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(title_for_work))
-            });
+                output.push_str(&stderr);
+            }
+            let output = format_command_output(output, status.code());
+            Ok(ToolOutput::new(output).with_title(title_for_work))
+        });
 
-        match tokio::time::timeout(timeout_duration, &mut work_handle).await {
+        let mut work_handle = tokio_util::task::AbortOnDropHandle::new(work_handle);
+        let mut result =
+            if super::handoff::has_outer_owner() && !super::handoff::can_request_handoff() {
+                Ok((&mut work_handle).await)
+            } else {
+                tokio::time::timeout(timeout_duration, &mut work_handle).await
+            };
+        if result.is_err() && super::handoff::request_handoff() {
+            result = Ok((&mut work_handle).await);
+        }
+        match result {
             Ok(join_result) => match join_result {
                 Ok(Ok(output)) => Ok(output),
                 Ok(Err(e)) => Err(anyhow::anyhow!("Command failed: {}", e)),
@@ -1024,8 +1030,8 @@ impl BashTool {
                         Some(display_name.clone()),
                         &ctx.session_id,
                         params.notify,
-                        params.wake,
-                        work_handle,
+                        params.wake(),
+                        work_handle.detach(),
                     )
                     .await;
                 // Route progress parsed from the still-running command's output
@@ -1039,6 +1045,7 @@ impl BashTool {
                      Name: {}\n\
                      Output file: {}\n\
                      Status file: {}\n\n\
+                     {}\n\
                      {BACKGROUND_WAIT_GUIDANCE}\n\n\
                      The command is still running; do not rerun it unless you intentionally want a second copy.\n\
                      If you expected it to finish quickly and it did not, the `timeout` parameter is in MILLISECONDS; pass a larger value or omit it.",
@@ -1047,6 +1054,7 @@ impl BashTool {
                     display_name,
                     info.output_file.display(),
                     info.status_file.display(),
+                    super::background_delivery_notice(params.wake()),
                 );
 
                 Ok(ToolOutput::new(output)
@@ -1101,12 +1109,21 @@ impl BashTool {
             cmd.current_dir(dir);
         }
 
-        let mut child = crate::platform::spawn_detached(&mut cmd)?;
-        let pid = child.id();
+        let mut child = detached::spawn_detached(cmd)?;
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("Detached shell has no process ID"))?;
+        let mut process_group_guard =
+            ProcessGroupKillGuard::new(super::handoff::has_outer_owner().then_some(pid));
         let shutdown_signal = ctx.graceful_shutdown_signal.clone();
+        let progress_output = info.output_file.clone();
+        super::handoff::on_backgrounded(move |task_id| async move {
+            spawn_detached_progress_follower(task_id, progress_output);
+        });
 
         loop {
             if let Some(status) = child.try_wait()? {
+                process_group_guard.disarm();
                 let output = tokio::fs::read_to_string(&info.output_file)
                     .await
                     .unwrap_or_default();
@@ -1122,7 +1139,10 @@ impl BashTool {
                 );
             }
 
-            if started.elapsed() >= timeout_duration {
+            if started.elapsed() >= timeout_duration
+                && !super::handoff::request_handoff()
+                && !super::handoff::has_outer_owner()
+            {
                 let elapsed = started.elapsed();
                 manager
                     .register_detached_task(
@@ -1133,9 +1153,10 @@ impl BashTool {
                         pid,
                         &started_at,
                         params.notify,
-                        params.wake,
+                        params.wake(),
                     )
                     .await;
+                process_group_guard.disarm();
                 // Detached commands write straight to the output file, so no
                 // in-process reader sees their output. Follow the file to keep
                 // the task's progress bar live.
@@ -1149,6 +1170,7 @@ impl BashTool {
                      Foreground time used: {:.1}s\n\
                      Output file: {}\n\
                      Status file: {}\n\n\
+                     {}\n\
                      {BACKGROUND_WAIT_GUIDANCE}\n\n\
                      The command is still running; do not rerun it unless you intentionally want a second copy.",
                     timeout_ms as f64 / 1000.0,
@@ -1157,6 +1179,7 @@ impl BashTool {
                     elapsed.as_secs_f64(),
                     info.output_file.display(),
                     info.status_file.display(),
+                    super::background_delivery_notice(params.wake()),
                 );
                 return Ok(ToolOutput::new(output)
                     .with_title(
@@ -1191,15 +1214,17 @@ impl BashTool {
                         pid,
                         &started_at,
                         params.notify,
-                        params.wake,
+                        params.wake(),
                     )
                     .await;
+                process_group_guard.disarm();
                 spawn_detached_progress_follower(info.task_id.clone(), info.output_file.clone());
                 let output = format!(
-                    "Command continued in background due to reload.\n\nTask ID: {}\nOutput file: {}\nStatus file: {}\n\n{BACKGROUND_WAIT_GUIDANCE}",
+                    "Command continued in background due to reload.\n\nTask ID: {}\nOutput file: {}\nStatus file: {}\n\n{}\n{BACKGROUND_WAIT_GUIDANCE}",
                     info.task_id,
                     info.output_file.display(),
                     info.status_file.display(),
+                    super::background_delivery_notice(params.wake()),
                 );
                 return Ok(ToolOutput::new(output)
                     .with_title(
@@ -1236,7 +1261,7 @@ impl BashTool {
         let timeout_ms = background_timeout_ms(params.timeout);
         let timeout_duration = timeout_ms.map(Duration::from_millis);
 
-        let wake = params.wake;
+        let wake = params.wake();
         let notify = params.notify || wake;
         let info = crate::background::global()
             .spawn_with_notify(
@@ -1369,13 +1394,7 @@ impl BashTool {
             )
             .await;
 
-        let notify_msg = if wake {
-            "The agent will be woken when the task completes."
-        } else if notify {
-            "You will be notified when the task completes."
-        } else {
-            "Notifications disabled."
-        };
+        let notify_msg = super::background_delivery_notice(wake);
 
         let stall_msg = match params.stall_wake_seconds {
             Some(requested) => {
