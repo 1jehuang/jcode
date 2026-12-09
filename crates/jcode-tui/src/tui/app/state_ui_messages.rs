@@ -1,3 +1,5 @@
+mod transcript;
+
 #[path = "state_ui_messages_tool_durations.rs"]
 mod tool_durations;
 use tool_durations::carry_over_tool_durations;
@@ -140,7 +142,15 @@ impl App {
         self.status_detail = Some(detail);
     }
 
-    pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+    pub fn push_display_message(&mut self, message: DisplayMessage) {
+        self.push_display_message_with_prompt_import(message, true);
+    }
+
+    pub(super) fn push_display_message_with_prompt_import(
+        &mut self,
+        mut message: DisplayMessage,
+        import_prompt: bool,
+    ) {
         message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
             if matches!(message.role.as_str(), "user" | "system") {
@@ -153,6 +163,9 @@ impl App {
             message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
         }
         compact_display_message_tool_data(&mut message);
+        if import_prompt && message.role == "user" {
+            self.import_prompt_history(&message.content);
+        }
         // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
         // The renderer packs only the content after it while following the tail,
         // so sending a prompt does not restore the pre-clear conversation.
@@ -177,10 +190,7 @@ impl App {
         } else {
             self.attempt_committed_assistant_messages = 0;
         }
-        // Maintain the cached display-message counters incrementally for this
-        // single append, then bump the version without a full O(M) rescan.
-        // Appending is the hot path; rescanning every append was O(M^2) over a
-        // long session.
+        // Update cached counters per append; rescanning makes long sessions O(M^2).
         self.adjust_display_message_stats(&message, true);
         self.display_messages.push(message);
         self.bump_display_messages_version_no_stats();
@@ -190,6 +200,7 @@ impl App {
     }
 
     pub(super) fn replace_display_messages(&mut self, mut messages: Vec<DisplayMessage>) {
+        self.capture_visible_prompt_history();
         messages.retain_mut(|message| {
             message.normalize_jarvis_role();
             if !is_background_task_lifecycle_message(&message.content) {
@@ -207,6 +218,7 @@ impl App {
         }
         compact_display_messages_for_storage(&mut messages);
         self.display_messages = messages;
+        self.adopt_prompt_history_display();
         self.attempt_committed_assistant_messages = 0;
         self.sync_compacted_history_lazy_from_display_messages();
         self.bump_display_messages_version();
@@ -725,19 +737,6 @@ impl App {
             content.to_string()
         } else {
             format!("{content} [×{repeat_count}]")
-        }
-    }
-
-    pub(super) fn clear_display_messages(&mut self) {
-        self.compacted_history_lazy = CompactedHistoryLazyState::default();
-        // The transcript is about to be discarded; forget where the live reasoning
-        // block started so a stale offset can't slice the new stream.
-        self.reasoning_block_start = None;
-        self.turn_reasoning_traces.clear();
-        self.last_response_at = None;
-        if !self.display_messages.is_empty() {
-            self.display_messages.clear();
-            self.bump_display_messages_version();
         }
     }
 

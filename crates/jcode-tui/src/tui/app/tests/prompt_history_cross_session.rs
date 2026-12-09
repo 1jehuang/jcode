@@ -1,4 +1,4 @@
-// Cross-session prompt history + Ctrl+R reverse search tests
+// Session-local prompt journal + Ctrl+R reverse search tests
 // ====================================================================
 
 #[test]
@@ -46,9 +46,9 @@ fn test_prompt_history_skips_pending_login_input() {
 }
 
 #[test]
-fn test_up_arrow_recalls_prompts_from_previous_sessions() {
+fn test_up_arrow_recalls_session_journal_after_transcript_truncation() {
     let mut app = create_test_app();
-    // Persisted history from earlier sessions, oldest first.
+    // Journal entries removed from this session's visible conversation.
     app.persisted_prompt_history = Some(vec![
         "old session prompt".to_string(),
         "newer old prompt".to_string(),
@@ -72,7 +72,7 @@ fn test_up_arrow_recalls_prompts_from_previous_sessions() {
 }
 
 #[test]
-fn test_merged_prompt_history_dedupes_across_sessions() {
+fn test_prompt_history_does_not_reorder_journal_from_visible_transcript() {
     let mut app = create_test_app();
     app.persisted_prompt_history =
         Some(vec!["shared prompt".to_string(), "unique old".to_string()]);
@@ -82,7 +82,7 @@ fn test_merged_prompt_history_dedupes_across_sessions() {
     let merged = app.merged_prompt_history();
     assert_eq!(
         merged,
-        vec!["unique old".to_string(), "shared prompt".to_string()]
+        vec!["shared prompt".to_string(), "unique old".to_string()]
     );
 }
 
@@ -98,12 +98,13 @@ fn test_ctrl_r_opens_history_search_and_enter_inserts_selection() {
         .unwrap();
     assert!(app.prompt_history_search.is_some());
     // Readline-style: no results until the user types a query.
-    assert!(app
-        .prompt_history_search
-        .as_ref()
-        .unwrap()
-        .matches
-        .is_empty());
+    assert!(
+        app.prompt_history_search
+            .as_ref()
+            .unwrap()
+            .matches
+            .is_empty()
+    );
 
     // Type a query that matches only the older prompt.
     for c in "login".chars() {
@@ -274,3 +275,25 @@ fn test_history_search_overlay_renders_matches_in_frame() {
         "non-matching prompt should be filtered out:\n{rendered}"
     );
 }
+
+include!("prompt_history_lifecycle.rs");
+
+#[test]
+fn prompt_history_fresh_suffix_stays_newest_after_hidden_journal_entries() {
+    for transcript in [
+        vec!["known anchor", "current prompt"],
+        vec!["current prompt", "known anchor", "current prompt"],
+    ] {
+        let mut app = create_test_app();
+        app.persisted_prompt_history = Some(vec!["known anchor".into(), "hidden newer".into()]);
+        app.display_messages = transcript.into_iter().map(DisplayMessage::user).collect();
+        app.bump_display_messages_version();
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.input, "current prompt");
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.input, "hidden newer");
+    }
+}
+
+#[path = "prompt_history_peer_owner.rs"]
+mod peer_owner;

@@ -1767,7 +1767,7 @@ impl App {
 
     /// Fingerprint of the current open todos, matching the one auto-poke
     /// records when it nudges, so a poke sent elsewhere can be credited here.
-    fn current_incomplete_poke_fingerprint(&self) -> Option<String> {
+    pub(super) fn current_incomplete_poke_fingerprint(&self) -> Option<String> {
         let incomplete: Vec<_> = super::commands::poke_todos(self)
             .into_iter()
             .filter(super::commands::is_incomplete_poke_todo)
@@ -1777,55 +1777,6 @@ impl App {
             return None;
         }
         serde_json::to_string(&incomplete).ok()
-    }
-
-    /// Another window attached to this session started a turn. Show what it
-    /// sent, and when it was an auto-poke, treat the nudge as already given so
-    /// this window does not send a duplicate one for the same open work.
-    pub(super) fn handle_peer_user_message(&mut self, content: &str) {
-        let text = content.trim();
-        if text.is_empty() {
-            return;
-        }
-        if !super::commands::is_poke_message(text) {
-            if let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(text) {
-                self.push_display_message(swarm);
-                return;
-            }
-            self.push_display_message(DisplayMessage::user(text.to_string()));
-            return;
-        }
-        let notice = crate::todo::auto_poke_display_summary(text)
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                let count = text
-                    .strip_prefix("You have ")
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .and_then(|n| n.parse::<usize>().ok());
-                match count {
-                    Some(count) => format!(
-                        "👉 {} incomplete todo{}. We poked it for you. /poke off to stop.",
-                        count,
-                        if count == 1 { "" } else { "s" },
-                    ),
-                    None => text.to_string(),
-                }
-            });
-        self.push_display_message(DisplayMessage::system(notice));
-        // Drop an identical continuation this window queued but has not sent.
-        let before = self.queued_messages.len();
-        self.queued_messages.retain(|queued| queued.trim() != text);
-        if self.queued_messages.len() != before && !self.has_queued_followups() {
-            self.pending_queued_dispatch = false;
-        }
-        if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
-        {
-            // A peer owns continuation for this unchanged state. Do not send
-            // competing retries from every attached window.
-            self.last_auto_poke_fingerprint = Some(fingerprint);
-            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
-        }
     }
 
     pub(super) fn schedule_queued_dispatch_after_interrupt(&mut self) {
@@ -2902,17 +2853,14 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
             true
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
                 app.inline_view_state = None;
                 clear_input_for_escape(app);
             } else if app.inline_view_state.is_some() {
                 app.inline_view_state = None;
+                clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit
