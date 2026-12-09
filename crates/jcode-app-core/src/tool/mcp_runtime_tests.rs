@@ -496,3 +496,75 @@ fn clearing_auth_requires_the_displayed_endpoint_and_preserves_other_resources()
             }
         });
 }
+
+#[cfg(unix)]
+#[test]
+fn concurrent_disconnect_and_reconnect_preserve_the_replacement_catalog() {
+    let _lock = crate::storage::lock_test_env();
+    let env = Environment::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut lost = Vec::new();
+            for (model_disconnect, model_connect) in [(false, false), (true, false), (false, true)] {
+                let project = tempfile::tempdir_in(env.root.path()).unwrap();
+                let script = peer_script(project.path());
+                std::fs::write(
+                    env.root.path().join("home/mcp.json"),
+                    json!({"servers":{"peer":{"command":"/bin/sh","args":[script],"disabled":true,"shared":false}}}).to_string(),
+                ).unwrap();
+                let registry = crate::tool::Registry::empty();
+                registry.set_client_terminal_env(vec![("YARAN_SESSION_ID".into(), "race-owner".into())]);
+                registry.register_mcp_tools_for_dir(None, None, Some("inspection-test".into()), Some(project.path().to_owned())).await;
+                let connect_args = ["reconnect".into(), "peer".into()];
+                let disconnect_args = ["disconnect".into(), "peer".into()];
+                let (before, _) = registry.mcp_runtime_command(&connect_args).await.unwrap();
+                let alias = server(&before, "peer")["tools"][0]["callable"].as_str().unwrap().to_owned();
+                let mut disconnect = Box::pin(async {
+                    if model_disconnect {
+                        registry.execute("mcp", json!({"action":"disconnect","server":"peer"}), context(project.path())).await.map(|_| ())
+                    } else {
+                        registry.mcp_runtime_command(&disconnect_args).await.map(|_| ())
+                    }
+                });
+                assert!(futures::poll!(disconnect.as_mut()).is_pending());
+                // Leave the actual shutdown future unpolled while the other window connects.
+                let (during, _) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    registry.mcp_runtime_command(&[]),
+                ).await.expect("inspection must remain available").unwrap();
+                assert_eq!(server(&during, "peer")["status"], "disabled");
+                let mut reconnect = Box::pin(async {
+                    if model_connect {
+                        crate::hooks::with_client_terminal_env(
+                            registry.client_terminal_env(),
+                            registry.execute("mcp", json!({"action":"connect","server":"peer"}), context(project.path())),
+                        ).await.map(|_| ())
+                    } else {
+                        registry.mcp_runtime_command(&connect_args).await.map(|_| ())
+                    }
+                });
+                let early = tokio::time::timeout(std::time::Duration::from_secs(1), reconnect.as_mut()).await;
+                disconnect.await.unwrap();
+                match early {
+                    Ok(result) => result.unwrap(),
+                    Err(_) => reconnect.await.unwrap(),
+                }
+                let (after, _) = registry.mcp_runtime_command(&[]).await.unwrap();
+                assert_eq!(server(&after, "peer")["status"], "connected");
+                let callable = registry.tool_names().await.contains(&alias);
+                let reply = if callable {
+                    Some(registry.execute(&alias, json!({}), context(project.path())).await.unwrap().output)
+                } else {
+                    None
+                };
+                registry.mcp_runtime_command(&disconnect_args).await.unwrap();
+                if reply.as_deref() != Some("race-owner") {
+                    lost.push((model_disconnect, model_connect, reply));
+                }
+            }
+            assert!(lost.is_empty(), "replacement tools disappeared: {lost:?}");
+        });
+}

@@ -583,20 +583,8 @@ fn validate_remote_url(value: &str) -> Result<()> {
 pub struct McpManagementTool {
     manager: Arc<RwLock<McpManager>>,
     registry: Option<crate::tool::WeakRegistry>,
-}
-
-impl McpManagementTool {
-    pub fn new(manager: Arc<RwLock<McpManager>>) -> Self {
-        Self {
-            manager,
-            registry: None,
-        }
-    }
-
-    pub fn with_registry(mut self, registry: crate::tool::Registry) -> Self {
-        self.registry = Some(registry.downgrade());
-        self
-    }
+    // Keep connection changes ordered through catalog publication, without locking inspection.
+    connection_changes: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
@@ -688,6 +676,10 @@ impl Tool for McpManagementTool {
         }
         super::ensure_mcp_action_allowed(&ctx.session_id, "mcp")?;
         let params: McpToolInput = serde_json::from_value(input)?;
+        let _change = match params.action.as_str() {
+            "connect" | "disconnect" | "reload" => Some(self.connection_changes.lock().await),
+            _ => None,
+        };
         let started = std::time::Instant::now();
         let action = params.action.clone();
         let server = params.server.clone().unwrap_or_else(|| "none".to_string());

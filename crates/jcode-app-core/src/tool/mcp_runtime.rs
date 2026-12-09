@@ -19,6 +19,19 @@ fn source_scope(source: &str) -> &'static str {
 }
 
 impl McpManagementTool {
+    pub fn new(manager: Arc<RwLock<McpManager>>) -> Self {
+        Self {
+            manager,
+            registry: None,
+            connection_changes: Default::default(),
+        }
+    }
+
+    pub fn with_registry(mut self, registry: crate::tool::Registry) -> Self {
+        self.registry = Some(registry.downgrade());
+        self
+    }
+
     pub(super) async fn inspect_servers(&self) -> Result<Value> {
         let manager = self.manager.read().await;
         let connected = manager.connected_servers().await;
@@ -160,6 +173,12 @@ impl McpManagementTool {
     }
 
     pub async fn runtime_command(&self, args: &[String]) -> Result<(Value, String)> {
+        let _change = match args.first().map(String::as_str) {
+            Some(
+                "reconnect" | "disconnect" | "clear_auth" | "approve_project" | "revoke_project",
+            ) => Some(self.connection_changes.lock().await),
+            _ => None,
+        };
         let message = match args {
             [] => String::new(),
             [action] if action == "inspect" => String::new(),
