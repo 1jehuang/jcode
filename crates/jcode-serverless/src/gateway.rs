@@ -166,6 +166,9 @@ pub struct TurnRoute {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// Self-reported client environment identity, for locality telemetry only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitting_client_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<TurnRoute>,
     /// A default source account may use its existing consented same-provider

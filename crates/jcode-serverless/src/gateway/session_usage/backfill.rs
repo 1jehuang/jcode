@@ -150,6 +150,7 @@ mod tests {
             count: 1,
             usage: Some(TurnUsage {
                 execution_env: None,
+                execution_env_local: None,
                 model: "resolved".into(),
                 tokens: Some(8),
                 input_tokens: Some(4),

@@ -351,6 +351,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             Ok(TurnResult {
                 usage: Some(TurnUsage {
                     execution_env: Some("private-station".into()),
+                    execution_env_local: Some(false),
                     model: "measured-model".into(),
                     tokens: Some(25),
                     input_tokens: Some(23),
@@ -446,6 +447,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     .await;
     assert!(r1.contains("200 OK"), "{r1}");
     assert!(!r1.contains("private-station"));
+    assert!(!r1.contains("execution_env_local"));
     assert!(r2.contains("200 OK"), "{r2}");
     assert!(r3.contains("429 Too Many Requests"), "{r3}");
 
@@ -469,6 +471,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             prompt_count: Some(2),
             last_error: Some(last_error),
             execution_env: Some("private-station".into()),
+            execution_env_local: Some(false),
             last_prompt: Some("2".into()),
             stable_version_at_use: None,
             runtime_version: Some(jcode_build_meta::semver().to_owned()),
