@@ -80,6 +80,12 @@ pub(super) fn refresh_in_background() {
     });
 }
 
+/// Current account-router usage as structured runtime command data.
+pub(super) async fn runtime_snapshot() -> (Vec<AccountUsageSnapshot>, Vec<AccountUsageSnapshot>) {
+    let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, false).await;
+    (snapshot.anthropic, snapshot.openai)
+}
+
 fn request_with_refresh(id: u64, tx: mpsc::UnboundedSender<ServerEvent>, force: bool) {
     tokio::spawn(async move {
         let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, force).await;

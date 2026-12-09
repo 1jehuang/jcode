@@ -3,7 +3,7 @@ use super::Config;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::time::Duration;
 
 thread_local! {
@@ -37,10 +37,10 @@ pub(super) fn contended() {
 
 #[test]
 fn role_update_process_worker() {
-    let Ok(address) = std::env::var("JCODE_ROLE_TEST_BARRIER") else {
+    let Ok(address) = jcode_env::var("JCODE_ROLE_TEST_BARRIER") else {
         return;
     };
-    let role = std::env::var("JCODE_ROLE_TEST_TARGET").unwrap();
+    let role = jcode_env::var("JCODE_ROLE_TEST_TARGET").unwrap();
     let stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -60,7 +60,7 @@ impl Drop for Worker {
 fn worker(home: &std::path::Path, target: &str) -> (Worker, BufReader<TcpStream>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let child = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "config::config_file::role_transaction_tests::role_update_process_worker",
@@ -134,8 +134,8 @@ struct TestHome {
 impl TestHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
-        let previous_global = std::env::var_os("JCODE_GLOBAL_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
+        let previous_global = jcode_env::var_os("JCODE_GLOBAL_HOME");
         crate::env::set_var("JCODE_HOME", directory.path());
         crate::env::remove_var("JCODE_GLOBAL_HOME");
         Self {
@@ -175,7 +175,7 @@ fn role_test_home_preserves_inherited_global_config() {
     }
     assert_eq!(std::fs::read_to_string(caller.path()).unwrap(), original);
     assert_eq!(
-        std::env::var_os("JCODE_GLOBAL_HOME").as_deref(),
+        jcode_env::var_os("JCODE_GLOBAL_HOME").as_deref(),
         Some(caller.directory.path().as_os_str())
     );
 }
@@ -314,7 +314,7 @@ fn shared_agent_defaults_strict_load_reports_read_errors() {
 #[test]
 fn shared_agent_defaults_ordinary_load_logs_error() {
     const CHILD: &str = "JCODE_SHARED_DEFAULTS_LOG_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         crate::logging::init();
         let config = Config::load();
         assert_eq!(config.agents.swarm_model.as_deref(), Some("private"));
@@ -330,7 +330,7 @@ fn shared_agent_defaults_ordinary_load_logs_error() {
     std::fs::write(&shared_path, "[agents\n").unwrap();
     crate::env::set_var("JCODE_GLOBAL_HOME", shared.path());
 
-    let status = Command::new(std::env::current_exe().unwrap())
+    let status = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "config::config_file::role_transaction_tests::shared_agent_defaults_ordinary_load_logs_error",

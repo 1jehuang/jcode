@@ -1,0 +1,267 @@
+use super::*;
+
+#[test]
+fn tenant_labels_use_email_and_never_fall_back_to_ids() {
+    let mut snapshot = demo_snapshot();
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "jeremy@example.com");
+    assert_eq!(
+        tenant_email(&snapshot, "opaque-tenant-id"),
+        "Email unavailable"
+    );
+    snapshot.vault[0].email = Some("  ".into());
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
+}
+
+#[test]
+fn all_tenant_tables_render_email_instead_of_opaque_ids() {
+    let mut snapshot = demo_snapshot();
+    for client in &mut snapshot.connected_clients {
+        client.tenant_id = "opaque-private-id".into();
+    }
+    for worker in &mut snapshot.active_workers {
+        worker.tenant_id = "opaque-private-id".into();
+    }
+    for turn in &mut snapshot.recent_turns {
+        turn.tenant_id = "opaque-private-id".into();
+    }
+    snapshot.vault = vec![VaultTenantSummary {
+        tenant_id: "opaque-private-id".into(),
+        email: Some("operator@example.com".into()),
+        providers: vec!["anthropic".into()],
+    }];
+    let mut state = DashboardState {
+        snapshot: Some(snapshot),
+        gateway_url: "demo".into(),
+        demo: true,
+        billing: Default::default(),
+        aws_host: None,
+        last_error: None,
+        last_fetch_unix_s: 0,
+        poll_count: 1,
+    };
+    for (panel, tab) in [
+        (Panel::Workers, 0),
+        (Panel::Workers, 1),
+        (Panel::Workers, 2),
+        (Panel::Runtime, 1),
+    ] {
+        let mut view = View {
+            focus: panel,
+            zoom: true,
+            ..View::default()
+        };
+        view.tabs[panel as usize] = tab;
+        let output = dump(&view, &state, 120, 34).unwrap();
+        assert!(output.contains("operator@example.com"), "{output}");
+        assert!(!output.contains("opaque-private-id"));
+    }
+    state.snapshot.as_mut().unwrap().vault[0].email = None;
+    let output = dump(&View::default(), &state, 120, 34).unwrap();
+    assert!(output.contains("Email unavailable"));
+    assert!(!output.contains("opaque-private-id"));
+}
+
+#[test]
+fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
+    let mut snap = demo_snapshot();
+    snap.closed_sessions[0].closed_at_unix_s = Some(100);
+    snap.recent_turns[0].session_id = "legacy_session".into();
+    let rows: Vec<_> = session_lines(&snap, 170, 40, 0, true, 225)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        rows.iter().filter(|line| line.contains("Working")).count(),
+        1
+    );
+    assert!(rows.iter().any(|line| line.contains("Idle")));
+    assert!(rows.iter().all(|line| !line.contains("sess_")));
+    assert!(rows.iter().any(|line| line.contains("Closed 2m 5s ago")));
+    let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
+    assert_eq!(scrolled.len(), 2);
+    let last = scrolled[1].to_string();
+    assert!(last.contains("Offline") && last.contains("(?)"), "{last}");
+}
+
+#[test]
+fn keyboard_focus_cycles_between_sessions_and_runtime() {
+    let mut view = View::default();
+    let mut refresh = false;
+    for (key, panel, tab) in [
+        (KeyCode::Left, Panel::Workers, "Environments"),
+        (KeyCode::Tab, Panel::Runtime, "AWS Host"),
+        (KeyCode::Right, Panel::Runtime, "Vault"),
+        (KeyCode::Tab, Panel::Workers, "Environments"),
+        (KeyCode::BackTab, Panel::Runtime, "Vault"),
+    ] {
+        assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
+        assert_eq!(view.focus, panel);
+        assert_eq!(panel.tabs()[view.tabs[panel as usize]], tab);
+    }
+}
+
+#[test]
+fn dump_renders_cleanly_at_standard_and_narrow_widths() {
+    let state = DashboardState {
+        gateway_url: "http://ec2-serverless.internal:8788".to_string(),
+        demo: true,
+        snapshot: Some(demo_snapshot()),
+        billing: Default::default(),
+        aws_host: Some(AwsHostStatus {
+            region: "us-east-1".to_string(),
+            state: "not_provisioned".to_string(),
+            instance_id: None,
+            name: None,
+            instance_type: None,
+            public_ip: None,
+            az: None,
+            detail: "No EC2 instance named *serverless* yet".to_string(),
+        }),
+        last_error: None,
+        last_fetch_unix_s: now_unix_s(),
+        poll_count: 1,
+    };
+    let view = View::default();
+
+    let wide = dump(&view, &state, 135, 34).unwrap();
+    assert!(wide.contains("Jcode Serverless Runtime"));
+    assert!(wide.contains("Workers"));
+    assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
+    assert!(!wide.contains("Turns · Latency"));
+    let sessions_border = wide
+        .lines()
+        .find(|line| line.contains("Sessions ·"))
+        .unwrap();
+    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(134));
+    assert!(wide.contains("AWS Host"));
+    assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "PROVIDER/MODEL",
+        "12K↑ 840↓",
+        "$0.083",
+        "anthropic/son",
+        "LAST PROMPT",
+        "RUNTIME/CLIENT",
+        "1.2.1/1.5.0-dev",
+        "PLAN TITLE",
+        "Linux",
+        "Test suite",
+        "1.5.0-dev",
+        "Runtime v1.2.2",
+        "Run the tests",
+    ] {
+        assert!(wide.contains(value), "{value}: {wide}");
+    }
+    assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
+    assert!(wide.contains("jeremy@example.com"));
+    assert_eq!(wide.lines().count(), 34);
+
+    // Narrow terminal: must still render exact line count with zero wrapping panics.
+    let narrow = dump(&view, &state, 60, 24).unwrap();
+    assert_eq!(narrow.lines().count(), 24);
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "12K↑ 840↓",
+        "$0.083",
+        "LAST PRO",
+        "Run the",
+    ] {
+        assert!(narrow.contains(value), "{narrow}");
+    }
+
+    let mut state = state;
+    let snap = state.snapshot.as_mut().unwrap();
+    let mut legacy = serde_json::to_value(&*snap).unwrap();
+    legacy["session_usage"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_prompt");
+    let old: GatewayStatusSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(old.session_usage[0].last_prompt.is_none());
+    legacy.as_object_mut().unwrap().remove("session_usage");
+    legacy["host"]
+        .as_object_mut()
+        .unwrap()
+        .remove("disk_profile");
+    *snap = serde_json::from_value(legacy).unwrap();
+    assert!(snap.session_usage.is_empty());
+    assert!(
+        dump(&view, &state, 120, 34)
+            .unwrap()
+            .contains("Disk Profile: Unavailable")
+    );
+}
+
+#[test]
+fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].tenant_id = "another-tenant".into();
+    let rows = session_lines(&snap, 140, 20, 0, false, now_unix_s());
+    let row = rows
+        .iter()
+        .map(ToString::to_string)
+        .find(|s| s.contains("Working"))
+        .unwrap();
+    assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
+    assert!(!row.contains("Run the tests"));
+    assert!(!row.contains("sonnet") && !row.contains("12K↑ 840↓") && !row.contains('$'));
+    assert!(
+        row.split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(3)
+            .any(|v| v == ["-", "-", "anthropic"])
+    );
+}
+
+#[test]
+fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan() {
+    let mut snap = demo_snapshot();
+    for w in [60, 100, 190] {
+        let rows = session_columns::account_lines(&snap, w, 30, 0, false, now_unix_s());
+        let line = rows
+            .iter()
+            .find(|l| l.to_string().contains("Demo plan"))
+            .unwrap()
+            .to_string();
+        assert!(
+            line.contains("42.5h/50h") && line.contains("Demo plan"),
+            "{line}"
+        );
+    }
+    let rows = session_lines(&snap, 190, 30, 0, false, now_unix_s());
+    assert!(rows[0].to_string().contains("HOURS LEFT/TOTAL"));
+    snap.tenant_entitlements[0].tenant_id = "unrelated".into();
+    assert!(
+        session_columns::account_lines(&snap, 100, 30, 0, false, now_unix_s())
+            .iter()
+            .all(|r| !r.to_string().contains("Demo plan"))
+    );
+    let mut view = View::default();
+    for tab in [4, 0] {
+        view.on_key(KeyCode::Char('u'), KeyModifiers::NONE, &mut false);
+        assert_eq!(view.tabs[0], tab);
+    }
+}
+
+#[test]
+fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_width() {
+    let snap = demo_snapshot();
+    let rows = session_columns::render_session_rows(
+        &snap,
+        58,
+        20,
+        0,
+        true,
+        now_unix_s(),
+        session_columns::SessionPage::Environments,
+        None,
+    );
+    assert!(rows[0].to_string().contains("EXEC ENV"));
+    assert!(rows.iter().any(|r| {
+        let text = r.to_string();
+        text.contains("Linux") && text.contains("demo-runner")
+    }));
+}

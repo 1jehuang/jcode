@@ -4,7 +4,7 @@ use super::*;
 fn issue_790_load_uses_process_cwd_while_unbound_load_for_dir_does_not() {
     let _guard = crate::storage::lock_test_env();
     let original_cwd = std::env::current_dir().expect("current cwd");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let other_project = tempfile::tempdir().expect("other project tempdir");
@@ -228,7 +228,7 @@ fn remote_display_target_does_not_expose_url_credentials() {
 #[test]
 fn merged_config_retains_remote_servers_and_expands_headers() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", home.path());
@@ -339,8 +339,8 @@ fn expansion_after_merge_ignores_shadowed_references() {
 #[test]
 fn load_for_dir_expands_the_winning_merged_definition() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_value = std::env::var_os("JCODE_MCP_EXPANSION_TEST_VALUE");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_value = jcode_env::var_os("JCODE_MCP_EXPANSION_TEST_VALUE");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -679,7 +679,7 @@ fn claude_json_http_entry_does_not_displace_jcode_stdio_server() {
     // server vanished with no indication it had been overwritten.
     let _guard = crate::storage::lock_test_env();
     let original_cwd = std::env::current_dir().expect("current cwd");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -722,7 +722,7 @@ fn claude_json_http_entry_does_not_displace_jcode_stdio_server() {
 #[test]
 fn claude_is_live_while_codex_is_a_one_time_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -791,7 +791,7 @@ env = { TOKEN = "codex-inline-secret" }
 #[test]
 fn codex_import_preserves_enabled_false() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -846,7 +846,7 @@ command = "active-bin"
 #[test]
 fn claude_only_config_never_creates_a_jcode_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -878,7 +878,7 @@ fn claude_only_config_never_creates_a_jcode_snapshot() {
 #[test]
 fn legacy_claude_config_is_live_and_deletions_do_not_leave_a_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -926,8 +926,8 @@ fn legacy_claude_config_is_live_and_deletions_do_not_leave_a_snapshot() {
 #[test]
 fn disabling_claude_mcp_skips_both_live_sources_but_preserves_jcode_sources() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_disable = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_disable = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());

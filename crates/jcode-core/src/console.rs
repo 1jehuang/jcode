@@ -40,23 +40,5 @@ mod tests {
 
 #[cfg(windows)]
 fn enable_stderr_vt_processing() -> bool {
-    use windows_sys::Win32::System::Console::{
-        CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle,
-        STD_ERROR_HANDLE, SetConsoleMode,
-    };
-
-    unsafe {
-        let handle = GetStdHandle(STD_ERROR_HANDLE);
-        if handle.is_null() || handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut mode: CONSOLE_MODE = 0;
-        if GetConsoleMode(handle, &mut mode) == 0 {
-            return false;
-        }
-        if mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 {
-            return true;
-        }
-        SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
-    }
+    jcode_sys::windows::enable_stderr_vt_processing()
 }
