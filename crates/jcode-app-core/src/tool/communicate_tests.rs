@@ -409,6 +409,7 @@ impl RawClient {
         self.next_id += 1;
         self.send_request(Request::Subscribe {
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,

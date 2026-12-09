@@ -5,6 +5,7 @@ edition = "2024"
 description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
 
 [dependencies]
+unicode-general-category = "1"
 jcode-provider-core = { path = "../jcode-provider-core" }
 jcode-env = { path = "../jcode-env" }
 zeroize = "1"

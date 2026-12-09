@@ -51,12 +51,12 @@ impl Agent {
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
-            // Never open a new provider request after a cancel. Several paths
-            // `continue` this loop (compaction retry, incomplete/stranded
-            // continuation, empty-response recovery, soft-interrupt injection),
-            // and without this check an Esc that landed during a stream could
-            // be followed by another full request, which looks to the user like
-            // the interrupt was ignored (issue #732, regression of #428).
+            self.ensure_creation_policy_provider()?;
+            // Never open a new provider request after a cancel. Several paths `continue`
+            // this loop (compaction retry, incomplete/stranded continuation, empty-response
+            // recovery, soft-interrupt injection), and without this check an Esc that
+            // landed during a stream could be followed by another full request, which looks
+            // to the user like the interrupt was ignored (issue #732, regression of #428).
             if self.is_graceful_shutdown() {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
