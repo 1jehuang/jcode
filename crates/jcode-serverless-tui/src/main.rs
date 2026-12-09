@@ -693,7 +693,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     } else if tab == 1 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  KIND         TENANT EMAIL             SESSION          TARGET",
+                "STATUS  KIND         TENANT EMAIL             AGE     SESSION          TARGET",
                 HEADER,
             )],
             w,
@@ -712,6 +712,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 ));
                 row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
                 row.push(s(
+                    format!(" {:<7}", tenant_age(snap, &client.tenant_id)),
+                    INK,
+                ));
+                row.push(s(
                     format!(" {:<16} ", clip_str(&client.session_id, 16)),
                     ACCENT,
                 ));
@@ -726,7 +730,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
     } else if tab == 2 {
         lines.push(fit_line(
             vec![bold(
-                "STATUS  TENANT EMAIL             SESSION          WORKDIR",
+                "STATUS  TENANT EMAIL             AGE     SESSION          WORKDIR",
                 HEADER,
             )],
             w,
@@ -743,6 +747,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &worker.tenant_id);
                 row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
+                row.push(s(
+                    format!(" {:<7}", tenant_age(snap, &worker.tenant_id)),
+                    INK,
+                ));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&worker.session_id, 16)),
                     ACCENT,
@@ -961,7 +969,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             } else {
                 lines.push(fit_line(
                     vec![bold(
-                        "TENANT EMAIL                         STORED PROVIDERS",
+                        "TENANT EMAIL                         AGE     STORED PROVIDERS",
                         HEADER,
                     )],
                     w,
@@ -969,6 +977,10 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 for entry in snap.vault.iter().take(8) {
                     let label = tenant_email(snap, &entry.tenant_id);
                     let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), INK)];
+                    spans.push(s(
+                        format!("{:<7} ", tenant_age(snap, &entry.tenant_id)),
+                        INK,
+                    ));
                     for (i, provider) in entry.providers.iter().enumerate() {
                         if i > 0 {
                             spans.push(s(", ", MUTED));
@@ -1065,6 +1077,15 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
         w,
     );
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn tenant_age(snapshot: &GatewayStatusSnapshot, tenant: &str) -> String {
+    let created = snapshot
+        .tenant_entitlements
+        .iter()
+        .find(|e| e.tenant_id == tenant)
+        .and_then(|e| e.account_created_at_unix_s);
+    session_columns::account_age(now_unix_s(), created)
 }
 
 fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a str {

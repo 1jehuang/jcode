@@ -21,6 +21,8 @@ struct Ledger {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VerifiedAllowance {
+    #[serde(default)]
+    pub account_created_at_unix_s: Option<u64>,
     #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     limit_seconds: Option<u64>,
     #[serde(default)]
@@ -68,7 +70,7 @@ pub fn set_verified_allowance(
     store: &crate::TenantStore,
     limit_seconds: Option<u64>,
 ) -> Result<()> {
-    write_verified(store, limit_seconds, None, None)
+    write_verified(store, limit_seconds, None, None, None)
 }
 
 /// Only call after verifying the account with the Jcode account service.
@@ -77,8 +79,15 @@ pub fn set_verified_account(
     limit_seconds: Option<u64>,
     tier: &str,
     active: bool,
+    account_created_at_unix_s: Option<u64>,
 ) -> Result<()> {
-    write_verified(store, limit_seconds, known_plan(tier), Some(active))
+    write_verified(
+        store,
+        limit_seconds,
+        known_plan(tier),
+        Some(active),
+        account_created_at_unix_s,
+    )
 }
 
 fn write_verified(
@@ -86,6 +95,7 @@ fn write_verified(
     limit_seconds: Option<u64>,
     plan: Option<&str>,
     active: Option<bool>,
+    account_created_at_unix_s: Option<u64>,
 ) -> Result<()> {
     anyhow::ensure!(
         !store.tenant_id().is_local(),
@@ -102,6 +112,7 @@ fn write_verified(
                 limit_seconds: limit_seconds.map(|v| v.max(DEFAULT_LIMIT_MS / 1000)),
                 plan: plan.map(str::to_owned),
                 active,
+                account_created_at_unix_s,
             };
             let tmp = store.root.join("verified_allowance.json.pending");
             let mut file = File::create(&tmp)?;

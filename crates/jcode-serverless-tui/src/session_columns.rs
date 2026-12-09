@@ -2,10 +2,15 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
-fn account_age(now: u64, created: Option<u64>) -> String {
-    match created.filter(|&t| t > 0).and_then(|t| now.checked_sub(t)).map(|s| s / 86400) {
+pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
+    match created
+        .filter(|&t| t > 0)
+        .and_then(|t| now.checked_sub(t))
+        .map(|s| s / 86400)
+    {
         None => "-".into(),
         Some(0) => "<1d".into(),
+        Some(days) if days >= 1000 => format!("{}y", days / 365),
         Some(days) => format!("{days}d"),
     }
 }
@@ -20,8 +25,8 @@ impl Columns {
     fn new(width: usize) -> Self {
         // Keep versions, plan, and prompt on one row at normal terminal sizes.
         let (status, email, versions, plan, dir) = match width {
-            148.. => (16, 20, 16, 10, 10),
-            110.. => (12, 20, 15, 10, 0),
+            148.. => (16, 25, 16, 10, 10),
+            110.. => (10, 25, 15, 10, 0),
             86.. => (14, 10, 19, 10, 0),
             72.. => (13, 0, 19, 10, 0),
             _ => (12, 0, 0, 0, 0),
@@ -30,24 +35,30 @@ impl Columns {
         let (hours, sub) = if width >= 180 { (16, 14) } else { (0, 0) };
         let exec = if width >= 150 { 16 } else { 0 };
         let hardware = if width >= 210 { 13 } else { 0 };
+        let tokens = if width >= 110 { 11 } else { 13 };
         let fixed = [
-            status, email, versions, 13, 9, plan, os, dir, hours, sub, exec, hardware,
+            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware,
         ];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         // Make room for an error preview without crowding out accounting on small terminals.
         let error = if width >= 110 {
-            (free / 3).clamp(12, 46)
+            (free / 3).clamp(11, 46)
         } else {
             0
         };
         let free = free.saturating_sub(error + usize::from(error > 0));
-        let route = free.div_ceil(2).min(38);
+        let route = if width >= 110 && free >= 23 {
+            free.div_ceil(2).max(14)
+        } else {
+            free.div_ceil(2)
+        }
+        .min(38);
         Self([
             status,
             email,
             versions,
-            13,
+            tokens,
             9,
             route,
             free - route,
@@ -150,7 +161,7 @@ impl Columns {
                 }
                 continue;
             }
-            let size = if i == 1 && show_age { size - 8 } else { size };
+            let size = if i == 1 && show_age { size - 5 } else { size };
             let text = clip_str(value, size);
             let pad = size.saturating_sub(text.width());
             match (heading, i) {
@@ -219,8 +230,12 @@ impl Columns {
                 spans.push(s(" ".repeat(pad), MUTED));
             }
             if i == 1 && show_age {
-                let cell = format!(" {:<7}", clip_str(age, 7));
-                spans.push(if heading { bold(cell, HEADER) } else { s(cell, INK) });
+                let cell = format!(" {:<4}", clip_str(age, 4));
+                spans.push(if heading {
+                    bold(cell, HEADER)
+                } else {
+                    s(cell, INK)
+                });
             }
         }
         fit_line(spans, width)
@@ -488,7 +503,7 @@ pub(super) fn render_session_rows(
         SessionPage::Environments => Columns::environments(width),
     };
     let mut lines = vec![columns.row(
-        "ACC AGE",
+        "AGE",
         [
             "SESSION STATUS",
             "TENANT EMAIL",

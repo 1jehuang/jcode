@@ -188,6 +188,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     }
     assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
     assert!(wide.contains("jeremy@example.com"));
+    assert!(wide.contains("AGE") && wide.contains("84d"));
     assert_eq!(wide.lines().count(), 34);
 
     // Narrow terminal: must still render exact line count with zero wrapping panics.
