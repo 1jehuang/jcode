@@ -111,6 +111,7 @@ fn handle_server_event_inner(
             | ServerEvent::ModelUsageUpdated { .. }
             | ServerEvent::AvailableModelsUpdated { .. }
             | ServerEvent::MemoryActivity { .. }
+            | ServerEvent::McpReady { .. }
             | ServerEvent::McpStatus { .. }
     ) {
         let reason = match &event {
@@ -2476,6 +2477,7 @@ fn handle_server_event_inner(
             app.set_status_notice("Plan proposal received");
             false
         }
+        ServerEvent::McpReady { .. } => false,
         ServerEvent::McpStatus { servers } => {
             app.mcp_server_names = servers
                 .iter()

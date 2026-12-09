@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn new_master_events_remain_session_filtered_after_reader_extraction() {
+    let client = fake_harness(|frame, writer| match &frame.request {
+        ApiRequest::SendMessage { session_id, .. } => {
+            for id in ["other", session_id.as_str()] {
+                push(
+                    ApiEvent::McpReady {
+                        session_id: id.into(),
+                        tool_count: 2,
+                        failed_servers: vec![],
+                    },
+                    writer,
+                );
+                push(
+                    ApiEvent::ToolOutputDelta {
+                        session_id: id.into(),
+                        call_id: "call".into(),
+                        delta: "output".into(),
+                    },
+                    writer,
+                );
+            }
+        }
+        other => panic!("unexpected request: {other:?}"),
+    });
+    let events = client.events(Some("s1"));
+    client
+        .send_message("s1", "private routing fixture", vec![], None)
+        .unwrap();
+    for expected in ["mcp_ready", "tool_output_delta"] {
+        let event = events
+            .next_timeout(Duration::from_secs(2))
+            .expect("session event");
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["ev"], expected);
+        assert_eq!(value["session_id"], "s1");
+    }
+}
+
 /// The handshake populates the server identity and capabilities, which is how
 /// a client decides what it may depend on.
 #[test]

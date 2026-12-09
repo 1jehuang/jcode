@@ -453,6 +453,15 @@ impl Agent {
         }
     }
 
+    pub(super) fn ensure_creation_policy_provider(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.session.tool_allowlist.is_none()
+                || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
+            "Restricted sessions require a provider that executes tools through Jcode"
+        );
+        Ok(())
+    }
+
     /// Set a persisted custom system prompt override (also used by ambient mode).
     /// When set, this replaces the normal system prompt entirely.
     pub fn set_system_prompt(&mut self, prompt: &str) {
@@ -761,6 +770,7 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
+        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
         tools
     }
 
@@ -1008,6 +1018,7 @@ impl Agent {
                                 .strip_prefix("- ")
                                 .and_then(|rest| rest.split(':').next())
                                 .filter(|name| name.starts_with("mcp__"))
+                                .filter(|name| crate::tool::creation_allows(&self.session.id, name))
                             {
                                 self.announced_mcp_tools.insert(name.to_string());
                             } else if line.starts_with("... and ") {
@@ -1109,6 +1120,7 @@ impl Agent {
             .await
             .into_iter()
             .filter(|name| name.starts_with("mcp__"))
+            .filter(|name| crate::tool::creation_allows(&self.session.id, name))
             .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
             .filter(|name| {
                 enabled.is_some()
@@ -1211,6 +1223,11 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
+        anyhow::ensure!(
+            crate::tool::creation_allows(&self.session.id, name),
+            "Tool '{}' is not allowed by session creation policy",
+            name
+        );
         let mut sdk_enabled = false;
         if let Some(config) = crate::tool::sdk::config(&self.session.id) {
             let disabled = config.disabled.into_iter().collect();

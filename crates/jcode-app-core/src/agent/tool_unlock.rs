@@ -1,6 +1,17 @@
 use super::*;
 
 impl Agent {
+    pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
+        self.invalidate_sdk_tools();
+        self.session.tool_allowlist = Some(names);
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
+        self.session.save()?;
+        Ok(())
+    }
+
     /// Unlock the tool list so the next API request picks up any new tools.
     /// Called after MCP reload or when the user explicitly wants new tools.
     pub fn unlock_tools(&mut self) {

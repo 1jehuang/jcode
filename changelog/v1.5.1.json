@@ -1,0 +1,15 @@
+{
+  "version": "1.5.1",
+  "date": "2026-12-08",
+  "title": "Reliable API bridge sessions for pipeline runners",
+  "highlights": [
+    "Wait for MCP discovery to settle without polling. The readiness event identifies servers that failed to connect.",
+    "Restrict a new session to read-only inspection tools or an explicit tool allowlist before the first turn.",
+    "Read the outcome from turn_done and opt into cancellation and archival when a job closes its bridge stdin."
+  ],
+  "improvements": [
+    "Negotiate lossless tool output fragments instead of receiving an entire large result in one line. Clients that do not opt in retain their existing format.",
+    "Inspect reasoning effort levels from the CLI and select a level for a headless run with --effort.",
+    "Test downstream decoders against published NDJSON fixtures checked against the stdio bridge."
+  ]
+}

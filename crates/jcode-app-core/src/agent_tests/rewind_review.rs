@@ -1,5 +1,66 @@
 use super::*;
 
+#[tokio::test]
+async fn rewind_preserves_newer_creation_policy_across_checkpoint_undo_and_reload() {
+    let _env = crate::storage::lock_test_env();
+    let _home = AssistantRewindHome::new();
+    use jcode_session_types::RewindMode;
+
+    for mode in [
+        Some(RewindMode::ConversationOnly),
+        Some(RewindMode::FilesOnly),
+        Some(RewindMode::ConversationAndFiles),
+        None,
+    ] {
+        let mut agent = Agent::new(Arc::new(BoundSavedAccountProvider), Registry::empty());
+        agent.add_message(Role::User, vec![rewind_text("retained input")]);
+        agent.add_message(Role::Assistant, vec![rewind_text("retained answer")]);
+        let checkpoint = agent
+            .session
+            .create_rewind_checkpoint("old checkpoint")
+            .unwrap();
+        let input = agent.add_message(Role::User, vec![rewind_text("old checkpoint")]);
+        agent
+            .session
+            .bind_rewind_checkpoint(&checkpoint.id, &input)
+            .unwrap();
+        agent.add_message(Role::Assistant, vec![rewind_text("discarded answer")]);
+        assert!(agent.session.tool_allowlist.is_none());
+        agent.session.save().unwrap();
+
+        // The checkpoint predates the current restriction and must not restore its policy.
+        agent
+            .set_creation_tool_allowlist(vec!["read".into()])
+            .unwrap();
+        agent.set_system_prompt("current restricted session prompt");
+        match mode {
+            Some(mode) => {
+                agent.rewind_checkpoint(&checkpoint.id, mode).await.unwrap();
+            }
+            None => {
+                assert_eq!(agent.rewind_to_message(2).unwrap(), 2);
+                assert_eq!(agent.undo_rewind().unwrap(), 2);
+            }
+        }
+        let session_id = agent.session_id().to_owned();
+        for reload in [false, true] {
+            if reload {
+                agent.restore_session(&session_id).unwrap();
+            }
+            assert_eq!(agent.session.tool_allowlist, Some(vec!["read".into()]));
+            assert_eq!(
+                agent.session.system_prompt.as_deref(),
+                Some("current restricted session prompt")
+            );
+            assert!(crate::tool::creation_allows(&session_id, "read"));
+            assert!(!crate::tool::creation_allows(&session_id, "write"));
+            let persisted = Session::load(&session_id).unwrap();
+            assert_eq!(persisted.tool_allowlist, agent.session.tool_allowlist);
+            assert_eq!(persisted.system_prompt, agent.session.system_prompt);
+        }
+    }
+}
+
 struct InputLimitedResetProvider;
 #[async_trait]
 impl Provider for InputLimitedResetProvider {

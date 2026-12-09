@@ -41,6 +41,7 @@
 //! let session = client.create_session_with_options(CreateSessionOptions {
 //!     working_dir: Some("/path/to/project".into()),
 //!     system_prompt: Some("You are a concise code reviewer.".into()),
+//!     ..Default::default()
 //! })?;
 //! # Ok::<(), jcode_sdk::Error>(())
 //! ```

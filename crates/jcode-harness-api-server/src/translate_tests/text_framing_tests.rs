@@ -413,3 +413,38 @@ fn late_recovered_suffix_completes_previously_empty_or_unseen_text() {
         );
     }
 }
+
+#[test]
+fn tool_output_chunks_are_negotiated_unicode_safe_and_lossless() {
+    let output = "\0".repeat(8191) + &"🦀".repeat(8192);
+    let event = json!({"type":"tool_done","id":"parallel-2","name":"read","output":output,"error":"failed"});
+    let mut state = state_with_session();
+    let legacy = state.legacy_event_to_api(&event);
+    assert!(
+        matches!(legacy.as_slice(), [frame] if matches!(&frame.event, ApiEvent::ToolDone { output: full, .. } if full == &output))
+    );
+    state.supports_tool_output_delta = true;
+    let frames = state.legacy_event_to_api(&event);
+    let (last, deltas) = frames.split_last().unwrap();
+    assert!(!deltas.is_empty());
+    let mut collected = String::new();
+    for frame in deltas {
+        let ApiEvent::ToolOutputDelta { call_id, delta, .. } = &frame.event else {
+            panic!("expected delta")
+        };
+        assert_eq!(call_id, "parallel-2");
+        assert!(delta.len() <= 8192);
+        collected.push_str(delta);
+    }
+    let ApiEvent::ToolDone {
+        output: suffix,
+        error,
+        ..
+    } = &last.event
+    else {
+        panic!("expected completion")
+    };
+    assert_eq!(error.as_deref(), Some("failed"));
+    assert!(suffix.len() <= 8192);
+    assert_eq!(collected + suffix, output);
+}

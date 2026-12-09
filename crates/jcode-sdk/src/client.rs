@@ -71,6 +71,10 @@ pub struct CreateSessionOptions {
     /// overrides it with an empty prompt. Immutable after creation and persisted
     /// by the runtime for resume.
     pub system_prompt: Option<String>,
+    /// Restrict this session to the trusted inspection tools.
+    pub read_only: bool,
+    /// Exact tool names permitted. Empty permits no tools.
+    pub tool_allowlist: Option<Vec<String>>,
 }
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
@@ -550,6 +554,7 @@ impl JcodeClient {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: options.client_name.clone(),
+                supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
             },
             hello_timeout,
@@ -807,10 +812,20 @@ impl JcodeClient {
         &self,
         options: CreateSessionOptions,
     ) -> Result<SessionInfo> {
+        if (options.read_only || options.tool_allowlist.is_some())
+            && !self.supports("session_tool_policy")
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_tool_policy",
+            ));
+        }
         match self
             .request_ok(ApiRequest::CreateSession {
                 working_dir: options.working_dir,
                 system_prompt: options.system_prompt,
+                tool_allowlist: options.tool_allowlist,
+                read_only: options.read_only,
             })?
             .event
         {
@@ -1329,62 +1344,6 @@ impl JcodeClient {
         }
     }
 
-    /// Configure the tools available to a session before starting a turn.
-    ///
-    /// Custom tool invocations arrive as [`ApiEvent::ToolCall`] on [`Self::events`].
-    /// Subscribe before sending a message and answer each invocation with
-    /// [`Self::submit_tool_result`]. The SDK does not execute custom tools itself.
-    pub fn configure_tools(&self, session_id: &str, tools: ToolConfiguration) -> Result<()> {
-        match self
-            .request_ok(ApiRequest::ConfigureTools {
-                session_id: session_id.to_string(),
-                tools,
-            })?
-            .event
-        {
-            ApiEvent::Ok => Ok(()),
-            other => Err(unexpected("ok", &other)),
-        }
-    }
-
-    /// List the effective tool definitions available to a session.
-    pub fn list_tools(&self, session_id: &str) -> Result<Vec<SessionToolDefinition>> {
-        match self
-            .request_ok(ApiRequest::ListTools {
-                session_id: session_id.to_string(),
-            })?
-            .event
-        {
-            ApiEvent::Tools { tools, .. } => Ok(tools),
-            other => Err(unexpected("tools", &other)),
-        }
-    }
-
-    /// Complete a custom [`ApiEvent::ToolCall`] using its session and call ids.
-    ///
-    /// Pass textual output (serialize structured results as JSON) and `None`
-    /// for success, or `Some(message)` to report a tool execution failure.
-    pub fn submit_tool_result(
-        &self,
-        session_id: &str,
-        call_id: &str,
-        output: &str,
-        error: Option<String>,
-    ) -> Result<()> {
-        match self
-            .request_ok(ApiRequest::ToolResult {
-                session_id: session_id.to_string(),
-                call_id: call_id.to_string(),
-                output: output.to_string(),
-                error,
-            })?
-            .event
-        {
-            ApiEvent::Ok => Ok(()),
-            other => Err(unexpected("ok", &other)),
-        }
-    }
-
     /// Switch the session to a different model. `model` is an id from
     /// `list_models`.
     pub fn set_model(&self, session_id: &str, model: &str) -> Result<()> {
@@ -1597,6 +1556,7 @@ impl JcodeClient {
         )?;
         let mut result = TurnResult::default();
         let mut text_stream = TextCollector::default();
+        let mut tool_output = HashMap::<String, String>::new();
         while let Some(event) = stream.next() {
             if let Some(on_event) = &options.on_event {
                 on_event(&event);
@@ -1618,6 +1578,9 @@ impl JcodeClient {
                     }
                 }
                 ApiEvent::ReasoningDelta { text, .. } => result.reasoning.push_str(&text),
+                ApiEvent::ToolOutputDelta { call_id, delta, .. } => {
+                    tool_output.entry(call_id).or_default().push_str(&delta);
+                }
                 ApiEvent::ToolDone {
                     call_id,
                     name,
@@ -1625,9 +1588,12 @@ impl JcodeClient {
                     error,
                     ..
                 } => result.tool_calls.push(ToolCall {
+                    output: match tool_output.remove(&call_id) {
+                        Some(prefix) => prefix + &output,
+                        None => output,
+                    },
                     call_id,
                     name,
-                    output,
                     error,
                 }),
                 ApiEvent::TokenUsage {
@@ -1674,6 +1640,7 @@ impl JcodeClient {
     }
 }
 
+mod session_tools;
 mod types;
 pub use types::*;
 
