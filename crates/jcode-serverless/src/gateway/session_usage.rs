@@ -12,6 +12,10 @@ use std::{
 pub struct TurnUsage {
     pub model: String,
     pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
     pub api_cost_usd: Option<f64>,
 }
 
@@ -35,6 +39,10 @@ pub struct SessionUsageSnapshot {
     /// Cumulative measured tokens and API-equivalent cost for completed turns.
     /// A missing measurement anywhere in the session keeps that total unknown.
     pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
     pub api_cost_usd: Option<f64>,
 }
 
@@ -150,6 +158,8 @@ impl UsageRecords {
                 provider: None,
                 model: None,
                 tokens: None,
+                input_tokens: None,
+                output_tokens: None,
                 api_cost_usd: None,
             },
         });
@@ -165,13 +175,16 @@ impl UsageRecords {
         }
         let key = (turn.tenant.clone(), turn.session.clone());
         let previous = self.rows.get(&key);
-        let (tokens, cost) = match previous {
-            None if turn.count == 1 => (Some(0u64), Some(0.0)),
-            Some(p) if p.count == 0 && turn.count == 1 => (Some(0), Some(0.0)),
-            Some(p) if p.count.checked_add(1) == Some(turn.count) => {
-                (p.row.tokens, p.row.api_cost_usd)
-            }
-            _ => (None, None), // Legacy history or missing observations.
+        let (tokens, input, output, cost) = match previous {
+            None if turn.count == 1 => (Some(0u64), Some(0u64), Some(0u64), Some(0.0)),
+            Some(p) if p.count == 0 && turn.count == 1 => (Some(0), Some(0), Some(0), Some(0.0)),
+            Some(p) if p.count.checked_add(1) == Some(turn.count) => (
+                p.row.tokens,
+                p.row.input_tokens,
+                p.row.output_tokens,
+                p.row.api_cost_usd,
+            ),
+            _ => (None, None, None, None), // Legacy history or missing observations.
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
@@ -186,6 +199,8 @@ impl UsageRecords {
             tokens: tokens
                 .zip(usage.and_then(|u| u.tokens))
                 .and_then(|(a, b)| a.checked_add(b)),
+            input_tokens: input.and_then(|n| n.checked_add(usage?.input_tokens?)),
+            output_tokens: output.and_then(|n| n.checked_add(usage?.output_tokens?)),
             api_cost_usd: cost
                 .zip(usage.and_then(|u| u.api_cost_usd).filter(|n| *n >= 0.0))
                 .map(|(a, b)| a + b)
@@ -220,6 +235,7 @@ mod tests {
     fn previews_are_scoped_bounded_and_visible_before_completion() {
         let legacy: SessionUsageSnapshot =
             serde_json::from_str(r#"{"tenant_id":"a","session_id":"s"}"#).unwrap();
+        assert_eq!((legacy.input_tokens, legacy.output_tokens), (None, None));
         assert_eq!(legacy.last_prompt, None);
         assert_eq!(legacy.client_version, None);
         assert_eq!((legacy.plan_title, legacy.runtime_version), (None, None));
@@ -265,6 +281,8 @@ mod tests {
             usage: Some(TurnUsage {
                 model: "model".into(),
                 tokens,
+                input_tokens: Some(u64::MAX),
+                output_tokens: Some(0),
                 api_cost_usd,
             }),
         };
@@ -274,6 +292,11 @@ mod tests {
         let mut restored = UsageRecords::load(dir.path());
         restored.record(turn("a", 2, Some(2), None));
         let rows = restored.snapshot(false);
+        assert_eq!(
+            (rows[0].input_tokens, rows[0].output_tokens),
+            (None, Some(0))
+        );
+        assert_eq!((rows[2].input_tokens, rows[2].output_tokens), (None, None));
         assert_eq!((rows[0].tokens, rows[0].api_cost_usd), (Some(12), None));
         assert_eq!((rows[1].tokens, rows[1].api_cost_usd), (Some(0), Some(0.0)));
         assert_eq!((rows[2].tokens, rows[2].api_cost_usd), (None, None));

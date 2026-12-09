@@ -323,6 +323,8 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
                 usage: Some(TurnUsage {
                     model: "measured-model".into(),
                     tokens: Some(25),
+                    input_tokens: Some(23),
+                    output_tokens: Some(2),
                     api_cost_usd: Some(0.125),
                 }),
                 served_account: None,
@@ -433,6 +435,8 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             provider: Some("anthropic".into()),
             model: Some("measured-model".into()),
             tokens: Some(50),
+            input_tokens: Some(46),
+            output_tokens: Some(4),
             api_cost_usd: Some(0.25),
         }]
     );
