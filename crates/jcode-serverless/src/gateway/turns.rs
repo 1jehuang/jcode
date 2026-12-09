@@ -52,7 +52,7 @@ fn store_result(
     checkpoint: &TurnCheckpoint,
     mut transcript: StoredTranscript,
     result: TurnResult,
-) -> Result<usize> {
+) -> Result<super::session_usage::CompletedTurn> {
     transcript.relay_history = checkpoint.context.as_ref().map(|context| {
         let mut history = context.history.clone();
         history.push(context.current_message.clone().unwrap_or_else(|| {
@@ -86,14 +86,20 @@ fn store_result(
             ..checkpoint.clone()
         },
     )?;
-    Ok(transcript.turns.len())
+    Ok(super::session_usage::CompletedTurn {
+        tenant: ctx.tenant_id.as_key().to_owned(),
+        session: checkpoint.session_id.clone(),
+        provider: checkpoint.provider.clone(),
+        count: transcript.turns.len(),
+        usage: result.usage,
+    })
 }
 
 pub(super) async fn resume_checkpoint(
     ctx: TenantContext,
     checkpoint: TurnCheckpoint,
     executor: &TurnExecutor,
-) -> Result<()> {
+) -> Result<super::session_usage::CompletedTurn> {
     anyhow::ensure!(
         valid_session_id(&checkpoint.session_id),
         "invalid checkpoint session id"
@@ -104,6 +110,7 @@ pub(super) async fn resume_checkpoint(
             ctx.clone(),
             checkpoint.session_id.clone(),
             TurnRequest {
+                plan_title: None,
                 context: checkpoint.context.clone(),
                 prompt: checkpoint.prompt.clone(),
                 provider: checkpoint.provider.clone(),
@@ -113,8 +120,7 @@ pub(super) async fn resume_checkpoint(
     })
     .await
     .context("resume checkpoint execution")?;
-    store_result(&ctx, &checkpoint, transcript, result)?;
-    Ok(())
+    store_result(&ctx, &checkpoint, transcript, result)
 }
 
 async fn execute_turn(
@@ -156,10 +162,45 @@ async fn execute_turn(
         .context("malformed auth proxy response")?;
     anyhow::ensure!(head.starts_with("HTTP/1.1 200"), "auth proxy rejected turn");
     Ok(TurnResult {
+        usage: None,
         served_account: None,
         response: body.to_string(),
         context: None,
     })
+}
+
+/// Save only the client-facing summary, and only after the response was written.
+pub(super) struct TurnErrorSink<'a> {
+    pub(super) tenant: &'a str,
+    pub(super) session: &'a str,
+    pub(super) metrics: &'a StdMutex<GatewayMetrics>,
+}
+impl TurnErrorSink<'_> {
+    pub(super) async fn plain(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.send(stream, status, "text/plain", message.as_bytes(), message)
+            .await
+    }
+    pub(super) async fn send(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        content_type: &str,
+        body: &[u8],
+        summary: &str,
+    ) -> Result<()> {
+        respond(stream, status, content_type, body).await?;
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .served_error(self.tenant, self.session, status, summary);
+        Ok(())
+    }
 }
 
 pub(super) async fn handle_live_turn(
@@ -168,20 +209,25 @@ pub(super) async fn handle_live_turn(
     session_id: &str,
     body: &[u8],
     turn_id: Option<&str>,
+    client_version: Option<&str>,
+    client_os: Option<&str>,
     executor: Option<TurnExecutor>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
+    let errors = TurnErrorSink {
+        tenant: ctx.tenant_id.as_key(),
+        session: session_id,
+        metrics: &metrics,
+    };
     let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid turn json",
-        )
-        .await;
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn json")
+            .await;
     };
     if turn_id.is_some_and(|id| !valid_session_id(id)) {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid turn id").await;
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn id")
+            .await;
     }
     let _idle_turn = metrics
         .lock()
@@ -198,18 +244,22 @@ pub(super) async fn handle_live_turn(
         match cancellations.register(ctx.tenant_id.as_key(), session_id, turn_id.unwrap_or("")) {
             Ok(active) => active,
             Err(_) => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"session already has an active turn",
-                )
-                .await;
+                return errors
+                    .plain(stream, "409 Conflict", "session already has an active turn")
+                    .await;
             }
         };
     let started = Instant::now();
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.session_usage.submitted(
+            ctx.tenant_id.as_key(),
+            session_id,
+            &req.prompt,
+            client_version,
+            client_os,
+            req.plan_title.as_deref(),
+        );
         m.active_turns += 1;
         m.total_turns += 1;
     }
@@ -255,8 +305,10 @@ pub(super) async fn handle_live_turn(
         };
         let response = result.response.clone();
         let served_account = result.served_account.clone();
-        let count = store_result(ctx, &checkpoint, transcript, result)
+        let turn = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
+        let count = turn.count;
+        metrics.lock().unwrap_or_else(|e| e.into_inner()).session_usage.record(turn);
         Ok((response, count, served_account))
     }
     .await;
@@ -301,10 +353,28 @@ pub(super) async fn handle_live_turn(
             eprintln!("gateway turn failed ({status}): {error:#}");
             if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
                 let body = serde_json::to_vec(exhausted)?;
-                return respond(stream, "402 Payment Required", "application/json", &body).await;
+                return errors
+                    .send(
+                        stream,
+                        status,
+                        "application/json",
+                        &body,
+                        &exhausted.to_string(),
+                    )
+                    .await;
             }
             let body = client_error_body(&format!("{error:#}"));
-            respond(stream, status, "text/plain", body.as_bytes()).await
+            let prompt = jcode_provider_core::parse_failover_prompt_message(&body);
+            let summary = prompt
+                .as_ref()
+                .map(|p| p.reason.as_str())
+                .unwrap_or_else(|| {
+                    body.strip_prefix("turn execution or persistence failed: ")
+                        .unwrap_or(&body)
+                });
+            errors
+                .send(stream, status, "text/plain", body.as_bytes(), summary)
+                .await
         }
     }
 }

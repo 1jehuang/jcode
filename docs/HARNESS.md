@@ -1,5 +1,21 @@
 # Harness details
 
+## Turn outcome and stdio cleanup
+
+A bridge advertising `turn_outcome` includes `success` in `turn_done`. Natural
+completion emits `true`. An abnormal stop emits `false` and `stop_reason` (the
+same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
+their earlier `turn_stopped` and `error` events rather than assuming success.
+Losing the transport is not a successful completion.
+
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using
@@ -262,3 +278,5 @@ A hill-climbable task has a concrete objective and a repeatable way to measure p
 Jcode's todo assessments record the feedback loop, its coverage, how directly it tests the requested outcome, and the evidence for stopping. This distinguishes an implementation change from a validated user workflow.
 
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
+
+Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).

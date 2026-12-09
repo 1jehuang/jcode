@@ -1531,6 +1531,7 @@ pub(super) async fn handle_client(
             Request::Subscribe {
                 id,
                 system_prompt,
+                tool_allowlist,
                 supports_pdf_panels: requested_pdf_panels,
                 supports_user_response: requested_user_response,
                 supports_server_failover: requested_server_failover,
@@ -1559,14 +1560,11 @@ pub(super) async fn handle_client(
                     });
                     continue;
                 }
-                // Overrides are creation-only. In particular, never apply one to
-                // a target attachment or a repeated Subscribe on this connection.
-                if let Some(prompt) = new_session_system_prompt(
-                    provisional_session,
-                    target_session_id.as_deref(),
-                    system_prompt.as_deref(),
-                ) {
-                    agent.lock().await.set_system_prompt(prompt);
+                if let Err(error) = apply_creation_overrides(&agent, provisional_session, target_session_id.as_deref(), tool_allowlist, system_prompt.as_deref()).await {
+                    if let Err(send_error) = client_event_tx.send(ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None }) {
+                        crate::logging::debug(&format!("Client disconnected before creation policy rejection: {send_error}"));
+                    }
+                    break;
                 }
                 // Every Subscribe carries an authoritative snapshot. An empty
                 // snapshot must clear terminal vars inherited by the daemon
@@ -2391,6 +2389,13 @@ pub(super) async fn handle_client(
                             serde_json::to_value(crate::subscription_api::fetch_subscription_me().await?)?
                         } else { serde_json::json!({"signed_in": false, "status": "not_signed_in"}) };
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
+                    }
+                    if parsed == jcode_harness_api::RuntimeCommand::Usage {
+                        // Account usage never needs the session lock, so it
+                        // stays available while a turn is retrying.
+                        let (anthropic, openai) = super::account_usage::runtime_snapshot().await;
+                        let message = super::runtime_commands::usage_report(&anthropic, &openai);
+                        return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
                     }
                     let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
                     super::runtime_commands::execute(&mut guard, parsed, &args, swarm_enabled, serde_json::Value::Null).await

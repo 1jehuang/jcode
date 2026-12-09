@@ -998,3 +998,19 @@ fn format_last_response_age_only_shows_at_least_one_minute() {
         Some("2d 3h ago")
     );
 }
+
+#[test]
+fn serverless_wait_reports_elapsed_not_stream_liveness() {
+    let status = crate::protocol::SwarmLiveStatus {
+        phase: "serverless_wait".into(),
+        elapsed_ms: 106_000,
+        ..Default::default()
+    };
+    let text = live_processing_status_line(&status, Some(106.0), "⠋").to_string();
+    assert!(
+        text.contains("waiting for serverless reply… 1m 46s"),
+        "{text}"
+    );
+    assert!(text.contains("no live token counts"));
+    assert!(!text.contains("streaming") && !text.contains("tps"));
+}
