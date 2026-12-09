@@ -34,7 +34,7 @@ pub struct VersionPruneReport {
 }
 
 fn keep_recent_from_env() -> Option<usize> {
-    let keep = std::env::var(KEEP_VERSIONS_ENV)
+    let keep = jcode_env::var(KEEP_VERSIONS_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_KEEP_RECENT_VERSIONS);
@@ -230,13 +230,7 @@ mod tests {
     #[cfg(unix)]
     fn failed_deletion_does_not_skip_other_candidates() {
         use std::os::unix::fs::PermissionsExt;
-        if std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .unwrap()
-            .stdout
-            == b"0\n"
-        {
+        if jcode_env::command("id").arg("-u").output().unwrap().stdout == b"0\n" {
             return; // Root bypasses the fixture's directory permissions.
         }
         let temp = tempfile::tempdir().unwrap();
@@ -264,7 +258,7 @@ mod tests {
         crate::tests::with_temp_jcode_home(|| {
             let builds = builds_dir().unwrap();
             fs::create_dir_all(&builds).unwrap();
-            let previous = std::env::var_os(KEEP_VERSIONS_ENV);
+            let previous = jcode_env::var_os(KEEP_VERSIONS_ENV);
             jcode_core::env::set_var(KEEP_VERSIONS_ENV, "1");
             prune_old_versions();
             let failed_pass_was_not_stamped = !builds.join(PRUNE_MARKER).exists();
@@ -278,6 +272,19 @@ mod tests {
             assert!(failed_pass_was_not_stamped);
             assert!(builds.join(PRUNE_MARKER).exists());
         });
+    }
+
+    #[test]
+    fn prune_stamp_obeys_interval_and_clock_skew() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(prune_due(temp.path()));
+        mark_pruned(temp.path());
+        assert!(!prune_due(temp.path()));
+        let marker = File::open(temp.path().join(PRUNE_MARKER)).unwrap();
+        marker.set_modified(SystemTime::now() - DAY * 2).unwrap();
+        assert!(prune_due(temp.path()));
+        marker.set_modified(SystemTime::now() + DAY).unwrap();
+        assert!(prune_due(temp.path()));
     }
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);

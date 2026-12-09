@@ -10,6 +10,9 @@
 //! The file stores only keys and order, never credentials.
 
 use anyhow::Result;
+use jcode_provider_core::{
+    account_routing_rank, order_account_candidates, rotate_account_candidates,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -398,7 +401,7 @@ impl AccountPool {
             }
         }
         members.extend(last);
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         (members, others)
     }
 
@@ -447,15 +450,11 @@ impl AccountPool {
             .into_iter()
             .map(str::to_string)
             .collect();
-        if let Some(position) = current_key
+        let current_position = current_key
             .as_ref()
-            .and_then(|key| members.iter().position(|member| member == key))
-        {
-            members.rotate_left(position + 1);
-        }
-        // Cycle only within a tier. A lower-priority metered account must not
-        // jump ahead of a ready subscription merely because it follows current.
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+            .and_then(|key| members.iter().position(|member| member == key));
+        // Cycle only within a tier, exactly as the shared serverless policy.
+        rotate_account_candidates(&mut members, current_position, |key| self.routing_rank(key));
         let prefix = format!("{provider}:");
         members
             .into_iter()
@@ -486,14 +485,14 @@ impl AccountPool {
                         .flatten()
                         .any(|ratio| ratio.is_finite() && ratio < 0.99)
             });
-        (self.priority(key), !known_available)
+        account_routing_rank(self.priority(key), known_available)
     }
 
     /// Explicit pool members in effective priority and quota-health order.
     pub fn ordered_members(&self) -> Vec<String> {
         let mut members = self.members.clone();
         members.retain(|key| !self.excluded.contains(key));
-        members.sort_by_cached_key(|key| self.routing_rank(key));
+        order_account_candidates(&mut members, |key| self.routing_rank(key));
         members
     }
 }

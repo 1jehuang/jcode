@@ -17,7 +17,7 @@
 pub(crate) fn copy_via_clipboard_helper(program: &str, args: &[&str], text: &str) -> bool {
     use std::io::Write;
 
-    let Ok(mut child) = std::process::Command::new(program)
+    let Ok(mut child) = jcode_env::command(program)
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -148,7 +148,7 @@ mod ordering_tests {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("chmod stub");
             }
-            let prev = std::env::var_os("PATH");
+            let prev = jcode_env::var_os("PATH");
             crate::env::set_var("PATH", dir.path());
             Self { _dir: dir, prev }
         }

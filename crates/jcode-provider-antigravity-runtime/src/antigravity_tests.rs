@@ -70,9 +70,18 @@ async fn rpc_streams_only_agent_text_and_retains_transport_across_turns() {
                 ("other", "agent_message_chunk", "wrong"),
                 ("own-session", "agent_thought_chunk", "private"),
                 ("own-session", "tool_call", "tool"),
+                ("own-session", "tool_call_update", "done"),
                 ("own-session", "agent_message_chunk", "hello"),
             ] {
-                let event = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}});
+                let event = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":kind,"toolCallId":"42","title":(kind == "tool_call").then_some("Read file"),"content":{"type":"text","text":text}}}});
+                sw.write_all(format!("{event}\n").as_bytes()).await.unwrap();
+            }
+            for (session, used) in [
+                ("other", json!(800)),
+                ("own-session", json!("malformed")),
+                ("own-session", json!(123)),
+            ] {
+                let event = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"usage_update","used":used,"size":1000}}});
                 sw.write_all(format!("{event}\n").as_bytes()).await.unwrap();
             }
             let response = json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}});
@@ -88,10 +97,16 @@ async fn rpc_streams_only_agent_text_and_retains_transport_across_turns() {
         assert_eq!(response["stopReason"], "end_turn");
         assert!(matches!(
             rx.recv().await.unwrap().unwrap(),
-            StreamEvent::StatusDetail { .. }
+            StreamEvent::StatusDetail { detail } if detail.contains("Read file")
         ));
         assert!(
+            matches!(rx.recv().await.unwrap().unwrap(), StreamEvent::StatusDetail { detail } if detail.contains("Read file"))
+        );
+        assert!(
             matches!(rx.recv().await.unwrap().unwrap(), StreamEvent::TextDelta(s) if s == "hello")
+        );
+        assert!(
+            matches!(rx.recv().await.unwrap().unwrap(), StreamEvent::StatusDetail { detail } if detail == "Antigravity context: 123/1000 tokens")
         );
         assert!(rx.try_recv().is_err());
     }
