@@ -292,6 +292,7 @@ impl McpClient {
         }
 
         let mut command = jcode_env::command(&config.command);
+        command.env_clear();
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }

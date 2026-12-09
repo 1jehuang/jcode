@@ -1027,6 +1027,27 @@ fn served_oauth_label(account_key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+// Only explicit plan titles belong in turn metadata. Picker titles can fall
+// back to a lane name or other session content.
+fn turn_plan_title(session_id: &str) -> Option<String> {
+    // Session IDs can be supplied by the CLI and the todo store uses them as
+    // filenames. Only look up IDs accepted by the gateway.
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    bounded_plan_title(crate::todo::load_plan(session_id).ok()?.title.as_deref())
+}
+
+fn bounded_plan_title(title: Option<&str>) -> Option<String> {
+    let title = title?.trim();
+    (!title.is_empty()).then(|| title[..title.floor_char_boundary(256)].to_owned())
+}
+
 /// Like [`send_turn_with_context`], also returning the vault account key the
 /// gateway reports as having served the turn.
 async fn send_turn_detailed(
@@ -1066,9 +1087,11 @@ async fn send_turn_detailed(
     let resp = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
+        .header("x-jcode-client-version", jcode_build_meta::semver())
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
             prompt: prompt.to_string(),
+            plan_title: turn_plan_title(session_id),
             provider: provider.to_string(),
             context,
         })

@@ -12,7 +12,7 @@ const call = (id = "c1", input: unknown = { value: "hello" }, session = "s1", na
 async function fixture(t: any, extra?: (req: any, send: (frame: any) => void) => boolean) {
   const requests: any[] = [];
   const server = await startMockHarness({
-    capabilities: ["session_tools"],
+    capabilities: ["session_tools", "session_tool_policy"],
     onRequest(req, send) {
       requests.push(req);
       if (extra?.(req, send)) return;
@@ -42,6 +42,14 @@ test("createSession configures tools before returning and strips local callbacks
   assert.equal(requests[0].system_prompt, "Use only configured tools.");
   assert.deepEqual(requests[1].tools, { enabled: [], disabled: [], custom: [definition] });
   assert.deepEqual(await client.listTools("s1"), [definition]);
+});
+
+test("createSession sends tool restrictions in its first request", async (t) => {
+  const { client, requests } = await fixture(t);
+  await client.createSession({ readOnly: true, toolAllowlist: [] });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].read_only, true);
+  assert.deepEqual(requests[0].tool_allowlist, []);
 });
 
 test("callbacks execute once and submit output automatically, including immediate post-ack events", async (t) => {
@@ -153,6 +161,8 @@ test("older runtimes fail before creating an unrestricted session", async (t) =>
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
   t.after(async () => { await client.close(); await server.close(); });
   await assert.rejects(client.createSession({ tools: { enabled: [] } }), /session_tools/);
+  await assert.rejects(client.createSession({ toolAllowlist: [] }), /session_tool_policy/);
+  await assert.rejects(client.createSession({ readOnly: true }), /session_tool_policy/);
   assert.equal(requests.length, 0);
 });
 

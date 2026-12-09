@@ -206,6 +206,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
                 .join("\n")
         });
     Ok(TurnResult {
+        usage: None,
         served_account: None,
         response,
         context: Some(TurnContext {
@@ -332,6 +333,7 @@ mod tests {
             .post(&url)
             .header(GRANT_HEADER, grant_a.expose())
             .json(&TurnRequest {
+                plan_title: None,
                 prompt,
                 provider: "anthropic".into(),
                 context: Some(context),
@@ -376,6 +378,7 @@ mod tests {
             .post(&url)
             .header(GRANT_HEADER, grant_a.expose())
             .json(&TurnRequest {
+                plan_title: None,
                 prompt,
                 provider: "anthropic".into(),
                 context: Some(context),
@@ -484,6 +487,7 @@ mod tests {
             .unwrap();
         let mut session = Session::create(None, None);
         let mut req = TurnRequest {
+            plan_title: None,
             prompt: "new prompt".into(),
             provider: "anthropic".into(),
             context: None,
