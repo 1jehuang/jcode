@@ -1,11 +1,11 @@
 /// Resolve the official Antigravity CLI without inspecting OAuth credentials.
 /// An explicit override is authoritative, including when it is invalid.
 pub fn official_cli_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("JCODE_ANTIGRAVITY_CLI") {
+    if let Some(path) = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI") {
         let path = std::path::PathBuf::from(path);
         return executable_file(&path).then_some(path);
     }
-    std::env::var_os("PATH").and_then(|paths| {
+    jcode_env::var_os("PATH").and_then(|paths| {
         let candidates = super::commands::command_candidates("agy");
         std::env::split_paths(&paths)
             .flat_map(|dir| candidates.iter().map(move |name| dir.join(name)))
@@ -42,7 +42,7 @@ pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
         "Antigravity ACP does not support jcode --no-browser. Run `agy acp --login` directly using the official CLI's supported login options."
     );
     let executable = official_cli_path().ok_or_else(|| anyhow::anyhow!("Official Antigravity CLI not found. Install `agy` or set JCODE_ANTIGRAVITY_CLI, then run `agy acp --login`."))?;
-    let status = tokio::process::Command::new(executable)
+    let status = jcode_env::tokio_command(executable)
         .args(["acp", "--login"])
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
@@ -96,7 +96,7 @@ const LOAD_ENDPOINTS: &[&str] = &[
 const GOOGLE_OAUTH_USER_AGENT: &str = "google-api-nodejs-client/9.15.1";
 
 fn antigravity_client_id() -> String {
-    std::env::var(CLIENT_ID_ENV)
+    jcode_env::var(CLIENT_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -104,7 +104,7 @@ fn antigravity_client_id() -> String {
 }
 
 fn antigravity_client_secret() -> String {
-    std::env::var(CLIENT_SECRET_ENV)
+    jcode_env::var(CLIENT_SECRET_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -112,7 +112,7 @@ fn antigravity_client_secret() -> String {
 }
 
 fn antigravity_version() -> String {
-    std::env::var(VERSION_ENV)
+    jcode_env::var(VERSION_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn official_cli_override_is_authoritative_and_ignores_tokens() {
         let _guard = lock_test_env();
-        let previous = std::env::var_os("JCODE_ANTIGRAVITY_CLI");
+        let previous = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_ANTIGRAVITY_CLI", dir.path().join("missing-agy"));
         assert!(!official_cli_available());
@@ -714,8 +714,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _guard = lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let previous_cli = std::env::var_os("JCODE_ANTIGRAVITY_CLI");
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_cli = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         let legacy = tokens_path().unwrap();
         std::fs::write(&legacy, "legacy credentials remain untouched").unwrap();
@@ -955,4 +955,30 @@ mod tests {
             None
         );
     }
+}
+
+/// A fresh Google id token for the stored Antigravity login, for proving its
+/// email to the Jcode account service.
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Antigravity",
+        &antigravity_client_id(),
+        &antigravity_client_secret(),
+        &tokens.refresh_token,
+        Some(GOOGLE_OAUTH_USER_AGENT),
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Antigravity refresh returned no id token"))?;
+    save_tokens(&AntigravityTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+        project_id: tokens.project_id.clone(),
+    })?;
+    Ok((tokens.email, id_token))
 }

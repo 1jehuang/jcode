@@ -9,6 +9,15 @@ pub struct WorkerSnapshot {
     pub session_id: String,
     pub workdir: Option<String>,
     pub connected_at_unix_s: u64,
+    #[serde(default)]
+    pub idle_since_unix_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ClosedSessionSnapshot {
+    pub session_id: String,
+    pub tenant_id: String,
+    pub closed_at_unix_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -41,6 +50,8 @@ pub struct HostResources {
     pub load_1m: f64,
     #[serde(default)]
     pub memory_profile: Option<MemoryProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_profile: Option<DiskProfile>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -54,6 +65,8 @@ pub struct ConnectedClientSnapshot {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<super::TurnContext>,
     pub tenant_id: String,
     pub session_id: String,
     pub prompt: String,
@@ -78,13 +91,21 @@ pub type ReloadHandler = Arc<
 pub struct VaultTenantSummary {
     pub tenant_id: String,
     pub providers: Vec<String>,
+    /// Account email associated with this tenant, loaded from account.json if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_hardware: Option<TenantHardwareSnapshot>,
     pub ok: bool,
     #[serde(default)]
-    pub version: String,
+    pub version: String, // Deployment revision retained for existing status consumers.
+    /// Semantic version of the running gateway, independent of the deployment revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_semver: Option<String>,
     #[serde(default)]
     pub binary_updated_at_unix_s: Option<u64>,
     pub uptime_secs: u64,
@@ -98,7 +119,15 @@ pub struct GatewayStatusSnapshot {
     pub tenants_seen: usize,
     #[serde(default)]
     pub resumed_on_boot: usize,
+    #[serde(default)]
+    pub working_sessions: Option<Vec<(String, String)>>,
     pub active_workers: Vec<WorkerSnapshot>,
+    #[serde(default)]
+    pub session_usage: Vec<SessionUsageSnapshot>,
+    #[serde(default)]
+    pub closed_sessions: Vec<ClosedSessionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_entitlements: Vec<TenantEntitlementSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -110,7 +139,7 @@ pub struct GatewayStatusSnapshot {
 
 fn sample_runtime_socket_clients() -> Vec<ConnectedClientSnapshot> {
     let mut out = Vec::new();
-    let Ok(output) = std::process::Command::new("ss").args(["-xp"]).output() else {
+    let Ok(output) = jcode_env::command("ss").args(["-xp"]).output() else {
         return out;
     };
     if !output.status.success() {
@@ -165,7 +194,7 @@ fn read_cpu_times_result() -> Result<(u64, u64)> {
 fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> MemoryProfile {
     let mut prof = MemoryProfile::default();
 
-    if let Ok(out) = std::process::Command::new("ps")
+    if let Ok(out) = jcode_env::command("ps")
         .args(["-eo", "comm=,rss="])
         .output()
         && out.status.success()
@@ -250,7 +279,7 @@ fn sample_host_resources(
         res.mem_used_mb = total_kb.saturating_sub(avail_kb) / 1024;
     }
 
-    if let Ok(out) = std::process::Command::new("df").args(["-k", "/"]).output()
+    if let Ok(out) = jcode_env::command("df").args(["-k", "/"]).output()
         && out.status.success()
         && let Ok(text) = String::from_utf8(out.stdout)
         && let Some(line) = text.lines().nth(1)
@@ -269,6 +298,8 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) hardware: super::hardware::Hardware,
+    pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
     pub(super) proxy_endpoint: String,
     pub(super) storage_root: String,
@@ -279,15 +310,25 @@ pub(super) struct GatewayMetrics {
     pub(super) total_worker_connections: u64,
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
-    pub(super) active_workers: Vec<WorkerSnapshot>,
+    pub(super) session_usage: super::session_usage::UsageRecords,
+    entitlement_cache: usage::EntitlementCache,
+    disk_cache: super::disk::DiskCache,
+    active_workers: Vec<(u64, WorkerSnapshot)>,
+    closed_sessions: Vec<ClosedSessionSnapshot>,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
     pub(super) tenant_turn_window: HashMap<String, VecDeque<Instant>>,
     pub(super) prev_cpu: Option<(u64, u64)>,
+    pub(super) cancellations: Arc<super::cancellation::TurnCancellations>,
 }
 
 impl GatewayMetrics {
     pub(super) fn new(proxy_endpoint: String, storage_root: PathBuf) -> Self {
+        let stored = super::inventory::stored_sessions(&storage_root);
+        let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
+        session_usage.backfill(&storage_root, &stored);
         Self {
+            hardware: Default::default(),
+            idle: Default::default(),
             started_at: Instant::now(),
             proxy_endpoint,
             storage_root: storage_root.display().to_string(),
@@ -298,10 +339,110 @@ impl GatewayMetrics {
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
+            session_usage,
+            entitlement_cache: Default::default(),
+            disk_cache: Default::default(),
             active_workers: Vec::new(),
+            closed_sessions: Self::load_closed(&storage_root, stored),
             recent_turns: VecDeque::with_capacity(64),
             tenant_turn_window: HashMap::new(),
             prev_cpu: read_cpu_times(),
+            cancellations: Arc::new(super::cancellation::TurnCancellations::default()),
+        }
+    }
+
+    fn load_closed(
+        root: &std::path::Path,
+        stored: Vec<(String, String)>,
+    ) -> Vec<ClosedSessionSnapshot> {
+        let mut rows: Vec<ClosedSessionSnapshot> =
+            match std::fs::File::open(root.join("closed_sessions.json")) {
+                Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
+                    eprintln!("gateway closed session history unavailable: {error}");
+                    Vec::new()
+                }),
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("gateway closed session history unavailable: {error}");
+                    }
+                    Vec::new()
+                }
+            };
+        let known: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|c| (c.tenant_id.clone(), c.session_id.clone()))
+            .collect();
+        rows.extend(stored.into_iter().filter(|key| !known.contains(key)).map(
+            |(tenant_id, session_id)| ClosedSessionSnapshot {
+                tenant_id,
+                session_id,
+                closed_at_unix_s: None,
+            },
+        ));
+        rows
+    }
+
+    fn persist_closed(&self) -> Result<()> {
+        let root = std::path::Path::new(&self.storage_root);
+        std::fs::create_dir_all(root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        serde_json::to_writer(&mut tmp, &self.closed_sessions)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(root.join("closed_sessions.json"))?;
+        Ok(())
+    }
+
+    pub(super) fn worker_opened(&mut self, mut worker: WorkerSnapshot) -> u64 {
+        worker.idle_since_unix_s = self
+            .active_workers
+            .iter()
+            .find(|(_, w)| w.tenant_id == worker.tenant_id && w.session_id == worker.session_id)
+            .and_then(|(_, w)| w.idle_since_unix_s)
+            .or(Some(worker.connected_at_unix_s));
+        let before = self.closed_sessions.len();
+        self.closed_sessions
+            .retain(|c| c.session_id != worker.session_id || c.tenant_id != worker.tenant_id);
+        if before != self.closed_sessions.len()
+            && let Err(error) = self.persist_closed()
+        {
+            eprintln!("gateway closed session history write failed: {error:#}");
+        }
+        self.total_worker_connections += 1;
+        self.active_workers
+            .push((self.total_worker_connections, worker));
+        self.total_worker_connections
+    }
+
+    pub(super) fn turn_finished(&mut self, tenant: &str, session: &str, at: u64) {
+        for (_, worker) in &mut self.active_workers {
+            if worker.tenant_id == tenant && worker.session_id == session {
+                worker.idle_since_unix_s = Some(at);
+            }
+        }
+    }
+
+    pub(super) fn worker_closed(&mut self, id: u64) {
+        let Some(index) = self.active_workers.iter().position(|(key, _)| *key == id) else {
+            return;
+        };
+        let (_, worker) = self.active_workers.remove(index);
+        if self
+            .active_workers
+            .iter()
+            .any(|(_, w)| w.session_id == worker.session_id && w.tenant_id == worker.tenant_id)
+        {
+            return;
+        }
+        self.closed_sessions.insert(
+            0,
+            ClosedSessionSnapshot {
+                session_id: worker.session_id,
+                tenant_id: worker.tenant_id,
+                closed_at_unix_s: Some(now_unix_s()),
+            },
+        );
+        if let Err(error) = self.persist_closed() {
+            eprintln!("gateway closed session history write failed: {error:#}");
         }
     }
 
@@ -323,29 +464,23 @@ impl GatewayMetrics {
         true
     }
 
-    pub(super) fn snapshot(&mut self) -> GatewayStatusSnapshot {
-        let host =
+    pub(super) fn snapshot(&mut self, authenticated_admin: bool) -> GatewayStatusSnapshot {
+        let mut host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
+        host.disk_profile = self
+            .disk_cache
+            .get(std::path::Path::new(&self.storage_root));
         let mut connected_clients = sample_runtime_socket_clients();
-        for w in &self.active_workers {
+        for (id, w) in &self.active_workers {
             connected_clients.push(ConnectedClientSnapshot {
-                id: format!("worker:{}", w.session_id),
+                id: format!("worker:{id}"),
                 kind: "exec-worker".to_string(),
                 tenant_id: w.tenant_id.clone(),
                 session_id: w.session_id.clone(),
                 detail: w.workdir.clone().unwrap_or_else(|| "-".to_string()),
             });
         }
-        let version = match std::env::var("JCODE_RUNTIME_VERSION") {
-            Ok(value) if !value.trim().is_empty() => value,
-            Ok(_) | Err(std::env::VarError::NotPresent) => {
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-            Err(error) => {
-                eprintln!("gateway runtime version unavailable: {error}");
-                format!("v{}", env!("CARGO_PKG_VERSION"))
-            }
-        };
+        let version = deployment_revision();
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
@@ -354,8 +489,13 @@ impl GatewayMetrics {
             }
         };
         GatewayStatusSnapshot {
+            tenant_hardware: authenticated_admin.then(|| {
+                self.hardware
+                    .snapshot(std::path::Path::new(&self.storage_root))
+            }),
             ok: true,
             version,
+            runtime_semver: Some(jcode_build_meta::semver().to_owned()),
             binary_updated_at_unix_s,
             uptime_secs: self.started_at.elapsed().as_secs(),
             proxy_endpoint: self.proxy_endpoint.clone(),
@@ -367,7 +507,14 @@ impl GatewayMetrics {
             total_worker_connections: self.total_worker_connections,
             tenants_seen: self.tenants_seen.len(),
             resumed_on_boot: self.resumed_on_boot,
-            active_workers: self.active_workers.clone(),
+            working_sessions: Some(self.cancellations.working_sessions()),
+            active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
+            closed_sessions: self.closed_sessions.clone(),
+            session_usage: self.session_usage.snapshot(authenticated_admin),
+            tenant_entitlements: self.entitlement_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -399,4 +546,64 @@ pub(super) fn now_unix_s() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+
+    #[test]
+    fn closure_requires_last_worker_and_survives_restart_until_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = || GatewayMetrics::new(String::new(), dir.path().to_owned());
+        let worker = |tenant: &str| WorkerSnapshot {
+            tenant_id: tenant.into(),
+            session_id: "same".into(),
+            workdir: None,
+            connected_at_unix_s: 1,
+            idle_since_unix_s: None,
+        };
+        let mut metrics = new();
+        let a = metrics.worker_opened(worker("a"));
+        let a2 = metrics.worker_opened(worker("a"));
+        let b = metrics.worker_opened(worker("b"));
+        metrics.worker_closed(a);
+        assert!(metrics.closed_sessions.is_empty());
+        metrics.worker_closed(b);
+        metrics.worker_closed(a2);
+        let mut restored = new();
+        assert_eq!(metrics.closed_sessions, restored.closed_sessions);
+        assert_eq!(restored.closed_sessions.len(), 2);
+        assert_eq!(restored.closed_sessions[0].tenant_id, "a");
+        assert!(
+            restored.closed_sessions[0]
+                .closed_at_unix_s
+                .is_some_and(|s| s > 0)
+        );
+        restored.worker_opened(worker("a"));
+        let snapshot = new().snapshot(false);
+        assert_eq!(snapshot.closed_sessions.len(), 1);
+        assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
+        let mut legacy = serde_json::to_value(snapshot).unwrap();
+        assert!(legacy.get("tenant_entitlements").is_none());
+        legacy.as_object_mut().unwrap().remove("runtime_semver");
+        legacy.as_object_mut().unwrap().remove("closed_sessions");
+        let legacy: GatewayStatusSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.closed_sessions.is_empty());
+        assert!(legacy.tenant_entitlements.is_empty());
+        assert_eq!(legacy.runtime_semver, None);
+    }
+}
+
+pub(super) fn deployment_revision() -> String {
+    match jcode_env::var("JCODE_RUNTIME_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) => {
+            eprintln!("gateway runtime version unavailable: {error}");
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+    }
 }

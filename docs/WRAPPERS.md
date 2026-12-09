@@ -24,6 +24,8 @@ jcode --quiet model list --json
 jcode --quiet --provider openai model list --json
 ```
 
+To list reasoning levels for a particular selection, use `jcode --provider openai --model gpt-5.4 model list --efforts`. Add `--json` for an ordered array of strings. An empty array means the provider advertises no levels. Without `--efforts`, the JSON model report includes `available_efforts` and the current `reasoning_effort` for `selected_model`. Plain `model list` still prints model names only.
+
 ## Discover providers and current selection
 
 List provider IDs you can pass to `-p/--provider`:

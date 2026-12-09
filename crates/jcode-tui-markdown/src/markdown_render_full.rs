@@ -1180,7 +1180,7 @@ fn resolve_local_markdown_image_path(raw_url: &str) -> Option<std::path::PathBuf
     }
 
     let expanded = if let Some(rest) = clean.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")?;
+        let home = jcode_env::var_os("HOME")?;
         std::path::PathBuf::from(home).join(rest)
     } else {
         std::path::PathBuf::from(clean)

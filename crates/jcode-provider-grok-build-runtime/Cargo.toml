@@ -20,3 +20,6 @@ jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runti
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
