@@ -122,3 +122,21 @@ async fn await_members_pending_all_observes_explicit_stop_by_resolved_id() {
     assert_eq!(after_leave[0].status, "unknown");
     assert!(!after_leave[0].done);
 }
+
+#[test]
+fn departed_member_terminal_session_status_resolves_instead_of_unknown() {
+    use crate::server::comm_await::terminal_status_label;
+    use crate::session::SessionStatus;
+    assert_eq!(
+        terminal_status_label(&SessionStatus::Crashed { message: None }).as_deref(),
+        Some("failed")
+    );
+    assert_eq!(
+        terminal_status_label(&SessionStatus::Error { message: "x".into() }).as_deref(),
+        Some("failed")
+    );
+    assert_eq!(terminal_status_label(&SessionStatus::Closed).as_deref(), Some("stopped"));
+    // Active/reloaded may just mean the daemon is restarting: stay unknown.
+    assert_eq!(terminal_status_label(&SessionStatus::Active), None);
+    assert_eq!(terminal_status_label(&SessionStatus::Reloaded), None);
+}
