@@ -258,6 +258,14 @@ async fn missing_vault_account_is_recorded_only_in_admin_session_usage() {
     let (response, metrics) = live_turn(ctx, Some(executor)).await;
     assert!(response.starts_with("HTTP/1.1 409"));
     let metrics = metrics.lock().unwrap();
+    assert_eq!(
+        metrics.session_usage.snapshot(true)[0].prompt_count,
+        Some(1)
+    );
+    assert_eq!(
+        metrics.session_usage.snapshot(true)[0].prompt_count,
+        Some(1)
+    );
     let error = metrics.session_usage.snapshot(true)[0]
         .last_error
         .clone()

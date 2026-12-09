@@ -466,6 +466,8 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     assert_eq!(
         status.session_usage,
         vec![SessionUsageSnapshot {
+            prompt_count: Some(2),
+            prompt_count: Some(2),
             last_error: Some(last_error),
             execution_env: Some("private-station".into()),
             last_prompt: Some("2".into()),

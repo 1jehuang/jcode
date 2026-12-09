@@ -17,6 +17,8 @@ impl UsageRecords {
             if self.rows.contains_key(key) {
                 continue;
             }
+            // Even a transcript without a readable checkpoint predates this counter.
+            self.historical_without_record.insert(key.clone());
             let Some(bytes) = super::super::inventory::checkpoint_bytes(root, &key.0, &key.1)
             else {
                 continue;
@@ -29,6 +31,7 @@ impl UsageRecords {
             }
             // Memory only: a rolling startup must never replace a concurrently
             // created durable live record. This scan is not on the poll path.
+            self.historical_without_record.remove(key);
             self.rows.insert(
                 key.clone(),
                 Record {
@@ -155,6 +158,21 @@ mod tests {
             }),
         });
         assert_eq!(records.snapshot(true)[0].tokens, None);
+        assert_eq!(records.snapshot(true)[0].prompt_count, None);
+        records.submitted("a", "upload", "next", None, None, None);
+        assert_eq!(
+            UsageRecords::load(root.path())
+                .snapshot(true)
+                .iter()
+                .find(|r| r.session_id == "upload")
+                .unwrap()
+                .prompt_count,
+            None
+        );
+        assert_eq!(
+            UsageRecords::load(root.path()).snapshot(true)[0].prompt_count,
+            None
+        );
     }
 
     #[test]

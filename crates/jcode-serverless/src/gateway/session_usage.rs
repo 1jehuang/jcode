@@ -5,7 +5,7 @@ mod stable_release;
 use super::valid_session_id;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -41,6 +41,13 @@ pub struct SessionUsageSnapshot {
     /// Admin only. Not an attachment inventory or proof a tool ran there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_env: Option<String>,
+    /// Admin-only total accepted submissions, including failed turns. Unknown for legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_count: Option<u64>,
+    /// Admin-only accepted submissions, including turns that later failed.
+    /// None when the complete submission history is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_count: Option<u64>,
     /// Latest accepted submission, independent of completed-turn telemetry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt: Option<String>,
@@ -87,6 +94,7 @@ struct Record {
 }
 
 pub(super) struct UsageRecords {
+    historical_without_record: BTreeSet<(String, String)>,
     releases: stable_release::Cache,
     dir: PathBuf,
     rows: BTreeMap<(String, String), Record>,
@@ -149,6 +157,7 @@ impl UsageRecords {
             }
         }
         Self {
+            historical_without_record: BTreeSet::new(),
             dir,
             rows,
             releases: Default::default(),
@@ -165,6 +174,8 @@ impl UsageRecords {
                 if !authenticated_admin {
                     row.last_error = None;
                     row.last_prompt = None;
+                    row.prompt_count = None;
+                    row.prompt_count = None;
                     row.execution_env = None;
                     row.plan_title = None;
                 }
@@ -187,7 +198,9 @@ impl UsageRecords {
             row: SessionUsageSnapshot {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
+                prompt_count: (!self.historical_without_record.remove(&key)).then_some(0),
                 last_prompt: None,
+                prompt_count: Some(0),
                 last_error: None,
                 execution_env: None,
                 runtime_version: None,
@@ -203,6 +216,8 @@ impl UsageRecords {
                 api_cost_usd: None,
             },
         });
+        record.row.prompt_count = record.row.prompt_count.and_then(|n| n.checked_add(1));
+        record.row.prompt_count = record.row.prompt_count.and_then(|n| n.checked_add(1));
         record.row.last_prompt = preview(prompt, 160);
         record.row.stable_version_at_use = self.releases.known(std::time::Instant::now());
         record.row.runtime_version = Some(jcode_build_meta::semver().to_owned());
@@ -245,6 +260,7 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
+            prompt_count: previous.and_then(|p| p.row.prompt_count),
             execution_env: usage
                 .and_then(|u| u.execution_env.clone())
                 .or_else(|| previous.and_then(|p| p.row.execution_env.clone())),
@@ -254,6 +270,7 @@ impl UsageRecords {
             client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
             last_error: previous.and_then(|p| p.row.last_error.clone()),
+            prompt_count: previous.and_then(|p| p.row.prompt_count),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
             session_id: turn.session,
@@ -300,6 +317,8 @@ mod tests {
             serde_json::from_str(r#"{"tenant_id":"a","session_id":"s"}"#).unwrap();
         assert_eq!((legacy.input_tokens, legacy.output_tokens), (None, None));
         assert_eq!(legacy.last_prompt, None);
+        assert_eq!(legacy.prompt_count, None);
+        assert_eq!(legacy.prompt_count, None);
         assert_eq!(legacy.client_version, None);
         assert_eq!(legacy.client_os, None);
         assert_eq!((legacy.plan_title, legacy.runtime_version), (None, None));
@@ -324,6 +343,14 @@ mod tests {
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
+        assert_eq!(rows[0].prompt_count, Some(1));
+        assert_eq!(rows[1].prompt_count, Some(1));
+        assert!(
+            serde_json::to_value(&records.snapshot(false)[0])
+                .unwrap()
+                .get("prompt_count")
+                .is_none()
+        );
         assert_eq!(rows[0].client_os.as_deref(), Some("macos"));
         assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
         assert_eq!(
@@ -334,6 +361,9 @@ mod tests {
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
         assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
+        assert_eq!(rows[0].prompt_count, Some(1));
+        let mut records = UsageRecords::load(dir.path());
+        let mut records = UsageRecords::load(dir.path());
         records.submitted("a", "s", "\u{200f}\n", None, None, None);
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_os,
@@ -342,6 +372,18 @@ mod tests {
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_version,
             None
+        );
+        assert_eq!(records.snapshot(true)[0].prompt_count, Some(2));
+        assert_eq!(records.snapshot(true)[1].prompt_count, Some(1));
+        assert!(
+            serde_json::to_value(&records.snapshot(false)[0])
+                .unwrap()
+                .get("prompt_count")
+                .is_none()
+        );
+        assert_eq!(
+            UsageRecords::load(dir.path()).snapshot(true)[0].prompt_count,
+            Some(2)
         );
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
         assert_eq!(records.snapshot(true)[0].plan_title, None);
