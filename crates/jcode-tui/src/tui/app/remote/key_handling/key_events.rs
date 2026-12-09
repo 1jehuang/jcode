@@ -1,5 +1,24 @@
 use super::*;
 
+pub(in crate::tui::app::remote) fn handle_ctrl_kill_to_end(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    // Match the local draft semantics before remote navigation can claim Ctrl+K.
+    // Ctrl+Shift+K remains reserved for scrolling.
+    if modifiers.contains(KeyModifiers::CONTROL)
+        && !modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(code, KeyCode::Char('k'))
+        && !app.input.is_empty()
+    {
+        input::delete_input_to_end(app);
+        return true;
+    }
+
+    false
+}
+
 pub(in crate::tui::app) async fn handle_remote_key_event(
     app: &mut App,
     event: KeyEvent,
@@ -229,6 +248,10 @@ pub(super) async fn handle_remote_key_internal(
             return Ok(());
         }
         app.accept_update_merge_offer();
+        return Ok(());
+    }
+
+    if app.handle_swarm_return_shortcut(code, modifiers) {
         return Ok(());
     }
 
@@ -787,13 +810,10 @@ pub(super) async fn handle_remote_key_internal(
             app.scroll_down(dec);
         }
         KeyCode::Esc => {
-            if app
-                .inline_interactive_state
-                .as_ref()
-                .map(|p| p.preview)
-                .unwrap_or(false)
-            {
+            if matches!(&app.inline_interactive_state, Some(p) if p.preview) {
                 app.inline_interactive_state = None;
+                input::clear_input_for_escape(app);
+            } else if !app.input.is_empty() {
                 input::clear_input_for_escape(app);
             } else if app.is_processing && app.has_pending_user_followup() {
                 // The user typed a new prompt while this turn ran, then hit

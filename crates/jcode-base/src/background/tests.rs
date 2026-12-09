@@ -1148,3 +1148,5 @@ async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
     assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }
+
+include!("status_publication_tests.rs");

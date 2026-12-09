@@ -1161,7 +1161,7 @@ pub(super) async fn handle_client(
                                 point: "turn_start".into(), tools_skipped: None, client_ids: Vec::new(),
                             }
                         } else {
-                            ServerEvent::PeerUserMessage { content: peer_content }
+                            ServerEvent::PeerUserMessage { content: peer_content, session_id: Some(client_session_id.clone()) }
                         },
                     )
                     .await;
@@ -2410,7 +2410,7 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }).unwrap_or_else(|error| crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}")));
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
