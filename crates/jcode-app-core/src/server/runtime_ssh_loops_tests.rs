@@ -267,15 +267,16 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
     let (tx, rx) = mpsc::unbounded_channel();
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 43);
+    let expected_turns = 40 + RETRY_LIMIT;
+    assert_eq!(calls.load(Ordering::SeqCst), expected_turns);
     let state = read_state(&state_path(&session_id).unwrap()).unwrap();
     assert!(state.poke_enabled, "productive work must not disable poke");
-    assert_eq!(state.turns, 43);
+    assert_eq!(state.turns, expected_turns as u64);
     initialize_remote_session(&session_id, true).unwrap();
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        43,
+        expected_turns,
         "no-progress budget survives reattach"
     );
 }
@@ -460,7 +461,10 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             _ => {}
         }
     }
-    assert_eq!(notices, RETRY_LIMIT, "observers see every daemon-owned continuation");
+    assert_eq!(
+        notices, RETRY_LIMIT,
+        "observers see every daemon-owned continuation"
+    );
 }
 
 #[tokio::test]
