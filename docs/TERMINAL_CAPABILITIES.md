@@ -131,6 +131,12 @@ require restarting jcode or submitting another message. Background replies are
 consumed before shortcuts, pickers, and the composer see them. Full-frame
 repainting replaces cached animation frames when the theme changes.
 
+Windows console readers can discard the ESC bytes around an OSC reply. Jcode
+also recognizes the resulting plain `]11;rgb:...` and its separate backslash
+terminator before they reach the composer while a query is outstanding, including
+in ConPTY hosts such as Herdr. Ordinary slash commands and Windows paths remain
+normal input.
+
 `JCODE_THEME=light|dark` or `display.theme = "light"|"dark"` disables live
 detection. Terminals that do not answer retain the current theme. Background
 queries need to be supported by the multiplexer as well as the outer terminal.

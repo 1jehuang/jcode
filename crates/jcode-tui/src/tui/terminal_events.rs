@@ -63,6 +63,27 @@ impl ColorReports {
         self.body.starts_with("11;rgb:") || self.body.starts_with("11;rgba:")
     }
 
+    /// Once the prefix is recognized, only color components can follow.
+    /// Windows may discard a BEL terminator entirely, so the first event that
+    /// cannot extend the color must be returned to the user, not swallowed.
+    fn accepts_color_character(&self, ch: char) -> bool {
+        let (rgb, count) = if let Some(rgb) = self.body.strip_prefix("11;rgb:") {
+            (rgb, 3)
+        } else if let Some(rgb) = self.body.strip_prefix("11;rgba:") {
+            (rgb, 4)
+        } else {
+            return true;
+        };
+        let component = rgb.rsplit('/').next().unwrap_or("");
+        if ch.is_ascii_hexdigit() {
+            component.len() < 4
+        } else {
+            ch == '/'
+                && !component.is_empty()
+                && rgb.bytes().filter(|b| *b == b'/').count() < count - 1
+        }
+    }
+
     fn reset(&mut self, replay: bool) {
         if replay {
             self.ready.extend(self.held.drain(..));
@@ -141,7 +162,17 @@ impl ColorReports {
             self.held.push(event);
             return;
         }
-        if key.code == KeyCode::Char(']') && key.modifiers == KeyModifiers::ALT {
+        // Native Windows console input is decoded from KEY_EVENT_RECORDs,
+        // not a VT byte stream. An ESC with no virtual key can disappear,
+        // leaving the OSC introducer as a plain `]` (#2221, #2545). Only
+        // reassemble it while a query is outstanding, so report-shaped text
+        // typed at other times remains ordinary input. Non-report text is
+        // replayed unchanged by the existing prefix mismatch/timeout paths.
+        let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
+        let console_introducer = plain && self.expecting_until.is_some_and(|until| now < until);
+        if key.code == KeyCode::Char(']')
+            && (key.modifiers == KeyModifiers::ALT || console_introducer)
+        {
             self.reset(!self.recognized());
             self.started = Some(now);
             self.held.push(event);
@@ -151,7 +182,12 @@ impl ColorReports {
             self.ready.push_back(event);
             return;
         }
-        let terminator = (key.code == KeyCode::Char('\\') && key.modifiers == KeyModifiers::ALT)
+        // The same discarded ESC can turn ST into an ordinary backslash.
+        // Only consume it inside a recognized report, never a user's path or
+        // slash command. Waiting for ST keeps the app-side scrubber from
+        // removing the body first and stranding its separately-delivered tail.
+        let terminator = (key.code == KeyCode::Char('\\')
+            && (key.modifiers == KeyModifiers::ALT || plain))
             || (key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL);
         if terminator && self.recognized() {
             self.mode = parse_background_report(&self.body);
@@ -163,6 +199,13 @@ impl ColorReports {
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && ch.is_ascii()
         {
+            if self.recognized() && !self.accepts_color_character(ch) {
+                self.mode = parse_background_report(&self.body);
+                self.expecting_until = None;
+                self.reset(false);
+                self.ready.push_back(event);
+                return;
+            }
             self.body.push(ch);
             self.held.push(event);
             let prefix = "11;rgb:".starts_with(&self.body) || "11;rgba:".starts_with(&self.body);
@@ -754,3 +797,7 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "terminal_events_pty_tests.rs"]
 mod pty_tests;
+
+#[cfg(test)]
+#[path = "terminal_events_windows_tests.rs"]
+mod windows_tests;
