@@ -30,6 +30,7 @@ fn successful_executor(calls: Arc<AtomicUsize>) -> TurnExecutor {
         calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 context: None,
                 response: "answer".into(),
@@ -131,6 +132,7 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
         assert_eq!(serde_json::to_value(&req.context).unwrap(), expected);
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
                 served_account: None,
                 response: "native answer".into(),
                 context: req.context,
@@ -182,6 +184,8 @@ async fn live_turn(
             &ctx,
             "session",
             br#"{"prompt":"hello"}"#,
+            None,
+            None,
             None,
             executor,
             task_metrics,

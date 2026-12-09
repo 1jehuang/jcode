@@ -155,6 +155,10 @@ export interface ConnectOptions {
 }
 
 export interface CreateSessionOptions {
+  /** Permit only trusted local inspection tools. */
+  readOnly?: boolean;
+  /** Exact names. An empty list disables all tools. */
+  toolAllowlist?: string[];
   workingDir?: string;
   /**
    * Replace the entire assembled system prompt, not just its base text.
@@ -329,6 +333,7 @@ export class JcodeClient extends EventEmitter {
       min_version: API_VERSION_MAJOR,
       max_version: API_VERSION_MAJOR,
       client: clientName,
+      supports_tool_output_delta: true,
       supports_user_response: options.supportsUserResponse ?? false,
     });
     if (frame.ev !== "hello_ok") {
@@ -484,13 +489,16 @@ export class JcodeClient extends EventEmitter {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, tools } = typeof options === "string" ? { workingDir: options } : (options ?? {});
+    const { workingDir, systemPrompt, tools, readOnly, toolAllowlist } = typeof options === "string" ? { workingDir: options } : (options ?? {});
+    if ((readOnly || toolAllowlist !== undefined) && !this.supports("session_tool_policy")) {
+      throw new HarnessError("unsupported", "This harness does not support session_tool_policy");
+    }
     if (tools) {
       this.requireSessionTools();
       prepareTools(tools);
     }
     const frame = await this.expectReply(
-      { req: "create_session", working_dir: workingDir, system_prompt: systemPrompt },
+      { req: "create_session", working_dir: workingDir, system_prompt: systemPrompt, read_only: readOnly, tool_allowlist: toolAllowlist },
       "attached",
     );
     if (tools) await this.configureTools(frame.session.session_id, tools);
@@ -1364,6 +1372,7 @@ export class JcodeClient extends EventEmitter {
     const result: TurnResult = {
       text: "", finalText: "", messages: [], reasoning: "", toolCalls: [], usage: undefined,
     };
+    const toolOutput = new Map<string, string>();
     const parts: AssistantTextMessage[] = [];
     const messagesById = new Map<string, AssistantTextMessage>();
     const completed = new Set<AssistantTextMessage>();
@@ -1410,13 +1419,17 @@ export class JcodeClient extends EventEmitter {
         case "reasoning_delta":
           result.reasoning += event.text;
           break;
+        case "tool_output_delta":
+          toolOutput.set(event.call_id, (toolOutput.get(event.call_id) ?? "") + event.delta);
+          break;
         case "tool_done":
           result.toolCalls.push({
             callId: event.call_id,
             name: event.name,
-            output: event.output,
+            output: (toolOutput.get(event.call_id) ?? "") + event.output,
             error: event.error,
           });
+          toolOutput.delete(event.call_id);
           break;
         case "token_usage":
           result.usage = {

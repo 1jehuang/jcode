@@ -11,6 +11,8 @@ pub(super) struct SessionStartupStub {
     pub(super) custom_title: Option<String>,
     #[serde(default)]
     pub(super) system_prompt: Option<String>,
+    #[serde(default)]
+    pub(super) tool_allowlist: Option<Vec<String>>,
     pub(super) created_at: DateTime<Utc>,
     pub(super) updated_at: DateTime<Utc>,
     #[serde(default)]

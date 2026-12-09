@@ -183,8 +183,32 @@ session state written to durable storage so it can stop between turns.
    fetch protocol that fits.
 4. **Latency.** Every tool call gains a network round trip. Unmeasured.
    `docker exec` locally says nothing about a real relay.
-5. **Cost.** No numbers yet. The comparison is VM-hours per user against
-   sandbox-seconds plus runtime-seconds plus builds.
+5. **Cost.** End-to-end cost is unknown. The dashboard can estimate one
+   component of a shared EC2 runtime's running-hour price, not the cost of a
+   user's sandbox, builds, or model calls.
+
+### Interpreting the shared-runtime hardware estimate
+
+Authenticated admin status may include `tenant_hardware`. On Linux the gateway
+times each tenant executor future's polls with the thread CPU clock. For the
+last complete 10-second window, a tenant's share is its observed CPU seconds
+divided by `(10 seconds × host logical CPU count)`. A poll crossing the window
+boundary is omitted. Time asleep, other processes, separately scheduled tasks,
+and remote workers are not charged to that turn. With no usable window, report
+unknown. In a valid idle window, the observed component is zero.
+
+The dashboard multiplies that share by the existing Cost tab's bundled EC2
+running-hour rate only when its observed running instance ID matches the
+gateway's locally cached cloud-init instance ID. This is a CPU-based allocation
+of the host price, not a separate AWS CPU price, an additional charge on top of
+the host, or a tenant bill. There is no per-tenant RSS measurement or RAM charge.
+Missing rates and unmatched hosts remain unknown. This calculation adds no AWS
+requests to a status poll.
+
+`tenant_session_disk_bytes` counts logical bytes of regular session files, not
+allocated EBS capacity. The gateway samples directory metadata in the background
+at most once per five minutes, with a tenant and entry limit. Missing entries
+are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
 
 ## Next steps
 

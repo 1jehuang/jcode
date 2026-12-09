@@ -21,8 +21,40 @@ struct Ledger {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VerifiedAllowance {
-    limit_seconds: u64,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    limit_seconds: Option<u64>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    active: Option<bool>,
 }
+
+fn known_plan(plan: &str) -> Option<&str> {
+    match plan {
+        "none" | "plus" | "pro" | "max" | "ultra" | "flagship" => Some(plan),
+        _ => None,
+    }
+}
+
+fn effective_limit(tenant: &str, record: Option<&VerifiedAllowance>) -> u64 {
+    record.and_then(|r| r.limit_seconds).map_or_else(
+        || operator_limit(tenant),
+        |s| s.max(DEFAULT_LIMIT_MS / 1000).saturating_mul(1000),
+    )
+}
+
+fn current_used(ledger: &Ledger, month: u64) -> u64 {
+    if ledger.month_start == month {
+        ledger.used_ms
+    } else {
+        0
+    }
+}
+
+#[path = "usage_snapshot.rs"]
+mod snapshot;
+pub(super) use snapshot::EntitlementCache;
+pub use snapshot::TenantEntitlementSnapshot;
 
 /// Persist an allowance from a trusted, server-verified billing/account source.
 /// `limit_seconds` is calendar-month session time in seconds. Values below 50 hours are
@@ -36,6 +68,25 @@ pub fn set_verified_allowance(
     store: &crate::TenantStore,
     limit_seconds: Option<u64>,
 ) -> Result<()> {
+    write_verified(store, limit_seconds, None, None)
+}
+
+/// Only call after verifying the account with the Jcode account service.
+pub fn set_verified_account(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    tier: &str,
+    active: bool,
+) -> Result<()> {
+    write_verified(store, limit_seconds, known_plan(tier), Some(active))
+}
+
+fn write_verified(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    plan: Option<&str>,
+    active: Option<bool>,
+) -> Result<()> {
     anyhow::ensure!(
         !store.tenant_id().is_local(),
         "local usage has no serverless allowance"
@@ -45,10 +96,12 @@ pub fn set_verified_allowance(
     };
     let _lock = store.lock()?;
     let path = store.root.join("verified_allowance.json");
-    match limit_seconds {
-        Some(limit_seconds) => {
+    match (limit_seconds, active) {
+        (Some(_), _) | (_, Some(_)) => {
             let allowance = VerifiedAllowance {
-                limit_seconds: limit_seconds.max(DEFAULT_LIMIT_MS / 1000),
+                limit_seconds: limit_seconds.map(|v| v.max(DEFAULT_LIMIT_MS / 1000)),
+                plan: plan.map(str::to_owned),
+                active,
             };
             let tmp = store.root.join("verified_allowance.json.pending");
             let mut file = File::create(&tmp)?;
@@ -56,7 +109,7 @@ pub fn set_verified_allowance(
             file.sync_all()?;
             std::fs::rename(tmp, path)?;
         }
-        None => match std::fs::remove_file(path) {
+        (None, None) => match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -174,12 +227,8 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         let (month, end) = month_bounds(now);
-        if state.month_start != month {
-            state = Ledger {
-                month_start: month,
-                used_ms: 0,
-            };
-        }
+        state.used_ms = current_used(&state, month);
+        state.month_start = month;
         // Operator-only environment configuration, never request or transcript data.
         // Per-tenant overrides are a JSON object mapping tenant IDs to hour limits.
         let tenant = self
@@ -194,12 +243,11 @@ impl Store {
             Ok(bytes) => {
                 let allowance: VerifiedAllowance =
                     serde_json::from_slice(&bytes).context("decode trusted verified allowance")?;
-                allowance
-                    .limit_seconds
-                    .max(DEFAULT_LIMIT_MS / 1000)
-                    .saturating_mul(1000)
+                effective_limit(tenant, Some(&allowance))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => operator_limit(tenant),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                effective_limit(tenant, None)
+            }
             Err(error) => return Err(error.into()),
         };
         let result = op(&mut state, limit, end);

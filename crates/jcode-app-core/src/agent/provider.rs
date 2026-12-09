@@ -350,7 +350,9 @@ impl Agent {
                 self.provider.name(),
                 self.session.provider_key.as_deref(),
             );
-        if let Some(method) = self.provider.active_route_api_method() {
+        if self.provider.name().eq_ignore_ascii_case("antigravity") {
+            self.session.route_api_method = Some("acp".into());
+        } else if let Some(method) = self.provider.active_route_api_method() {
             self.session.route_api_method = Some(method);
         } else if let Some((method, label)) =
             crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())

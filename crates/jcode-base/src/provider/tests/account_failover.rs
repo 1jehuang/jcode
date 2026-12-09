@@ -142,8 +142,14 @@ fn account_routing_fixture(
 ) {
     let provider = test_multi_provider_with_openai();
     for label in ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"] {
-        let assigned = auth::codex::upsert_account_from_tokens(label, "fake-access", "fake-refresh", None, None)
-            .expect("save fixture login");
+        let assigned = auth::codex::upsert_account_from_tokens(
+            label,
+            "fake-access",
+            "fake-refresh",
+            None,
+            None,
+        )
+        .expect("save fixture login");
         auth::codex::rename_account(&assigned, label).unwrap();
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
@@ -943,27 +949,38 @@ fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             let provider = test_multi_provider_with_openai();
-            let personal = auth::codex::upsert_account_from_tokens("personal", "a", "ra", None, None).unwrap();
-            let work = auth::codex::upsert_account_from_tokens("work", "b", "rb", None, None).unwrap();
+            let personal =
+                auth::codex::upsert_account_from_tokens("personal", "a", "ra", None, None).unwrap();
+            let work =
+                auth::codex::upsert_account_from_tokens("work", "b", "rb", None, None).unwrap();
             bind_fixture_account(&provider, &Arc::new(Mutex::new(Vec::new())), &work, &[]);
-            models::persist_openai_model_catalog_for_scope(&personal, &models::OpenAIModelCatalog {
-                available_models: vec!["gpt-5.4".into()],
-                context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
-                ..Default::default()
-            });
+            models::persist_openai_model_catalog_for_scope(
+                &personal,
+                &models::OpenAIModelCatalog {
+                    available_models: vec!["gpt-5.4".into()],
+                    context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
+                    ..Default::default()
+                },
+            );
             let mut pool = crate::auth::account_pool::AccountPool::default();
-            pool.members = vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()];
+            pool.members = vec![
+                format!("openai:{personal}"),
+                format!("openai:{work}"),
+                "openai-api".into(),
+            ];
             for key in pool.members.clone() {
                 pool.set_priority(&key, 0);
             }
             pool.save().unwrap();
-            let prompt = provider.cross_provider_pool_prompt(
-                ActiveProvider::OpenAI,
-                ActiveProvider::OpenAI,
-                "OAuth usage exhausted".into(),
-                0,
-                0,
-            ).expect("available pooled credential");
+            let prompt = provider
+                .cross_provider_pool_prompt(
+                    ActiveProvider::OpenAI,
+                    ActiveProvider::OpenAI,
+                    "OAuth usage exhausted".into(),
+                    0,
+                    0,
+                )
+                .expect("available pooled credential");
             assert_eq!(
                 prompt.target_route,
                 Some(format!("openai-oauth@{personal}:gpt-5.4"))

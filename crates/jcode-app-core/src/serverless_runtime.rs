@@ -29,6 +29,8 @@ mod exact_route;
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+#[path = "serverless_runtime/turn_usage.rs"]
+mod turn_usage;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -86,7 +88,12 @@ fn account_verifier_with_storage(
                 let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
                 let limit = me.serverless.map(|allowance| allowance.limit_seconds);
                 tokio::task::spawn_blocking(move || {
-                    jcode_serverless::gateway::set_verified_allowance(&store, limit)
+                    jcode_serverless::gateway::set_verified_account(
+                        &store,
+                        limit,
+                        &me.tier,
+                        me.status.eq_ignore_ascii_case("active"),
+                    )
                 })
                 .await??;
             }
@@ -792,6 +799,7 @@ impl ByokTenantProvider {
             &self.grant,
         )
         .await
+        .map(|stream| turn_usage::observe(model, stream))
     }
 }
 
@@ -911,7 +919,7 @@ pub async fn start_agent_gateway(
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
-            session.id = scoped;
+            session.id = scoped.clone();
             conversation::restore(&ctx, &session_id, &req, &mut session)?;
             session.model = Some(provider.model());
             session.reasoning_effort = provider.reasoning_effort();
@@ -941,7 +949,15 @@ pub async fn start_agent_gateway(
                 });
             let served = Arc::clone(&provider);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let mut result: TurnResult = conversation::execute(&mut agent).await?;
+            let (result, mut usage) = turn_usage::capture(
+                &req.provider,
+                &served.model(),
+                conversation::execute(&mut agent),
+            )
+            .await;
+            let mut result: TurnResult = result?;
+            usage.execution_env = remote_exec::selected_named_worker(&scoped).await;
+            result.usage = Some(usage);
             result.served_account = served.serving_account_key();
             Ok(result)
         })
