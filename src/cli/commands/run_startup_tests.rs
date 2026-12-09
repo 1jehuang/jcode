@@ -327,6 +327,36 @@ fn local_run_accounts_reject_serverless_and_resume_picker_before_auth_reads() {
 }
 
 #[test]
+fn serverless_qualified_models_preserve_gateway_labels_without_local_pins() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            let _home = Home::new();
+            for local_accounts in [false, true] {
+                if local_accounts {
+                    save(Kind::Claude, "WORK");
+                    save(Kind::OpenAi, "WORK");
+                }
+                for kind in Kind::ALL {
+                    let model = format!("{}-oauth@WORK:future-gateway-model", kind.key());
+                    for command in [vec!["run", "hello"], vec!["repl"]] {
+                        let mut argv = vec!["jcode", "--serverless", "--model", &model];
+                        argv.extend(command);
+                        let mut args = crate::cli::args::Args::try_parse_from(argv).unwrap();
+                        let pins = crate::cli::startup_accounts::prepare(&mut args).unwrap();
+                        assert!(pins.is_empty());
+                        assert_eq!(args.model.as_deref(), Some(model.as_str()));
+                    }
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn cli_startup_choices_override_one_family_and_capture_repl_identity_before_waits() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)

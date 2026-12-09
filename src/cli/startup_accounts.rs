@@ -10,7 +10,7 @@ pub(super) fn prepare(args: &mut Args) -> Result<BTreeMap<String, AccountPin>> {
         Some(Command::Run { accounts, .. }) => accounts.as_slice(),
         _ => &[],
     };
-    if !matches!(args.command, Some(Command::Run { .. } | Command::Repl)) {
+    if args.serverless || !matches!(args.command, Some(Command::Run { .. } | Command::Repl)) {
         return Ok(BTreeMap::new());
     }
     let mut pins = account_selectors::resolve(&args.startup_accounts)?;
