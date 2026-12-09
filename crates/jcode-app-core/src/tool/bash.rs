@@ -616,7 +616,7 @@ fn spawn_detached_progress_follower(task_id: String, output_file: std::path::Pat
 
 #[cfg(not(windows))]
 fn tool_scratch_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("JCODE_SCRATCH_DIR")
+    let dir = jcode_env::var_os("JCODE_SCRATCH_DIR")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -651,12 +651,20 @@ fn configure_non_interactive(command: &mut TokioCommand) {
     command.stdin(Stdio::null());
     command.envs(NON_INTERACTIVE_ENV.iter().copied());
     command.env_remove("SSH_ASKPASS");
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
         command.pre_exec(|| {
             // New session: no controlling tty, own process group (so group
             // kills still work). Ignore failure if already a group leader.
-            libc::setsid();
-            Ok(())
+            match jcode_sys::setsid() {
+                Err(error)
+                    if error.raw_os_error() == Some(libc::EPERM)
+                        && jcode_sys::getpgrp() as u32 == std::process::id() =>
+                {
+                    Ok(())
+                }
+                result => result,
+            }
         });
     }
 }
@@ -709,6 +717,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         // selects the documented quote handling used with this form.
         cmd.args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{cmd_str}\""));
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
     #[cfg(not(windows))]
@@ -717,6 +726,7 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
         cmd.arg("-c").arg(cmd_str);
         configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
+        jcode_env::apply_tokio(&mut cmd);
         cmd
     }
 }
@@ -879,7 +889,7 @@ impl Tool for BashTool {
 
             // Give each agent its own browser session without blocking async workers.
             if !cfg!(windows)
-                && std::env::var("BROWSER_SESSION").is_err()
+                && jcode_env::var("BROWSER_SESSION").is_err()
                 && let Some(session_name) =
                     crate::browser::ensure_browser_session_for_async(&ctx.session_id, None).await
             {
@@ -899,8 +909,8 @@ impl Tool for BashTool {
 }
 
 #[path = "bash_file_edit_hint.rs"]
-mod file_edit_hints;
-use file_edit_hints::file_edit_hint;
+mod bash_file_edit_hint;
+use bash_file_edit_hint::file_edit_hint;
 
 #[cfg(test)]
 #[path = "bash_file_edit_hint_tests.rs"]
@@ -957,9 +967,7 @@ impl BashTool {
             outer_progress.attach_task(&task_id).await;
         });
 
-        // Run the command (read stdout/stderr, service stdin, wait for exit) in a
-        // dedicated task so that, if it exceeds the foreground timeout, we can hand
-        // the still-running task off to the background manager instead of killing it.
+        // Keep execution alive across foreground timeout so background adoption owns the same task.
         let work_handle: tokio::task::JoinHandle<Result<ToolOutput>> = tokio::spawn(async move {
             let stdout_task = tokio::spawn(collect_output_reporting_progress(
                 stdout_handle,

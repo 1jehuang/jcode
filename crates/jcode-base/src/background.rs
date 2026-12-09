@@ -1245,16 +1245,31 @@ impl BackgroundTaskManager {
             };
 
             #[cfg(unix)]
-            {
-                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
-                tokio::time::sleep(_graceful_timeout).await;
-                if crate::platform::is_process_running(pid) {
-                    let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
-                }
-            }
+            let _ = crate::platform::signal_detached_process_group(pid, libc::SIGTERM);
             #[cfg(windows)]
+            let _ = crate::platform::signal_detached_process_group(pid, 0);
+            drop(_status_guard);
+            #[cfg(unix)]
+            tokio::time::sleep(_graceful_timeout).await;
+
+            let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
+            let Some(latest) = self.read_status_file(&status_path).await else {
+                return Ok(false);
+            };
+            if latest.status != BackgroundTaskStatus::Running
+                || !latest.detached
+                || latest.task_id != status.task_id
+                || latest.pid != Some(pid)
+                || latest.started_at != status.started_at
+                || latest.owner_pid != status.owner_pid
+                || latest.owner_instance != status.owner_instance
             {
-                let _ = crate::platform::signal_detached_process_group(pid, 0);
+                return Ok(false);
+            }
+            status = latest;
+            #[cfg(unix)]
+            if crate::platform::is_process_running(pid) {
+                let _ = crate::platform::signal_detached_process_group(pid, libc::SIGKILL);
             }
 
             let completed_at = Utc::now();

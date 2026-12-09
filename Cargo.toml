@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.4.0"
+version = "1.5.1"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -9,7 +9,9 @@ autobins = false
 members = [
     ".",
     "crates/jcode-agent-runtime",
+    "crates/jcode-alloc-counter",
     "crates/jcode-app-core",
+    "crates/jcode-sys",
     "crates/jcode-docs-data",
     "crates/jcode-base",
     "crates/jcode-tui",
@@ -28,6 +30,7 @@ members = [
     "crates/jcode-config-types",
     "crates/jcode-command-risk",
     "crates/jcode-core",
+    "crates/jcode-env",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",
@@ -140,6 +143,8 @@ path = "src/bin/tui_bench.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-env = { path = "crates/jcode-env" }
+jcode-sys = { path = "crates/jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"], optional = true }
 
@@ -165,7 +170,6 @@ clap = { version = "4", features = ["derive"] }
 # File operations
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
@@ -658,3 +662,13 @@ jcode-tui = { path = "crates/jcode-tui", default-features = false, features = ["
 [patch.crates-io]
 ratatui-core = { path = "vendor/ratatui-jcode/ratatui-core" }
 ratatui-widgets = { path = "vendor/ratatui-jcode/ratatui-widgets" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+
+[lints]
+workspace = true

@@ -4,6 +4,8 @@ use super::*;
 
 use crate::message::ToolDefinition;
 
+#[path = "turn_prepared_turn.rs"]
+mod prepared_turn;
 #[path = "turn_streaming_tools.rs"]
 mod streaming_tools;
 use streaming_tools::PendingStreamingTools;

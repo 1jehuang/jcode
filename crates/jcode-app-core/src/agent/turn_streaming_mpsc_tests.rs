@@ -36,7 +36,10 @@ fn reload_interrupted_bg_wait_is_non_error_and_resumable() {
     let (message, is_error) = reload_interrupted_tool_result(&tc, 1.2);
 
     assert!(!is_error);
-    assert!(message.contains("Resume the wait"));
+    assert!(
+        message.contains("Rerun the same tool call to resume the wait and see the final status.")
+    );
+    assert!(message.contains("Bash commands keep running across reloads, but other in-process tasks that did not finish within the reload grace period were stopped."));
     assert!(message.contains("\"task_id\":\"bg-123\""));
 }
 
@@ -138,7 +141,7 @@ struct ReloadHome {
 impl ReloadHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", directory.path());
         std::fs::write(
             directory.path().join("config.toml"),

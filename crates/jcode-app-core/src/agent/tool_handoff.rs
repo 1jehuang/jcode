@@ -59,14 +59,9 @@ async fn execute_with_background_budget(
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
     let (notify, wake) = handoff_delivery(&session_id, &name, &input);
-    let handoff = InterruptSignal::new();
-    let (task_owner, call) = crate::tool::handoff::scope_with_task(
-        async move { registry.execute(&tool_name, input, ctx).await },
-        handoff.clone(),
-    );
     let started = tokio::time::Instant::now();
-    let mut work = crate::runtime_activity::spawn_session(&session_id, call)
-        .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
+    let (handoff, task_owner, mut work) =
+        spawn_owned_tool(&session_id, registry, tool_name, input, ctx)?;
     tokio::select! {
         biased;
         result = &mut work => result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
@@ -85,6 +80,30 @@ async fn execute_with_background_budget(
             )))
         }
     }
+}
+
+type OwnedTool = (
+    InterruptSignal,
+    tokio::sync::watch::Sender<Option<String>>,
+    tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
+);
+
+// Both executors preserve one independently running task across handoff.
+pub(super) fn spawn_owned_tool(
+    session_id: &str,
+    registry: Registry,
+    name: String,
+    input: serde_json::Value,
+    ctx: ToolContext,
+) -> Result<OwnedTool> {
+    let handoff = InterruptSignal::new();
+    let (task_owner, call) = crate::tool::handoff::scope_with_task(
+        async move { registry.execute(&name, input, ctx).await },
+        handoff.clone(),
+    );
+    let work = crate::runtime_activity::spawn_session(session_id, call)
+        .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
+    Ok((handoff, task_owner, work))
 }
 
 pub(super) async fn adopt_tool_with_progress(
@@ -137,10 +156,15 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
 
     if is_wait_like {
         let input = serde_json::to_string(&tc.input).unwrap_or_else(|_| "{}".to_string());
+        let fate = if tc.name == "bg" {
+            "Bash commands keep running across reloads, but other in-process tasks that did not finish within the reload grace period were stopped."
+        } else {
+            "The awaited agents may still be running."
+        };
         return (
             format!(
-                "[Tool '{}' wait interrupted by server reload after {:.1}s. The underlying operation may still be running. Resume the wait by rerunning the same tool call with input: {}]",
-                tc.name, elapsed_secs, input
+                "[Tool '{}' wait interrupted by server reload after {:.1}s. {} Rerun the same tool call to resume the wait and see the final status. Input: {}]",
+                tc.name, elapsed_secs, fate, input
             ),
             false,
         );

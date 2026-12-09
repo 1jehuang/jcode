@@ -8,7 +8,7 @@ impl EnvGuard {
     fn save(keys: &[&str]) -> Self {
         let vars = keys
             .iter()
-            .map(|key| (key.to_string(), std::env::var(key).ok()))
+            .map(|key| (key.to_string(), jcode_env::var(key).ok()))
             .collect();
         Self { vars }
     }
@@ -388,42 +388,42 @@ fn auth_profile_env_application_flushes_stale_openrouter_catalog_state() {
     force_apply_openai_compatible_profile_env(Some(CEREBRAS_PROFILE));
 
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
         Ok("https://api.cerebras.ai/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
         Ok("CEREBRAS_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
         Ok("cerebras.env")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("cerebras")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_PROVIDER_FEATURES").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_PROVIDER_FEATURES").as_deref(),
         Ok("0")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_TRANSPORT_STATE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_TRANSPORT_STATE").as_deref(),
         Ok("direct-api-key")
     );
-    assert!(std::env::var_os("JCODE_OPENROUTER_ALLOW_NO_AUTH").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_MODEL_CATALOG").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_MODEL").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_AUTH_HEADER").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_AUTH_HEADER_NAME").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_PROVIDER").is_none());
-    assert!(std::env::var_os("JCODE_OPENROUTER_NO_FALLBACK").is_none());
-    assert!(std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none());
-    assert!(std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none());
-    assert!(std::env::var_os("JCODE_PROVIDER_PROFILE_NAME").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_ALLOW_NO_AUTH").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_MODEL_CATALOG").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_MODEL").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_AUTH_HEADER").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_AUTH_HEADER_NAME").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_PROVIDER").is_none());
+    assert!(jcode_env::var_os("JCODE_OPENROUTER_NO_FALLBACK").is_none());
+    assert!(jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none());
+    assert!(jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none());
+    assert!(jcode_env::var_os("JCODE_PROVIDER_PROFILE_NAME").is_none());
     assert_ne!(
-        std::env::var("JCODE_OPENROUTER_STATIC_MODELS")
+        jcode_env::var("JCODE_OPENROUTER_STATIC_MODELS")
             .ok()
             .as_deref(),
         Some("stale-openrouter-only-model")
@@ -630,7 +630,7 @@ fn named_anthropic_compatible_profile_maps_endpoint_auth_headers_and_model() {
         "JCODE_ANTHROPIC_MODEL",
         "JCODE_RUNTIME_PROVIDER",
     ]);
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::config::Config::invalidate_cache();
@@ -660,25 +660,25 @@ fn named_anthropic_compatible_profile_maps_endpoint_auth_headers_and_model() {
 
     apply_named_provider_profile_env("corporate-claude").expect("apply Anthropic profile");
     assert_eq!(
-        std::env::var("JCODE_ANTHROPIC_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_ANTHROPIC_API_BASE").ok().as_deref(),
         Some("https://gateway.example.com/anthropic/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_ANTHROPIC_API_KEY_NAME")
+        jcode_env::var("JCODE_ANTHROPIC_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("CORPORATE_CLAUDE_TOKEN")
     );
     assert_eq!(
-        std::env::var("JCODE_ANTHROPIC_AUTH").ok().as_deref(),
+        jcode_env::var("JCODE_ANTHROPIC_AUTH").ok().as_deref(),
         Some("bearer")
     );
     assert_eq!(
-        std::env::var("JCODE_ANTHROPIC_MODEL").ok().as_deref(),
+        jcode_env::var("JCODE_ANTHROPIC_MODEL").ok().as_deref(),
         Some("claude-custom")
     );
     let headers: std::collections::BTreeMap<String, String> = serde_json::from_str(
-        &std::env::var("JCODE_ANTHROPIC_HEADERS").expect("custom headers env"),
+        &jcode_env::var("JCODE_ANTHROPIC_HEADERS").expect("custom headers env"),
     )
     .expect("headers JSON");
     assert_eq!(
@@ -686,7 +686,7 @@ fn named_anthropic_compatible_profile_maps_endpoint_auth_headers_and_model() {
         Some("tenant-42")
     );
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
         Some("anthropic-api")
     );
 
@@ -741,57 +741,57 @@ fn named_provider_profile_maps_to_openai_compatible_runtime_env() {
     apply_named_provider_profile_env_from_config("my-gateway", &cfg).expect("apply profile");
 
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://llm.example.com/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("MY_GATEWAY_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
+        jcode_env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
             .ok()
             .as_deref(),
         Some("0")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_TRANSPORT_STATE")
+        jcode_env::var("JCODE_OPENROUTER_TRANSPORT_STATE")
             .ok()
             .as_deref(),
         Some("direct-api-key")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_MODEL_CATALOG")
+        jcode_env::var("JCODE_OPENROUTER_MODEL_CATALOG")
             .ok()
             .as_deref(),
         Some("0")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_MODEL").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_MODEL").ok().as_deref(),
         Some("opaque/model@id")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_STATIC_MODELS")
+        jcode_env::var("JCODE_OPENROUTER_STATIC_MODELS")
             .ok()
             .as_deref(),
         Some("opaque/model@id\nanother-local-id")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_AUTH_HEADER")
+        jcode_env::var("JCODE_OPENROUTER_AUTH_HEADER")
             .ok()
             .as_deref(),
         Some("api-key")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_AUTH_HEADER_NAME")
+        jcode_env::var("JCODE_OPENROUTER_AUTH_HEADER_NAME")
             .ok()
             .as_deref(),
         Some("x-api-key")
     );
     assert_eq!(
-        std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
             .ok()
             .as_deref(),
         Some("my-gateway")
@@ -825,13 +825,13 @@ fn named_provider_inline_api_key_is_private_runtime_fallback() {
     apply_named_provider_profile_env_from_config("my-gateway", &cfg).expect("apply profile");
 
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("JCODE_PROVIDER_MY_GATEWAY_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_PROVIDER_MY_GATEWAY_API_KEY")
+        jcode_env::var("JCODE_PROVIDER_MY_GATEWAY_API_KEY")
             .ok()
             .as_deref(),
         Some("inline-secret")
@@ -1316,14 +1316,14 @@ fn minimax_default_provider_applies_minimax_api_key_env_not_openrouter() {
     apply_openai_compatible_profile_env(selection);
 
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("MINIMAX_API_KEY"),
         "MiniMax profile must use MINIMAX_API_KEY, not OPENROUTER_API_KEY"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some("minimax.env"),
         "MiniMax profile must use minimax.env, not openrouter.env"
     );
