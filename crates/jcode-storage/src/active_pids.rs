@@ -220,8 +220,7 @@ fn process_is_running(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    jcode_sys::pid_exists(pid as i32)
 }
 
 #[cfg(not(unix))]
@@ -524,7 +523,7 @@ mod tests {
 
         let _guard = lock_env();
         // Root ignores the directory write bit, so unlink would succeed anyway.
-        if unsafe { libc::geteuid() } == 0 {
+        if jcode_sys::geteuid() == 0 {
             return;
         }
         let temp = tempfile::tempdir().expect("tempdir");

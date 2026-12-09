@@ -369,7 +369,7 @@ fn import_client(
 fn import_from_path(services: &[GoogleService]) -> Result<GoogleCredentials> {
     let raw = prompt("\nPath to the downloaded client JSON: ")?;
     let path = match raw.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir()
+        Some(rest) => jcode_env::home_dir()
             .map(|h| h.join(rest))
             .unwrap_or_else(|| PathBuf::from(&raw)),
         None => PathBuf::from(&raw),
@@ -425,7 +425,7 @@ fn read_google_client_json(source: &str, download_dirs: &[PathBuf]) -> Result<se
         })?
     } else {
         let path = match source.strip_prefix("~/") {
-            Some(rest) => dirs::home_dir()
+            Some(rest) => jcode_env::home_dir()
                 .map(|h| h.join(rest))
                 .unwrap_or_else(|| PathBuf::from(source)),
             None => PathBuf::from(source),
@@ -506,7 +506,7 @@ mod transactional_tests {
 
     impl TestHome {
         fn new(path: &Path) -> Self {
-            let previous = std::env::var_os("JCODE_HOME");
+            let previous = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", path);
             Self(previous)
         }

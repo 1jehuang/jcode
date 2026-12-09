@@ -18,6 +18,7 @@
 //! This model is extracted from the *working* TUI markdown renderer
 //! (`jcode-tui-markdown`); that renderer remains authoritative until this core
 //! reaches parity, after which front-ends migrate onto it.
+#![deny(unsafe_code)]
 
 pub mod markdown;
 pub mod math;

@@ -249,6 +249,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
         branch: None,
         git: None,
         context: None,
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -277,6 +278,7 @@ fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
         branch: None,
         git: None,
         context: Some((74_000, 256_000)),
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -928,6 +930,7 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
         branch: None,
         git: None,
         context: None,
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: Some("Antigravity".to_string()),
@@ -1022,4 +1025,20 @@ fn format_last_response_age_only_shows_at_least_one_minute() {
         format_last_response_age(Duration::from_secs(2 * 86_400 + 3 * 3600)).as_deref(),
         Some("2d 3h ago")
     );
+}
+
+#[test]
+fn serverless_wait_reports_elapsed_not_stream_liveness() {
+    let status = crate::protocol::SwarmLiveStatus {
+        phase: "serverless_wait".into(),
+        elapsed_ms: 106_000,
+        ..Default::default()
+    };
+    let text = live_processing_status_line(&status, Some(106.0), "⠋").to_string();
+    assert!(
+        text.contains("waiting for serverless reply… 1m 46s"),
+        "{text}"
+    );
+    assert!(text.contains("no live token counts"));
+    assert!(!text.contains("streaming") && !text.contains("tps"));
 }
