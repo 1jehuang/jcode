@@ -283,7 +283,27 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
 fn startup_pool_fixture() -> crate::auth::account_pool::AccountPool {
     crate::env::set_var("OPENAI_API_KEY", "sk-openai-panda");
     for label in ["openai-otter", "openai-fox", "openai-panda"] {
-        auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None).unwrap();
+        let assigned =
+            auth::codex::upsert_account_from_tokens(label, "access", "refresh", None, None)
+                .unwrap();
+        let mut stored = auth::codex::load_auth_file().unwrap();
+        stored
+            .openai_accounts
+            .iter_mut()
+            .find(|account| account.label == assigned)
+            .unwrap()
+            .label = label.into();
+        if stored.active_openai_account.as_deref() == Some(&assigned) {
+            stored.active_openai_account = Some(label.into());
+        }
+        auth::codex::save_auth_file(&stored).unwrap();
+        assert!(
+            auth::codex::load_auth_file()
+                .unwrap()
+                .openai_accounts
+                .iter()
+                .any(|account| account.label == label)
+        );
         models::clear_openai_provider_unavailability_for_account_label(Some(label));
     }
     auth::codex::set_active_account("openai-fox").unwrap();
