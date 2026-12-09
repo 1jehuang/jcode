@@ -62,7 +62,14 @@ impl Panel {
                 "Accounts",
                 "Environments",
             ],
-            Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
+            Self::Runtime => &[
+                "AWS Host",
+                "Vault",
+                "Auth Proxy",
+                "Endpoints",
+                "Cost",
+                "Onboarding",
+            ],
         }
     }
 }
@@ -1020,6 +1027,12 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         } else {
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
+    } else if tab == 5 {
+        lines.push(fit_line(vec![bold("First serverless session", INK)], w));
+        lines.push(fit_line(
+            vec![s("First-run metrics are not collected yet.", MUTED)],
+            w,
+        ));
     } else if tab == 4 {
         lines.extend(state.billing.lines(w));
         lines.extend(cost::lines(state.aws_host.as_ref(), w));

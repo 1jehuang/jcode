@@ -63,6 +63,16 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
 /// Untrusted display metadata, never used to authorize or route a turn.
 pub const CLIENT_VERSION_HEADER: &str = "x-jcode-client-version";
+/// Optional worker handshake identity for locality telemetry, not authentication.
+pub const CLIENT_ENV_HEADER: &str = "x-jcode-client-env";
+fn client_env(value: &str) -> Option<String> {
+    (value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        }))
+    .then(|| value.to_ascii_lowercase())
+}
 const CLIENT_OS_HEADER: &str = "x-jcode-client-os";
 fn client_os(value: &str) -> Option<&'static str> {
     const SYSTEMS: &[&str] = &[
@@ -231,6 +241,7 @@ pub type WorkerAttachHandler = Arc<
             TenantContext,
             String,
             TcpStream,
+            Option<String>,
             Option<String>,
             Option<String>,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>>
@@ -552,6 +563,8 @@ async fn handle_request(
     let mut capabilities_header: Option<String> = None;
     let mut version_header = None;
     let mut os_header = None;
+    let mut client_env_header = None;
+    let mut saw_client_env = false;
     let mut saw_client_os = false;
     let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
@@ -600,13 +613,23 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 capabilities_header = Some(val.to_string());
-            } else if key == CLIENT_VERSION_HEADER || key == CLIENT_OS_HEADER {
+            } else if matches!(
+                key.as_str(),
+                CLIENT_VERSION_HEADER | CLIENT_OS_HEADER | CLIENT_ENV_HEADER
+            ) {
                 let line_value = v
                     .strip_suffix("\r\n")
                     .or_else(|| v.strip_suffix('\n'))
                     .unwrap_or(v);
                 let value = line_value.trim_matches([' ', '\t']);
-                if key == CLIENT_OS_HEADER {
+                if key == CLIENT_ENV_HEADER {
+                    client_env_header = if saw_client_env {
+                        None
+                    } else {
+                        client_env(value)
+                    };
+                    saw_client_env = true;
+                } else if key == CLIENT_OS_HEADER {
                     os_header = if saw_client_os {
                         None
                     } else {
@@ -1120,6 +1143,7 @@ async fn handle_request(
                 stream,
                 workdir_header,
                 env_name_header,
+                client_env_header,
             );
             tokio::pin!(attached);
             if let (Some(idle), Some(socket)) = (idle, shutdown) {

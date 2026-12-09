@@ -857,13 +857,14 @@ pub async fn start_agent_gateway(
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
     let worker_attach: WorkerAttachHandler =
-        Arc::new(|ctx, session_id, stream, workdir, env_name| {
+        Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
                 let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
                 let (read_half, write_half) = stream.into_split();
                 let disconnected = remote_exec::attach_named_session_worker_stream(
                     scoped,
                     env_name,
+                    client_env,
                     read_half,
                     write_half,
                     workdir.map(PathBuf::from),
@@ -957,7 +958,13 @@ pub async fn start_agent_gateway(
             )
             .await;
             let mut result: TurnResult = result?;
-            usage.execution_env = remote_exec::selected_named_worker(&scoped).await;
+            (usage.execution_env, usage.execution_env_local) = remote_exec::selected_worker_usage(
+                &scoped,
+                req.context
+                    .as_ref()
+                    .and_then(|c| c.submitting_client_env.as_deref()),
+            )
+            .await;
             result.usage = Some(usage);
             result.served_account = served.serving_account_key();
             Ok(result)
