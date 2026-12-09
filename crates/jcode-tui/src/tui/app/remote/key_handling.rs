@@ -198,7 +198,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
-    if app.rewind_ui.restore_request.is_some() || app.rewind_ui.replaced_session.is_some() {
+    if app.rewind_ui.restore_request.is_some()
+        || (app.rewind_ui.replaced_session.is_some()
+            && !matches!(
+                prepared.routing_input().trim(),
+                "/reload" | "/server-reload"
+            ))
+    {
         super::input_dispatch::restore_prepared_remote_input(app, prepared);
         app.set_status_notice("Wait for the checkpoint restore result");
         return Ok(());

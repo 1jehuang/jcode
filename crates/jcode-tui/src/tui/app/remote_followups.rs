@@ -6,7 +6,9 @@ pub(in super::super) async fn process_remote_followups(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) {
-    if app.rewind_ui.restore_request.is_some() || app.rewind_ui.replaced_session.is_some() {
+    if (app.rewind_ui.restore_request.is_some() || app.rewind_ui.replaced_session.is_some())
+        && !app.pending_server_reload
+    {
         return;
     }
     if app
