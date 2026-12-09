@@ -182,7 +182,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
-        "#3 Run the",
+        "3> Run the",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
@@ -200,7 +200,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "12K↑ 840↓",
         "$0.083",
         "LAST PRO",
-        "#3 Run",
+        "3> Run",
     ] {
         assert!(narrow.contains(value), "{narrow}");
     }
@@ -365,7 +365,7 @@ fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
         assert!(
             line.spans
                 .iter()
-                .any(|s| s.content == format!("#{n}") && s.style.fg == Some(fg))
+                .any(|s| s.content == format!("{n}>") && s.style.fg == Some(fg))
         );
         assert!(
             line.spans
@@ -378,6 +378,6 @@ fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
     assert!(
         rows.iter()
             .any(|line| line.to_string().contains("Run the tests")
-                && !line.to_string().contains('#'))
+                && !line.to_string().contains('>'))
     );
 }

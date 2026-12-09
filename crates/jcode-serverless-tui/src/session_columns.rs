@@ -138,7 +138,7 @@ impl Columns {
                 && i == 6
                 && let Some(n) = prompt_count
             {
-                let prefix = clip_str(&format!("#{n}"), size);
+                let prefix = clip_str(&format!("{n}>"), size);
                 let remaining = size - prefix.width();
                 spans.push(bold(
                     prefix,
