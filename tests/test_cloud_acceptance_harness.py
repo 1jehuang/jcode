@@ -166,7 +166,8 @@ class Isolation(unittest.TestCase):
                 fixture = Mock(sid="moved-session")
                 fixture.frame.return_value = stale_header + ("\nfiller\n" * 60) + fresh_header
                 fixture.state.return_value = {"remote": True, "remote_session_id": fixture.sid}
-                with patch("cloud_acceptance_tui.wait_for", side_effect=lambda predicate, _: predicate()):
+                with patch("cloud_acceptance_tui.wait_for",
+                          side_effect=lambda predicate, _: self.assertTrue(predicate())):
                     acceptance.CloudTUI.wait_attachment(fixture, cloud=cloud)
 
     def test_attachment_rejects_stale_only_frames_even_with_flood(self):
