@@ -88,10 +88,10 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
-        (KeyCode::Left, Panel::Workers, "Tenants"),
+        (KeyCode::Left, Panel::Workers, "Accounts"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),
-        (KeyCode::Tab, Panel::Workers, "Tenants"),
+        (KeyCode::Tab, Panel::Workers, "Accounts"),
         (KeyCode::BackTab, Panel::Runtime, "Vault"),
     ] {
         assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
@@ -123,7 +123,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     };
     let view = View::default();
 
-    let wide = dump(&view, &state, 120, 34).unwrap();
+    let wide = dump(&view, &state, 135, 34).unwrap();
     assert!(wide.contains("Jcode Serverless Runtime"));
     assert!(wide.contains("Workers"));
     assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
@@ -132,7 +132,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         .lines()
         .find(|line| line.contains("Sessions ·"))
         .unwrap();
-    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
+    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(134));
     assert!(wide.contains("AWS Host"));
     assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
     for value in [
@@ -146,6 +146,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
         "PLAN TITLE",
+        "Linux",
         "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
@@ -213,4 +214,34 @@ fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
             .windows(3)
             .any(|v| v == ["-", "-", "anthropic"])
     );
+}
+
+#[test]
+fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan() {
+    let mut snap = demo_snapshot();
+    for w in [60, 100, 190] {
+        let rows = session_columns::account_lines(&snap, w, 30, 0, false, now_unix_s());
+        let line = rows
+            .iter()
+            .find(|l| l.to_string().contains("Working"))
+            .unwrap()
+            .to_string();
+        assert!(
+            line.contains("42.5h/50h") && line.contains("Demo plan"),
+            "{line}"
+        );
+    }
+    let rows = session_lines(&snap, 190, 30, 0, false, now_unix_s());
+    assert!(rows[0].to_string().contains("HOURS LEFT/TOTAL"));
+    snap.tenant_entitlements[0].tenant_id = "unrelated".into();
+    assert!(
+        session_columns::account_lines(&snap, 100, 30, 0, false, now_unix_s())
+            .iter()
+            .all(|r| !r.to_string().contains("Demo plan"))
+    );
+    let mut view = View::default();
+    for tab in [4, 0] {
+        view.on_key(KeyCode::Char('u'), KeyModifiers::NONE, &mut false);
+        assert_eq!(view.tabs[0], tab);
+    }
 }

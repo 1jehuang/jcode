@@ -40,7 +40,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · z zoom · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · r refresh · q quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -53,7 +53,7 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants"],
+            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants", "Accounts"],
             Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
         }
     }
@@ -106,6 +106,10 @@ impl View {
             KeyCode::Right | KeyCode::Char('l') => self.tab_step(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
+            KeyCode::Char('u') => {
+                self.focus = Panel::Workers;
+                self.tabs[0] = if self.tabs[0] == 4 { 0 } else { 4 };
+            }
             KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('r') => *refresh = true,
             _ => {}
@@ -314,6 +318,12 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
+        tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
+            tenant_id: "jeremy".into(),
+            remaining_seconds: Some(153000),
+            limit_seconds: Some(180000),
+            plan: Some("Demo plan".into()),
+        }],
         session_usage: vec![jcode_serverless::gateway::SessionUsageSnapshot {
             tenant_id: "jeremy".into(),
             session_id: "sess_jcode_main".into(),
@@ -643,8 +653,13 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
-    if tab == 0 {
-        lines = session_lines(
+    if tab == 0 || tab == 4 {
+        let render = if tab == 4 {
+            session_columns::account_lines
+        } else {
+            session_lines
+        };
+        lines = render(
             snap,
             w,
             inner.height.saturating_sub(1) as usize,
@@ -1009,6 +1024,8 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
     let zoom_label = if view.zoom { "unzoom" } else { "zoom" };
     let line = fit_line(
         vec![
+            bold("u", HEADER),
+            s(" accounts · ", MUTED),
             bold("tab", HEADER),
             s(" panel · ", MUTED),
             bold("h/l", HEADER),

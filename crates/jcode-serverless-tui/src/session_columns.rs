@@ -6,19 +6,22 @@ const INPUT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(106, 213, 
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
 
-struct Columns([usize; 9]);
+struct Columns([usize; 12]);
 
 impl Columns {
     fn new(width: usize) -> Self {
         // Keep versions, plan, and prompt on one row at normal terminal sizes.
         let (status, email, versions, plan, dir) = match width {
+            180.. => (18, 22, 21, 14, 12),
             148.. => (20, 24, 23, (width / 8).min(32), (width / 12).min(30)),
             110.. => (12, 20, 19, 11, 0),
             86.. => (14, 10, 19, 10, 0),
             72.. => (13, 0, 19, 10, 0),
             _ => (12, 0, 0, 0, 0),
         };
-        let fixed = [status, email, versions, 13, 9, plan, dir];
+        let os = if width >= 72 { 7 } else { 0 };
+        let (hours, sub) = if width >= 180 { (16, 14) } else { (0, 0) };
+        let fixed = [status, email, versions, 13, 9, plan, os, dir, hours, sub];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         let route = free.div_ceil(2).min(38);
@@ -31,16 +34,31 @@ impl Columns {
             route,
             free - route,
             plan,
+            os,
             dir,
+            hours,
+            sub,
         ])
     }
 
+    fn accounts(width: usize) -> Self {
+        let os = if width >= 55 { 7 } else { 0 };
+        let status = if width >= 46 { 12 } else { 0 };
+        let quota = if width >= 55 { 16 } else { 12 };
+        let sub = if width >= 55 { 14 } else { 10 };
+        let gaps = 2 + usize::from(os > 0) + usize::from(status > 0);
+        let email = width
+            .saturating_sub(os + status + quota + sub + gaps)
+            .min(45);
+        Self([status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub])
+    }
     fn row(
         &self,
-        cells: [&str; 9],
+        cells: [&str; 12],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
+        version_colors: [ratatui::style::Color; 2],
     ) -> Line<'static> {
         let mut spans = Vec::new();
         for (i, (&size, value)) in self.0.iter().zip(cells).enumerate() {
@@ -61,6 +79,11 @@ impl Columns {
                         _ => HEADER,
                     },
                 )),
+                (false, 2) if let Some((runtime, client)) = text.split_once('/') => {
+                    spans.push(s(runtime, version_colors[0]));
+                    spans.push(s("/", MUTED));
+                    spans.push(s(client, version_colors[1]));
+                }
                 (false, 3)
                     if let Some((input, output)) = text.split_once(' ')
                         && input.ends_with('↑') =>
@@ -113,6 +136,50 @@ pub(super) fn semver_label(raw: &str) -> Option<&str> {
     Some(value.split_once('+').map_or(value, |(core, _)| core))
 }
 
+fn os_label(raw: &str) -> &str {
+    match raw {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "freebsd" => "FreeBSD",
+        other => other,
+    }
+}
+
+fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color {
+    let parse = |s: Option<&str>| {
+        s.and_then(semver_label)
+            .and_then(|v| semver::Version::parse(v).ok())
+    };
+    let (Some(version), Some(stable)) = (parse(raw), parse(baseline)) else {
+        return MUTED;
+    };
+    if !stable.pre.is_empty() {
+        return MUTED;
+    }
+    match version.cmp_precedence(&stable) {
+        std::cmp::Ordering::Equal => GOOD,
+        std::cmp::Ordering::Greater => ACCENT,
+        std::cmp::Ordering::Less if version.major < stable.major => BAD,
+        std::cmp::Ordering::Less => WARN,
+    }
+}
+
+#[test]
+fn freshness_uses_release_at_acceptance_not_lexical_order_or_build_metadata() {
+    for (version, color) in [
+        ("1.10.0+build", GOOD),
+        ("1.9.3", WARN),
+        ("0.99.0", BAD),
+        ("1.11.0-dev", ACCENT),
+        ("1.10.0-rc.1", WARN),
+        ("012345abc", MUTED),
+    ] {
+        assert_eq!(freshness(Some(version), Some("1.10.0")), color);
+    }
+    assert_eq!(freshness(Some("1.0.0"), None), MUTED);
+}
+
 fn version_pair(runtime: Option<&str>, client: Option<&str>, width: usize) -> String {
     let (r, c) = (
         runtime.and_then(semver_label).unwrap_or("-"),
@@ -144,10 +211,11 @@ fn paired_versions_keep_order_and_unknowns() {
 fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
     let draw = |tokens, cost| {
         Columns::new(120).row(
-            ["ok", "", "", tokens, cost, "", "", "", ""],
+            ["ok", "", "", tokens, cost, "", "", "", "", "", "", ""],
             120,
             false,
             GOOD,
+            [MUTED; 2],
         )
     };
     let line = draw("12K↑ 840↓", "$0.083");
@@ -237,6 +305,21 @@ fn cost(n: f64) -> String {
     }
 }
 
+fn quota_hours(seconds: u64) -> String {
+    if seconds == 0 {
+        return "0h".into();
+    }
+    if seconds < 360 {
+        return "<0.1h".into();
+    }
+    let tenths = seconds / 360;
+    if tenths % 10 == 0 {
+        format!("{}h", tenths / 10)
+    } else {
+        format!("{}.{}h", tenths / 10, tenths % 10)
+    }
+}
+
 pub(super) fn session_lines(
     snap: &GatewayStatusSnapshot,
     width: usize,
@@ -245,7 +328,34 @@ pub(super) fn session_lines(
     focused: bool,
     now: u64,
 ) -> Vec<Line<'static>> {
-    let columns = Columns::new(width);
+    render_session_rows(snap, width, height, cursor, focused, now, false)
+}
+
+pub(super) fn account_lines(
+    snap: &GatewayStatusSnapshot,
+    width: usize,
+    height: usize,
+    cursor: usize,
+    focused: bool,
+    now: u64,
+) -> Vec<Line<'static>> {
+    render_session_rows(snap, width, height, cursor, focused, now, true)
+}
+
+fn render_session_rows(
+    snap: &GatewayStatusSnapshot,
+    width: usize,
+    height: usize,
+    cursor: usize,
+    focused: bool,
+    now: u64,
+    accounts: bool,
+) -> Vec<Line<'static>> {
+    let columns = if accounts {
+        Columns::accounts(width)
+    } else {
+        Columns::new(width)
+    };
     let mut lines = vec![columns.row(
         [
             "SESSION STATUS",
@@ -256,11 +366,15 @@ pub(super) fn session_lines(
             "PROVIDER/MODEL",
             "LAST PROMPT",
             "PLAN TITLE",
+            "LOCAL OS",
             "DIR / REPO",
+            "HOURS LEFT/TOTAL",
+            "SUBSCRIPTION",
         ],
         width,
         true,
         HEADER,
+        [MUTED; 2],
     )];
     let live = live_sessions(snap);
     // Old gateways only report recent turns. They establish session identity, not time of closure.
@@ -349,11 +463,23 @@ pub(super) fn session_lines(
             .max_by_key(|w| w.connected_at_unix_s)
             .and_then(|w| w.workdir.as_deref())
             .unwrap_or("-");
+        let baseline = usage.and_then(|u| u.stable_version_at_use.as_deref());
         let versions = version_pair(
             usage.and_then(|u| u.runtime_version.as_deref()),
             usage.and_then(|u| u.client_version.as_deref()),
             columns.0[2],
         );
+        let entitlement = snap
+            .tenant_entitlements
+            .iter()
+            .find(|e| e.tenant_id == tenant);
+        let quota = match entitlement.map(|e| (e.remaining_seconds, e.limit_seconds)) {
+            Some((Some(left), Some(total))) => {
+                format!("{}/{}", quota_hours(left), quota_hours(total))
+            }
+            Some((None, Some(total))) => format!("-/{}", quota_hours(total)),
+            _ => "-".into(),
+        };
         let mut line = columns.row(
             [
                 &label,
@@ -364,11 +490,21 @@ pub(super) fn session_lines(
                 &route,
                 usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),
                 usage.and_then(|u| u.plan_title.as_deref()).unwrap_or("-"),
+                usage
+                    .and_then(|u| u.client_os.as_deref())
+                    .map(os_label)
+                    .unwrap_or("-"),
                 dir,
+                &quota,
+                entitlement.and_then(|e| e.plan.as_deref()).unwrap_or("-"),
             ],
             width,
             false,
             color,
+            [
+                freshness(usage.and_then(|u| u.runtime_version.as_deref()), baseline),
+                freshness(usage.and_then(|u| u.client_version.as_deref()), baseline),
+            ],
         );
         if focused && idx == selected {
             line = line.style(Style::default().bg(SELECTION));
