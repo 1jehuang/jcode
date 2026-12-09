@@ -155,6 +155,7 @@ async fn submitted_turn_reports_running_client_version() {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut lines = BufReader::new(&mut socket).lines();
         let mut versions = Vec::new();
+        let mut systems = Vec::new();
         while let Some(line) = lines.next_line().await.unwrap() {
             if line.is_empty() {
                 break;
@@ -163,12 +164,17 @@ async fn submitted_turn_reports_running_client_version() {
                 && name.eq_ignore_ascii_case("x-jcode-client-version")
             {
                 versions.push(value.trim().to_owned());
+            } else if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("x-jcode-client-os")
+            {
+                systems.push(value.trim().to_owned());
             }
         }
         socket
             .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
+        assert_eq!(systems, [std::env::consts::OS]);
         versions
     });
     let _ = send_turn(&url, "version-test", "grant", "anthropic", "hello").await;

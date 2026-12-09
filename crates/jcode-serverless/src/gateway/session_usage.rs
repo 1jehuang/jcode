@@ -30,6 +30,9 @@ pub struct SessionUsageSnapshot {
     /// Self-reported by the latest accepted turn. Absent for legacy clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
+    /// Self-reported submitting client OS, never inferred from the gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_os: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +148,7 @@ impl UsageRecords {
         session: &str,
         prompt: &str,
         client_version: Option<&str>,
+        client_os: Option<&str>,
         plan_title: Option<&str>,
     ) {
         let key = (tenant.to_owned(), session.to_owned());
@@ -157,6 +161,7 @@ impl UsageRecords {
                 runtime_version: None,
                 plan_title: None,
                 client_version: None,
+                client_os: None,
                 provider: None,
                 model: None,
                 tokens: None,
@@ -168,6 +173,7 @@ impl UsageRecords {
         record.row.last_prompt = preview(prompt, 160);
         record.row.runtime_version = Some(jcode_build_meta::semver().to_owned());
         record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
+        record.row.client_os = client_os.map(str::to_owned);
         record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
     }
@@ -194,6 +200,7 @@ impl UsageRecords {
         let row = SessionUsageSnapshot {
             runtime_version: previous.and_then(|p| p.row.runtime_version.clone()),
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
+            client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
@@ -242,6 +249,7 @@ mod tests {
         assert_eq!((legacy.input_tokens, legacy.output_tokens), (None, None));
         assert_eq!(legacy.last_prompt, None);
         assert_eq!(legacy.client_version, None);
+        assert_eq!(legacy.client_os, None);
         assert_eq!((legacy.plan_title, legacy.runtime_version), (None, None));
         let dir = tempfile::tempdir().unwrap();
         let mut records = UsageRecords::load(dir.path());
@@ -250,12 +258,21 @@ mod tests {
             "s",
             "  one\n\r\t\u{202e}\u{2069}two\u{2028}three\x1b ",
             Some("1.2.3"),
+            Some("macos"),
             Some(&format!("  {}\n😀", "字".repeat(85))),
         );
-        records.submitted("b", "s", &format!("{}😀", "字".repeat(53)), None, None);
+        records.submitted(
+            "b",
+            "s",
+            &format!("{}😀", "字".repeat(53)),
+            None,
+            None,
+            None,
+        );
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
+        assert_eq!(rows[0].client_os.as_deref(), Some("macos"));
         assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
         assert_eq!(
             rows[0].runtime_version,
@@ -265,7 +282,11 @@ mod tests {
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
         assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
-        records.submitted("a", "s", "\u{200f}\n", None, None);
+        records.submitted("a", "s", "\u{200f}\n", None, None, None);
+        assert_eq!(
+            UsageRecords::load(dir.path()).snapshot(true)[0].client_os,
+            None
+        );
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_version,
             None
