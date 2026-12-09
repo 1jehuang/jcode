@@ -122,6 +122,7 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         });
     }
     TurnUsage {
+        execution_env: None,
         model: attempts.last().map_or(model, |a| &a.model).to_owned(),
         tokens: input_tokens.and_then(|n| n.checked_add(output_tokens?)),
         input_tokens,

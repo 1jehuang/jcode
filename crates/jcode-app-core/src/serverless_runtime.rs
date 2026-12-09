@@ -919,7 +919,7 @@ pub async fn start_agent_gateway(
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
-            session.id = scoped;
+            session.id = scoped.clone();
             conversation::restore(&ctx, &session_id, &req, &mut session)?;
             session.model = Some(provider.model());
             session.reasoning_effort = provider.reasoning_effort();
@@ -949,13 +949,14 @@ pub async fn start_agent_gateway(
                 });
             let served = Arc::clone(&provider);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let (result, usage) = turn_usage::capture(
+            let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
                 conversation::execute(&mut agent),
             )
             .await;
             let mut result: TurnResult = result?;
+            usage.execution_env = remote_exec::selected_named_worker(&scoped).await;
             result.usage = Some(usage);
             result.served_account = served.serving_account_key();
             Ok(result)

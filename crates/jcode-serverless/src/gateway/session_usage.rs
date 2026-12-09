@@ -12,6 +12,9 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnUsage {
+    /// Executor-only metadata, never serialized in a tenant-facing turn.
+    #[serde(skip)]
+    pub execution_env: Option<String>,
     pub model: String,
     pub tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,6 +28,10 @@ pub struct TurnUsage {
 pub struct SessionUsageSnapshot {
     pub tenant_id: String,
     pub session_id: String,
+    /// Last named dispatch target observed online at a successful turn end.
+    /// Admin only. Not an attachment inventory or proof a tool ran there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_env: Option<String>,
     /// Latest accepted submission, independent of completed-turn telemetry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt: Option<String>,
@@ -148,6 +155,7 @@ impl UsageRecords {
                 let mut row = r.row.clone();
                 if !authenticated_admin {
                     row.last_prompt = None;
+                    row.execution_env = None;
                     row.plan_title = None;
                 }
                 row
@@ -170,6 +178,7 @@ impl UsageRecords {
                 tenant_id: tenant.into(),
                 session_id: session.into(),
                 last_prompt: None,
+                execution_env: None,
                 runtime_version: None,
                 stable_version_at_use: None,
                 plan_title: None,
@@ -212,6 +221,9 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
+            execution_env: usage
+                .and_then(|u| u.execution_env.clone())
+                .or_else(|| previous.and_then(|p| p.row.execution_env.clone())),
             stable_version_at_use: previous.and_then(|p| p.row.stable_version_at_use.clone()),
             runtime_version: previous.and_then(|p| p.row.runtime_version.clone()),
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
@@ -319,6 +331,7 @@ mod tests {
             provider: "anthropic".into(),
             count,
             usage: Some(TurnUsage {
+                execution_env: (tenant == "a" && count == 1).then(|| "station".into()),
                 model: "model".into(),
                 tokens,
                 input_tokens: Some(u64::MAX),
@@ -331,7 +344,13 @@ mod tests {
         rows.record(turn("c", 2, Some(1), Some(0.1)));
         let mut restored = UsageRecords::load(dir.path());
         restored.record(turn("a", 2, Some(2), None));
+        assert_eq!(
+            restored.snapshot(true)[0].execution_env.as_deref(),
+            Some("station")
+        );
+        assert_eq!(restored.snapshot(true)[1].execution_env, None);
         let rows = restored.snapshot(false);
+        assert_eq!(rows[0].execution_env, None);
         assert_eq!(
             (rows[0].input_tokens, rows[0].output_tokens),
             (None, Some(0))

@@ -146,6 +146,7 @@ mod tests {
             provider: "openai".into(),
             count: 1,
             usage: Some(TurnUsage {
+                execution_env: None,
                 model: "resolved".into(),
                 tokens: Some(8),
                 input_tokens: Some(4),

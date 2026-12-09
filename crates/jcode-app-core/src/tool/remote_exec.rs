@@ -210,11 +210,13 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let session_id = session_id.into();
-    let name = env_name
+    let announced = env_name
         .map(|n| sanitize_env_name(&n))
-        .filter(|n| !n.is_empty())
+        .filter(|n| !n.is_empty());
+    let name = announced
+        .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let (client, disconnected) = spawn_client_io(reader, writer, None);
+    let (client, disconnected) = spawn_client_io(reader, writer, None, announced);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -477,6 +479,7 @@ type PendingEnv = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<WorkerEnvInfo
 type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOutcome>>>>>;
 
 struct Client {
+    announced_name: Option<String>,
     frames: mpsc::UnboundedSender<Frame>,
     alive: Arc<AtomicBool>,
     pending: Pending,
@@ -514,6 +517,7 @@ fn spawn_client_io<R, W>(
     reader: R,
     mut writer: W,
     child: Option<tokio::process::Child>,
+    announced_name: Option<String>,
 ) -> (Arc<Client>, tokio::sync::oneshot::Receiver<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -638,6 +642,7 @@ where
 
     (
         Arc::new(Client {
+            announced_name,
             frames,
             alive,
             pending,
@@ -646,6 +651,16 @@ where
         }),
         disconnected,
     )
+}
+
+/// Observe the live dedicated client in the dispatch pool, without starting a
+/// worker or turning an anonymous slot's display label into a machine name.
+pub(crate) async fn selected_named_worker(session_id: &str) -> Option<String> {
+    let pool = CLIENTS.lock().await;
+    let client = pool.get(session_id)?;
+    (client.alive.load(Ordering::Relaxed) && !client.frames.is_closed())
+        .then(|| client.announced_name.clone())
+        .flatten()
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
@@ -685,7 +700,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let (client, _) = spawn_client_io(stdout, stdin, Some(child));
+    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None);
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }
