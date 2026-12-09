@@ -523,18 +523,24 @@ fn should_spawn_background_update_check(args: &Args) -> bool {
     )
 }
 
+fn is_background_update_excluded_command(command: &Option<Command>) -> bool {
+    match command {
+        Some(Command::Update { .. })
+        | Some(Command::Serve { .. })
+        | Some(Command::Server { .. })
+        | Some(Command::Acp) => true,
+        #[cfg(unix)]
+        Some(Command::ApiBridge { .. }) => true,
+        _ => false,
+    }
+}
+
 fn should_spawn_background_update_check_with_config(args: &Args, check_updates: bool) -> bool {
     check_updates
         && args.ssh.is_none()
         && !args.quiet
         && !args.no_update
-        && !matches!(
-            args.command,
-            Some(Command::Update { .. })
-                | Some(Command::Serve { .. })
-                | Some(Command::Server { .. })
-                | Some(Command::Acp)
-        )
+        && !is_background_update_excluded_command(&args.command)
         && args.resume.is_none()
 }
 
@@ -784,6 +790,22 @@ mod tests {
         assert!(matches!(args.command, Some(Command::Update { .. })));
         assert!(!should_spawn_background_update_check(&args));
         assert!(should_auto_install_update(&args));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_bridge_skips_background_update_checks() {
+        for argv in [
+            &["jcode", "api-bridge"][..],
+            &["jcode", "api-bridge", "--stdio"][..],
+        ] {
+            let args = parse_args(argv);
+            assert!(matches!(args.command, Some(Command::ApiBridge { .. })));
+            assert!(
+                !should_spawn_background_update_check_with_config(&args, true),
+                "api-bridge must not spawn background auto-updates that can exec-restart mid-stream ({argv:?})"
+            );
+        }
     }
 
     #[test]
