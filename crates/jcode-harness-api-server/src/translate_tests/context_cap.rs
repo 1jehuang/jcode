@@ -46,7 +46,3 @@ fn context_cap_requests_reply_broadcast_and_validate() {
         }
     ));
 }
-
-/// The account router's choice reaches remote clients so they can show which
-/// OAuth account a session bills against. A later event that omits the key
-/// keeps the known label, and an explicit null clears it.
