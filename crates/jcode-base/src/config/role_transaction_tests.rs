@@ -180,6 +180,79 @@ fn role_test_home_preserves_inherited_global_config() {
     );
 }
 
+fn assert_shared_role_read_error(shared_home: &std::path::Path) {
+    let _guard = crate::storage::lock_test_env();
+    let home = TestHome::new();
+    let original = "[agents]\nswarm_model = 'private-swarm'\nmemory_model = 'private-memory'\n[autoreview]\nmodel = 'private-review'\n[autojudge]\nmodel = 'private-judge'\n[ambient]\nmodel = 'private-ambient'\n[display]\ncentered = true\n";
+    std::fs::write(home.path(), original).unwrap();
+    crate::env::set_var("JCODE_GLOBAL_HOME", shared_home);
+
+    let loaded = Config::load();
+    assert_eq!(
+        [
+            loaded.agents.swarm_model.as_deref(),
+            loaded.agents.memory_model.as_deref(),
+            loaded.autoreview.model.as_deref(),
+            loaded.autojudge.model.as_deref(),
+            loaded.ambient.model.as_deref(),
+        ],
+        [
+            Some("private-swarm"),
+            Some("private-memory"),
+            Some("private-review"),
+            Some("private-judge"),
+            Some("private-ambient"),
+        ],
+        "read errors must retain every private role choice"
+    );
+    assert!(Config::load_strict().is_err());
+    assert!(loaded.display.centered);
+    assert_eq!(std::fs::read_to_string(home.path()).unwrap(), original);
+
+    let empty = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_GLOBAL_HOME", empty.path());
+    assert!(
+        Config::load_from_path(&empty.path().join("config.toml"))
+            .unwrap()
+            .is_none()
+    );
+    let absent = Config::load_strict().unwrap();
+    assert_eq!(
+        [
+            absent.agents.swarm_model,
+            absent.agents.memory_model,
+            absent.autoreview.model,
+            absent.autojudge.model,
+            absent.ambient.model,
+        ],
+        [None, None, None, None, None],
+        "a genuinely absent shared config still clears shared role overrides"
+    );
+    assert!(absent.display.centered);
+    assert_eq!(std::fs::read_to_string(home.path()).unwrap(), original);
+}
+
+#[test]
+fn shared_role_read_error_rejects_non_directory_home() {
+    let directory = tempfile::tempdir().unwrap();
+    let shared_home = directory.path().join("not-a-directory");
+    std::fs::write(&shared_home, "keep this file").unwrap();
+    assert_shared_role_read_error(&shared_home);
+    assert_eq!(
+        std::fs::read_to_string(shared_home).unwrap(),
+        "keep this file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_role_read_error_rejects_unreadable_parent() {
+    let directory = tempfile::tempdir().unwrap();
+    let shared_home = directory.path().join("loop");
+    std::os::unix::fs::symlink(&shared_home, &shared_home).unwrap();
+    assert_shared_role_read_error(&shared_home);
+}
+
 #[test]
 fn role_update_refuses_malformed_config_without_replacement() {
     let _guard = crate::storage::lock_test_env();

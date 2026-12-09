@@ -137,12 +137,17 @@ impl Config {
 
     /// Load one file without applying shared defaults or environment overrides.
     pub fn load_from_path(path: &std::path::Path) -> anyhow::Result<Option<Self>> {
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("Failed to read config file {}: {}", path.display(), e))?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "Failed to read config file {}: {}",
+                    path.display(),
+                    error
+                ));
+            }
+        };
         let mut config = toml::from_str::<Self>(&content).map_err(|e| {
             anyhow::anyhow!("Failed to parse config file {}: {}", path.display(), e)
         })?;
@@ -265,7 +270,13 @@ impl Config {
         let Some(global_home) = jcode_env::var_os("JCODE_GLOBAL_HOME") else {
             return Ok(());
         };
-        let path = PathBuf::from(global_home).join("config.toml");
+        let global_home = PathBuf::from(global_home);
+        anyhow::ensure!(
+            !global_home.is_file(),
+            "Shared agent defaults home is not a directory: {}",
+            global_home.display()
+        );
+        let path = global_home.join("config.toml");
         // Keep the absent-file case explicit for the swallowed-error guardrail.
         #[allow(clippy::manual_unwrap_or_default)]
         let global = match Self::load_from_path(&path)? {
