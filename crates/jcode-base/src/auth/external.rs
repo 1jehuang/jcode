@@ -249,6 +249,50 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
+pub(in crate::auth) fn has_approved_anthropic_refresh_token(refresh_token: &str) -> bool {
+    SOURCES.into_iter().any(|source| {
+        if !source_allowed(source) {
+            return false;
+        }
+        let Ok(value) = load_auth_value(source) else {
+            return false;
+        };
+        let matches_refresh = |entry: &Value| {
+            extract_oauth_tokens(source, entry)
+                .is_some_and(|tokens| tokens.refresh_token == refresh_token)
+        };
+        match (source, value.get("profiles").and_then(Value::as_object)) {
+            (ExternalAuthSource::OpenClaw, Some(profiles)) => {
+                profiles.iter().any(|(profile_id, entry)| {
+                    let provider = entry
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .or_else(|| profile_id.split(':').next());
+                    matches!(provider, Some("anthropic" | "claude")) && matches_refresh(entry)
+                })
+            }
+            (ExternalAuthSource::Hermes, _) => ["anthropic", "claude"].iter().any(|key| {
+                value
+                    .get("credential_pool")
+                    .and_then(|pool| pool.get(*key))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .chain(
+                        value
+                            .get("providers")
+                            .and_then(|providers| providers.get(*key)),
+                    )
+                    .any(matches_refresh)
+            }),
+            _ => ["anthropic", "claude"]
+                .iter()
+                .filter_map(|key| value.get(*key))
+                .any(matches_refresh),
+        }
+    })
+}
+
 pub fn source_has_anthropic_oauth(source: ExternalAuthSource) -> bool {
     source_contains_oauth_provider(source, &["anthropic", "claude"]).unwrap_or(false)
 }
@@ -387,12 +431,15 @@ fn load_api_key_from_source(source: ExternalAuthSource, env_key: &str) -> Option
     None
 }
 
-fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+fn load_auth_value(source: ExternalAuthSource) -> Result<Value> {
     let path = crate::storage::validate_external_auth_file(&source.path()?)?;
     let raw = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    let value: Value = serde_json::from_str(&raw)
-        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+fn load_auth_map(source: ExternalAuthSource) -> Result<HashMap<String, Value>> {
+    let value = load_auth_value(source)?;
     match source {
         ExternalAuthSource::OpenCode | ExternalAuthSource::Pi => {
             // Flat `provider -> credential` maps.

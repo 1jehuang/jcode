@@ -58,6 +58,7 @@ const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"mes
 
 #[tokio::test]
 async fn tenant_native_wire_preserves_images_tools_stream_and_token_isolation() {
+    let _auth = auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut tasks = Vec::new();
     for (token, oauth) in [("tenant-oauth", true), ("tenant-api", false)] {
         let (endpoint, server) = serve_once("200 OK", SSE, "text/event-stream");
@@ -125,6 +126,17 @@ async fn tenant_native_wire_preserves_images_tools_stream_and_token_isolation() 
             provider.set_model("claude-another-future-model").unwrap();
             assert_eq!(provider.model(), "claude-another-future-model");
             provider.invalidate_credentials().await;
+            let oauth_token = provider.get_oauth_access_token().await;
+            if oauth {
+                assert_eq!(oauth_token.unwrap(), (token.into(), true));
+            } else {
+                assert!(
+                    oauth_token
+                        .unwrap_err()
+                        .to_string()
+                        .contains("tenant credential is API key")
+                );
+            }
             assert_eq!(
                 provider.get_access_token().await.unwrap(),
                 (token.into(), oauth)
