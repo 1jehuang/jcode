@@ -6,7 +6,7 @@ const INPUT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(106, 213, 
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
 
-struct Columns([usize; 12]);
+struct Columns([usize; 14]);
 
 impl Columns {
     fn new(width: usize) -> Self {
@@ -21,7 +21,11 @@ impl Columns {
         };
         let os = if width >= 72 { 7 } else { 0 };
         let (hours, sub) = if width >= 180 { (16, 14) } else { (0, 0) };
-        let fixed = [status, email, versions, 13, 9, plan, os, dir, hours, sub];
+        let exec = if width >= 150 { 16 } else { 0 };
+        let hardware = if width >= 210 { 13 } else { 0 };
+        let fixed = [
+            status, email, versions, 13, 9, plan, os, dir, hours, sub, exec, hardware,
+        ];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         let route = free.div_ceil(2).min(38);
@@ -38,23 +42,53 @@ impl Columns {
             dir,
             hours,
             sub,
+            exec,
+            hardware,
         ])
     }
 
     fn accounts(width: usize) -> Self {
-        let os = if width >= 55 { 7 } else { 0 };
-        let status = if width >= 46 { 12 } else { 0 };
+        let os = if width >= 84 { 7 } else { 0 };
+        let status = if width >= 86 { 13 } else { 0 };
         let quota = if width >= 55 { 16 } else { 12 };
-        let sub = if width >= 55 { 14 } else { 10 };
-        let gaps = 2 + usize::from(os > 0) + usize::from(status > 0);
+        let sub = if width >= 55 { 12 } else { 8 };
+        let hardware = 12;
+        let gaps = 3 + usize::from(os > 0) + usize::from(status > 0);
         let email = width
-            .saturating_sub(os + status + quota + sub + gaps)
+            .saturating_sub(os + status + quota + sub + hardware + gaps)
             .min(45);
-        Self([status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub])
+        Self([
+            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware,
+        ])
+    }
+    fn environments(width: usize) -> Self {
+        let status = if width >= 82 { 14 } else { 0 };
+        let versions = if width >= 82 { 20 } else { 0 };
+        let dir = if width >= 105 { (width / 6).min(30) } else { 0 };
+        let os = 7;
+        let gaps = 2 + usize::from(status > 0) + usize::from(versions > 0) + usize::from(dir > 0);
+        let free = width.saturating_sub(status + versions + dir + os + gaps);
+        let email = (free / 2).min(36);
+        Self([
+            status,
+            email,
+            versions,
+            0,
+            0,
+            0,
+            0,
+            0,
+            os,
+            dir,
+            0,
+            0,
+            free - email,
+            0,
+        ])
     }
     fn row(
         &self,
-        cells: [&str; 12],
+        cells: [&str; 14],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -211,7 +245,9 @@ fn paired_versions_keep_order_and_unknowns() {
 fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
     let draw = |tokens, cost| {
         Columns::new(120).row(
-            ["ok", "", "", tokens, cost, "", "", "", "", "", "", ""],
+            [
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "",
+            ],
             120,
             false,
             GOOD,
@@ -320,6 +356,13 @@ fn quota_hours(seconds: u64) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SessionPage {
+    Activity,
+    Accounts,
+    Environments,
+}
+#[cfg(test)]
 pub(super) fn session_lines(
     snap: &GatewayStatusSnapshot,
     width: usize,
@@ -328,9 +371,19 @@ pub(super) fn session_lines(
     focused: bool,
     now: u64,
 ) -> Vec<Line<'static>> {
-    render_session_rows(snap, width, height, cursor, focused, now, false)
+    render_session_rows(
+        snap,
+        width,
+        height,
+        cursor,
+        focused,
+        now,
+        SessionPage::Activity,
+        None,
+    )
 }
 
+#[cfg(test)]
 pub(super) fn account_lines(
     snap: &GatewayStatusSnapshot,
     width: usize,
@@ -339,22 +392,32 @@ pub(super) fn account_lines(
     focused: bool,
     now: u64,
 ) -> Vec<Line<'static>> {
-    render_session_rows(snap, width, height, cursor, focused, now, true)
+    render_session_rows(
+        snap,
+        width,
+        height,
+        cursor,
+        focused,
+        now,
+        SessionPage::Accounts,
+        None,
+    )
 }
 
-fn render_session_rows(
+pub(super) fn render_session_rows(
     snap: &GatewayStatusSnapshot,
     width: usize,
     height: usize,
     cursor: usize,
     focused: bool,
     now: u64,
-    accounts: bool,
+    page: SessionPage,
+    host: Option<&AwsHostStatus>,
 ) -> Vec<Line<'static>> {
-    let columns = if accounts {
-        Columns::accounts(width)
-    } else {
-        Columns::new(width)
+    let columns = match page {
+        SessionPage::Activity => Columns::new(width),
+        SessionPage::Accounts => Columns::accounts(width),
+        SessionPage::Environments => Columns::environments(width),
     };
     let mut lines = vec![columns.row(
         [
@@ -370,6 +433,8 @@ fn render_session_rows(
             "DIR / REPO",
             "HOURS LEFT/TOTAL",
             "SUBSCRIPTION",
+            "EXEC ENV",
+            "EC2 EST $/H",
         ],
         width,
         true,
@@ -480,6 +545,13 @@ fn render_session_rows(
             Some((None, Some(total))) => format!("-/{}", quota_hours(total)),
             _ => "-".into(),
         };
+        let hardware = if columns.0[13] > 0 {
+            cost::tenant_compute_usd_per_hour(snap, host, tenant)
+                .map(|v| format!("${v:.5}"))
+                .unwrap_or_else(|| "-".into())
+        } else {
+            String::new()
+        };
         let mut line = columns.row(
             [
                 &label,
@@ -497,6 +569,10 @@ fn render_session_rows(
                 dir,
                 &quota,
                 entitlement.and_then(|e| e.plan.as_deref()).unwrap_or("-"),
+                usage
+                    .and_then(|u| u.execution_env.as_deref())
+                    .unwrap_or("-"),
+                &hardware,
             ],
             width,
             false,

@@ -9,6 +9,7 @@ mod cost;
 mod idle;
 mod runtime;
 mod session_columns;
+#[cfg(test)]
 use session_columns::session_lines;
 mod widgets;
 
@@ -40,7 +41,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · e environments · r refresh · q quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -53,7 +54,14 @@ impl Panel {
 
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
-            Self::Workers => &["Sessions", "Clients", "Workers", "Tenants", "Accounts"],
+            Self::Workers => &[
+                "Sessions",
+                "Clients",
+                "Workers",
+                "Tenants",
+                "Accounts",
+                "Environments",
+            ],
             Self::Runtime => &["AWS Host", "Vault", "Auth Proxy", "Endpoints", "Cost"],
         }
     }
@@ -109,6 +117,10 @@ impl View {
             KeyCode::Char('u') => {
                 self.focus = Panel::Workers;
                 self.tabs[0] = if self.tabs[0] == 4 { 0 } else { 4 };
+            }
+            KeyCode::Char('e') => {
+                self.focus = Panel::Workers;
+                self.tabs[0] = if self.tabs[0] == 5 { 0 } else { 5 };
             }
             KeyCode::Char('z') => self.zoom = !self.zoom,
             KeyCode::Char('r') => *refresh = true,
@@ -318,6 +330,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
+        tenant_hardware: None,
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
             tenant_id: "jeremy".into(),
             remaining_seconds: Some(153000),
@@ -336,6 +349,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             last_prompt: Some("Run the tests".into()),
             client_version: Some("1.5.0-dev".into()),
             client_os: Some("linux".into()),
+            execution_env: Some("demo-runner".into()),
             stable_version_at_use: Some("1.2.1".into()),
             runtime_version: Some("v1.2.1".into()),
             plan_title: Some("Test suite".into()),
@@ -653,19 +667,22 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
-    if tab == 0 || tab == 4 {
-        let render = if tab == 4 {
-            session_columns::account_lines
-        } else {
-            session_lines
+    if matches!(tab, 0 | 4 | 5) {
+        use session_columns::SessionPage;
+        let page = match tab {
+            4 => SessionPage::Accounts,
+            5 => SessionPage::Environments,
+            _ => SessionPage::Activity,
         };
-        lines = render(
+        lines = session_columns::render_session_rows(
             snap,
             w,
             inner.height.saturating_sub(1) as usize,
             cursor,
             focused,
             now_unix_s(),
+            page,
+            state.aws_host.as_ref(),
         );
     } else if tab == 1 {
         lines.push(fit_line(
@@ -1026,6 +1043,8 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
         vec![
             bold("u", HEADER),
             s(" accounts · ", MUTED),
+            bold("e", HEADER),
+            s(" env · ", MUTED),
             bold("tab", HEADER),
             s(" panel · ", MUTED),
             bold("h/l", HEADER),

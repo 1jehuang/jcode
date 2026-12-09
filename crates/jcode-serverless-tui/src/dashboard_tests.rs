@@ -88,10 +88,10 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
-        (KeyCode::Left, Panel::Workers, "Accounts"),
+        (KeyCode::Left, Panel::Workers, "Environments"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),
-        (KeyCode::Tab, Panel::Workers, "Accounts"),
+        (KeyCode::Tab, Panel::Workers, "Environments"),
         (KeyCode::BackTab, Panel::Runtime, "Vault"),
     ] {
         assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
@@ -223,7 +223,7 @@ fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan(
         let rows = session_columns::account_lines(&snap, w, 30, 0, false, now_unix_s());
         let line = rows
             .iter()
-            .find(|l| l.to_string().contains("Working"))
+            .find(|l| l.to_string().contains("Demo plan"))
             .unwrap()
             .to_string();
         assert!(
@@ -244,4 +244,24 @@ fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan(
         view.on_key(KeyCode::Char('u'), KeyModifiers::NONE, &mut false);
         assert_eq!(view.tabs[0], tab);
     }
+}
+
+#[test]
+fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_width() {
+    let snap = demo_snapshot();
+    let rows = session_columns::render_session_rows(
+        &snap,
+        58,
+        20,
+        0,
+        true,
+        now_unix_s(),
+        session_columns::SessionPage::Environments,
+        None,
+    );
+    assert!(rows[0].to_string().contains("EXEC ENV"));
+    assert!(rows.iter().any(|r| {
+        let text = r.to_string();
+        text.contains("Linux") && text.contains("demo-runner")
+    }));
 }
