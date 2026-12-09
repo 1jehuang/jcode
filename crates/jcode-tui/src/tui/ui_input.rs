@@ -414,44 +414,41 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
     }
 
     let pending_count = items.len();
-    let lines: Vec<Line> = items
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(i, (msg_type, msg))| {
-            let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
-            let distance = pending_count.saturating_sub(i);
-            let num_color = rainbow_prompt_color(distance);
-            let (indicator, indicator_color, msg_color, dim) = match msg_type {
-                QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
-                QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
-                QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
-            };
-            let mut msg_style = Style::default().fg(msg_color);
-            if dim {
-                msg_style = msg_style.dim();
-            }
-            Line::from(vec![
-                Span::styled(format!("{}", start_num + i), Style::default().fg(num_color)),
-                Span::raw(" "),
-                Span::styled(indicator, Style::default().fg(indicator_color)),
-                Span::raw(" "),
-                Span::styled(normalized_msg, msg_style),
-            ])
-        })
-        .collect();
-
-    let paragraph = if app.centered_mode() {
-        Paragraph::new(
-            lines
-                .iter()
-                .map(|line| line.clone().alignment(Alignment::Center))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        Paragraph::new(lines)
+    let Some(&(msg_type, msg)) = items.first() else {
+        return;
     };
-    frame.render_widget(paragraph, area);
+    let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let distance = pending_count;
+    let num_color = rainbow_prompt_color(distance);
+    let (indicator, indicator_color, msg_color, dim) = match msg_type {
+        QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
+        QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
+        QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
+    };
+    let mut msg_style = Style::default().fg(msg_color);
+    if dim {
+        msg_style = msg_style.dim();
+    }
+    let extra = if pending_count > 1 {
+        format!(" +{}", pending_count - 1)
+    } else {
+        String::new()
+    };
+    let preview = Line::from(vec![
+        Span::styled(format!("{start_num} "), Style::default().fg(num_color)),
+        Span::styled(indicator, Style::default().fg(indicator_color)),
+        Span::raw(" "),
+        Span::styled(normalized_msg, msg_style),
+    ]);
+    let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+        &preview,
+        usize::from(area.width).saturating_sub(extra.len()),
+    );
+    line.spans.push(Span::styled(extra, msg_style));
+    frame.render_widget(Paragraph::new(line).alignment(Alignment::Right), area);
 }
 
 fn format_stream_tokens(tokens: u64) -> String {
@@ -682,6 +679,13 @@ pub(super) fn live_processing_status_line(
         )),
     };
     let mut spans = match status.phase.as_str() {
+        "serverless_wait" => vec![
+            Span::styled(spinner, Style::default().fg(ai_color())),
+            Span::styled(
+                format!(" waiting for serverless reply… {elapsed} · no live token counts"),
+                Style::default().fg(dim_color()),
+            ),
+        ],
         "running" => {
             let mut spans = vec![
                 Span::styled(spinner, Style::default().fg(ai_color())),

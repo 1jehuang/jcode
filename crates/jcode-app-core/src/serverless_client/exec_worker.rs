@@ -20,6 +20,7 @@ struct State {
 }
 
 pub(super) struct ExecutionWorker {
+    pub(super) client_env: uuid::Uuid,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
 }
@@ -27,6 +28,7 @@ pub(super) struct ExecutionWorker {
 impl ExecutionWorker {
     pub(super) fn new(working_dir: PathBuf) -> Self {
         Self {
+            client_env: uuid::Uuid::new_v4(),
             state: Mutex::new(State {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
@@ -121,12 +123,14 @@ impl ExecutionWorker {
         let attachment = (gateway.clone(), grant.clone());
         let sid = session_id.clone();
         let dir = working_dir.clone();
+        let client_env = self.client_env;
         let mut worker = Worker(tokio::spawn(async move {
             crate::tool::remote_exec::connect_worker_to_gateway_ready(
                 &gateway,
                 &sid,
                 &grant,
                 Some(&dir),
+                client_env,
                 Some(ready_tx),
             )
             .await

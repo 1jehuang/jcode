@@ -85,12 +85,15 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let gw_addr = gw.addr().to_string();
     let grant_str = grant.expose().to_string();
     let ws_path = local_workspace.path().to_path_buf();
+    let client_env = uuid::Uuid::new_v4();
     let worker_task = tokio::spawn(async move {
-        let _ = remote_exec::connect_worker_to_gateway(
+        let _ = remote_exec::connect_worker_to_gateway_ready(
             &gw_addr,
             "s-reverse",
             &grant_str,
             Some(&ws_path),
+            client_env,
+            None,
         )
         .await;
     });
@@ -109,7 +112,11 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     );
 
     // 2. Send a live turn to /v1/sessions/s-reverse/turn.
-    let body = r#"{"prompt":"create marker.txt","provider":"anthropic"}"#;
+    let body = serde_json::json!({
+        "prompt": "create marker.txt", "provider": "anthropic",
+        "context": { "submitting_client_env": client_env.to_string() }
+    })
+    .to_string();
     let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
     let req = format!(
         "POST /v1/sessions/s-reverse/turn HTTP/1.1\r\nHost: localhost\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -134,6 +141,19 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     // 3. Verify the tool actually ran on the local machine's workspace!
     let written = std::fs::read_to_string(local_workspace.path().join("marker.txt")).unwrap();
     assert_eq!(written, "hello from reverse worker");
+
+    // The worker handshake and submitting turn agree. The gateway records the
+    // selected worker as local without exposing the tag in the tenant reply.
+    assert!(!resp.contains("execution_env_local"));
+    let record = std::fs::read_dir(storage_dir.path().join("gateway-session-usage"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    assert_eq!(record["row"]["execution_env_local"], true);
 
     remote_exec::unregister_session_worker(&scoped).await;
     worker_task.abort();

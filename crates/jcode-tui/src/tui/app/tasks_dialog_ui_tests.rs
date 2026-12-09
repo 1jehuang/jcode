@@ -9,10 +9,13 @@ fn live_tasks_down_opens_dialog_through_actual_input_and_rendering() {
     app.upsert_running_background_task("bg-task-dialog".into(), "sleep 40".into(), None);
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    app.queued_messages.push("queued-beside-tasks".into());
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 28)).unwrap();
     let screen = render_and_snap(&app, &mut terminal);
     assert!(screen.contains("Background tasks"), "{screen}");
     assert!(screen.contains("sleep 40"), "{screen}");
+    assert!(screen.contains("queued-beside-tasks"), "{screen}");
+    assert_eq!(app.queued_messages, ["queued-beside-tasks"]);
 }
 
 fn task_app() -> App {

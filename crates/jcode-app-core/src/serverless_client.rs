@@ -385,6 +385,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.route = selection.route;
         context.allow_account_failover = selection.allow_account_failover;
         context.reasoning_effort = selection.reasoning_effort;
@@ -1027,6 +1028,27 @@ fn served_oauth_label(account_key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+// Only explicit plan titles belong in turn metadata. Picker titles can fall
+// back to a lane name or other session content.
+fn turn_plan_title(session_id: &str) -> Option<String> {
+    // Session IDs can be supplied by the CLI and the todo store uses them as
+    // filenames. Only look up IDs accepted by the gateway.
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    bounded_plan_title(crate::todo::load_plan(session_id).ok()?.title.as_deref())
+}
+
+fn bounded_plan_title(title: Option<&str>) -> Option<String> {
+    let title = title?.trim();
+    (!title.is_empty()).then(|| title[..title.floor_char_boundary(256)].to_owned())
+}
+
 /// Like [`send_turn_with_context`], also returning the vault account key the
 /// gateway reports as having served the turn.
 async fn send_turn_detailed(
@@ -1066,9 +1088,12 @@ async fn send_turn_detailed(
     let resp = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
+        .header("x-jcode-client-os", std::env::consts::OS)
+        .header("x-jcode-client-version", jcode_build_meta::semver())
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
             prompt: prompt.to_string(),
+            plan_title: turn_plan_title(session_id),
             provider: provider.to_string(),
             context,
         })
@@ -1097,9 +1122,13 @@ async fn send_turn_detailed(
             );
         }
         let status = effective_turn_failure_status(status, &body);
-        if let Some(notice) = usage_notice::from_response(status, &body) {
-            // The next launch must reverify account entitlements after an
-            // upgrade instead of reusing a still-fresh free-tier grant.
+        let missing_account = status == reqwest::StatusCode::CONFLICT
+            && body.trim()
+                == "turn execution or persistence failed: selected serverless account is not in the uploaded vault";
+        let notice = usage_notice::from_response(status, &body);
+        if missing_account || notice.is_some() {
+            // A valid grant does not guarantee the tenant still has the same
+            // vault inventory. Force the next launch to exchange local routes.
             if let Some(path) = grant_cache_path()
                 && let Err(error) = std::fs::remove_file(path)
                 && error.kind() != std::io::ErrorKind::NotFound
@@ -1108,6 +1137,13 @@ async fn send_turn_detailed(
                     "could not invalidate serverless grant cache: {error}"
                 ));
             }
+        }
+        if missing_account {
+            anyhow::bail!(
+                "The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault."
+            );
+        }
+        if let Some(notice) = notice {
             anyhow::bail!("{notice}");
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());

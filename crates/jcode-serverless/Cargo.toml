@@ -5,7 +5,11 @@ edition = "2024"
 description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
 
 [dependencies]
+semver = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde"] }
+unicode-general-category = "1"
 jcode-provider-core = { path = "../jcode-provider-core" }
+jcode-build-meta = { path = "../jcode-build-meta" }
 jcode-env = { path = "../jcode-env" }
 zeroize = "1"
 tempfile = "3"
@@ -19,3 +23,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "time"] }
