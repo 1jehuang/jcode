@@ -24,7 +24,16 @@ use serde::{Deserialize, Serialize};
 pub const MAX_GATE_ATTEMPTS: u8 = 5;
 
 /// Automatic incomplete-todo follow-ups allowed for one unchanged open state.
-pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 3;
+pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 10;
+
+/// Visible only for pokes that consume the unchanged-work retry budget.
+pub fn incomplete_poke_notice(count: usize, attempts_used: u8) -> String {
+    let left = INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(attempts_used);
+    format!(
+        "👉 {count} incomplete todo{}. Auto-poke {attempts_used}/{INCOMPLETE_TODO_MAX_ATTEMPTS}: {left} left if todos stay unchanged. /poke off to stop.",
+        if count == 1 { "" } else { "s" }
+    )
+}
 
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +193,13 @@ impl Decision {
         }
     }
 
+    fn skipped(reason: impl std::fmt::Display) -> Self {
+        Self {
+            notice: Some(format!("Auto-poke skipped: {reason}")),
+            ..Self::default()
+        }
+    }
+
     fn with_effects(mut self, effects: TodoEffects) -> Self {
         self.effects = effects;
         self
@@ -297,6 +313,9 @@ impl FollowUpPolicy {
         if self.default_on && todos.iter().any(is_incomplete_todo) {
             self.armed = true;
         }
+        if !self.armed && todos.iter().any(is_incomplete_todo) {
+            return Decision::skipped("auto-poke is off. Use /poke on to enable it.");
+        }
         if !self.armed {
             return Decision::default();
         }
@@ -318,24 +337,35 @@ impl FollowUpPolicy {
         }
 
         let incomplete: Vec<&TodoItem> = todos.iter().filter(|t| is_incomplete_todo(t)).collect();
-        let actionable: Vec<&TodoItem> = incomplete
-            .iter()
-            .copied()
-            .filter(|todo| {
-                !todo_requires_user_auth(todo)
-                    && !todo
-                        .assigned_to
-                        .as_ref()
-                        .is_some_and(|id| snapshot.running_workers.contains(id))
-                    && !todo_goal_cannot_complete(todo, goals)
-                    && !todo_waits_on_running_task(todo, |id| {
-                        snapshot
-                            .running_background_tasks
-                            .iter()
-                            .any(|running| running == id)
-                    })
-            })
-            .collect();
+        let mut actionable = Vec::new();
+        let mut blockers = Vec::new();
+        for &todo in &incomplete {
+            let reason = if let Some(auth) = todo
+                .requires_user_auth
+                .as_ref()
+                .filter(|_| todo_requires_user_auth(todo))
+            {
+                format!("needs your authorization: {}", auth.reason.trim())
+            } else if let Some(worker) = todo
+                .assigned_to
+                .as_ref()
+                .filter(|id| snapshot.running_workers.contains(id))
+            {
+                format!("worker {worker} is running")
+            } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
+                format!("goal cannot be completed: {reason}")
+            } else if let Some(task) = todo
+                .waiting_on
+                .iter()
+                .find(|id| snapshot.running_background_tasks.contains(id))
+            {
+                format!("waiting for running task {task}")
+            } else {
+                actionable.push(todo);
+                continue;
+            };
+            blockers.push(format!("{}: {reason}", todo.content));
+        }
         let delivery_message = if actionable.is_empty() {
             crate::undelivered_goal_message(todos, goals)
         } else {
@@ -345,7 +375,7 @@ impl FollowUpPolicy {
             // Waiting is not resistance or completion. A completion wake will
             // re-enter the policy with fresh runtime facts and a fresh budget.
             self.incomplete_budget = IncompleteTodoBudget::default();
-            return Decision::default();
+            return Decision::skipped(blockers.join(". "));
         }
 
         if self.gate_digest_enabled && !todos.is_empty() && snapshot.long_session_review_due {
@@ -418,7 +448,12 @@ impl FollowUpPolicy {
         if ownership_needs_followup && self.last_ownership_fingerprint == ownership_fingerprint {
             // Already asked about this exact gap: keep the honest assessment
             // and stop rather than buy a turn that repeats the final answer.
-            return Decision::default().with_effects(effects);
+            return if incomplete.is_empty() {
+                Decision::default()
+            } else {
+                Decision::skipped("the delivery gap is unchanged after the previous reminder.")
+            }
+            .with_effects(effects);
         }
         if ownership_needs_followup && gate_budget_left {
             self.last_ownership_fingerprint = ownership_fingerprint;
@@ -507,9 +542,11 @@ impl FollowUpPolicy {
         let todos: Vec<_> = incomplete.iter().map(|todo| (*todo).clone()).collect();
         let message = build_actionable_poke_message(&todos);
         if !self.incomplete_budget.allow_follow_up(&todos) {
-            // Stop after three automatic retries without progress. Keep the
+            // Stop after repeated automatic retries without progress. Keep the
             // configured enablement so changed work can start a fresh budget.
-            return Decision::default();
+            return Decision::skipped(format!(
+                "open todos are unchanged after {INCOMPLETE_TODO_MAX_ATTEMPTS} automatic retries."
+            ));
         }
         // Open todos mean the model is iterating; gate exhaustion only trips
         // when the gate itself stops moving.
@@ -518,10 +555,7 @@ impl FollowUpPolicy {
         Decision::send(
             FollowUpKind::IncompleteTodos,
             message,
-            format!(
-                "👉 {count} incomplete todo{}. We poked it for you. /poke off to stop.",
-                if count == 1 { "" } else { "s" }
-            ),
+            incomplete_poke_notice(count, self.incomplete_budget.attempts),
         )
     }
 }
