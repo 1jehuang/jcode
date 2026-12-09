@@ -27,6 +27,12 @@ pub fn load_base_system_prompt(working_dir: Option<&Path>) -> String {
             }
         }
     }
+    if let Ok(mode_base) = jcode_env::var("JCODE_MODE_SYSTEM_PROMPT_REPLACE") {
+        let trimmed = mode_base.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
     DEFAULT_SYSTEM_PROMPT.to_string()
 }
 
@@ -87,6 +93,12 @@ pub fn load_swarm_prompt(working_dir: Option<&Path>) -> String {
             if !trimmed.is_empty() {
                 return trimmed.to_string();
             }
+        }
+    }
+    if let Ok(mode_swarm) = jcode_env::var("JCODE_MODE_SWARM_PROMPT") {
+        let trimmed = mode_swarm.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
     DEFAULT_SWARM_PROMPT.trim().to_string()

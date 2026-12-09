@@ -1,54 +1,52 @@
-# Declarative Agentic Modes (`[modes.<name>]`)
+# Agentic Modes (`[modes.<name>]`)
 
 `jcode` ships with built-in starter modes (`coding`, `research`, and `daily`) and lets you customize or add modes under `[modes.<name>]` in `config.toml`.
 
-## Usage
+Each mode bundles its own base prompt (dropping coding-only rules for non-coding domains), swarm parallelization topology, tool policy, MCP exposure mode, reasoning effort, and approval-gated tools.
 
-```sh
-# Built-in presets
+## Quick start
+
+```bash
 jcode --mode coding
 jcode --mode research
 jcode --mode daily
-
-# Explicit CLI flags always override mode defaults
-jcode --mode research --model gpt-6.2-sol --mcp-tools on-demand
 ```
 
-Harness API clients can also pass `"mode"` on `create_session`:
+## Built-in presets
 
-```json
-{"v":1,"id":2,"req":"create_session","mode":"research"}
-```
+| Mode | Purpose | Tool policy | Parallelization topology | Default effort |
+|---|---|---|---|---|
+| `coding` | Software engineering & implementation | Default full coding harness | Isolated implementation workers (default `swarm_prompt.md`) | User default |
+| `research` | Literature synthesis, empirical analysis, peer review, publishing, proposals & tenders | `full` + `mcp_tools = "on-demand"` | Fan-out/fan-in: parallel scouts, delegated coding workers for analysis scripts, independent verifiers | `high` |
+| `daily` | Project planning, fast email/calendar/session search, status reports & persuasive communication | Executive allow-list (`read`, `agentgrep`, `webfetch`, `websearch`, `gmail`, `calendar`, `schedule`, `memory`, `todo`, `conversation_search`, `session_search`, `batch`, `mcp`); blocks `bash`/`edit`/`write`/`apply_patch` | Fast, low-latency read-only batched lookups; external state stays read-only until approved | `medium` |
 
 ## Configuration (`config.toml`)
 
-User-defined `[modes.<name>]` entries merge cleanly onto built-in presets of the same name (or create brand-new custom modes):
-
 ```toml
+# Optional default mode when --mode is not passed
 default_mode = "coding"
 
+# Override fields on a built-in preset (unset fields are inherited)
 [modes.research]
-description = "Scientific research, literature synthesis & data analysis"
-mcp_tools = "on-demand"
 model = "gpt-6.2-astra"
-reasoning_effort = "medium"
-require_approval_tools = ["send_email", "git_push"]
 max_tokens = 250000
-system_prompt_append = """
-Prioritize verifiable measurements, exact file/data provenance, and
-reproducible commands. Never fabricate citations or metrics; state
-assumptions and uncertainty explicitly.
-"""
+require_approval_tools = ["send_email", "git_push"]
 
-[modes.daily]
-description = "Daily operations, email triage, scheduling & decision briefs"
-tool_allowlist = ["read", "agentgrep", "webfetch", "websearch"]
+# Define a custom mode
+[modes.editorial]
+description = "Manuscript review and proposal editing"
+read_only = true
 mcp_tools = "on-demand"
-require_approval_tools = ["send_email", "calendar_write", "bash"]
+reasoning_effort = "high"
+system_prompt_append = "Check every factual claim against primary sources."
 ```
 
-## Tool Ceiling & Safety Rules
+## Precedence
 
-- `read_only = true` intersects with `tool_allowlist` using the same ceiling rules as `docs/HARNESS_TOOL_POLICY.md` (`read`, `agentgrep`).
-- `require_approval_tools` lists canonical tool names that require explicit user confirmation before executing external side effects.
-- Leaving `default_mode` and `[modes.*]` unset preserves 100% of existing `jcode` behavior.
+1. Explicit CLI flags (`--model`, `--tools`, `--tool-profile`, `--mcp-tools`) and explicit project/global `.jcode/system-prompt.md` or `.jcode/swarm-prompt.md` files always take precedence.
+2. Active mode (`--mode <name>` or `default_mode`).
+3. Global defaults in `config.toml`.
+
+## Harness API
+
+`CreateSession` accepts an optional `mode` field (`Option<String>`) so desktop, mobile, and external harness clients can request a named mode when creating sessions.

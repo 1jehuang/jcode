@@ -133,8 +133,22 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.model = Some(model.to_string());
             }
         }
+        if let Some(effort) = mode_cfg.reasoning_effort.as_deref() {
+            if jcode_env::var_os("JCODE_OPENAI_REASONING_EFFORT").is_none() {
+                crate::env::set_var("JCODE_OPENAI_REASONING_EFFORT", effort);
+            }
+            if jcode_env::var_os("JCODE_ANTHROPIC_REASONING_EFFORT").is_none() {
+                crate::env::set_var("JCODE_ANTHROPIC_REASONING_EFFORT", effort);
+            }
+        }
+        if let Some(replace) = mode_cfg.system_prompt_replace.as_deref() {
+            crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_REPLACE", replace);
+        }
         if let Some(append) = mode_cfg.system_prompt_append.as_deref() {
             crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_APPEND", append);
+        }
+        if let Some(swarm_prompt) = mode_cfg.swarm_prompt_override.as_deref() {
+            crate::env::set_var("JCODE_MODE_SWARM_PROMPT", swarm_prompt);
         }
         if !mode_cfg.require_approval_tools.is_empty() {
             crate::env::set_var(

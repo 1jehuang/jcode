@@ -912,3 +912,48 @@ fn prompt_overlay_includes_active_agentic_mode_guidance_and_approval_policy() {
         assert!(size > 0);
     });
 }
+
+#[test]
+fn mode_replaces_default_base_and_swarm_prompts_without_overriding_user_files() {
+    with_prompt_guidance_home(|_home| {
+        let project = tempfile::TempDir::new().unwrap();
+        let prev_base = jcode_env::var_os("JCODE_MODE_SYSTEM_PROMPT_REPLACE");
+        let prev_swarm = jcode_env::var_os("JCODE_MODE_SWARM_PROMPT");
+
+        crate::env::set_var(
+            "JCODE_MODE_SYSTEM_PROMPT_REPLACE",
+            "## Identity\n\nCustom mode base prompt.",
+        );
+        crate::env::set_var(
+            "JCODE_MODE_SWARM_PROMPT",
+            "- Spawn parallel research scouts and verifiers.",
+        );
+
+        let base_from_mode = load_base_system_prompt(Some(project.path()));
+        let swarm_from_mode = load_swarm_prompt(Some(project.path()));
+
+        // Explicit project .jcode/system-prompt.md still takes precedence over mode base.
+        std::fs::create_dir(project.path().join(".jcode")).unwrap();
+        std::fs::write(
+            project.path().join(".jcode").join("system-prompt.md"),
+            "Explicit project override.",
+        )
+        .unwrap();
+        let base_from_file = load_base_system_prompt(Some(project.path()));
+
+        match prev_base {
+            Some(v) => crate::env::set_var("JCODE_MODE_SYSTEM_PROMPT_REPLACE", v),
+            None => crate::env::remove_var("JCODE_MODE_SYSTEM_PROMPT_REPLACE"),
+        }
+        match prev_swarm {
+            Some(v) => crate::env::set_var("JCODE_MODE_SWARM_PROMPT", v),
+            None => crate::env::remove_var("JCODE_MODE_SWARM_PROMPT"),
+        }
+
+        assert!(base_from_mode.contains("Custom mode base prompt."));
+        assert!(!base_from_mode.contains("Commit as you go."));
+        assert!(swarm_from_mode.contains("parallel research scouts"));
+        assert!(!swarm_from_mode.contains("Avoid reviewers"));
+        assert_eq!(base_from_file, "Explicit project override.");
+    });
+}

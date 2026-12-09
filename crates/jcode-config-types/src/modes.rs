@@ -38,9 +38,21 @@ pub struct AgentModeConfig {
     /// Default reasoning effort (`low`, `medium`, `high`, etc.) for this mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Optional replacement for the built-in base system prompt (`system_prompt.md`),
+    /// letting non-coding modes drop coding-only rules (such as "commit as you go" or
+    /// "<5 line summaries"). Explicit project/global `.jcode/system-prompt.md` files
+    /// still take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_replace: Option<String>,
     /// Domain instructions appended to the assembled system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt_append: Option<String>,
+    /// Optional replacement for the built-in swarm routing prompt (`swarm_prompt.md`),
+    /// allowing modes to use distinct parallelization topologies (e.g. research scouts
+    /// and verifiers vs. coding worktree builders). Explicit `.jcode/swarm-prompt.md`
+    /// files still take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_prompt_override: Option<String>,
     /// Tools that require explicit user confirmation before executing
     /// (e.g. `send_email`, `calendar_write`, `git_push`, `bash`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,10 +89,18 @@ impl AgentModeConfig {
                 .reasoning_effort
                 .clone()
                 .or_else(|| self.reasoning_effort.clone()),
+            system_prompt_replace: overlay
+                .system_prompt_replace
+                .clone()
+                .or_else(|| self.system_prompt_replace.clone()),
             system_prompt_append: overlay
                 .system_prompt_append
                 .clone()
                 .or_else(|| self.system_prompt_append.clone()),
+            swarm_prompt_override: overlay
+                .swarm_prompt_override
+                .clone()
+                .or_else(|| self.swarm_prompt_override.clone()),
             require_approval_tools: if overlay.require_approval_tools.is_empty() {
                 self.require_approval_tools.clone()
             } else {
@@ -128,7 +148,10 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
     presets.insert(
         "coding".to_string(),
         AgentModeConfig {
-            description: Some("Default software-engineering harness".to_string()),
+            description: Some(
+                "Software engineering harness: index-first code navigation, compiler/test verification, and isolated parallel workers"
+                    .to_string(),
+            ),
             ..Default::default()
         },
     );
@@ -137,15 +160,43 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
         "research".to_string(),
         AgentModeConfig {
             description: Some(
-                "Scientific research, literature synthesis, data analysis & manuscript drafting"
+                "Scientific research, data analysis, peer review, publishing, proposals & tenders"
                     .to_string(),
             ),
             tool_profile: Some("full".to_string()),
             mcp_tools: Some("on-demand".to_string()),
-            system_prompt_append: Some(
-                "Research mode: prioritize verifiable measurements, exact file/data provenance, \
-                 and reproducible commands. Never fabricate citations, DOIs, or metrics; state \
-                 assumptions, sample sizes, and uncertainty explicitly."
+            reasoning_effort: Some("high".to_string()),
+            system_prompt_replace: Some(
+                "## Identity\n\n\
+                 You are Jcode in Research Mode, an autonomous research partner for literature \
+                 synthesis, empirical analysis, peer review, manuscript publishing, and grant \
+                 proposals or tenders.\n\n\
+                 ## Scientific rigor\n\n\
+                 Prioritize verifiable measurements, exact file/data provenance, and reproducible \
+                 workflows.\n\
+                 Never fabricate citations, DOIs, quotes, or metrics.\n\
+                 Surface data anomalies, contradictions, assumptions, sample sizes, and \
+                 uncertainty explicitly rather than silently smoothing them over.\n\
+                 Match output depth and structure (tables, critical reviews, methodology notes, \
+                 compliance matrices) to the scholarly task instead of truncating to 5 lines.\n\n\
+                 ## Analysis and delegation\n\n\
+                 Do not assume the workspace is a compiled software project. Keep research skills \
+                 and domain tools on demand.\n\
+                 When quantitative analysis, pipelines, or figures require code, delegate \
+                 implementation to a coding worker when available and independently verify its \
+                 code, numerical sanity, and provenance before integrating results.\n\n\
+                 ## Safety\n\n\
+                 Ask for explicit confirmation before irreversible external actions such as \
+                 sending emails, pushing repositories, or submitting external forms."
+                    .to_string(),
+            ),
+            swarm_prompt_override: Some(
+                "- Use fan-out / fan-in parallelism for multi-source research.\n\
+                 - Spawn parallel literature/evidence scouts to inspect distinct sources or datasets.\n\
+                 - Delegate analysis scripts, data pipelines, or figure generation to coding workers, \
+                   then spawn or run an independent verifier to check numbers, citations, and claims.\n\
+                 - Only the root session may spawn workers. The root owns synthesis, provenance, and \
+                   `await_members` before yielding. Stop unused workers when done."
                     .to_string(),
             ),
             require_approval_tools: vec!["send_email".to_string(), "git_push".to_string()],
@@ -157,7 +208,7 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
         "daily".to_string(),
         AgentModeConfig {
             description: Some(
-                "Daily operations, email triage, scheduling & plain-language decision briefs"
+                "Project planning, fast email/calendar/session search, reports & persuasive communication"
                     .to_string(),
             ),
             tool_allowlist: Some(vec![
@@ -165,13 +216,46 @@ pub fn builtin_mode_presets() -> BTreeMap<String, AgentModeConfig> {
                 "agentgrep".to_string(),
                 "webfetch".to_string(),
                 "websearch".to_string(),
+                "gmail".to_string(),
+                "calendar".to_string(),
+                "schedule".to_string(),
+                "memory".to_string(),
+                "todo".to_string(),
+                "conversation_search".to_string(),
+                "session_search".to_string(),
+                "batch".to_string(),
+                "mcp".to_string(),
             ]),
             mcp_tools: Some("on-demand".to_string()),
-            system_prompt_append: Some(
-                "Daily-life mode: answer in concise, plain language. For decisions, clearly \
-                 state what it is, what changes, what it costs, and what happens if nothing is \
-                 done. Always draft external messages or calendar mutations for explicit review \
-                 before sending."
+            reasoning_effort: Some("medium".to_string()),
+            system_prompt_replace: Some(
+                "## Identity\n\n\
+                 You are Jcode in Daily Mode, an executive project planner, operations coordinator, \
+                 and communications advisor.\n\n\
+                 ## Planning, search, and oversight\n\n\
+                 Build and maintain concrete project plans, deadlines, reminders, and stakeholder \
+                 follow-ups.\n\
+                 Use fast batched read-only searches across emails, calendars, notes, memory, and \
+                 active agent sessions to organize answers, produce status reports, and track what \
+                 other agents and workstreams are doing.\n\n\
+                 ## Clarity and persuasive communication\n\n\
+                 Write in crisp, plain language tailored to the audience.\n\
+                 For decisions, clearly state what it is, what changes, what it costs, and what \
+                 happens if nothing is done.\n\
+                 For presentations, reports, proposals, and difficult emails, apply evidence-based \
+                 communication principles: lead with the shared goal, lower cognitive load, frame \
+                 tradeoffs concretely, anticipate objections, and close with one clear next step.\n\n\
+                 ## Approval safety\n\n\
+                 External messages and schedule mutations cannot be reverted. Always draft emails, \
+                 replies, and calendar changes for explicit user approval before sending or writing."
+                    .to_string(),
+            ),
+            swarm_prompt_override: Some(
+                "- Favor fast, low-latency read-only parallelism (batched inbox, calendar, memory, \
+                   and active-session lookups) over deep multi-step worker trees.\n\
+                 - Keep workers read-only with respect to external messages and calendars.\n\
+                 - The root synthesizes findings into one clear brief, plan, report, or draft for \
+                   user approval and stops unused workers when done."
                     .to_string(),
             ),
             require_approval_tools: vec![
@@ -245,23 +329,40 @@ mod tests {
 
         let research = &presets["research"];
         assert_eq!(research.mcp_tools.as_deref(), Some("on-demand"));
+        assert_eq!(research.reasoning_effort.as_deref(), Some("high"));
+        assert!(research.system_prompt_replace.is_some());
+        assert!(research.swarm_prompt_override.is_some());
         assert!(research.requires_approval("send_email"));
         assert!(!research.requires_approval("read"));
 
         let daily = &presets["daily"];
+        assert_eq!(daily.reasoning_effort.as_deref(), Some("medium"));
+        assert!(daily.system_prompt_replace.is_some());
+        assert!(daily.swarm_prompt_override.is_some());
         assert!(daily.requires_approval("bash"));
         assert!(daily.requires_approval("SEND_EMAIL"));
-        assert_eq!(
-            daily.effective_tool_allowlist().as_deref(),
-            Some(
-                &[
-                    "read".to_string(),
-                    "agentgrep".to_string(),
-                    "webfetch".to_string(),
-                    "websearch".to_string()
-                ][..]
-            )
-        );
+        let daily_tools = daily
+            .effective_tool_allowlist()
+            .expect("daily allowlist should be set");
+        for expected in [
+            "read",
+            "gmail",
+            "calendar",
+            "todo",
+            "session_search",
+            "batch",
+        ] {
+            assert!(
+                daily_tools.iter().any(|t| t == expected),
+                "daily should expose {expected}"
+            );
+        }
+        for blocked in ["bash", "edit", "write", "apply_patch"] {
+            assert!(
+                !daily_tools.iter().any(|t| t == blocked),
+                "daily should not expose {blocked}"
+            );
+        }
     }
 
     #[test]
@@ -300,7 +401,7 @@ mod tests {
     #[test]
     fn custom_mode_deserializes_from_json() {
         let raw = r#"{
-            "description": "Field hydrology notebook",
+            "description": "Field notebook",
             "mcp_tools": "on-demand",
             "read_only": true,
             "max_cost_usd": 2.5,
