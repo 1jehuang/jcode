@@ -14,7 +14,7 @@ impl Columns {
             72.. => (13, 0, 19, 10, 0),
             _ => (12, 0, 0, 0, 0),
         };
-        let fixed = [status, email, versions, 8, 9, plan, dir];
+        let fixed = [status, email, versions, 13, 9, plan, dir];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         let route = free.div_ceil(2).min(38);
@@ -22,7 +22,7 @@ impl Columns {
             status,
             email,
             versions,
-            8,
+            13,
             9,
             route,
             free - route,
@@ -98,14 +98,55 @@ fn paired_versions_keep_order_and_unknowns() {
     );
 }
 
-fn tokens(n: u64) -> String {
-    if n < 100_000_000 {
-        n.to_string()
-    } else if n < 1_000_000_000 {
-        format!("{:.1}M", n as f64 / 1e6)
-    } else {
-        format!("{:.1e}", n)
+/// Decimal units with at most three significant digits; carry 1000K into 1M.
+fn compact_tokens(n: u64) -> String {
+    if n < 1000 {
+        return n.to_string();
     }
+    let n = u128::from(n);
+    let mut scale = 1000u128;
+    for suffix in ["K", "M", "B", "T", "P", "E"] {
+        let whole = (n + scale / 2) / scale;
+        if whole < 1000 {
+            let tenths = (n * 10 + scale / 2) / scale;
+            return if tenths < 1000 && tenths % 10 != 0 {
+                format!("{}.{}{suffix}", tenths / 10, tenths % 10)
+            } else {
+                format!("{whole}{suffix}")
+            };
+        }
+        scale *= 1000;
+    }
+    unreachable!("u64 fits in exa units")
+}
+
+fn token_pair(input: Option<u64>, output: Option<u64>, total: Option<u64>) -> String {
+    if input.is_none() && output.is_none() {
+        return total
+            .map(|n| format!("{} total", compact_tokens(n)))
+            .unwrap_or_else(|| "-".into());
+    }
+    let side = |n: Option<u64>| n.map(compact_tokens).unwrap_or_else(|| "?".into());
+    format!("{}↑ {}↓", side(input), side(output))
+}
+
+#[test]
+fn token_pairs_use_decimal_units_and_never_guess_a_split() {
+    for (n, text) in [
+        (0, "0"),
+        (999, "999"),
+        (1000, "1K"),
+        (12_345, "12.3K"),
+        (999_499, "999K"),
+        (999_500, "1M"),
+        (1_250_000, "1.3M"),
+        (2_000_000_000, "2B"),
+        (u64::MAX, "18.4E"),
+    ] {
+        assert_eq!(compact_tokens(n), text);
+    }
+    assert_eq!(token_pair(Some(0), None, None), "0↑ ?↓");
+    assert_eq!(token_pair(None, None, Some(1200)), "1.2K total");
 }
 
 fn cost(n: f64) -> String {
@@ -221,7 +262,11 @@ pub(super) fn session_lines(
             (None, Some(m)) => m.into(),
             _ => "-".into(),
         };
-        let tokens = usage.and_then(|u| u.tokens).map(tokens);
+        let tokens = token_pair(
+            usage.and_then(|u| u.input_tokens),
+            usage.and_then(|u| u.output_tokens),
+            usage.and_then(|u| u.tokens),
+        );
         let cost = usage.and_then(|u| u.api_cost_usd).map(cost);
         let dir = snap
             .active_workers
@@ -240,7 +285,7 @@ pub(super) fn session_lines(
                 &label,
                 tenant_email(snap, tenant),
                 &versions,
-                tokens.as_deref().unwrap_or("-"),
+                &tokens,
                 cost.as_deref().unwrap_or("-"),
                 &route,
                 usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),

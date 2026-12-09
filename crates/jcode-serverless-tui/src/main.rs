@@ -319,6 +319,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             provider: Some("anthropic".into()),
             model: Some("sonnet".into()),
             tokens: Some(12840),
+            input_tokens: Some(12000),
+            output_tokens: Some(840),
             api_cost_usd: Some(0.083),
             last_prompt: Some("Run the tests".into()),
             client_version: Some("1.5.0-dev".into()),

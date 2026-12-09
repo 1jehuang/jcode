@@ -139,9 +139,9 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "TOKENS",
         "API EST $",
         "PROVIDER/MODEL",
-        "12840",
+        "12K↑ 840↓",
         "$0.083",
-        "anthropic/sonnet",
+        "anthropic/son",
         "LAST PROMPT",
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
@@ -163,10 +163,10 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     for value in [
         "TOKENS",
         "API EST $",
-        "12840",
+        "12K↑ 840↓",
         "$0.083",
-        "LAST PROMPT",
-        "Run the tes",
+        "LAST PRO",
+        "Run the",
     ] {
         assert!(narrow.contains(value), "{narrow}");
     }
@@ -206,7 +206,7 @@ fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
         .unwrap();
     assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
     assert!(!row.contains("Run the tests"));
-    assert!(!row.contains("sonnet") && !row.contains("12840") && !row.contains('$'));
+    assert!(!row.contains("sonnet") && !row.contains("12K↑ 840↓") && !row.contains('$'));
     assert!(
         row.split_whitespace()
             .collect::<Vec<_>>()

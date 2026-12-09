@@ -6,7 +6,7 @@ On replacement the dashboard leaves raw mode and the alternate screen, then exec
 
 ## Sessions card
 
-`TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `PROVIDER/MODEL` identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. Narrow terminals hide `DIR / REPO` first so usage stays visible.
+`TOKENS` uses `12K↑ 840↓` for 12,000 input and 840 output tokens. K, M and B mean thousand, million and billion. Older records with only a combined measurement show `total`, never an invented split. `TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `PROVIDER/MODEL` identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. Narrow terminals hide `DIR / REPO` first so usage stays visible.
 
 `LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session. On small terminals the directory and then the email column are hidden to keep the prompt and route visible.
 
