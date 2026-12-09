@@ -80,6 +80,10 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         let Some(working_dir) = working_dir.as_deref() else {
             continue;
         };
+        // Track every index-covered ID, even ones the cwd filter skips:
+        // the snapshot scan must not reread their snapshots and journals,
+        // which can be hundreds of MB for unrelated projects.
+        indexed.insert(session_id.clone());
         // The index is recency-ordered, not grouped by working dir, so
         // non-matches are skipped without ending the scan.
         if cwd_filter.is_some_and(|filter| filter != working_dir) {
@@ -107,7 +111,6 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
             updated_at: DateTime::from_timestamp_millis(updated_at_ms)
                 .unwrap_or(DateTime::UNIX_EPOCH),
         });
-        indexed.insert(session_id.clone());
     }
 
     for session in scan_session_store(cwd_filter, &indexed)? {
