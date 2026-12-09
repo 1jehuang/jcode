@@ -796,6 +796,10 @@ pub fn build_actionable_poke_message(actionable: &[TodoItem]) -> String {
             actionable.len() - GATE_NAMED_TODO_LIMIT
         ));
     }
+    if let Some(note) = throughput::imbalance_nudge(actionable) {
+        message.push_str("\n");
+        message.push_str(&note);
+    }
     wrap_auto_poke_reminder(&message)
 }
 
@@ -1055,3 +1059,4 @@ mod reminder_tests;
 mod tests;
 
 pub mod stages;
+pub mod throughput;
