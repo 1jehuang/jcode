@@ -1,8 +1,10 @@
 # Serverless Jcode
 
-Status: exploration with a working prototype of the execution seam, November
-2026. Nothing here is deployed. Each claim below is marked as measured,
-or as a proposal that still needs proof.
+Status: the shared gateway and worker protocol are implemented. The December 2026
+[elastic Linux sandbox canary](elastic-linux-sandbox.md) runs conventional Linux
+workers on demand on a single trusted Docker host. It is not a production pool or
+a migration of existing customers. The November measurements and AWS microVM
+design below give historical context and the direction for the managed service.
 
 ## Goal
 
