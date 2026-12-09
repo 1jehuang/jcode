@@ -653,6 +653,78 @@ fn no_serverless_overrides_serverless_default() {
 }
 
 #[cfg(unix)]
+#[test]
+fn serverless_repl_awaits_grant_exchange_and_propagates_denial() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let sandbox = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+            let _homes: Vec<_> = ["HOME", "JCODE_GLOBAL_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "CODEX_HOME"]
+                .into_iter()
+                .map(|key| jcode_env::EnvVarGuard::set(key, sandbox.root().join(key)))
+                .collect();
+            let _token = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-account-token");
+            let _test_session = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+            let _keychain = jcode_env::EnvVarGuard::set("JCODE_TEST_NO_KEYCHAIN", "1");
+            let _runtime = jcode_env::EnvVarGuard::remove(crate::serverless_client::SERVERLESS_RUNTIME_ENV);
+            let _grant = jcode_env::EnvVarGuard::remove(crate::serverless_client::SERVERLESS_GRANT_ENV);
+            let _socket = jcode_env::EnvVarGuard::capture("JCODE_SOCKET");
+            let previous_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                        let url = format!("http://{}", listener.local_addr().unwrap());
+                        let args = Args::try_parse_from([
+                            "jcode", "--serverless", "--serverless-url", &url,
+                            "--model", "openai-oauth@WORK:gpt-future", "repl",
+                        ]).unwrap();
+                        let startup = run_main(args);
+                        tokio::pin!(startup);
+                        for (path, status, body) in [
+                            ("GET /health ", "200 OK", r#"{"capabilities":["account_routing.v1"]}"#),
+                            ("POST /v1/auth/exchange ", "401 Unauthorized", "fixture-grant-denied"),
+                        ] {
+                            let (mut socket, _) = tokio::select! {
+                                biased;
+                                result = &mut startup => panic!("REPL finished before {path}: {result:?}"),
+                                accepted = listener.accept() => accepted.unwrap(),
+                            };
+                            let mut request = Vec::new();
+                            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                                let mut buffer = [0; 4096];
+                                let n = tokio::select! {
+                                    biased;
+                                    result = &mut startup => panic!("REPL finished before {path}: {result:?}"),
+                                    received = socket.read(&mut buffer) => received.unwrap(),
+                                };
+                                assert!(n > 0);
+                                request.extend_from_slice(&buffer[..n]);
+                            }
+                            assert!(std::str::from_utf8(&request).unwrap().starts_with(path));
+                            socket.write_all(format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len(),
+                            ).as_bytes()).await.unwrap();
+                        }
+                        let error = startup.await.unwrap_err();
+                        let message = format!("{error:#}");
+                        assert!(message.contains("serverless grant exchange failed"), "{message}");
+                        assert!(message.contains("fixture-grant-denied"), "{message}");
+                        assert!(!message.contains("refusing local provider initialization"), "{message}");
+                    }).await.unwrap();
+                });
+            SERVERLESS_SERVER_PENDING.store(previous_pending, std::sync::atomic::Ordering::SeqCst);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn serverless_api_startup_waits_for_owned_daemon() {
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -184,14 +184,16 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             }
             SERVERLESS_SERVER_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::startup_profile::mark("serverless_exchange_spawned");
-            // Interactive launches run exchange and boot in the background so
-            // the TUI paints immediately. API bridges await this same startup
-            // before accepting clients.
+            // REPL, headless runs and API bridges need the grant before inference setup.
             #[cfg(unix)]
             let interactive_background_boot = !headless_serverless_run
-                && !matches!(&args.command, Some(Command::ApiBridge { .. }));
+                && !matches!(
+                    &args.command,
+                    Some(Command::Repl | Command::ApiBridge { .. })
+                );
             #[cfg(not(unix))]
-            let interactive_background_boot = !headless_serverless_run;
+            let interactive_background_boot =
+                !headless_serverless_run && !matches!(&args.command, Some(Command::Repl));
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
@@ -227,15 +229,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 ));
                 Ok::<_, anyhow::Error>(())
             };
-            // API bridges and headless runs have no first-paint requirement.
-            // Await gateway readiness and propagate errors before accepting any
-            // inference work. Never race bootstrap with a local initializer.
-            #[cfg(unix)]
-            let await_startup =
-                headless_serverless_run || matches!(&args.command, Some(Command::ApiBridge { .. }));
-            #[cfg(not(unix))]
-            let await_startup = headless_serverless_run;
-            if await_startup {
+            if !interactive_background_boot {
                 await_serverless_startup(startup).await?;
                 SERVERLESS_SERVER_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
             } else {
