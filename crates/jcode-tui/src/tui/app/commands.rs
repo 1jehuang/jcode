@@ -366,6 +366,7 @@ pub(super) fn create_transfer_session_from_parent(
     child.messages.clear();
     child.compaction = compaction.map(std::sync::Arc::new);
     child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.inherit_provider_route(parent);

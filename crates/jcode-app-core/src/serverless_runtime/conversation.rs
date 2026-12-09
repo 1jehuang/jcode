@@ -206,6 +206,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
                 .join("\n")
         });
     Ok(TurnResult {
+        usage: None,
         served_account: None,
         response,
         context: Some(TurnContext {

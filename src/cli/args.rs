@@ -226,6 +226,10 @@ pub(crate) enum Command {
         #[arg(long = "account", id = "run_accounts", value_name = "LABEL_OR_EMAIL")]
         accounts: Vec<String>,
 
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -724,6 +728,10 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
+
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
 
         /// Require a serverless relay with native history and explicit Stop support.
         /// Older companions reject this flag before opening an unsafe relay.

@@ -96,6 +96,7 @@ impl RemoteConnection {
             .map(|session_id| session_id.to_string());
         conn.send_request(Request::Subscribe {
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,

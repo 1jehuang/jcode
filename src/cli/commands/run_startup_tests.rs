@@ -435,3 +435,23 @@ fn daemon_startup_selectors_never_read_local_auth_and_unsupported_commands_rejec
         .join()
         .unwrap();
 }
+
+#[test]
+fn run_entry_rejects_non_run_command_before_provider_startup() {
+    let _home = Home::new();
+    let error = futures::executor::block_on(crate::cli::commands::run_single_message_command(
+        &crate::cli::provider_init::ProviderChoice::Auto,
+        None,
+        None,
+        &crate::cli::args::Command::Connect,
+        &BTreeMap::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), "Expected a run command");
+    assert!(
+        !crate::storage::jcode_dir()
+            .unwrap()
+            .join("auth.json")
+            .exists()
+    );
+}

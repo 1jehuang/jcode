@@ -1802,22 +1802,6 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
 }
 
 #[derive(Debug, Serialize)]
-struct ModelListReport {
-    provider: String,
-    selected_model: String,
-    models: Vec<String>,
-    routes: Vec<ModelListRouteReport>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListRouteReport {
-    provider: String,
-    model: String,
-    method: String,
-    available: bool,
-}
-
-#[derive(Debug, Serialize)]
 struct RunCommandReport {
     session_id: String,
     provider: String,
@@ -2318,25 +2302,35 @@ Re-run with `--force` if you really want to stop the server.";
 /// Even when a daemon is available (or started on demand for swarm tools), it
 /// does not own this agent or receive its turns. Daemon-owned auto-poke applies
 /// only to daemon sessions, so these local loops must remain enabled here.
-pub async fn run_single_message_command(
+pub(super) async fn run_single_message_command(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
     resume_session: Option<&str>,
-    message: &str,
-    emit_json: bool,
-    emit_ndjson: bool,
+    command: &super::args::Command,
     pins: &std::collections::BTreeMap<String, crate::provider::AccountPin>,
 ) -> Result<()> {
-    let mut agent = run_startup::init_run_agent(
-        choice,
-        model,
-        resume_session,
-        emit_json || emit_ndjson,
-        pins,
-    )
-    .await?;
+    let super::args::Command::Run {
+        effort,
+        message,
+        json,
+        ndjson,
+        ..
+    } = command
+    else {
+        anyhow::bail!("Expected a run command");
+    };
+    let mut agent =
+        run_startup::init_run_agent(choice, model, resume_session, *json || *ndjson, pins).await?;
     let provider = agent.provider_handle();
-    run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await
+
+    if let Some(effort) = effort
+        && let Err(error) = agent.set_reasoning_effort(effort)
+    {
+        agent.mark_closed();
+        return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
+    }
+
+    run_single_message_with_agent(&mut agent, provider, message, *json, *ndjson).await
 }
 
 mod run_startup;

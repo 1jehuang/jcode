@@ -118,6 +118,8 @@ pub struct GatewayStatusSnapshot {
     pub working_sessions: Option<Vec<(String, String)>>,
     pub active_workers: Vec<WorkerSnapshot>,
     #[serde(default)]
+    pub session_usage: Vec<SessionUsageSnapshot>,
+    #[serde(default)]
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
@@ -300,6 +302,7 @@ pub(super) struct GatewayMetrics {
     pub(super) total_worker_connections: u64,
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
+    pub(super) session_usage: super::session_usage::UsageRecords,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -323,6 +326,7 @@ impl GatewayMetrics {
             total_worker_connections: 0,
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
+            session_usage: super::session_usage::UsageRecords::load(&storage_root),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
             closed_sessions: Self::load_closed(&storage_root),
@@ -446,7 +450,7 @@ impl GatewayMetrics {
         true
     }
 
-    pub(super) fn snapshot(&mut self) -> GatewayStatusSnapshot {
+    pub(super) fn snapshot(&mut self, authenticated_admin: bool) -> GatewayStatusSnapshot {
         let mut host =
             sample_host_resources(&mut self.prev_cpu, std::path::Path::new(&self.storage_root));
         host.disk_profile = self
@@ -496,6 +500,7 @@ impl GatewayMetrics {
             working_sessions: Some(self.cancellations.working_sessions()),
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
+            session_usage: self.session_usage.snapshot(authenticated_admin),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -562,7 +567,7 @@ mod closure_tests {
                 .is_some_and(|s| s > 0)
         );
         restored.worker_opened(worker("a"));
-        let snapshot = new().snapshot();
+        let snapshot = new().snapshot(false);
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();

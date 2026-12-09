@@ -2,7 +2,13 @@
 
 On Linux, the interactive dashboard checks its launch path once per second. Install a complete executable by atomic rename, or atomically retarget its launcher symlink. Updating a gateway or changing a timestamp does not restart the dashboard. Do not overwrite a running executable in place.
 
-On replacement the dashboard leaves raw mode and the alternate screen, then executes the new image in the same PID and terminal with the original arguments and environment. The single dashboard scroll position is carried across. A missing path is ignored. If exec fails, the old dashboard resumes and will not retry that inode. Install another replacement to retry. Dump mode and non-Linux systems do not watch for updates.
+On replacement the dashboard leaves raw mode and the alternate screen, then executes the new image in the same PID and terminal with the original arguments and environment. Card focus, selected tabs, cursors and zoom are carried across. A missing path is ignored. If exec fails, the old dashboard resumes and will not retry that inode. Install another replacement to retry. Dump mode and non-Linux systems do not watch for updates.
+
+## Sessions card
+
+`TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `PROVIDER/MODEL` identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. Narrow terminals hide `DIR / REPO` first so usage stays visible.
+
+`LAST PROMPT` is a single-line preview. A dash means the gateway did not provide a preview for that session. On small terminals the directory and then the email column are hidden to keep the prompt and route visible.
 
 ## Historical billing in Runtime → Cost
 

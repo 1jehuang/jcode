@@ -29,6 +29,8 @@ mod exact_route;
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+#[path = "serverless_runtime/turn_usage.rs"]
+mod turn_usage;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -792,6 +794,7 @@ impl ByokTenantProvider {
             &self.grant,
         )
         .await
+        .map(|stream| turn_usage::observe(model, stream))
     }
 }
 
@@ -941,7 +944,14 @@ pub async fn start_agent_gateway(
                 });
             let served = Arc::clone(&provider);
             let mut agent = Agent::new_with_session(provider, registry, session, None);
-            let mut result: TurnResult = conversation::execute(&mut agent).await?;
+            let (result, usage) = turn_usage::capture(
+                &req.provider,
+                &served.model(),
+                conversation::execute(&mut agent),
+            )
+            .await;
+            let mut result: TurnResult = result?;
+            result.usage = Some(usage);
             result.served_account = served.serving_account_key();
             Ok(result)
         })
