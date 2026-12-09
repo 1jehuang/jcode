@@ -198,11 +198,16 @@ impl DaemonSession {
     /// Notifications and KV-cache misses become conversation text only for
     /// clients without the notices capability; a notices-capable client
     /// receives a notice, which is legal outside a turn and must not wait for
-    /// the next prompt.
+    /// the next prompt. MemoryInjected follows the same rule: with notices it
+    /// maps to a legal notice (another client may run a turn on this session
+    /// while we idle), and without them it degrades to an agent message chunk
+    /// that must stay inside a turn.
     pub(super) fn event_carries_history(&self, event: &ServerEvent) -> bool {
         if matches!(
             event,
-            ServerEvent::Notification { .. } | ServerEvent::KvCacheMiss { .. }
+            ServerEvent::Notification { .. }
+                | ServerEvent::KvCacheMiss { .. }
+                | ServerEvent::MemoryInjected { .. }
         ) {
             return !self
                 .mapper
@@ -228,7 +233,6 @@ impl DaemonSession {
                 | ServerEvent::TextSuffixReplace { .. }
                 | ServerEvent::ReasoningDelta { .. }
                 | ServerEvent::GeneratedImage { .. }
-                | ServerEvent::MemoryInjected { .. }
                 | ServerEvent::ToolStart { .. }
                 | ServerEvent::ToolInput { .. }
                 | ServerEvent::ToolExec { .. }
