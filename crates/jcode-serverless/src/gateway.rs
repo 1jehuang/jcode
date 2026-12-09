@@ -22,6 +22,8 @@ mod disk;
 mod idle;
 mod inventory;
 mod metrics;
+mod session_usage;
+pub use session_usage::{SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
 pub use disk::DiskProfile;
@@ -57,6 +59,16 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
+/// Untrusted display metadata, never used to authorize or route a turn.
+pub const CLIENT_VERSION_HEADER: &str = "x-jcode-client-version";
+fn client_version(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+    .then_some(value)
+}
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
@@ -144,6 +156,8 @@ pub struct TurnContext {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TurnContext>,
@@ -153,6 +167,9 @@ pub struct TurnRequest {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnResult {
+    /// Provider measurements supplied by the trusted turn executor only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TurnUsage>,
     pub response: String,
     /// Complete post-turn native history, committed with the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +261,19 @@ pub struct GatewayHandlers {
 
 /// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
 /// from an interrupted reload or crash.
+#[cfg(unix)]
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    inventory::stored_sessions(storage_root)
+        .into_iter()
+        .filter_map(|(tenant, id)| {
+            let bytes = inventory::checkpoint_bytes(storage_root, &tenant, &id)?;
+            let cp: TurnCheckpoint = serde_json::from_slice(&bytes).ok()?;
+            (cp.tenant_id == tenant && cp.session_id == id && cp.in_flight).then_some(cp)
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
 pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
     let mut found = Vec::new();
     let tenants_dir = storage_root.join("tenants");
@@ -353,6 +383,7 @@ impl ServerlessGateway {
             let storage_root_bg = storage_root.clone();
             let proxy_endpoint_bg = proxy_endpoint.clone();
             let signer_bg = signer.clone();
+            let recovery_metrics = metrics.clone();
             tokio::spawn(async move {
                 for cp in recovered {
                     let tid = match TenantId::remote(&cp.tenant_id) {
@@ -376,8 +407,13 @@ impl ServerlessGateway {
                         }
                     };
                     let _turn = idle.track(ctx.tenant_id.as_key(), &cp.session_id, true);
-                    if let Err(error) = turns::resume_checkpoint(ctx, cp, &executor).await {
-                        eprintln!("gateway checkpoint recovery failed: {error:#}");
+                    match turns::resume_checkpoint(ctx, cp, &executor).await {
+                        Ok(turn) => recovery_metrics
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .session_usage
+                            .record(turn),
+                        Err(error) => eprintln!("gateway checkpoint recovery failed: {error:#}"),
                     }
                 }
             });
@@ -471,6 +507,8 @@ async fn handle_request(
     let mut workdir_header: Option<String> = None;
     let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
+    let mut version_header = None;
+    let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -517,6 +555,18 @@ async fn handle_request(
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
                 capabilities_header = Some(val.to_string());
+            } else if key == CLIENT_VERSION_HEADER {
+                let line_value = v
+                    .strip_suffix("\r\n")
+                    .or_else(|| v.strip_suffix('\n'))
+                    .unwrap_or(v);
+                let value = line_value.trim_matches([' ', '\t']);
+                version_header = if saw_client_version {
+                    None
+                } else {
+                    client_version(value).map(str::to_owned)
+                };
+                saw_client_version = true;
             } else if key == TURN_ID_HEADER {
                 turn_id_header = Some(val.to_string());
             } else if key == "content-length" {
@@ -584,7 +634,12 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot(
+            handlers
+                .admin_token
+                .as_ref()
+                .is_some_and(|t| !t.expose().is_empty()),
+        );
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
@@ -1088,6 +1143,7 @@ async fn handle_request(
                 session_id,
                 &body,
                 turn_id_header.as_deref(),
+                version_header.as_deref(),
                 handlers.turn_executor,
                 metrics,
             )

@@ -1,4 +1,5 @@
 //! Register session MCP tools while retaining unchanged server connections.
+use super::mcp_registration::notify_client;
 use super::*;
 
 pub(super) struct RegisteredMcpManager {
@@ -73,7 +74,7 @@ impl Registry {
             (Arc::new(RwLock::new(fresh)), None)
         };
         *current = Some(RegisteredMcpManager {
-            session_id: session_key,
+            session_id: session_key.clone(),
             working_dir: context_dir,
             pooled,
             manager: Arc::clone(&mcp_manager),
@@ -101,7 +102,7 @@ impl Registry {
 
         drop(current);
         let registry = self.clone();
-        registry.finish_mcp_registration(mcp_manager, fresh, mcp_tool, event_tx)
+        registry.finish_mcp_registration(mcp_manager, fresh, mcp_tool, event_tx, session_key)
     }
 
     async fn finish_mcp_registration(
@@ -110,6 +111,7 @@ impl Registry {
         fresh: Option<crate::mcp::McpManager>,
         mcp_tool: Arc<dyn Tool>,
         mut event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+        session_id: Option<String>,
     ) {
         if let Some(fresh) = fresh {
             let mut manager = mcp_manager.write().await;
@@ -261,6 +263,8 @@ impl Registry {
                     .collect();
                 // Handshakes must advance even while publication waits behind a writer.
                 // Dropping this pump cancels its unfinished connection tasks.
+                let mut failed_servers: std::collections::BTreeSet<_> =
+                    configs.iter().map(|(name, _)| name.clone()).collect();
                 let mut connections = tokio::task::JoinSet::new();
                 for (name, config) in configs {
                     let manager = Arc::clone(&mcp_manager);
@@ -346,6 +350,7 @@ impl Registry {
                         // Drain owned handshakes so shared pool leaders still finish.
                         continue;
                     }
+                    failed_servers.remove(&name);
                     let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
 
                     let refresh_ms = handler_start.elapsed().as_millis();
@@ -389,7 +394,38 @@ impl Registry {
                         }
                     }
                 }
+                if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+                    let current = registry.tools.read().await;
+                    if current
+                        .get("mcp")
+                        .is_some_and(|current| Arc::ptr_eq(current, &mcp_tool))
+                    {
+                        notify_client(
+                            &tx,
+                            crate::protocol::ServerEvent::McpReady {
+                                session_id,
+                                tool_count: server_counts.values().sum(),
+                                failed_servers: failed_servers.into_iter().collect(),
+                            },
+                        );
+                    }
+                }
             });
+        } else if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+            let current = self.tools.read().await;
+            if current
+                .get("mcp")
+                .is_some_and(|current| Arc::ptr_eq(current, &mcp_tool))
+            {
+                notify_client(
+                    &tx,
+                    crate::protocol::ServerEvent::McpReady {
+                        session_id,
+                        tool_count: 0,
+                        failed_servers: Vec::new(),
+                    },
+                );
+            }
         }
     }
 }

@@ -3,9 +3,10 @@ use super::*;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-#[tokio::test]
-async fn retired_registration_finishes_shared_startup_without_stale_aliases() {
+#[test]
+fn retired_registration_finishes_shared_startup_without_stale_aliases() {
     let _guard = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
     let dir = tempfile::tempdir().unwrap();
     let _home = jcode_env::EnvVarGuard::set("HOME", dir.path());
     let _jcode_home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
@@ -56,9 +57,10 @@ for line in sys.stdin:
     let config = crate::mcp::McpConfig::load_for_dir(Some(dir.path()));
     let pool = Arc::new(crate::mcp::SharedMcpPool::new(config.clone()));
     let registry = Registry::empty();
+    let (retired_tx, mut retired_rx) = tokio::sync::mpsc::unbounded_channel();
     registry
         .register_mcp_tools_for_dir(
-            None,
+            Some(retired_tx),
             Some(pool.clone()),
             Some("retired".into()),
             Some(dir.path().to_path_buf()),
@@ -124,10 +126,17 @@ for line in sys.stdin:
         );
     }
 
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(event) = retired_rx.recv().await {
+            assert!(!matches!(event, crate::protocol::ServerEvent::McpReady { .. }),
+                "retired registration must not publish readiness");
+        }
+    }).await.expect("retired observer must close after owned handshakes drain");
     let other = Registry::empty();
+    let (other_tx, mut other_rx) = tokio::sync::mpsc::unbounded_channel();
     other
         .register_mcp_tools_for_dir(
-            None,
+            Some(other_tx),
             Some(pool.clone()),
             Some("other".into()),
             Some(dir.path().to_path_buf()),
@@ -168,5 +177,17 @@ for line in sys.stdin:
             "shared process must not restart"
         );
     }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(event) = other_rx.recv().await {
+            if let crate::protocol::ServerEvent::McpReady { session_id, tool_count, failed_servers } = event {
+                assert_eq!(session_id, "other");
+                assert_eq!(tool_count, 2);
+                assert!(failed_servers.is_empty());
+                return;
+            }
+        }
+        panic!("current registration closed before readiness");
+    }).await.expect("current registration must publish readiness after shared startup");
     pool.disconnect_all().await;
+    });
 }

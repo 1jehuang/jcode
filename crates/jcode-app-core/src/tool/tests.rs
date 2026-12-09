@@ -1908,3 +1908,6 @@ mod touched_path_tests;
 
 #[path = "session_mcp_tests.rs"]
 mod session_mcp_tests;
+
+#[path = "creation_policy_tests.rs"]
+mod creation_policy_tests;

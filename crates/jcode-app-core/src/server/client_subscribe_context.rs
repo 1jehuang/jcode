@@ -131,3 +131,23 @@ pub(super) async fn record_session_mcp_servers(
     };
     crate::session_env::set_session_mcp_servers(session_id, servers);
 }
+
+pub(super) async fn apply_creation_overrides(
+    agent: &Mutex<Agent>,
+    provisional: bool,
+    target: Option<&str>,
+    tool_allowlist: Option<Vec<String>>,
+    prompt: Option<&str>,
+) -> anyhow::Result<()> {
+    if let Some(names) = tool_allowlist {
+        anyhow::ensure!(
+            provisional && target.is_none(),
+            "Tool restrictions require a fresh session"
+        );
+        agent.lock().await.set_creation_tool_allowlist(names)?;
+    }
+    if let Some(prompt) = new_session_system_prompt(provisional, target, prompt) {
+        agent.lock().await.set_system_prompt(prompt);
+    }
+    Ok(())
+}

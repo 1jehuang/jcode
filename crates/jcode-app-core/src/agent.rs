@@ -306,6 +306,7 @@ impl Agent {
             allowed_tools.clone(),
             disabled_tools.clone(),
         );
+        crate::tool::install_creation_ceiling(&session.id, session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
             provider,

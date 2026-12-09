@@ -39,9 +39,22 @@ fn all_tenant_tables_render_email_instead_of_opaque_ids() {
         last_fetch_unix_s: 0,
         poll_count: 1,
     };
-    let output = dump(&View::default(), &state, 120, 120).unwrap();
-    assert!(output.contains("operator@example.com"));
-    assert!(!output.contains("opaque-private-id"));
+    for (panel, tab) in [
+        (Panel::Workers, 0),
+        (Panel::Workers, 1),
+        (Panel::Workers, 2),
+        (Panel::Runtime, 1),
+    ] {
+        let mut view = View {
+            focus: panel,
+            zoom: true,
+            ..View::default()
+        };
+        view.tabs[panel as usize] = tab;
+        let output = dump(&view, &state, 120, 34).unwrap();
+        assert!(output.contains("operator@example.com"), "{output}");
+        assert!(!output.contains("opaque-private-id"));
+    }
     state.snapshot.as_mut().unwrap().vault[0].email = None;
     let output = dump(&View::default(), &state, 120, 34).unwrap();
     assert!(output.contains("Email unavailable"));
@@ -53,7 +66,7 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     let mut snap = demo_snapshot();
     snap.closed_sessions[0].closed_at_unix_s = Some(100);
     snap.recent_turns[0].session_id = "legacy_session".into();
-    let rows: Vec<_> = session_lines(&snap, 90, 40, 0, true, 225)
+    let rows: Vec<_> = session_lines(&snap, 170, 40, 0, true, 225)
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -67,13 +80,26 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
     assert_eq!(scrolled.len(), 2);
     let last = scrolled[1].to_string();
-    assert!(
-        last.contains("Offline") && last.contains("unknown"),
-        "{last}"
-    );
+    assert!(last.contains("Offline") && last.contains("(?)"), "{last}");
 }
 
 #[test]
+fn keyboard_focus_cycles_between_sessions_and_runtime() {
+    let mut view = View::default();
+    let mut refresh = false;
+    for (key, panel, tab) in [
+        (KeyCode::Left, Panel::Workers, "Tenants"),
+        (KeyCode::Tab, Panel::Runtime, "AWS Host"),
+        (KeyCode::Right, Panel::Runtime, "Vault"),
+        (KeyCode::Tab, Panel::Workers, "Tenants"),
+        (KeyCode::BackTab, Panel::Runtime, "Vault"),
+    ] {
+        assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
+        assert_eq!(view.focus, panel);
+        assert_eq!(panel.tabs()[view.tabs[panel as usize]], tab);
+    }
+}
+
 #[test]
 fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let state = DashboardState {
@@ -100,43 +126,91 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let wide = dump(&view, &state, 120, 34).unwrap();
     assert!(wide.contains("Jcode Serverless Runtime"));
     assert!(wide.contains("Workers"));
-    let full = dump(&view, &state, 120, 120).unwrap();
-    for name in [
-        "Sessions",
-        "Clients",
-        "Workers",
-        "Tenants",
-        "AWS Host",
-        "Vault",
-        "Auth Proxy",
-        "Endpoints",
-        "Cost",
-        "DIR / REPO",
-        "/home/jeremy/jcode",
+    assert!(wide.contains("Sessions · Clients · Workers · Tenants"));
+    assert!(!wide.contains("Turns · Latency"));
+    let sessions_border = wide
+        .lines()
+        .find(|line| line.contains("Sessions ·"))
+        .unwrap();
+    assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(119));
+    assert!(wide.contains("AWS Host"));
+    assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "PROVIDER/MODEL",
+        "12K↑ 840↓",
+        "$0.083",
+        "anthropic/son",
+        "LAST PROMPT",
+        "RUNTIME/CLIENT",
+        "1.2.1/1.5.0-dev",
+        "PLAN TITLE",
+        "Test suite",
+        "1.5.0-dev",
+        "Runtime v1.2.2",
+        "Run the tests",
     ] {
-        assert!(full.lines().any(|l| l.contains(name)));
+        assert!(wide.contains(value), "{value}: {wide}");
     }
-    let mut scrolled = View::default();
-    scrolled.on_key(KeyCode::End, KeyModifiers::NONE, &mut false);
-    assert!(dump(&scrolled, &state, 60, 24).unwrap().contains("Cost"));
+    assert!(wide.contains("Disk Profile: storage 384KiB · logs 32.0MiB · runtime 96.0MiB"));
     assert!(wide.contains("jeremy@example.com"));
     assert_eq!(wide.lines().count(), 34);
 
     // Narrow terminal: must still render exact line count with zero wrapping panics.
     let narrow = dump(&view, &state, 60, 24).unwrap();
     assert_eq!(narrow.lines().count(), 24);
+    for value in [
+        "TOKENS",
+        "API EST $",
+        "12K↑ 840↓",
+        "$0.083",
+        "LAST PRO",
+        "Run the",
+    ] {
+        assert!(narrow.contains(value), "{narrow}");
+    }
 
     let mut state = state;
     let snap = state.snapshot.as_mut().unwrap();
     let mut legacy = serde_json::to_value(&*snap).unwrap();
+    legacy["session_usage"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("last_prompt");
+    let old: GatewayStatusSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(old.session_usage[0].last_prompt.is_none());
+    legacy.as_object_mut().unwrap().remove("session_usage");
     legacy["host"]
         .as_object_mut()
         .unwrap()
         .remove("disk_profile");
     *snap = serde_json::from_value(legacy).unwrap();
+    assert!(snap.session_usage.is_empty());
     assert!(
-        dump(&view, &state, 120, 120)
+        dump(&view, &state, 120, 34)
             .unwrap()
             .contains("Disk Profile: Unavailable")
+    );
+}
+
+#[test]
+fn missing_accounting_is_not_zero_or_borrowed_from_another_tenant() {
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].tenant_id = "another-tenant".into();
+    let rows = session_lines(&snap, 140, 20, 0, false, now_unix_s());
+    let row = rows
+        .iter()
+        .map(ToString::to_string)
+        .find(|s| s.contains("Working"))
+        .unwrap();
+    assert!(row.contains("anthropic")); // Legacy fallback: last turn's provider only.
+    assert!(!row.contains("Run the tests"));
+    assert!(!row.contains("sonnet") && !row.contains("12K↑ 840↓") && !row.contains('$'));
+    assert!(
+        row.split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(3)
+            .any(|v| v == ["-", "-", "anthropic"])
     );
 }

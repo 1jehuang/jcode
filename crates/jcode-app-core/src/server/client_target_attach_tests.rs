@@ -49,6 +49,7 @@ impl Drop for Home {
 fn subscribe(target: &str) -> Request {
     Request::Subscribe {
         system_prompt: None,
+        tool_allowlist: None,
         supports_pdf_panels: false,
         supports_user_response: false,
         supports_server_failover: false,
