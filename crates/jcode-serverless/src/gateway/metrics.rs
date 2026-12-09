@@ -98,6 +98,8 @@ pub struct VaultTenantSummary {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_hardware: Option<TenantHardwareSnapshot>,
     pub ok: bool,
     #[serde(default)]
     pub version: String, // Deployment revision retained for existing status consumers.
@@ -296,6 +298,7 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) hardware: super::hardware::Hardware,
     pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
     pub(super) proxy_endpoint: String,
@@ -324,6 +327,7 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            hardware: Default::default(),
             idle: Default::default(),
             started_at: Instant::now(),
             proxy_endpoint,
@@ -485,6 +489,10 @@ impl GatewayMetrics {
             }
         };
         GatewayStatusSnapshot {
+            tenant_hardware: authenticated_admin.then(|| {
+                self.hardware
+                    .snapshot(std::path::Path::new(&self.storage_root))
+            }),
             ok: true,
             version,
             runtime_semver: Some(jcode_build_meta::semver().to_owned()),

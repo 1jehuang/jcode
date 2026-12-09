@@ -25,4 +25,4 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "time"] }

@@ -19,6 +19,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 mod cancellation;
 mod disk;
+mod hardware;
+pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
 mod metrics;
@@ -386,7 +388,7 @@ impl ServerlessGateway {
         storage_root: PathBuf,
         proxy_endpoint: String,
         signer: TenantGrantSigner,
-        handlers: GatewayHandlers,
+        mut handlers: GatewayHandlers,
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
@@ -405,6 +407,10 @@ impl ServerlessGateway {
         if !cfg!(test) {
             initial_metrics.session_usage.start_release_refresh();
         }
+        handlers.turn_executor = handlers
+            .turn_executor
+            .take()
+            .map(|executor| initial_metrics.hardware.wrap(executor));
         initial_metrics.idle = idle.clone();
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));

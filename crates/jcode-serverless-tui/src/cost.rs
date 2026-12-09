@@ -26,6 +26,49 @@ fn rate(
         .then_some((0.0208, "AWS Price List · 2026-12-03 · SKU QA3NBPZEQKZ2K9AR"))
 }
 
+/// Partial allocation of the bundled compute rate, never an additional CPU charge.
+pub(super) fn tenant_compute_usd_per_hour(
+    snapshot: &super::GatewayStatusSnapshot,
+    host: Option<&AwsHostStatus>,
+    tenant: &str,
+) -> Option<f64> {
+    tenant_allocation(
+        snapshot.tenant_hardware.as_ref()?,
+        host?,
+        tenant,
+        jcode_env::var_os(RATE_ENV).as_deref(),
+    )
+}
+
+fn tenant_allocation(
+    hw: &jcode_serverless::gateway::TenantHardwareSnapshot,
+    host: &AwsHostStatus,
+    tenant: &str,
+    configured: Option<&std::ffi::OsStr>,
+) -> Option<f64> {
+    if hw.turn_cpu_window_secs? == 0
+        || host.state != "running"
+        || hw.instance_id.as_ref()? != host.instance_id.as_ref()?
+    {
+        return None;
+    }
+    let (usd, _) = rate(&host.region, host.instance_type.as_deref()?, configured)?;
+    let sum = hw
+        .turn_cpu_host_shares
+        .values()
+        .try_fold(0.0, |s, &v| (0.0..=1.0).contains(&v).then_some(s + v))?;
+    if sum > 1.0 + 1e-12 {
+        return None;
+    }
+    Some(
+        usd * hw
+            .turn_cpu_host_shares
+            .get(tenant)
+            .copied()
+            .unwrap_or_default(),
+    )
+}
+
 pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
     host.instance_id.as_ref()?;
     let (usd, _) = rate(
@@ -82,6 +125,38 @@ mod tests {
         assert!(rate("us-west-2", "t3.small", None).is_none());
         assert!(rate("us-east-1", "t3.micro", None).is_none());
         assert!(lines(None, 80)[1].to_string().contains("unavailable"));
+    }
+    #[test]
+    fn allocation_needs_matching_running_host_rate_and_bounded_measurements() {
+        use jcode_serverless::gateway::TenantHardwareSnapshot;
+        let mut host = AwsHostStatus {
+            region: "r".into(),
+            state: "running".into(),
+            instance_id: Some("i-test".into()),
+            instance_type: Some("t".into()),
+            public_ip: None,
+            az: None,
+            name: None,
+            detail: String::new(),
+        };
+        let mut hw = TenantHardwareSnapshot {
+            instance_id: host.instance_id.clone(),
+            turn_cpu_window_secs: Some(10),
+            turn_cpu_host_shares: [("a".into(), 0.1), ("b".into(), 0.2)].into(),
+            ..Default::default()
+        };
+        let rate = Some("r:t:2".as_ref());
+        assert_eq!(tenant_allocation(&hw, &host, "a", rate), Some(0.2));
+        assert_eq!(tenant_allocation(&hw, &host, "idle", rate), Some(0.));
+        assert_eq!(tenant_allocation(&hw, &host, "a", None), None);
+        host.instance_id = Some("different".into());
+        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        host.instance_id = hw.instance_id.clone();
+        host.state = "stopped".into();
+        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        host.state = "running".into();
+        hw.turn_cpu_host_shares.insert("b".into(), 0.95);
+        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
     }
     #[test]
     fn invalid_overrides_never_fall_back_silently() {
