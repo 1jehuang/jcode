@@ -385,6 +385,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.route = selection.route;
         context.allow_account_failover = selection.allow_account_failover;
         context.reasoning_effort = selection.reasoning_effort;

@@ -190,7 +190,8 @@ pub async fn attach_session_worker_stream<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let _disconnected =
-        attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
+        attach_named_session_worker_stream(session_id, None, None, reader, writer, working_dir)
+            .await;
 }
 
 /// Like [`attach_session_worker_stream`], but registers the stream as the
@@ -201,6 +202,7 @@ pub async fn attach_session_worker_stream<R, W>(
 pub async fn attach_named_session_worker_stream<R, W>(
     session_id: impl Into<String>,
     env_name: Option<String>,
+    client_env: Option<String>,
     reader: R,
     writer: W,
     working_dir: Option<PathBuf>,
@@ -216,7 +218,7 @@ where
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
-    let (client, disconnected) = spawn_client_io(reader, writer, None, announced);
+    let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -480,6 +482,7 @@ type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOu
 
 struct Client {
     announced_name: Option<String>,
+    client_env: Option<String>,
     frames: mpsc::UnboundedSender<Frame>,
     alive: Arc<AtomicBool>,
     pending: Pending,
@@ -518,6 +521,7 @@ fn spawn_client_io<R, W>(
     mut writer: W,
     child: Option<tokio::process::Child>,
     announced_name: Option<String>,
+    client_env: Option<String>,
 ) -> (Arc<Client>, tokio::sync::oneshot::Receiver<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -643,6 +647,7 @@ where
     (
         Arc::new(Client {
             announced_name,
+            client_env,
             frames,
             alive,
             pending,
@@ -655,12 +660,22 @@ where
 
 /// Observe the live dedicated client in the dispatch pool, without starting a
 /// worker or turning an anonymous slot's display label into a machine name.
-pub(crate) async fn selected_named_worker(session_id: &str) -> Option<String> {
+pub(crate) async fn selected_worker_usage(
+    session_id: &str,
+    submitting_env: Option<&str>,
+) -> (Option<String>, Option<bool>) {
     let pool = CLIENTS.lock().await;
-    let client = pool.get(session_id)?;
-    (client.alive.load(Ordering::Relaxed) && !client.frames.is_closed())
-        .then(|| client.announced_name.clone())
-        .flatten()
+    let Some(client) = pool
+        .get(session_id)
+        .filter(|c| c.alive.load(Ordering::Relaxed) && !c.frames.is_closed())
+    else {
+        return (None, None);
+    };
+    let local = submitting_env
+        .filter(|id| !id.is_empty())
+        .zip(client.client_env.as_deref().filter(|id| !id.is_empty()))
+        .map(|(origin, selected)| origin == selected);
+    (client.announced_name.clone(), local)
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
@@ -700,7 +715,7 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         .with_context(|| format!("could not start execution worker `{command}`"))?;
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
-    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None);
+    let (client, _) = spawn_client_io(stdout, stdin, Some(child), None, None);
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
 }

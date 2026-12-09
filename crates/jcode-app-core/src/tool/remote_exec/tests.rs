@@ -2,23 +2,42 @@ use super::*;
 
 #[tokio::test]
 async fn execution_env_tracks_selected_dispatch_client_not_latest_attachment() {
-    async fn attach(key: &str, name: Option<&str>) -> tokio::io::DuplexStream {
+    async fn attach(key: &str, name: Option<&str>, id: Option<&str>) -> tokio::io::DuplexStream {
         let (client, peer) = tokio::io::duplex(256);
         let (r, w) = tokio::io::split(client);
-        let _disconnect =
-            attach_named_session_worker_stream(key, name.map(str::to_owned), r, w, None).await;
+        let _disconnect = attach_named_session_worker_stream(
+            key,
+            name.map(str::to_owned),
+            id.map(str::to_owned),
+            r,
+            w,
+            None,
+        )
+        .await;
         peer
     }
     let a = "telemetry-a::shared";
     let b = "telemetry-b::shared";
-    assert_eq!(selected_named_worker(a).await, None);
-    let _first = attach(a, Some("first")).await;
-    let _second = attach(a, Some("second")).await;
-    let _anonymous = attach(b, None).await;
-    assert_eq!(selected_named_worker(a).await.as_deref(), Some("first"));
+    assert_eq!(selected_worker_usage(a, Some("a")).await, (None, None));
+    let _first = attach(a, Some("first"), Some("a")).await;
+    let _second = attach(a, Some("second"), Some("b")).await;
+    let _anonymous = attach(b, None, None).await;
+    assert_eq!(
+        selected_worker_usage(a, Some("a")).await,
+        (Some("first".into()), Some(true))
+    );
+    for missing in [None, Some("")] {
+        assert_eq!(
+            selected_worker_usage(a, missing).await,
+            (Some("first".into()), None)
+        );
+    }
     switch_env(a, "second").await.unwrap();
-    assert_eq!(selected_named_worker(a).await.as_deref(), Some("second"));
-    assert_eq!(selected_named_worker(b).await, None);
+    assert_eq!(
+        selected_worker_usage(a, Some("a")).await,
+        (Some("second".into()), Some(false))
+    );
+    assert_eq!(selected_worker_usage(b, Some("a")).await, (None, None));
     unregister_session_worker(a).await;
     unregister_session_worker(b).await;
 }
