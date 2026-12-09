@@ -3,6 +3,44 @@
 use super::*;
 
 impl RemoteConnection {
+    /// Split off the next complete newline-delimited line (without the trailing
+    /// `\n`) from the persistent read buffer, leaving any partial remainder in
+    /// place for the next read.
+    pub(super) fn take_buffered_line(&mut self) -> Option<Vec<u8>> {
+        // Only inspect bytes appended since the previous unsuccessful scan.
+        // Without this cursor, a 27 MB History line delivered in 8 KB chunks
+        // causes roughly 45 GB of redundant memory scanning.
+        let scan_start = self.read_buffer_scan_start.min(self.read_buffer.len());
+        let unscanned = &self.read_buffer[scan_start..];
+        let relative_newline = unscanned.iter().position(|&b| b == b'\n');
+        #[cfg(test)]
+        {
+            self.protocol_bytes_scanned += relative_newline.map_or(unscanned.len(), |i| i + 1);
+        }
+        let Some(relative_newline) = relative_newline else {
+            self.read_buffer_scan_start = self.read_buffer.len();
+            return None;
+        };
+        let newline = scan_start + relative_newline;
+        let mut line: Vec<u8> = self.read_buffer.drain(..=newline).collect();
+        line.pop(); // drop trailing '\n'
+        // `position` stopped at the first newline, so none of the remaining
+        // bytes have been inspected yet.
+        self.read_buffer_scan_start = 0;
+        // A single oversized line (e.g. a multi-megabyte `History` event)
+        // permanently grows this persistent buffer. Once the line has been
+        // split off, release the excess so each connection returns to a small
+        // steady-state footprint. The mostly-unused check (len < cap/4) plus
+        // the retain floor keep normal streaming from ever reallocating.
+        if self.read_buffer.capacity() > READ_BUFFER_SHRINK_THRESHOLD
+            && self.read_buffer.len() < self.read_buffer.capacity() / 4
+        {
+            self.read_buffer
+                .shrink_to(self.read_buffer.len().max(READ_BUFFER_RETAIN_CAPACITY));
+        }
+        Some(line)
+    }
+
     /// Decide what a single decoded protocol line means: a real event, a line
     /// to skip (blank/stray), or a fatal protocol/transport error.
     pub(super) fn classify_protocol_line(

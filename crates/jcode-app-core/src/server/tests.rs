@@ -214,7 +214,7 @@ impl Drop for EnvGuard {
 
 impl ScopedEnvVar {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         // Config is cached with a recheck interval; config-backed env vars
         // such as JCODE_WAKE_MODE must be observed immediately.
@@ -235,9 +235,9 @@ impl Drop for ScopedEnvVar {
 }
 
 fn configure_test_env(root: &tempfile::TempDir) -> EnvGuard {
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
-    let prev_socket = std::env::var_os("JCODE_SOCKET");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
+    let prev_socket = jcode_env::var_os("JCODE_SOCKET");
     let home_dir = root.path().join("home");
     let runtime_dir = root.path().join("runtime");
     std::fs::create_dir_all(&home_dir).expect("create home dir");

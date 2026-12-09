@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -186,53 +186,25 @@ fn process_identity_matches(_pid: u32, _expected_start: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn open_pidfd(pid: u32) -> std::io::Result<OwnedFd> {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+    jcode_sys::pidfd_open(pid as i32)
 }
 
 #[cfg(target_os = "linux")]
 fn send_sigterm_via_pidfd(pidfd: &OwnedFd) -> std::io::Result<bool> {
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            pidfd.as_raw_fd(),
-            libc::SIGTERM,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
-        )
-    };
-    if rc == 0 {
-        return Ok(true);
+    match jcode_sys::pidfd_send_signal(pidfd, libc::SIGTERM) {
+        Ok(()) => Ok(true),
+        Err(err) if err.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        Err(err) => Err(err),
     }
-    let err = std::io::Error::last_os_error();
-    if matches!(err.raw_os_error(), Some(code) if code == libc::ESRCH) {
-        return Ok(false);
-    }
-    Err(err)
 }
 
 #[cfg(target_os = "linux")]
 fn wait_for_pidfd_exit(pidfd: &OwnedFd, timeout: Duration) -> std::io::Result<bool> {
     let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-    let mut pollfd = libc::pollfd {
-        fd: pidfd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
     loop {
-        let rc = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
-        if rc > 0 {
-            return Ok(true);
-        }
-        if rc == 0 {
-            return Ok(false);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::Interrupted {
-            return Err(err);
+        match jcode_sys::poll_readable(pidfd, timeout_ms) {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => return result,
         }
     }
 }
@@ -323,10 +295,10 @@ pub fn stop_live_claude_session(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     fn spawn_sleep() -> Child {
-        Command::new("sleep")
+        jcode_env::command("sleep")
             .arg("60")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

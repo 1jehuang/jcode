@@ -1,0 +1,514 @@
+//! Local catalog snapshots projected onto the accounts actually uploaded to the
+//! gateway. A vault account is a credential route, never a model identifier.
+use super::ServerlessGatewayProvider;
+use crate::provider::{self, ModelRoute};
+
+pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
+    build_with_health(keys, models_for_key, |key| {
+        let (exhausted, _, cooldown) = super::routing_manifest::account_status(key);
+        !exhausted
+            && cooldown.is_none_or(|until| until <= chrono::Utc::now().timestamp_millis() as u64)
+    })
+}
+
+/// Bootstrap from the uploaded slot ordering, never from the current global
+/// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
+/// that route unbound rather than silently choosing a different saved login.
+pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
+    initial_selection_with(provider, keys, |keys| build(keys, models_for_key))
+}
+
+fn initial_selection_with(
+    provider: &str,
+    keys: &[String],
+    catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
+) -> super::exact_route::Selection {
+    let selection = super::exact_route::Selection::new(provider.to_owned());
+    let Some(primary) = keys.iter().find(|key| {
+        matches!(
+            (provider, key.split(':').next()),
+            ("anthropic", Some("claude" | "anthropic-api"))
+                | ("openai", Some("openai" | "openai-api"))
+        )
+    }) else {
+        return selection;
+    };
+    if matches!(primary.as_str(), "claude" | "openai") {
+        return selection;
+    }
+    let method = ServerlessGatewayProvider::pool_key_to_api_method(primary);
+    if primary.contains(':') && jcode_provider_core::oauth_account_label(&method).is_none() {
+        return selection;
+    }
+    let routes = catalog(std::slice::from_ref(primary));
+    let preferred = if provider == "openai" {
+        jcode_provider_core::DEFAULT_OPENAI_MODEL
+    } else {
+        jcode_provider_core::DEFAULT_CLAUDE_MODEL
+    };
+    let route = routes
+        .iter()
+        .find(|route| route.model == preferred && route.available)
+        .or_else(|| routes.iter().find(|route| route.available));
+    let Some(route) = route else {
+        return selection;
+    };
+    super::exact_route::Selection {
+        provider: provider.to_owned(),
+        allow_account_failover: true,
+        reasoning_effort: None,
+        route: Some(jcode_serverless::gateway::TurnRoute {
+            model: route.model.clone(),
+            api_method: Some(method),
+        }),
+    }
+}
+
+/// Refresh the same local credential-scoped catalogs used by the native
+/// providers. Discovery does not mutate the session's remote account/model pin.
+pub(super) async fn refresh(keys: &[String], force: bool) -> anyhow::Result<()> {
+    use futures::{FutureExt, StreamExt, stream};
+    let mut seen = std::collections::HashSet::new();
+    let keys: Vec<_> = keys
+        .iter()
+        .filter(|key| seen.insert((*key).clone()))
+        .cloned()
+        .collect();
+    let jobs: Vec<futures::future::BoxFuture<'static, Result<(), String>>> = keys
+        .into_iter()
+        .map(|key| {
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(30), refresh_key(&key, force))
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result)
+                    .map_err(|error| format!("{key}: {error}"))
+            }
+            .boxed()
+        })
+        .collect();
+    let mut jobs = stream::iter(jobs).buffer_unordered(2);
+    let mut failures = Vec::new();
+    while let Some(result) = jobs.next().await {
+        if let Err(error) = result {
+            failures.push(error);
+        }
+    }
+    anyhow::ensure!(
+        failures.is_empty(),
+        "Remote route catalog refresh failed: {}",
+        failures.join(" | ")
+    );
+    Ok(())
+}
+
+async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
+    let (base, label) = key
+        .split_once(':')
+        .map_or((key, None), |(base, label)| (base, Some(label)));
+    match base {
+        "claude" | "anthropic-api" => {
+            let oauth = base == "claude";
+            let scope = if oauth {
+                label
+                    .map(|label| format!("oauth::{label}"))
+                    .unwrap_or_else(|| provider::anthropic_catalog_scope_for_route(true))
+            } else {
+                provider::anthropic_catalog_scope_for_route(false)
+            };
+            if !force && !provider::should_refresh_anthropic_model_catalog_for_scope(&scope) {
+                return Ok(());
+            }
+            let catalog = if oauth {
+                let credential = match label {
+                    Some(label) => crate::auth::claude::load_credentials_for_account(label)?,
+                    None => crate::auth::claude::load_credentials()?,
+                };
+                provider::fetch_anthropic_model_catalog_oauth(&credential.access_token).await?
+            } else {
+                provider::fetch_anthropic_model_catalog(
+                    &provider::anthropic::load_anthropic_api_key()?,
+                )
+                .await?
+            };
+            anyhow::ensure!(
+                !catalog.available_models.is_empty(),
+                "catalog returned no models"
+            );
+            provider::persist_anthropic_model_catalog_for_scope(&scope, &catalog);
+            provider::populate_anthropic_models_for_scope(&scope, catalog.available_models);
+            provider::populate_context_limits(catalog.context_limits);
+        }
+        "openai" | "openai-api" => {
+            let oauth = base == "openai";
+            let oauth_scope = oauth.then(|| {
+                label
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, ""))
+            });
+            if let Some(scope) = &oauth_scope {
+                // A disk cache hit populates the in-memory freshness state.
+                drop(provider::cached_openai_model_ids_for_scope(scope));
+                if !force && !provider::should_refresh_openai_model_catalog_for_scope(scope) {
+                    return Ok(());
+                }
+            }
+            let token = if oauth {
+                match label {
+                    Some(label) => crate::auth::codex::load_credentials_for_account(label)?,
+                    None => crate::auth::codex::load_oauth_credentials()?,
+                }
+                .access_token
+            } else {
+                crate::provider_catalog::load_api_key_from_env_or_config(
+                    "OPENAI_API_KEY",
+                    "openai.env",
+                )
+                .ok_or_else(|| anyhow::anyhow!("OpenAI API credential unavailable for discovery"))?
+            };
+            let scope = oauth_scope
+                .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(false, &token));
+            drop(provider::cached_openai_model_ids_for_scope(&scope));
+            if !force && !provider::should_refresh_openai_model_catalog_for_scope(&scope) {
+                return Ok(());
+            }
+            let catalog = if oauth {
+                provider::fetch_openai_model_catalog(&token).await?
+            } else {
+                provider::fetch_openai_api_key_model_catalog(&token).await?
+            };
+            anyhow::ensure!(
+                !catalog.available_models.is_empty(),
+                "catalog returned no models"
+            );
+            provider::persist_openai_model_catalog_for_scope(&scope, &catalog);
+            provider::populate_account_models_for_scope(&scope, catalog.available_models);
+            provider::populate_context_limits(catalog.context_limits);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn models_for_key(key: &str) -> Vec<String> {
+    let (base, label) = key
+        .split_once(':')
+        .map_or((key, None), |(b, l)| (b, Some(l)));
+    match base {
+        "claude" => {
+            let scope = label
+                .map(|label| format!("oauth::{label}"))
+                .unwrap_or_else(|| provider::anthropic_catalog_scope_for_route(true));
+            provider::known_anthropic_model_ids_for_scope(&scope)
+        }
+        "anthropic-api" => provider::known_anthropic_model_ids_for_scope(
+            &provider::anthropic_catalog_scope_for_route(false),
+        ),
+        "openai" => {
+            let scope = label
+                .map(str::to_owned)
+                .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, ""));
+            provider::cached_openai_model_ids_for_scope(&scope)
+                .unwrap_or_else(|| {
+                    provider::ALL_OPENAI_MODELS
+                        .iter()
+                        .map(|m| (*m).to_owned())
+                        .collect()
+                })
+                .into_iter()
+                .filter(|model| !jcode_provider_core::is_openai_api_only_pro_model(model))
+                .collect()
+        }
+        "openai-api" => {
+            let key = crate::provider_catalog::load_api_key_from_env_or_config(
+                "OPENAI_API_KEY",
+                "openai.env",
+            );
+            key.and_then(|key| {
+                provider::cached_openai_model_ids_for_scope(
+                    &provider::openai_catalog_scope_for_credential(false, &key),
+                )
+            })
+            .unwrap_or_else(|| {
+                provider::ALL_OPENAI_MODELS
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect()
+            })
+        }
+        // Do not fabricate a model from a provider name when its catalog is
+        // unavailable. Other native catalogs can be projected here when wired.
+        _ => Vec::new(),
+    }
+}
+
+fn build(keys: &[String], models: impl Fn(&str) -> Vec<String>) -> Vec<ModelRoute> {
+    build_with_health(keys, models, |_| true)
+}
+
+fn build_with_health(
+    keys: &[String],
+    models: impl Fn(&str) -> Vec<String>,
+    ready: impl Fn(&str) -> bool,
+) -> Vec<ModelRoute> {
+    let mut seen = std::collections::HashSet::new();
+    keys.iter()
+        .flat_map(|key| {
+            let available = ready(key);
+            let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
+            let display = ServerlessGatewayProvider::pool_key_display(key);
+            models(key).into_iter().map(move |model| ModelRoute {
+                model,
+                provider: display.clone(),
+                api_method: method.clone(),
+                available,
+                detail: format!("serverless: {display}"),
+                cheapness: None,
+                usage: None,
+            })
+        })
+        .filter(|route| provider::is_listable_model_name(&route.model))
+        .filter(|route| {
+            !route.api_method.starts_with("openai-oauth")
+                || !jcode_provider_core::is_openai_api_only_pro_model(&route.model)
+        })
+        .filter(|route| seen.insert((route.model.clone(), route.api_method.clone())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_session_pins_uploaded_primary_account_and_actual_model() {
+        let keys = [
+            "claude:uploaded",
+            "claude:other",
+            "anthropic-api",
+            "openai:work",
+        ]
+        .map(str::to_owned);
+        let selected = initial_selection_with("anthropic", &keys, |keys| {
+            assert_eq!(keys, &["claude:uploaded"]);
+            build(keys, |_| vec!["claude-future-2099".into()])
+        });
+        assert_eq!(selected.account_label().as_deref(), Some("uploaded"));
+        assert!(selected.allow_account_failover);
+        let manual = selected
+            .select(
+                "claude-oauth@uploaded:claude-future-2099",
+                "https://runtime.jcode.sh",
+            )
+            .unwrap();
+        assert!(!manual.allow_account_failover);
+        assert_eq!(manual.account_label(), selected.account_label());
+        assert_eq!(selected.route.unwrap().model, "claude-future-2099");
+        let selected = initial_selection_with("openai", &keys, |keys| {
+            assert_eq!(keys, &["openai:work"]);
+            build(keys, |_| vec!["gpt-future-2099".into()])
+        });
+        assert_eq!(selected.account_label().as_deref(), Some("work"));
+        assert_eq!(
+            selected.route.unwrap().api_method.as_deref(),
+            Some("openai-oauth@work")
+        );
+    }
+
+    #[test]
+    fn default_session_never_guesses_a_different_login_or_credential() {
+        let keys = ["claude", "claude:other", "anthropic-api"].map(str::to_owned);
+        assert!(
+            initial_selection_with("anthropic", &keys, |_| panic!(
+                "unidentified primary must stay unbound"
+            ))
+            .route
+            .is_none()
+        );
+        let keys = ["claude:primary", "claude:other"].map(str::to_owned);
+        assert!(
+            initial_selection_with("anthropic", &keys, |_| Vec::new())
+                .route
+                .is_none()
+        );
+        let keys = ["openai-api"].map(str::to_owned);
+        let selected = initial_selection_with("openai", &keys, |keys| {
+            build(keys, |_| vec!["gpt-future-2099".into()])
+        });
+        assert_eq!(
+            selected.explicit_credential(),
+            Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        );
+        assert_eq!(selected.account_label(), None);
+    }
+
+    #[test]
+    fn cached_future_models_are_discovered_without_cross_account_leakage() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        provider::populate_anthropic_models_for_scope(
+            "oauth::router-test-otter",
+            vec!["claude-future-2099".into()],
+        );
+        provider::populate_anthropic_models_for_scope(
+            "oauth::router-test-work",
+            vec!["claude-work-2100".into()],
+        );
+        provider::populate_account_models_for_scope(
+            "router-test-personal",
+            vec!["gpt-future-2099".into()],
+        );
+        let keys = [
+            "claude:router-test-otter",
+            "claude:router-test-work",
+            "openai:router-test-personal",
+        ]
+        .map(str::to_owned);
+        let routes = routes(&keys);
+        assert!(
+            routes
+                .iter()
+                .any(|route| route.model == "claude-future-2099"
+                    && route.api_method == "claude-oauth@router-test-otter")
+        );
+        assert!(routes.iter().any(|route| route.model == "gpt-future-2099"
+            && route.api_method == "openai-oauth@router-test-personal"));
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.model == "claude-future-2099"
+                    && route.api_method == "claude-oauth@router-test-work")
+        );
+    }
+
+    #[test]
+    fn exhausted_uploaded_accounts_are_visible_but_not_fallback_candidates() {
+        let keys = ["claude:empty", "claude:ready"].map(str::to_owned);
+        let routes = build_with_health(
+            &keys,
+            |_| vec!["claude-future".into()],
+            |key| key == "claude:ready",
+        );
+        assert_eq!(routes.len(), 2);
+        assert!(!routes[0].available);
+        assert!(routes[1].available);
+    }
+
+    #[test]
+    fn future_models_keep_each_saved_account_and_api_identity() {
+        let keys = [
+            "claude:otter",
+            "claude:work",
+            "anthropic-api",
+            "claude:otter",
+        ]
+        .map(str::to_owned);
+        let routes = build(&keys, |_| vec!["claude-future-2099".into()]);
+        assert_eq!(routes.len(), 3);
+        assert_eq!(routes[0].api_method, "claude-oauth@otter");
+        assert_eq!(routes[1].api_method, "claude-oauth@work");
+        assert_eq!(routes[2].api_method, "anthropic-api-key");
+        for route in routes {
+            assert_eq!(route.model, "claude-future-2099");
+            let selected = super::super::exact_route::Selection::new("openai".into())
+                .select(
+                    &format!("{}:{}", route.api_method, route.model),
+                    "https://runtime.jcode.sh",
+                )
+                .unwrap();
+            assert_eq!(
+                selected.route.unwrap().api_method.as_deref(),
+                Some(route.api_method.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn missing_catalog_does_not_turn_provider_into_a_model() {
+        assert!(build(&["unknown".into()], |_| vec![]).is_empty());
+    }
+
+    #[test]
+    fn oauth_does_not_advertise_platform_only_models() {
+        let routes = build(&["openai:a".into(), "openai-api".into()], |_| {
+            vec!["gpt-5.4-pro".into()]
+        });
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].api_method, "openai-api-key");
+    }
+
+    #[test]
+    fn cached_catalog_discovers_arbitrary_model_for_named_account() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        provider::populate_anthropic_models_for_scope(
+            "oauth::routing-catalog-test",
+            vec!["claude-future-2099".into()],
+        );
+        let routes = routes(&["claude:routing-catalog-test".into()]);
+        assert!(
+            routes
+                .iter()
+                .any(|route| route.model == "claude-future-2099"
+                    && route.api_method == "claude-oauth@routing-catalog-test")
+        );
+        assert!(!routes.iter().any(|route| route.model == "anthropic"));
+    }
+
+    #[test]
+    fn distinct_openai_account_catalogs_do_not_leak_models() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        provider::populate_account_models_for_scope(
+            "routing-personal",
+            vec!["gpt-future-personal-2099".into()],
+        );
+        provider::populate_account_models_for_scope(
+            "routing-work",
+            vec!["gpt-future-work-2099".into()],
+        );
+        let routes = routes(&[
+            "openai:routing-personal".into(),
+            "openai:routing-work".into(),
+        ]);
+        assert!(
+            routes
+                .iter()
+                .any(|route| route.model == "gpt-future-personal-2099"
+                    && route.api_method == "openai-oauth@routing-personal")
+        );
+        assert!(
+            routes
+                .iter()
+                .any(|route| route.model == "gpt-future-work-2099"
+                    && route.api_method == "openai-oauth@routing-work")
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.model == "gpt-future-personal-2099"
+                    && route.api_method == "openai-oauth@routing-work")
+        );
+    }
+
+    #[tokio::test]
+    async fn forced_refresh_bypasses_fresh_cache_and_keeps_last_good_on_failure() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let scope = "oauth::routing-refresh-no-credential";
+        let key = "claude:routing-refresh-no-credential";
+        provider::populate_anthropic_models_for_scope(scope, vec!["claude-future-2099".into()]);
+        assert!(!provider::should_refresh_anthropic_model_catalog_for_scope(
+            scope
+        ));
+        // A fresh prefetch does not need credentials or a network request.
+        refresh_key(key, false).await.unwrap();
+        // Force must attempt discovery even when fresh, so missing credentials
+        // return an error instead of falsely claiming a successful refresh.
+        assert!(refresh_key(key, true).await.is_err());
+        assert!(models_for_key(key).contains(&"claude-future-2099".into()));
+
+        let scope = "routing-refresh-openai-no-credential";
+        let key = "openai:routing-refresh-openai-no-credential";
+        provider::populate_account_models_for_scope(scope, vec!["gpt-future-2099".into()]);
+        refresh_key(key, false).await.unwrap();
+        assert!(refresh_key(key, true).await.is_err());
+        assert!(models_for_key(key).contains(&"gpt-future-2099".into()));
+    }
+}
