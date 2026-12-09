@@ -220,7 +220,6 @@ async fn without_capability_decision_is_answered_without_elicitation() {
             "dec-1".into(),
             "Deploy now?".into(),
             decision_options(),
-            "ask-1".into(),
         )
         .await
         .unwrap();
@@ -248,7 +247,6 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
                 "dec-1".into(),
                 "Deploy now?".into(),
                 decision_options(),
-                "ask-1".into(),
             )
             .await
     });
@@ -306,7 +304,6 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
                     "dec-1".into(),
                     "Deploy now?".into(),
                     decision_options(),
-                    "ask-1".into(),
                 )
                 .await
         });
@@ -354,7 +351,6 @@ async fn session_cancel_dismisses_pending_elicitation() {
                 "dec-1".into(),
                 "Deploy now?".into(),
                 decision_options(),
-                "ask-1".into(),
             )
             .await
     });
@@ -451,7 +447,6 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 "dec-a".into(),
                 "Deploy A?".into(),
                 decision_options(),
-                "ask-a".into(),
             )
             .await
     });
@@ -462,7 +457,6 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 "dec-b".into(),
                 "Deploy B?".into(),
                 decision_options(),
-                "ask-b".into(),
             )
             .await
     });
