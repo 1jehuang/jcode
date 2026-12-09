@@ -1318,7 +1318,7 @@ fn assessment_for_key(
             AuthValidationMethod::PresenceCheck,
         ),
         LoginProviderAuthStateKey::Google => {
-            let (source, detail) = summarize_sources(vec![google_source()]);
+            let (source, detail) = summarize_sources(vec![google::credential_source()]);
             (
                 source,
                 detail,
@@ -1514,21 +1514,6 @@ fn antigravity_source() -> Option<(AuthCredentialSource, String)> {
             ),
         )
     })
-}
-
-fn google_source() -> Option<(AuthCredentialSource, String)> {
-    if let (Ok(tokens_path), Ok(credentials_path)) = (
-        crate::auth::google::tokens_path(),
-        crate::auth::google::credentials_path(),
-    ) && tokens_path.exists()
-        && credentials_path.exists()
-    {
-        return Some((
-            AuthCredentialSource::JcodeManagedFile,
-            format!("{} + {}", credentials_path.display(), tokens_path.display()),
-        ));
-    }
-    None
 }
 
 #[path = "editor_auth_sources.rs"]
