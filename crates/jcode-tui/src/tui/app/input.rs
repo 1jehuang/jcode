@@ -1893,7 +1893,7 @@ impl App {
             self.pending_queued_dispatch = false;
         }
         if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
+            && crate::todo::unwrap_auto_poke_reminder(text).starts_with("You have ")
         {
             // A peer owns continuation for this unchanged state. Do not send
             // competing retries from every attached window.

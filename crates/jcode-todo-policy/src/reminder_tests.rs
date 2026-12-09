@@ -18,7 +18,7 @@ fn actionable_reminder_contains_only_header_and_list() {
     let message = build_actionable_poke_message(&todos);
     assert_eq!(
         message,
-        "You have 3 incomplete todos. Continue working, or update the todo tool.\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\""
+        "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 3 incomplete todos. Continue working, or update the todo tool.\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\"\n</system-reminder>"
     );
     assert!(is_auto_poke_message(&message));
 }
@@ -32,7 +32,10 @@ fn actionable_reminder_preserves_exact_public_name_without_internal_id() {
         ..Default::default()
     };
     let message = build_actionable_poke_message(&[todo]);
-    assert!(message.ends_with(&format!("\n- {}", serde_json::json!(name))));
+    assert!(message.ends_with(&format!(
+        "\n- {}\n</system-reminder>",
+        serde_json::json!(name)
+    )));
     assert!(!message.contains("private-internal-id"));
 }
 

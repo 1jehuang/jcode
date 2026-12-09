@@ -1123,3 +1123,22 @@ fn plan_title_beats_lane_name_and_intention() {
         Some("implementation")
     );
 }
+
+#[test]
+fn incomplete_poke_is_tagged_as_system_reminder() {
+    let todo: TodoItem = serde_json::from_value(serde_json::json!({
+        "content": "Ship it", "status": "pending", "priority": "high", "id": "1"
+    }))
+    .unwrap();
+    for message in [build_auto_poke_message(2), build_actionable_poke_message(&[todo])] {
+        assert!(message.starts_with("<system-reminder>\n"));
+        assert!(message.ends_with("\n</system-reminder>"));
+        assert!(message.contains(AUTO_POKE_AUTOMATED_NOTE));
+        assert!(is_auto_poke_message(&message));
+        assert!(unwrap_auto_poke_reminder(&message).starts_with("You have "));
+    }
+    // Legacy untagged transcripts still classify.
+    assert!(is_auto_poke_message(
+        "You have 1 incomplete todo. Continue working, or update the todo tool."
+    ));
+}

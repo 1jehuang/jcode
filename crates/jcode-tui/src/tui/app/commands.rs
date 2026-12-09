@@ -97,7 +97,7 @@ pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
 }
 
 fn is_incomplete_todo_poke(message: &str) -> bool {
-    let trimmed = message.trim();
+    let trimmed = crate::todo::unwrap_auto_poke_reminder(message);
     trimmed.starts_with("You have ")
         && trimmed
             .lines()
