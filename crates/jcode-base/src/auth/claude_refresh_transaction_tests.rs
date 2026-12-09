@@ -387,3 +387,183 @@ async fn claude_refresh_cas_all_generic_external_sources_observe_approval_and_to
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[tokio::test]
+async fn claude_refresh_cas_profile_reordering_preserves_pending_rotation() {
+    use crate::auth::external::ExternalAuthSource;
+    use crate::config::Config;
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _trust = EnvGuard::set("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES", None);
+    let _native = EnvGuard::set("CLAUDE_CODE_OAUTH_TOKEN", None);
+    let config_dir = sandbox.root().join("unused-native-config");
+    let _config = EnvGuard::set("CLAUDE_CONFIG_DIR", Some(config_dir.as_os_str()));
+    let mut rejected = Vec::new();
+    for source in [ExternalAuthSource::OpenClaw, ExternalAuthSource::Hermes] {
+        let path = if source == ExternalAuthSource::OpenClaw {
+            sandbox
+                .root()
+                .join("external/.openclaw/agents/main/agent/auth-profiles.json")
+        } else {
+            source.path().unwrap()
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for provider in ["anthropic", "claude"] {
+            claude::save_auth_file(&JcodeAuthFile::default()).unwrap();
+            let entry = if source == ExternalAuthSource::Hermes {
+                serde_json::json!({"auth_type":"oauth_external", "access_token":"external-access",
+                    "refresh_token":"external-refresh", "expires_at_ms":1})
+            } else {
+                serde_json::json!({"type":"oauth", "provider":provider, "access":"external-access",
+                    "refresh":"external-refresh", "expires":1})
+            };
+            let selected = serde_json::from_str::<serde_json::Value>(
+                &entry.to_string().replace("external-", "selected-"),
+            )
+            .unwrap();
+            let (before, after) = if source == ExternalAuthSource::OpenClaw {
+                (
+                    serde_json::json!({"profiles":{format!("{provider}:default"):entry}}),
+                    serde_json::json!({"profiles":{format!("{provider}:work"):entry,
+                     format!("{provider}:default"):selected}}),
+                )
+            } else {
+                (
+                    serde_json::json!({"credential_pool":{provider:[entry]}}),
+                    serde_json::json!({"credential_pool":{provider:[selected, entry]}}),
+                )
+            };
+            std::fs::write(&path, before.to_string()).unwrap();
+            Config::allow_external_auth_source_for_path(source.source_id(), &path).unwrap();
+            assert_eq!(
+                crate::auth::external::load_anthropic_oauth_tokens()
+                    .unwrap()
+                    .refresh_token,
+                "external-refresh"
+            );
+            let saved_before = auth_bytes();
+            let result = refresh_claude_tokens_with("external-refresh", "work", async {
+                std::fs::write(&path, after.to_string()).unwrap();
+                assert_eq!(
+                    crate::auth::external::load_anthropic_oauth_tokens()
+                        .unwrap()
+                        .refresh_token,
+                    "selected-refresh"
+                );
+                Ok(rotated())
+            })
+            .await;
+            if result.is_err() {
+                rejected.push((source, provider));
+                assert_eq!(auth_bytes(), saved_before);
+            } else {
+                let saved = claude::load_auth_file().unwrap();
+                assert_eq!(saved.anthropic_accounts.len(), 1);
+                assert_eq!(saved.anthropic_accounts[0].refresh, "rotated-refresh");
+            }
+            assert_eq!(
+                crate::auth::external::load_anthropic_oauth_tokens()
+                    .unwrap()
+                    .refresh_token,
+                "selected-refresh"
+            );
+        }
+        Config::revoke_external_auth_source_for_path(source.source_id(), &path).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(
+        rejected.is_empty(),
+        "pending rotations discarded after profile changes: {rejected:?}"
+    );
+}
+
+#[test]
+fn claude_refresh_cas_profile_search_keeps_source_and_provider_boundaries() {
+    use crate::auth::external::{ExternalAuthSource, has_approved_anthropic_refresh_token};
+    use crate::config::Config;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _trust = EnvGuard::set("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES", None);
+    let entry =
+        serde_json::json!({"type":"oauth", "access":"access", "refresh":"pending", "expires":1});
+    let hermes = serde_json::json!({"auth_type":"oauth_external", "access_token":"access",
+        "refresh_token":"pending", "expires_at_ms":1});
+    let cases = [
+        (
+            ExternalAuthSource::OpenClaw,
+            serde_json::json!({"profiles":{"claude:work":entry}}),
+            true,
+        ),
+        (
+            ExternalAuthSource::OpenClaw,
+            serde_json::json!({"profiles":{"openai:work":entry}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::OpenClaw,
+            serde_json::json!({"profiles":{"anthropic:work":
+            {"type":"api_key", "access":"access", "refresh":"pending", "expires":1}}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::OpenClaw,
+            serde_json::json!({"profiles":{"anthropic:work":
+            {"type":"oauth", "provider":"openai", "access":"access", "refresh":"pending", "expires":1}}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::Hermes,
+            serde_json::json!({"providers":{"claude":hermes},
+            "credential_pool":{"claude":[{"auth_type":"oauth_external", "access_token":"other",
+                "refresh_token":"other", "expires_at_ms":1}]}}),
+            true,
+        ),
+        (
+            ExternalAuthSource::Hermes,
+            serde_json::json!({"credential_pool":{"openai-codex":[hermes]}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::Hermes,
+            serde_json::json!({"credential_pool":{"anthropic":[
+            {"auth_type":"api_key", "access_token":"access", "refresh_token":"pending", "expires_at_ms":1}]}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::Hermes,
+            serde_json::json!({"credential_pool":{"anthropic":[
+            {"auth_type":"oauth_external", "refresh_token":"pending", "expires_at_ms":1}]}}),
+            false,
+        ),
+        (
+            ExternalAuthSource::OpenCode,
+            serde_json::json!({"anthropic":entry}),
+            true,
+        ),
+        (
+            ExternalAuthSource::Pi,
+            serde_json::json!({"claude":entry}),
+            true,
+        ),
+    ];
+    for (source, body, expected) in cases {
+        let path = source.path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body.to_string()).unwrap();
+        assert!(
+            !has_approved_anthropic_refresh_token("pending"),
+            "unapproved {source:?}"
+        );
+        Config::allow_external_auth_source_for_path(source.source_id(), &path).unwrap();
+        assert_eq!(
+            has_approved_anthropic_refresh_token("pending"),
+            expected,
+            "{source:?}: {body}"
+        );
+        assert!(!has_approved_anthropic_refresh_token("absent"));
+        Config::revoke_external_auth_source_for_path(source.source_id(), &path).unwrap();
+        assert!(
+            !has_approved_anthropic_refresh_token("pending"),
+            "revoked {source:?}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}
