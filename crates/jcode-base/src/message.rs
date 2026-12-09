@@ -9,11 +9,11 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 pub use jcode_message_types::{
-    CacheControl, ConnectionPhase, ContentBlock, InputShellResult, Message, Role, StreamEvent,
-    TOOL_OUTPUT_MISSING_TEXT, ToolCall, ToolDefinition, cache_relevant_message_hashes,
+    CacheControl, ConnectionPhase, ContentBlock, InputShellResult, Message, Role, SharedContent,
+    StreamEvent, TOOL_OUTPUT_MISSING_TEXT, ToolCall, ToolDefinition, cache_relevant_message_hashes,
     cache_relevant_message_value, cache_relevant_messages, ends_with_fresh_user_turn,
-    extend_stable_hash, messages_with_dynamic_system_context, sanitize_tool_id,
-    stable_message_hash,
+    extend_stable_hash, messages_with_dynamic_system_context, provider_native, replace_text_suffix,
+    sanitize_tool_id, stable_message_hash,
 };
 
 mod notifications;
@@ -28,6 +28,22 @@ pub use notifications::{
     parse_background_task_progress_notification_markdown,
     parse_background_task_started_notification_markdown, strip_ansi_escape_sequences,
 };
+
+/// Legacy persisted wakes can retain the provider's user role even though
+/// their display role is a background notification, never a human prompt.
+pub fn is_background_task_notification_content(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    if trimmed.starts_with("🐝 **Swarm await finished**") {
+        return true;
+    }
+    // Both parsers anchor on a `**Background task` header. Bail out before
+    // they normalize (allocate a full copy of) every message on every frame.
+    if !trimmed.starts_with("**Background task") {
+        return false;
+    }
+    parse_background_task_notification_markdown(content).is_some()
+        || parse_background_task_progress_notification_markdown(content).is_some()
+}
 
 fn compile_static_regex(pattern: &str) -> Option<Regex> {
     match Regex::new(pattern) {
@@ -45,6 +61,71 @@ fn compile_static_regexes(patterns: &[&str]) -> Vec<Regex> {
         .iter()
         .filter_map(|pattern| compile_static_regex(pattern))
         .collect()
+}
+
+fn replace_redaction_matches(text: &mut String, pattern: &Regex, replacement: &str) {
+    // Regex already returns a borrowed value when there are no matches. Keep
+    // the existing allocation instead of turning that borrow into a full copy
+    // for every pattern in the redaction pipeline.
+    if let std::borrow::Cow::Owned(replaced) = pattern.replace_all(text.as_str(), replacement) {
+        *text = replaced;
+    }
+}
+
+/// Redact secrets from a short one-line preview of user or agent text, such as
+/// a swarm member's status detail or task label.
+///
+/// Previews differ from persisted tool output in two ways that defeat
+/// [`redact_secrets`] alone: whitespace is collapsed, so a `KEY=value`
+/// assignment is no longer at the start of a line, and the text is truncated,
+/// so a token may be cut below the length the strict patterns require.
+pub fn redact_preview_secrets(text: &str) -> String {
+    static INLINE_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    static PARTIAL_TOKEN_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+
+    let mut redacted = text.to_string();
+    let inline = INLINE_PATTERNS.get_or_init(|| {
+        compile_static_regexes(&[
+            // `DB_PASSWORD=...`, `api-key: ...`, `token = "..."` anywhere in the line.
+            // The name must end in the keyword, so prose such as
+            // `tokenizer: ...` is left alone.
+            r#"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|pwd|credentials?|cookie)\s*[:=]\s*)(?:"[^"]*"?|'[^']*'?|[^\s,;]+)"#,
+            r"(?i)\b(authorization\s*[:=]\s*(?:bearer\s+|basic\s+)?)[^\s,;]+",
+            // Credentials embedded in a URL: scheme://user:secret@host
+            r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@",
+        ])
+    });
+    for (index, re) in inline.iter().enumerate() {
+        let replacement = if index == 2 {
+            "${1}[REDACTED_SECRET]@"
+        } else {
+            "${1}[REDACTED_SECRET]"
+        };
+        replace_redaction_matches(&mut redacted, re, replacement);
+    }
+    // `redact_secrets` treats a known `KEY=` at line start as owning the rest
+    // of the line, which is right for env files but would erase the request
+    // that follows an inline credential. End the line after each value already
+    // redacted so only the value is removed. Previews collapse whitespace, so
+    // turning that newline back into a space loses nothing.
+    let mut redacted =
+        redact_secrets(&redacted.replace("[REDACTED_SECRET] ", "[REDACTED_SECRET]\n"))
+            .replace("[REDACTED_SECRET]\n", "[REDACTED_SECRET] ");
+    let partial = PARTIAL_TOKEN_PATTERNS.get_or_init(|| {
+        compile_static_regexes(&[
+            r"\bsk-[A-Za-z0-9_-]{6,}(?:\.\.\.|…)?",
+            r"\b(?:ghp_|github_pat_|gho_|ghs_)[A-Za-z0-9_]{4,}(?:\.\.\.|…)?",
+            r"\bxox[baprs]-[A-Za-z0-9-]{4,}(?:\.\.\.|…)?",
+            r"\bAKIA[0-9A-Z]{8,}(?:\.\.\.|…)?",
+            r"\bAIza[0-9A-Za-z_-]{8,}(?:\.\.\.|…)?",
+            r"\beyJ[A-Za-z0-9_-]{10,}[A-Za-z0-9._-]*(?:\.\.\.|…)?",
+            r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}(?:\.\.\.|…)?",
+        ])
+    });
+    for re in partial {
+        replace_redaction_matches(&mut redacted, re, "[REDACTED_SECRET]");
+    }
+    redacted
 }
 
 /// Redact likely secrets from persisted tool output.
@@ -129,6 +210,7 @@ pub fn redact_secrets(text: &str) -> String {
             r"(?m)^\s*(OLLAMA_API_KEY\s*=\s*)[^\r\n]+",
             r"(?m)^\s*(CHUTES_API_KEY\s*=\s*)[^\r\n]+",
             r"(?m)^\s*(CEREBRAS_API_KEY\s*=\s*)[^\r\n]+",
+            r"(?m)^\s*(VENICE_API_KEY\s*=\s*)[^\r\n]+",
             r"(?m)^\s*(BELVEDIR_API_KEY\s*=\s*)[^\r\n]+",
             r"(?m)^\s*(OPENAI_COMPAT_API_KEY\s*=\s*)[^\r\n]+",
             r"(?m)^\s*(ANTHROPIC_API_KEY\s*=\s*)[^\r\n]+",
@@ -169,6 +251,7 @@ pub fn redact_secrets(text: &str) -> String {
         "OLLAMA_API_KEY",
         "CHUTES_API_KEY",
         "CEREBRAS_API_KEY",
+        "VENICE_API_KEY",
         "BELVEDIR_API_KEY",
         "OPENAI_COMPAT_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -182,13 +265,11 @@ pub fn redact_secrets(text: &str) -> String {
     .collect();
 
     for re in direct_patterns {
-        redacted = re.replace_all(&redacted, "[REDACTED_SECRET]").into_owned();
+        replace_redaction_matches(&mut redacted, re, "[REDACTED_SECRET]");
     }
 
     for re in assignment_patterns {
-        redacted = re
-            .replace_all(&redacted, "${1}[REDACTED_SECRET]")
-            .into_owned();
+        replace_redaction_matches(&mut redacted, re, "${1}[REDACTED_SECRET]");
     }
 
     // Also redact custom API key variable names configured at runtime.
@@ -196,7 +277,7 @@ pub fn redact_secrets(text: &str) -> String {
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
     ] {
-        let Some(key_name) = std::env::var(source)
+        let Some(key_name) = jcode_env::var(source)
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -222,9 +303,7 @@ pub fn redact_secrets(text: &str) -> String {
             logging::debug(&format!(
                 "adding custom secret redaction pattern for key={key_name}"
             ));
-            redacted = re
-                .replace_all(&redacted, "${1}[REDACTED_SECRET]")
-                .into_owned();
+            replace_redaction_matches(&mut redacted, &re, "${1}[REDACTED_SECRET]");
         }
     }
 
@@ -261,7 +340,9 @@ pub fn push_reasoning_blocks(
     // Whether the replay block we stored already contains the readable text.
     let mut readable_replay_stored = false;
     if store_replay_context {
-        if provider_name.eq_ignore_ascii_case("anthropic") {
+        if provider_name.eq_ignore_ascii_case("anthropic")
+            || provider_name.eq_ignore_ascii_case("claude")
+        {
             if let Some(signature) = reasoning_signature.filter(|s| !s.is_empty()) {
                 blocks.push(ContentBlock::AnthropicThinking {
                     thinking: reasoning_content.to_string(),
@@ -375,6 +456,7 @@ pub fn generated_image_rendered_image(
 ) -> Option<jcode_session_types::RenderedImage> {
     let (media_type, data) = generated_image_payload(path, output_format)?;
     Some(jcode_session_types::RenderedImage {
+        history_message_index: None,
         media_type,
         data,
         label: Some(path.to_string()),
@@ -407,29 +489,19 @@ fn generated_image_payload(path: &str, output_format: &str) -> Option<(String, S
             return None;
         }
     };
-    let media_type = generated_image_media_type(path_ref, output_format).to_string();
-    let data_b64 = base64::engine::general_purpose::STANDARD.encode(data);
-    Some((media_type, data_b64))
-}
-
-fn generated_image_media_type(path: &Path, output_format: &str) -> &'static str {
-    logging::debug(&format!(
-        "resolving generated image media type path={} format={output_format}",
-        path.display()
-    ));
-    let ext = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or(output_format)
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        _ => "image/png",
-    }
+    // The media type comes from the bytes, not the extension or the requested
+    // output format, and non-provider formats are converted (#1712).
+    let image = match crate::image_normalize::normalize_image_bytes(data) {
+        Ok(image) => image,
+        Err(reason) => {
+            logging::warn(&format!(
+                "skipping generated image payload path={path} format={output_format}: {reason}"
+            ));
+            return None;
+        }
+    };
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&image.data);
+    Some((image.media_type.to_string(), data_b64))
 }
 
 #[cfg(test)]

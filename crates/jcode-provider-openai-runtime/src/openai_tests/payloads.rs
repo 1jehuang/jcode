@@ -194,7 +194,7 @@ fn test_websocket_continuation_delta_skips_reasoning_items() {
         }),
     ];
 
-    let (delta, skipped_reasoning) = persistent_ws_incremental_items(&input, 2);
+    let (delta, skipped_reasoning) = persistent_ws_incremental_items(&input, 2, &[]);
 
     assert_eq!(skipped_reasoning, 1);
     assert_eq!(delta.len(), 2);
@@ -209,6 +209,190 @@ fn test_websocket_continuation_delta_skips_reasoning_items() {
 }
 
 #[test]
+fn websocket_delta_removes_only_matched_previous_response_output() {
+    let output = vec![
+        serde_json::json!({"type":"message", "id":"msg_1", "status":"completed", "role":"assistant", "phase":"commentary", "content":[{"type":"output_text", "text":"Working", "annotations":[]}]}),
+        serde_json::json!({"type":"function_call", "id":"fc_1", "status":"completed", "call_id":"call_1", "name":"read", "arguments":"{ \"path\": \"file\" }"}),
+    ];
+    let replay_text = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Working"}]});
+    let replay_call = serde_json::json!({"type":"function_call", "call_id":"call_1", "name":"read", "arguments":"{\"path\":\"file\"}"});
+    let callback =
+        serde_json::json!({"type":"function_call_output", "call_id":"call_1", "output":"done"});
+    let injected = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Client-injected history"}]});
+    let injected_call = serde_json::json!({"type":"function_call", "call_id":"client_call", "name":"read", "arguments":"{}"});
+    let user = serde_json::json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":"next"}]});
+    let input = vec![
+        user.clone(),
+        replay_text.clone(),
+        replay_call,
+        callback.clone(),
+        injected.clone(),
+        injected_call.clone(),
+        replay_text.clone(),
+        user.clone(),
+    ];
+    let (delta, skipped) = persistent_ws_incremental_items(&input, 1, &output);
+    assert_eq!(skipped, 2);
+    assert_eq!(
+        delta,
+        vec![callback, injected, injected_call, replay_text, user]
+    );
+    assert_eq!(input.len(), 8, "full canonical history must not be mutated");
+    let (without_output, skipped) = persistent_ws_incremental_items(&input, 1, &[]);
+    assert_eq!(without_output, input[1..]);
+    assert_eq!(skipped, 0);
+}
+
+#[test]
+fn websocket_delta_preserves_unmatched_nontext_assistant_content() {
+    let previous = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"previous"}]});
+    let injected = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"different"}]});
+    let (delta, skipped) =
+        persistent_ws_incremental_items(std::slice::from_ref(&injected), 0, &[previous]);
+    assert_eq!(delta, vec![injected]);
+    assert_eq!(skipped, 0);
+}
+
+#[test]
+fn websocket_delta_does_not_replay_custom_tool_calls_as_functions() {
+    for input in [
+        serde_json::json!("{ \"action\": \"spawn\" }"),
+        serde_json::json!({"action":"spawn"}),
+    ] {
+        let output = serde_json::json!({
+            "type":"custom_tool_call", "id":"ctc_1", "status":"completed",
+            "call_id":"call_1", "name":"swarm", "input":input,
+        });
+        let replay = serde_json::json!({
+            "type":"function_call", "call_id":"call_1", "name":"swarm",
+            "arguments":"{\"action\":\"spawn\"}",
+        });
+        let callback = serde_json::json!({
+            "type":"function_call_output", "call_id":"call_1", "output":"done",
+        });
+        let (delta, skipped) =
+            persistent_ws_incremental_items(&[replay, callback.clone()], 0, &[output]);
+        assert_eq!(delta, vec![callback]);
+        assert_eq!(skipped, 1);
+    }
+}
+
+#[test]
+fn websocket_delta_matches_normalized_empty_tool_arguments() {
+    for arguments in ["", " ", "null", " null "] {
+        let output = serde_json::json!({
+            "type":"function_call", "call_id":"call_1", "name":"read",
+            "arguments":arguments,
+        });
+        let replay = serde_json::json!({
+            "type":"function_call", "call_id":"call_1", "name":"read",
+            "arguments":"{}",
+        });
+        let (delta, skipped) = persistent_ws_incremental_items(&[replay], 0, &[output]);
+        assert!(delta.is_empty());
+        assert_eq!(skipped, 1);
+    }
+}
+
+#[test]
+fn websocket_delta_preserves_modified_custom_tool_calls() {
+    let output = serde_json::json!({
+        "type":"custom_tool_call", "call_id":"call_1", "name":"read",
+        "input":"{\"path\":\"old\"}",
+    });
+    for (id, name, arguments) in [
+        ("call_2", "read", "{\"path\":\"old\"}"),
+        ("call_1", "write", "{\"path\":\"old\"}"),
+        ("call_1", "read", "{\"path\":\"new\"}"),
+    ] {
+        let replay = serde_json::json!({
+            "type":"function_call", "call_id":id, "name":name, "arguments":arguments,
+        });
+        let (delta, skipped) = persistent_ws_incremental_items(
+            std::slice::from_ref(&replay),
+            0,
+            std::slice::from_ref(&output),
+        );
+        assert_eq!(delta, vec![replay]);
+        assert_eq!(skipped, 0);
+    }
+}
+
+#[test]
+fn websocket_output_bookkeeping_uses_completed_output_without_duplicates() {
+    let item = serde_json::json!({"type":"function_call", "call_id":"call_1", "name":"read", "arguments":"{}"});
+    let mut output = Vec::new();
+    observe_ws_response_output(
+        &serde_json::json!({"type":"response.output_item.done", "item":item}).to_string(),
+        &mut output,
+    );
+    assert_eq!(output, vec![item.clone()]);
+    observe_ws_response_output(
+        r#"{"type":"response.completed","response":{}}"#,
+        &mut output,
+    );
+    assert_eq!(output, vec![item.clone()]);
+    observe_ws_response_output(
+        &serde_json::json!({"type":"response.completed", "response":{"output":[item.clone()]}})
+            .to_string(),
+        &mut output,
+    );
+    assert_eq!(output, vec![item.clone()]);
+    observe_ws_response_output(
+        r#"{"type":"response.completed","response":{"output":[]}}"#,
+        &mut output,
+    );
+    assert_eq!(output, vec![item]);
+}
+
+#[test]
+fn websocket_empty_terminal_output_preserves_calls_for_next_delta() {
+    let call = serde_json::json!({
+        "type":"function_call", "id":"fc_1", "status":"completed",
+        "call_id":"call_1", "name":"swarm", "arguments":"{\"action\":\"spawn\"}",
+    });
+    let mut output = Vec::new();
+    observe_ws_response_output(
+        &serde_json::json!({"type":"response.output_item.done", "item":call.clone()}).to_string(),
+        &mut output,
+    );
+    observe_ws_response_output(
+        r#"{"type":"response.completed","response":{"output":[]}}"#,
+        &mut output,
+    );
+    let callback = serde_json::json!({
+        "type":"function_call_output", "call_id":"call_1", "output":"spawned",
+    });
+    let (delta, skipped) = persistent_ws_incremental_items(&[call, callback.clone()], 0, &output);
+    assert_eq!(
+        delta,
+        vec![callback],
+        "only the tool result is new to the provider"
+    );
+    assert_eq!(skipped, 1);
+}
+
+#[test]
+fn websocket_nonempty_terminal_output_remains_authoritative() {
+    let mut output = vec![serde_json::json!({"type":"message", "id":"old"})];
+    let final_item = serde_json::json!({"type":"message", "id":"final"});
+    observe_ws_response_output(
+        &serde_json::json!({"type":"response.completed", "response":{"output":[final_item.clone()]}}).to_string(),
+        &mut output,
+    );
+    assert_eq!(output, vec![final_item]);
+    output.clear();
+    observe_ws_response_output(
+        r#"{"type":"response.completed","response":{"output":[]}}"#,
+        &mut output,
+    );
+    assert!(
+        output.is_empty(),
+        "no output must not fabricate a prior response"
+    );
+}
+
+#[test]
 fn max_and_swarm_efforts_are_preserved_at_the_strongest_api_level() {
     let provider = OpenAIProvider::new_browser_only();
     // The swarm sentinel is a valid stored effort...
@@ -218,7 +402,9 @@ fn max_and_swarm_efforts_are_preserved_at_the_strongest_api_level() {
     );
     // ...but maps to the strongest real effort when building the request.
     assert_eq!(
-        provider.api_reasoning_effort(Some("swarm")).as_deref(),
+        provider
+            .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
+            .as_deref(),
         Some("max")
     );
     assert_eq!(
@@ -246,7 +432,9 @@ fn max_and_swarm_efforts_are_preserved_at_the_strongest_api_level() {
         &[],
         false,
         Some(DEFAULT_MAX_OUTPUT_TOKENS),
-        provider.api_reasoning_effort(Some("swarm")).as_deref(),
+        provider
+            .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
+            .as_deref(),
         None,
         None,
         None,
@@ -322,6 +510,57 @@ fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
     assert_eq!(request["reasoning"]["effort"], serde_json::json!("low"));
 }
 
+#[test]
+fn response_request_places_instructions_by_model() {
+    use serde_json::json;
+
+    let system = "Base instructions\n\nProject-specific overlay";
+    let history = [
+        json!({"role": "user", "content": "first turn"}),
+        json!({"role": "assistant", "content": "first reply"}),
+        json!({"role": "user", "content": "follow-up"}),
+    ];
+    for (model, developer_first) in [
+        ("gpt-6.2-astra", true),
+        ("gpt-6.2-sol", true),
+        ("gpt-6.1-astra", false),
+        ("gpt-6.1-sol", false),
+        ("gpt-5.4", false),
+    ] {
+        for oauth in [false, true] {
+            let request = OpenAIProvider::build_response_request(
+                model,
+                system.into(),
+                &history,
+                &[],
+                oauth,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            let input = request["input"].as_array().unwrap();
+            if developer_first {
+                assert_eq!(request["instructions"], "", "{model}, oauth={oauth}");
+                let (first, rest) = input.split_first().unwrap();
+                assert_eq!(first["role"], "developer", "{model}, oauth={oauth}");
+                let content = &first["content"];
+                assert!(
+                    content == system
+                        || content == &json!([{"type": "input_text", "text": system}]),
+                    "unexpected developer content for {model}, oauth={oauth}: {content}"
+                );
+                assert_eq!(rest, &history, "{model}, oauth={oauth}");
+            } else {
+                assert_eq!(request["instructions"], system, "{model}, oauth={oauth}");
+                assert_eq!(input.as_slice(), &history, "{model}, oauth={oauth}");
+            }
+        }
+    }
+}
+
 /// Regression guard for issue #203: prompt overlays (`AGENTS.md`,
 /// `.jcode/prompt-overlay.md`) were silently dropped in ChatGPT/Codex OAuth
 /// mode because the provider replaced the caller's fully-built system prompt
@@ -352,5 +591,130 @@ fn test_build_response_request_passes_system_prompt_through_verbatim() {
             serde_json::json!(system),
             "system prompt must not be rewritten (is_chatgpt_mode={is_chatgpt_mode})"
         );
+    }
+}
+
+#[tokio::test]
+async fn configured_swarm_root_effort_resolves_without_changing_stored_mode() {
+    let provider = OpenAIProvider::new_browser_only();
+    *provider.model.write().await = "gpt-5.6".to_string();
+    provider.model_reasoning_efforts.write().unwrap().insert(
+        "gpt-5.6".to_string(),
+        vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+    );
+    {
+        let mode = "swarm";
+        provider.set_reasoning_effort(mode).unwrap();
+        for (configured, expected) in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("max", "xhigh"),
+            ("none", "low"),
+            ("minimal", "low"),
+        ] {
+            let effort =
+                provider.api_reasoning_effort_with_swarm_root(Some(mode), Some(configured));
+            assert_eq!(effort.as_deref(), Some(expected));
+            let request = OpenAIProvider::build_response_request(
+                "gpt-5.6",
+                "system".into(),
+                &[],
+                &[],
+                false,
+                Some(DEFAULT_MAX_OUTPUT_TOKENS),
+                effort.as_deref(),
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(request["reasoning"]["effort"], expected);
+            assert_eq!(provider.reasoning_effort().as_deref(), Some(mode));
+        }
+    }
+    provider.model_reasoning_efforts.write().unwrap().insert(
+        "gpt-5.6".to_string(),
+        vec!["none".into(), "low".into(), "max".into()],
+    );
+    {
+        let mode = "swarm";
+        let effort = provider.api_reasoning_effort_with_swarm_root(Some(mode), Some("none"));
+        let request = OpenAIProvider::build_response_request(
+            "gpt-5.6",
+            "system".into(),
+            &[],
+            &[],
+            false,
+            Some(DEFAULT_MAX_OUTPUT_TOKENS),
+            effort.as_deref(),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(request["reasoning"]["effort"], "none");
+    }
+    assert_eq!(
+        provider
+            .api_reasoning_effort_with_swarm_root(Some("high"), Some("low"))
+            .as_deref(),
+        Some("high")
+    );
+}
+
+#[test]
+fn configured_swarm_root_effort_reads_real_config() {
+    // Run this single test in a child process so changing config cannot race
+    // other provider tests or reuse an already-initialized global config cache.
+    if jcode_env::var_os("JCODE_TEST_SWARM_ROOT_CHILD").is_none() {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("JCODE_TEST_SWARM_ROOT_CHILD", "1")
+            .env("JCODE_SWARM_ROOT_EFFORT", "low")
+            .output()
+            .expect("run isolated config test");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let provider = OpenAIProvider::new_browser_only();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        *provider.model.write().await = "gpt-5.6".into();
+    });
+    provider.model_reasoning_efforts.write().unwrap().insert(
+        "gpt-5.6".into(),
+        vec!["none".into(), "low".into(), "max".into()],
+    );
+    {
+        let (mode, expected) = ("swarm", "low");
+        provider.set_reasoning_effort(mode).unwrap();
+        let effort = provider.api_reasoning_effort(provider.reasoning_effort().as_deref());
+        let request = OpenAIProvider::build_response_request(
+            "gpt-5.6",
+            "system".into(),
+            &[],
+            &[],
+            false,
+            Some(DEFAULT_MAX_OUTPUT_TOKENS),
+            effort.as_deref(),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(request["reasoning"]["effort"], expected);
+        assert_eq!(provider.reasoning_effort().as_deref(), Some(mode));
     }
 }

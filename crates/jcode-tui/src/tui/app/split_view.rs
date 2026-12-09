@@ -14,6 +14,10 @@ impl App {
     }
 
     pub(super) fn set_split_view_enabled(&mut self, enabled: bool, focus: bool) {
+        if enabled && focus {
+            self.side_panel_user_hidden = false;
+            self.side_panel_explicit_hidden = false;
+        }
         self.split_view_enabled = enabled;
         if enabled {
             self.refresh_split_view_cache(true);
@@ -120,6 +124,7 @@ impl App {
             title: SPLIT_VIEW_TITLE.to_string(),
             file_path: "split://chat-mirror".to_string(),
             format: SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: SidePanelPageSource::Ephemeral,
             content: if self.split_view_markdown.trim().is_empty() {
                 split_view_placeholder_markdown()

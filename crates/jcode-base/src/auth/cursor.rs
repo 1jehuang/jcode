@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::Client;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -155,7 +156,7 @@ pub fn trust_external_auth_source(source: ExternalCursorAuthSource) -> Result<()
 
 /// Resolve the advertised client version for native Cursor API requests.
 pub fn cursor_direct_client_version() -> String {
-    std::env::var("JCODE_CURSOR_CLIENT_VERSION")
+    jcode_env::var("JCODE_CURSOR_CLIENT_VERSION")
         .ok()
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty())
@@ -193,6 +194,15 @@ pub fn read_vscdb_refresh_token() -> Result<String> {
 pub fn read_vscdb_machine_id() -> Result<String> {
     let db_path = find_cursor_vscdb()?;
     read_vscdb_key(&db_path, "storage.serviceMachineId")
+}
+
+/// The email Cursor IDE is signed in with, read from its local state. Only
+/// the address is read, never a token.
+pub fn vscdb_cached_email() -> Option<String> {
+    let path = cursor_vscdb_paths()
+        .into_iter()
+        .find(|path| path.exists())?;
+    read_vscdb_key(&path, "cursorAuth/cachedEmail").ok()
 }
 
 /// Find the Cursor vscdb file on this platform.
@@ -250,7 +260,9 @@ fn read_vscdb_key(db_path: &PathBuf, key: &str) -> Result<String> {
         .query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |row| {
             row.get(0)
         })
-        .with_context(|| format!("Key '{key}' not found in {}", db_path.display()))?;
+        .optional()
+        .with_context(|| format!("Failed to query Cursor state at {}", db_path.display()))?
+        .unwrap_or_default();
     let value = value.trim().to_string();
     if value.is_empty() {
         anyhow::bail!("Key '{}' not found or empty in {}", key, db_path.display());
@@ -262,7 +274,7 @@ fn read_vscdb_key(db_path: &PathBuf, key: &str) -> Result<String> {
 /// 1. `CURSOR_API_KEY` env var
 /// 2. Saved key in `~/.config/jcode/cursor.env`
 pub fn load_api_key() -> Result<String> {
-    if let Ok(key) = std::env::var("CURSOR_API_KEY") {
+    if let Ok(key) = jcode_env::var("CURSOR_API_KEY") {
         let trimmed = jcode_provider_env::sanitize_secret_value(&key);
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -295,8 +307,8 @@ pub fn load_api_key() -> Result<String> {
 pub fn save_api_key(key: &str) -> Result<()> {
     let file_path = config_file_path()?;
     crate::storage::upsert_env_file_value(&file_path, "CURSOR_API_KEY", Some(key))?;
-
-    crate::env::set_var("CURSOR_API_KEY", key);
+    // File only (#1386): `load_api_key` falls back to this file, and a process
+    // env copy would shadow later edits and leak into child processes.
     Ok(())
 }
 
@@ -322,11 +334,11 @@ pub fn cursor_auth_file_path() -> Result<PathBuf> {
         // Keep private SDK/test instances private on Windows too. Without this
         // branch, APPDATA points at the real user profile even when JCODE_HOME
         // is set, unlike every other external credential lookup.
-        if std::env::var_os("JCODE_HOME").is_some() {
+        if jcode_env::var_os("JCODE_HOME").is_some() {
             return crate::storage::user_home_path("AppData/Roaming/Cursor/auth.json")
                 .context("No home directory found for Cursor auth.json");
         }
-        let appdata = std::env::var_os("APPDATA")
+        let appdata = jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .or_else(|| crate::storage::user_home_path("AppData/Roaming").ok())
             .ok_or_else(|| anyhow::anyhow!("No APPDATA directory found"))?;
@@ -335,8 +347,8 @@ pub fn cursor_auth_file_path() -> Result<PathBuf> {
 
     #[cfg(target_os = "macos")]
     {
-        return crate::storage::user_home_path(".cursor/auth.json")
-            .context("No home directory found for Cursor auth.json");
+        crate::storage::user_home_path(".cursor/auth.json")
+            .context("No home directory found for Cursor auth.json")
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -347,23 +359,23 @@ pub fn cursor_auth_file_path() -> Result<PathBuf> {
         // while Codex/Claude/Gemini/Copilot correctly look under
         // `$JCODE_HOME/external/...`, so a fresh-install sandbox would show only
         // Cursor as importable.
-        if std::env::var_os("JCODE_HOME").is_some() {
+        if jcode_env::var_os("JCODE_HOME").is_some() {
             return crate::storage::user_home_path(".config/cursor/auth.json")
                 .context("No home directory found for Cursor auth.json");
         }
 
         let config_dir =
-            dirs::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
+            jcode_env::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
         Ok(config_dir.join("cursor").join("auth.json"))
     }
 }
 
 /// Load direct Cursor tokens from env or Cursor's auth.json.
 pub fn load_access_token_from_env_or_file() -> Result<CursorDirectTokens> {
-    if let Ok(access_token) = std::env::var("CURSOR_ACCESS_TOKEN") {
+    if let Ok(access_token) = jcode_env::var("CURSOR_ACCESS_TOKEN") {
         let access_token = access_token.trim().to_string();
         if !access_token.is_empty() {
-            let refresh_token = std::env::var("CURSOR_REFRESH_TOKEN")
+            let refresh_token = jcode_env::var("CURSOR_REFRESH_TOKEN")
                 .ok()
                 .map(|raw| raw.trim().to_string())
                 .filter(|raw| !raw.is_empty());
@@ -410,17 +422,26 @@ pub fn load_access_token_from_env_or_file() -> Result<CursorDirectTokens> {
 
 /// Resolve the best available direct-auth credentials for Cursor's native API.
 pub async fn resolve_direct_tokens(client: &Client) -> Result<CursorDirectTokens> {
+    // Remember why an existing login could not be used so the final error
+    // explains it instead of a misleading "API key not found".
+    let mut login_failure: Option<String> = None;
     if let Ok(tokens) = load_access_token_from_env_or_file() {
         if !token_is_expiring_soon(&tokens.access_token) {
             return Ok(tokens);
         }
-        if let Some(refresh_token) = tokens.refresh_token.as_deref()
-            && let Ok(refreshed) = refresh_direct_access_token(client, refresh_token).await
-        {
-            return Ok(CursorDirectTokens {
-                source: tokens.source,
-                ..refreshed
-            });
+        match tokens.refresh_token.as_deref() {
+            Some(refresh_token) => match refresh_direct_access_token(client, refresh_token).await {
+                Ok(refreshed) => {
+                    return Ok(CursorDirectTokens {
+                        source: tokens.source,
+                        ..refreshed
+                    });
+                }
+                Err(err) => login_failure = Some(format!("{err:#}")),
+            },
+            None => {
+                login_failure = Some("access token expired and no refresh token is saved".into())
+            }
         }
     }
 
@@ -453,7 +474,15 @@ pub async fn resolve_direct_tokens(client: &Client) -> Result<CursorDirectTokens
         }
     }
 
-    let api_key = load_api_key()?;
+    let api_key = match load_api_key() {
+        Ok(key) => key,
+        Err(err) => match login_failure {
+            Some(reason) => anyhow::bail!(
+                "Cursor login expired ({reason}). Run `cursor-agent login` or `/login cursor`."
+            ),
+            None => return Err(err),
+        },
+    };
     let exchanged = exchange_api_key_for_tokens(client, &api_key).await?;
     Ok(CursorDirectTokens {
         source: "cursor_api_key",
@@ -607,6 +636,18 @@ async fn exchange_api_key_for_tokens(client: &Client, api_key: &str) -> Result<C
         refresh_token: parsed.refresh_token,
         source: "cursor_api_key",
     })
+}
+
+/// True when a Cursor JWT access token has already expired.
+pub fn access_token_is_expired(token: &str) -> bool {
+    let Some(exp) = token_expiry_epoch_secs(token) else {
+        return false;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    exp <= now
 }
 
 fn token_is_expiring_soon(token: &str) -> bool {

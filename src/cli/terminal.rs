@@ -20,7 +20,11 @@ const INHERITED_THEME_ENV: &str = "JCODE_TUI_INHERITED_THEME";
 // signal, wheel scrolling can accidentally browse prompt history instead of the
 // chat transcript even though crossterm reports mouse capture as enabled.
 #[cfg(any(windows, test))]
-const WINDOWS_VT_MOUSE_ENABLE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h";
+//
+// Only request SGR (1006) encoding. Hosts that honor urxvt mode 1015 emit
+// `ESC[67;x;yM` reports that ConPTY's input parser cannot translate back into
+// Win32 mouse events, so they leaked into the prompt as literal text.
+const WINDOWS_VT_MOUSE_ENABLE: &[u8] = b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 #[cfg(any(windows, test))]
 const WINDOWS_VT_MOUSE_DISABLE: &[u8] = b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 
@@ -193,7 +197,8 @@ pub fn install_panic_hook() {
                 telemetry::record_crash(&provider, &model, telemetry::SessionEndReason::Panic);
             }
 
-            if let Ok(mut session) = session::Session::load(&session_id)
+            if jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
+                && let Ok(mut session) = session::Session::load(&session_id)
                 && should_record_panic_as_crash(&session.status)
             {
                 session.mark_crashed(Some(format!("Panic: {}", info)));
@@ -204,6 +209,9 @@ pub fn install_panic_hook() {
 }
 
 pub fn mark_current_session_crashed(message: String) {
+    if jcode_env::var_os("JCODE_SSH_REMOTE").is_some() {
+        return;
+    }
     if let Some(session_id) = get_current_session() {
         if let Some((provider, model)) = telemetry::current_provider_model() {
             telemetry::record_crash(&provider, &model, telemetry::SessionEndReason::Signal);
@@ -346,19 +354,15 @@ fn init_tui_terminal(inherited_terminal: bool) -> Result<ratatui::DefaultTermina
     if inherited_terminal {
         init_tui_terminal_resume()
     } else {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(ratatui::init)).map_err(|payload| {
-            anyhow::anyhow!(
-                "failed to initialize terminal: {}",
-                panic_payload_to_string(payload.as_ref())
-            )
-        })
+        jcode_tui_style::init_terminal()
+            .map_err(|error| anyhow::anyhow!("failed to initialize terminal: {error}"))
     }
 }
 
 pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)> {
-    let is_resuming = std::env::var_os("JCODE_RESUMING").is_some();
-    let inherited_theme = std::env::var(INHERITED_THEME_ENV).ok();
-    let inherited_modes_raw = std::env::var(INHERITED_MODES_ENV).ok();
+    let is_resuming = jcode_env::var_os("JCODE_RESUMING").is_some();
+    let inherited_theme = jcode_env::var(INHERITED_THEME_ENV).ok();
+    let inherited_modes_raw = jcode_env::var(INHERITED_MODES_ENV).ok();
     let inherited_modes = inherited_modes_raw
         .as_deref()
         .and_then(InheritedTerminalModes::decode);
@@ -396,9 +400,15 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
         // The previous process intentionally preserved these modes across exec.
         // Reassert idempotent modes because terminals, multiplexers, or an older
         // process may have cleared them during the handoff. Do not push Kitty's
-        // stack-based keyboard enhancement flags again. A later normal exit must
-        // still disable every inherited mode, so retain them in the guard.
+        // stack-based keyboard enhancement flags again: the exec handoff left the
+        // previous process's entry on the stack, so record that this process
+        // now owns it and a later normal exit must pop it. Without adopting,
+        // every cleanup gate would skip the pop and leave the shell in CSI u
+        // mode after the restarted process exits.
         let modes = inherited_modes.unwrap_or(fallback_modes);
+        if modes.keyboard_enhanced {
+            tui::adopt_keyboard_enhancement_ownership();
+        }
         crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
         if modes.focus_change {
             crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
@@ -514,6 +524,7 @@ fn run_result_will_exec(run_result: &crate::tui::RunResult, extra_exec: bool) ->
         || run_result.rebuild_session.is_some()
         || run_result.update_session.is_some()
         || run_result.restart_session.is_some()
+        || run_result.hibernate_session.is_some()
 }
 
 fn export_tui_exec_handoff(state: &TuiRuntimeState) {
@@ -546,7 +557,11 @@ fn write_session_resume_hint(mut writer: impl Write, session_id: &str) -> io::Re
         "\x1b[33mSession \x1b[1m{}\x1b[0m\x1b[33m - to resume:\x1b[0m",
         session_name
     )?;
-    writeln!(writer, "  jcode --resume {}", session_id)?;
+    if let Some(command) = super::ssh::resume_hint(session_id) {
+        writeln!(writer, "  {command}")?;
+    } else {
+        writeln!(writer, "  jcode --resume {}", session_id)?;
+    }
     writeln!(writer)?;
     Ok(())
 }
@@ -605,18 +620,154 @@ fn signal_crash_reason(sig: i32) -> String {
 fn handle_termination_signal(sig: i32) -> ! {
     mark_current_session_crashed(signal_crash_reason(sig));
 
-    let _ = crossterm::terminal::disable_raw_mode();
-    let _ = crossterm::execute!(
-        std::io::stderr(),
-        crossterm::terminal::LeaveAlternateScreen,
-        crossterm::cursor::Show
-    );
+    // Record termination before the terminal cleanup runs. The cleanup may
+    // skip its restore while an editor owns the terminal and then release the
+    // kitty state lock while this process is still alive: an editor reclaim
+    // racing into that gap must observe the flag and refuse to re-arm modes,
+    // or the shell inherits escape sequences once jcode exits (greptile
+    // #4232838288). Recording first also keeps the normal path intact: a
+    // reclaim that slips in before the cleanup still leaves ownership clear,
+    // so the cleanup runs its full restore.
+    crate::tui::record_termination_started();
+
+    if signal_cleanup_terminal_modes_to(signal_cleanup_stream()) {
+        // The signal handler can fire at any point of the TUI lifetime, including
+        // while the kitty keyboard protocol is active (Ctrl+C races the cleanup
+        // below). Pop only when this process still owns an unbalanced kitty entry:
+        // the pop is a no-op on terminals with no kitty stack, and skipping it when
+        // a suspended editor already popped ours (or pushed its own) avoids
+        // removing someone else's keyboard settings. Leaving jcode's own entry
+        // unpopped would leave the terminal in CSI u mode so the following shell
+        // echoes raw key sequences like `e1;1:3u` after jcode exits (issue #898).
+        crate::tui::disable_keyboard_enhancement();
+    }
 
     if let Some(session_id) = get_current_session() {
         print_session_resume_hint(&session_id);
     }
 
     std::process::exit(128 + sig);
+}
+
+/// Another window took over this client's session
+/// (`display.resume_open_elsewhere`). Restore the terminal and exit cleanly:
+/// this is a handover, so the session must not be marked crashed.
+#[cfg(unix)]
+fn handle_replaced_signal() -> ! {
+    crate::tui::record_termination_started();
+    if signal_cleanup_terminal_modes_to(signal_cleanup_stream()) {
+        crate::tui::disable_keyboard_enhancement();
+    }
+    std::process::exit(0);
+}
+
+fn signal_cleanup_terminal_modes_to(mut writer: impl Write) -> bool {
+    // The ownership check and the restore writes run under the kitty state
+    // lock so an in-flight editor handoff cannot split them: the handoff
+    // publishes ownership under the same lock after its restores finished
+    // (greptile #4230626960). Without the lock, a signal could observe
+    // ownership set while jcode's modes were still armed, skip the cleanup,
+    // and exit leaving the shell in raw mode.
+    crate::tui::with_kitty_state_lock(|| {
+        if crate::tui::editor_owns_terminal() {
+            return false;
+        }
+
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(
+            writer,
+            crossterm::event::DisableBracketedPaste,
+            crossterm::event::DisableFocusChange,
+            crossterm::event::DisableMouseCapture,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        true
+    })
+}
+
+/// Stream the signal cleanup must target: stdout, the interactive terminal
+/// the TUI requires, where `setup_terminal` enabled every mode this cleanup
+/// disables. Writing to stderr would miss the terminal whenever stderr is
+/// redirected and leave the modes armed after jcode exits.
+#[cfg(unix)]
+fn signal_cleanup_stream() -> std::io::Stdout {
+    std::io::stdout()
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod signal_cleanup_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Serializes tests that flip the shared editor ownership flag so one
+    /// test's clear cannot interleave with another's check.
+    static SIGNAL_CLEANUP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EditorOwnershipGuard;
+
+    impl EditorOwnershipGuard {
+        fn new(owns_terminal: bool) -> Self {
+            crate::tui::set_editor_terminal_ownership(owns_terminal);
+            Self
+        }
+    }
+
+    impl Drop for EditorOwnershipGuard {
+        fn drop(&mut self) {
+            crate::tui::set_editor_terminal_ownership(false);
+        }
+    }
+
+    #[test]
+    fn signal_cleanup_skips_terminal_modes_while_editor_owns_terminal() {
+        let _test_lock = SIGNAL_CLEANUP_TEST_LOCK.lock().unwrap();
+        let _ownership = EditorOwnershipGuard::new(true);
+        let mut output = Vec::new();
+
+        assert!(!signal_cleanup_terminal_modes_to(&mut output));
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn signal_cleanup_waits_for_in_flight_editor_handoff() {
+        // Greptile #4230626960: the cleanup must not observe a half-applied
+        // handoff (flag published while jcode's modes are still armed). The
+        // publication and reclaim hold the kitty state lock, so the cleanup
+        // waits for them instead of racing the flag.
+        let _test_lock = SIGNAL_CLEANUP_TEST_LOCK.lock().unwrap();
+        let _ownership = EditorOwnershipGuard::new(false);
+
+        let cleanup = crate::tui::with_kitty_state_lock(|| {
+            let cleanup = std::thread::spawn(|| {
+                let mut sink = Vec::new();
+                let ran = signal_cleanup_terminal_modes_to(&mut sink);
+                (ran, sink.is_empty())
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(
+                !cleanup.is_finished(),
+                "cleanup ran without waiting for the handoff lock"
+            );
+            // Mark the editor as owning the terminal so the released cleanup
+            // takes the early-return path and writes nothing to the terminal.
+            crate::tui::set_editor_terminal_ownership(true);
+            cleanup
+        });
+
+        let (ran, sink_empty) = cleanup.join().expect("cleanup thread");
+        assert!(!ran);
+        assert!(sink_empty);
+    }
+
+    #[test]
+    fn signal_cleanup_targets_stdout_not_stderr() {
+        // Same stream object as setup_terminal enables modes on. A write via
+        // this handle lands on the interactive terminal even when stderr is
+        // redirected to a file or pipe.
+        let _stream = signal_cleanup_stream();
+    }
 }
 
 #[cfg(unix)]
@@ -647,6 +798,16 @@ pub fn spawn_session_signal_watchers() {
     spawn_one(libc::SIGTERM, SignalKind::terminate());
     spawn_one(libc::SIGINT, SignalKind::interrupt());
     spawn_one(libc::SIGQUIT, SignalKind::quit());
+
+    tokio::spawn(async move {
+        let kind = SignalKind::from_raw(crate::session_window::CLIENT_REPLACED_SIGNAL);
+        if let Ok(mut stream) = signal(kind)
+            && stream.recv().await.is_some()
+        {
+            crate::logging::info("Session opened in another window; closing this client");
+            handle_replaced_signal();
+        }
+    });
 }
 
 #[cfg(not(unix))]
@@ -683,7 +844,12 @@ mod tests {
     fn windows_vt_mouse_modes_enable_and_disable_the_same_tracking_protocols() {
         let enable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_ENABLE);
         let disable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_DISABLE);
-        for mode in ["1000", "1002", "1003", "1015", "1006"] {
+        assert!(
+            !enable.contains("?1015h"),
+            "urxvt mouse encoding leaks raw reports through ConPTY"
+        );
+        assert!(disable.contains("?1015l"), "still clear stale urxvt mode");
+        for mode in ["1000", "1002", "1003", "1006"] {
             assert!(
                 enable.contains(&format!("?{mode}h")),
                 "enable sequence must turn on VT mouse mode {mode}"

@@ -1,41 +1,16 @@
 #[test]
-fn test_side_diagram_uses_left_splitter_instead_of_rounded_box() {
-    let _lock = scroll_render_test_lock();
-    let mut app = create_test_app();
-    app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
-    app.diagram_pane_enabled = true;
-    app.diagram_pane_position = crate::config::DiagramPanePosition::Side;
-
-    crate::tui::mermaid::clear_active_diagrams();
-    crate::tui::mermaid::register_active_diagram(0x444, 900, 450, Some("side".to_string()));
-
-    let backend = ratatui::backend::TestBackend::new(120, 40);
-    let mut terminal = ratatui::Terminal::new(backend).expect("failed to create terminal");
-    let text = render_and_snap(&app, &mut terminal);
-
-    let diagram_area = crate::tui::ui::last_layout_snapshot()
-        .and_then(|layout| layout.diagram_area)
-        .expect("expected side diagram area after render");
-    let buf = terminal.backend().buffer();
-
-    assert_eq!(buf[(diagram_area.x, diagram_area.y)].symbol(), "│");
-    assert_eq!(buf[(diagram_area.x, diagram_area.y + 1)].symbol(), "│");
-    assert!(text.contains("pinned 1/1"), "rendered text: {text}");
-
-    crate::tui::mermaid::clear_active_diagrams();
-}
-
-#[test]
 fn test_tool_side_panel_focus_supports_horizontal_pan_keys() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::Inline;
     app.side_panel = crate::side_panel::SidePanelSnapshot {
+        focus_revision: 0,
         focused_page_id: Some("plan".to_string()),
         pages: vec![crate::side_panel::SidePanelPage {
             id: "plan".to_string(),
             title: "Plan".to_string(),
             file_path: "".to_string(),
             format: crate::side_panel::SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: crate::side_panel::SidePanelPageSource::Managed,
             content: "hello".to_string(),
             updated_at_ms: 1,
@@ -60,12 +35,14 @@ fn test_tool_side_panel_focus_supports_image_zoom_keys() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::Inline;
     app.side_panel = crate::side_panel::SidePanelSnapshot {
+        focus_revision: 0,
         focused_page_id: Some("plan".to_string()),
         pages: vec![crate::side_panel::SidePanelPage {
             id: "plan".to_string(),
             title: "Plan".to_string(),
             file_path: "".to_string(),
             format: crate::side_panel::SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: crate::side_panel::SidePanelPageSource::Managed,
             content: "hello".to_string(),
             updated_at_ms: 1,
@@ -97,12 +74,14 @@ fn test_mouse_horizontal_scroll_over_tool_side_panel_pans_without_focus_change()
     app.diff_pane_scroll_x = 0;
     app.diff_pane_focus = false;
     app.side_panel = crate::side_panel::SidePanelSnapshot {
+        focus_revision: 0,
         focused_page_id: Some("plan".to_string()),
         pages: vec![crate::side_panel::SidePanelPage {
             id: "plan".to_string(),
             title: "Plan".to_string(),
             file_path: "".to_string(),
             format: crate::side_panel::SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: crate::side_panel::SidePanelPageSource::Managed,
             content: "hello".to_string(),
             updated_at_ms: 1,
@@ -138,12 +117,14 @@ fn test_ctrl_mouse_scroll_over_tool_side_panel_zooms_images() {
     app.side_panel_image_zoom_percent = 100;
     app.diff_pane_focus = false;
     app.side_panel = crate::side_panel::SidePanelSnapshot {
+        focus_revision: 0,
         focused_page_id: Some("plan".to_string()),
         pages: vec![crate::side_panel::SidePanelPage {
             id: "plan".to_string(),
             title: "Plan".to_string(),
             file_path: "".to_string(),
             format: crate::side_panel::SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: crate::side_panel::SidePanelPageSource::Managed,
             content: "hello".to_string(),
             updated_at_ms: 1,
@@ -176,6 +157,8 @@ fn test_ctrl_mouse_scroll_over_tool_side_panel_zooms_images() {
 fn test_mouse_scroll_events_are_classified_as_scroll_only() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::File;
+    // The File diff pane is only drawn once an edit exists to show.
+    app.display_edit_tool_message_count = 1;
 
     crate::tui::ui::record_layout_snapshot(
         Rect::new(0, 0, 40, 20),
@@ -272,9 +255,7 @@ fn test_handterm_native_scroll_client_roundtrips_over_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket_path = dir.path().join("handterm-scroll.sock");
     let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
-    unsafe {
-        std::env::set_var("HANDTERM_NATIVE_SCROLL_SOCKET", &socket_path);
-    }
+    jcode_env::set_var("HANDTERM_NATIVE_SCROLL_SOCKET", &socket_path);
 
     let mut client = super::handterm_native_scroll::HandtermNativeScrollClient::connect_from_env()
         .expect("native scroll client should connect from env");
@@ -316,9 +297,7 @@ fn test_handterm_native_scroll_client_roundtrips_over_socket() {
     app.progress_mouse_scroll_animation();
     assert_eq!(app.scroll_offset, 4);
 
-    unsafe {
-        std::env::remove_var("HANDTERM_NATIVE_SCROLL_SOCKET");
-    }
+    jcode_env::remove_var("HANDTERM_NATIVE_SCROLL_SOCKET");
 }
 
 #[test]
@@ -380,7 +359,7 @@ fn test_mouse_scroll_changelog_overlay_updates_changelog_scroll() {
 }
 
 #[test]
-fn test_mouse_scroll_over_unfocused_diagram_scrolls_chat_without_resizing_pane() {
+fn test_mouse_scroll_over_diagram_pans_hovered_pane_without_changing_focus() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(120, 30, 0, 80);
     app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
@@ -397,50 +376,103 @@ fn test_mouse_scroll_over_unfocused_diagram_scrolls_chat_without_resizing_pane()
     let _ = render_and_snap(&app, &mut terminal);
     let max_scroll = crate::tui::ui::last_max_scroll();
     assert!(max_scroll > 2, "expected scrollable chat content");
-    crate::tui::ui::record_layout_snapshot(
-        Rect::new(0, 0, 80, 30),
-        Some(Rect::new(80, 0, 40, 30)),
-        None,
-        None,
-    );
+    for (position, messages_area, diagram_area) in [
+        (
+            crate::config::DiagramPanePosition::Side,
+            Rect::new(0, 0, 80, 30),
+            Rect::new(80, 0, 40, 30),
+        ),
+        (
+            crate::config::DiagramPanePosition::Top,
+            Rect::new(0, 12, 120, 18),
+            Rect::new(0, 0, 120, 12),
+        ),
+    ] {
+        app.diagram_pane_position = position;
+        crate::tui::ui::record_layout_snapshot(messages_area, Some(diagram_area), None, None);
+        for focused in [false, true] {
+            for (column, row) in [
+                (diagram_area.x, diagram_area.y),
+                (diagram_area.x + 10, diagram_area.y + 5),
+                (diagram_area.right() - 1, diagram_area.bottom() - 1),
+            ] {
+                for (kind, expected) in [
+                    (MouseEventKind::ScrollUp, (5, 4)),
+                    (MouseEventKind::ScrollDown, (5, 6)),
+                    (MouseEventKind::ScrollLeft, (4, 5)),
+                    (MouseEventKind::ScrollRight, (6, 5)),
+                ] {
+                    app.diagram_focus = focused;
+                    app.diagram_scroll_x = 5;
+                    app.diagram_scroll_y = 5;
 
-    for (column, row) in [(80, 0), (90, 10), (119, 29)] {
-        app.auto_scroll_paused = false;
-        app.scroll_offset = 0;
-        app.mouse_scroll_queue = 0;
-        app.mouse_scroll_target = None;
-        app.diagram_focus = false;
+                    let scroll_only = app.handle_mouse_event(MouseEvent {
+                        kind,
+                        column,
+                        row,
+                        modifiers: KeyModifiers::empty(),
+                    });
 
-        let scroll_only = app.handle_mouse_event(MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column,
-            row,
-            modifiers: KeyModifiers::empty(),
-        });
-
-        assert!(
-            !scroll_only,
-            "unfocused diagram wheel at ({column},{row}) should request chat redraw"
-        );
-        assert!(
-            app.auto_scroll_paused,
-            "unfocused diagram wheel at ({column},{row}) should pause chat auto-scroll"
-        );
-        assert_ne!(
-            app.scroll_offset, 0,
-            "unfocused diagram wheel at ({column},{row}) should move chat scroll offset"
-        );
-        assert_eq!(app.diagram_pane_ratio, 40);
-        assert_eq!(app.diagram_pane_ratio_from, 40);
-        assert_eq!(app.diagram_pane_ratio_target, 40);
-        assert!(app.diagram_pane_anim_start.is_none());
+                    assert!(scroll_only, "diagram wheel should be scroll-only");
+                    assert_eq!((app.diagram_scroll_x, app.diagram_scroll_y), expected);
+                    assert_eq!(app.diagram_focus, focused, "hover must not steal focus");
+                    assert!(
+                        !app.auto_scroll_paused,
+                        "hover must not pause chat auto-scroll"
+                    );
+                    assert_eq!(app.scroll_offset, 0, "hover must not scroll chat");
+                    assert_eq!(app.mouse_scroll_queue, 0);
+                    assert_eq!(app.mouse_scroll_target, None);
+                    assert_eq!(app.diagram_pane_ratio, 40);
+                    assert_eq!(app.diagram_pane_ratio_from, 40);
+                    assert_eq!(app.diagram_pane_ratio_target, 40);
+                    assert!(app.diagram_pane_anim_start.is_none());
+                }
+            }
+        }
     }
 
     crate::tui::mermaid::clear_active_diagrams();
 }
 
 #[test]
-fn test_mouse_scroll_over_focused_diagram_can_noop_at_top() {
+fn test_mouse_scroll_over_chat_ignores_diagram_keyboard_focus() {
+    let _render_lock = scroll_render_test_lock();
+    let (mut app, mut terminal) = create_scroll_test_app(120, 30, 0, 80);
+    app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
+    app.diagram_pane_enabled = true;
+    app.diagram_pane_position = crate::config::DiagramPanePosition::Side;
+    app.diagram_focus = true;
+
+    crate::tui::mermaid::register_active_diagram(0x447, 900, 450, None);
+    let _ = render_and_snap(&app, &mut terminal);
+    assert!(crate::tui::ui::last_max_scroll() > 2);
+    crate::tui::ui::record_layout_snapshot(
+        Rect::new(0, 0, 80, 30),
+        Some(Rect::new(80, 0, 40, 30)),
+        None,
+        None,
+    );
+    app.diagram_scroll_x = 5;
+    app.diagram_scroll_y = 5;
+
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 79,
+        row: 10,
+        modifiers: KeyModifiers::empty(),
+    });
+
+    assert!(app.auto_scroll_paused);
+    assert_ne!(app.scroll_offset, 0);
+    assert_eq!((app.diagram_scroll_x, app.diagram_scroll_y), (5, 5));
+    assert!(app.diagram_focus, "wheel must not change keyboard focus");
+
+    crate::tui::mermaid::clear_active_diagrams();
+}
+
+#[test]
+fn test_mouse_scroll_over_diagram_at_top_does_not_scroll_chat() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
@@ -458,22 +490,26 @@ fn test_mouse_scroll_over_focused_diagram_can_noop_at_top() {
         None,
     );
 
-    let before = app.diagram_scroll_y;
-    let scroll_only = app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: 90,
-        row: 10,
-        modifiers: KeyModifiers::empty(),
-    });
+    for focused in [false, true] {
+        app.diagram_focus = focused;
+        let scroll_only = app.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 90,
+            row: 10,
+            modifiers: KeyModifiers::empty(),
+        });
 
-    assert!(
-        scroll_only,
-        "focused diagram still owns plain wheel events over the diagram"
-    );
-    assert_eq!(
-        app.diagram_scroll_y, before,
-        "this test documents the remaining user-visible no-op case for trace diagnostics"
-    );
+        assert!(
+            scroll_only,
+            "hovered diagram owns wheel events even at its limit"
+        );
+        assert_eq!(app.diagram_scroll_y, 0);
+        assert_eq!(app.diagram_focus, focused);
+        assert_eq!(
+            app.mouse_scroll_target, None,
+            "must not enqueue chat scrolling"
+        );
+    }
 
     crate::tui::mermaid::clear_active_diagrams();
 }
@@ -539,7 +575,8 @@ fn test_is_scroll_only_key_detects_navigation_inputs() {
         KeyModifiers::empty()
     ));
 
-    assert!(super::input::is_scroll_only_key(
+    // Alt+G opens the commit log overlay, which needs a full redraw.
+    assert!(!super::input::is_scroll_only_key(
         &app,
         KeyCode::Char('g'),
         KeyModifiers::ALT
@@ -558,10 +595,87 @@ fn test_is_scroll_only_key_detects_navigation_inputs() {
 }
 
 #[test]
+fn test_alt_g_opens_and_closes_commit_log_overlay() {
+    let mut app = create_test_app();
+    // Build a throwaway repo with several commits. CI checks out with
+    // `fetch-depth: 1`, so the jcode checkout itself has a single commit and
+    // scrolling down one row would clamp back to 0.
+    let repo = tempfile::tempdir().expect("tempdir");
+    let git = |args: &[&str]| {
+        let status = jcode_env::command("git")
+            .current_dir(repo.path())
+            .args([
+                "-c",
+                "user.name=jcode test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    for n in 0..3 {
+        git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &format!("commit {n}"),
+        ]);
+    }
+    app.session.working_dir = Some(repo.path().to_string_lossy().to_string());
+    let diff_mode_before = app.diff_mode;
+
+    assert!(super::input::handle_navigation_shortcuts(
+        &mut app,
+        KeyCode::Char('g'),
+        KeyModifiers::ALT
+    ));
+    assert_eq!(
+        app.diff_mode, diff_mode_before,
+        "Alt+G no longer cycles diffs"
+    );
+    let overlay = app.commit_log_overlay.as_ref().expect("overlay opens");
+    assert!(overlay.error.is_none(), "{:?}", overlay.error);
+    assert!(!overlay.entries.is_empty());
+
+    app.handle_commit_log_key(KeyCode::Char('j')).unwrap();
+    assert_eq!(app.commit_log_overlay.as_ref().unwrap().scroll, 1);
+    app.handle_commit_log_key(KeyCode::Esc).unwrap();
+    assert!(app.commit_log_overlay.is_none());
+}
+
+#[test]
 fn test_fuzzy_command_suggestions() {
     let app = create_test_app();
     let suggestions = app.get_suggestions_for("/mdl");
     assert!(suggestions.iter().any(|(cmd, _)| cmd == "/model"));
+}
+
+#[test]
+fn test_swarm_effort_autocomplete_and_help() {
+    let app = create_test_app();
+    let suggestions = app.get_suggestions_for("/effort swarm");
+    let (_, label) = suggestions
+        .iter()
+        .find(|(cmd, _)| cmd == "/effort swarm")
+        .expect("swarm mode should be suggested");
+    assert_eq!(*label, super::effort_display_label("swarm"));
+    assert!(label.contains("[Beta]"));
+    assert!(
+        !suggestions
+            .iter()
+            .any(|(cmd, _)| cmd == "/effort swarm-deep")
+    );
+    let help = app.command_help("effort").expect("effort help");
+    assert!(help.contains("swarm_root_effort"));
+    assert!(!help.contains("swarm_deep_root_effort"));
+    assert!(help.contains("Use swarms to get things done in parallel."));
+    assert!(!help.contains("run at max reasoning"));
 }
 
 #[test]
@@ -947,26 +1061,37 @@ fn test_top_level_command_suggestions_include_all_non_hidden_commands() {
 #[test]
 fn test_logout_clear_anthropic_accounts_removes_all_accounts_once() {
     with_temp_jcode_home(|| {
+        // `account_store::upsert_account` assigns its own canonical label
+        // (`claude-<animal>`) and ignores the requested one for a new account,
+        // so capture what it actually returns instead of assuming the request
+        // was honoured.
+        let mut assigned = Vec::new();
         for index in 1..=3 {
-            crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-                label: format!("requested-{index}"),
-                access: format!("access-{index}"),
-                refresh: format!("refresh-{index}"),
-                expires: 100 + index,
-                email: None,
-                subscription_type: None,
-                scopes: Vec::new(),
-            })
-            .unwrap();
+            assigned.push(
+                crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                    label: format!("requested-{index}"),
+                    access: format!("access-{index}"),
+                    refresh: format!("refresh-{index}"),
+                    expires: 100 + index,
+                    email: None,
+                    subscription_type: None,
+                    scopes: Vec::new(),
+                })
+                .unwrap(),
+            );
         }
-        crate::auth::claude::set_active_account("claude-3").unwrap();
+        let last = assigned
+            .last()
+            .expect("three accounts were created")
+            .clone();
+        crate::auth::claude::set_active_account(&last).unwrap();
 
         let labels: Vec<_> = crate::auth::claude::list_accounts()
             .unwrap()
             .into_iter()
             .map(|account| account.label)
             .collect();
-        assert_eq!(labels, vec!["claude-1", "claude-2", "claude-3"]);
+        assert_eq!(labels, assigned);
 
         assert_eq!(crate::auth::claude::clear_accounts().unwrap(), 3);
         assert!(crate::auth::claude::list_accounts().unwrap().is_empty());
@@ -1016,12 +1141,14 @@ fn test_context_command_reports_session_context_snapshot() {
         app.pending_images
             .push(("image/png".to_string(), "abc".to_string()));
         app.side_panel = crate::side_panel::SidePanelSnapshot {
+            focus_revision: 0,
             focused_page_id: Some("goals".to_string()),
             pages: vec![crate::side_panel::SidePanelPage {
                 id: "goals".to_string(),
                 title: "Goals".to_string(),
                 file_path: "".to_string(),
                 format: crate::side_panel::SidePanelPageFormat::Markdown,
+                pdf_data: None,
                 source: crate::side_panel::SidePanelPageSource::Managed,
                 content: "goal details".to_string(),
                 updated_at_ms: 0,
@@ -1030,6 +1157,10 @@ fn test_context_command_reports_session_context_snapshot() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "one".to_string(),
                 content: "Inspect context summary".to_string(),
@@ -1037,9 +1168,12 @@ fn test_context_command_reports_session_context_snapshot() {
                 priority: "high".to_string(),
                 blocked_by: Vec::new(),
                 assigned_to: None,
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(77)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -1122,7 +1256,7 @@ fn test_goals_show_suggestions_include_goal_ids() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let goal = crate::goal::create_goal(
@@ -1169,11 +1303,16 @@ fn configure_test_remote_models_with_openai_recommendations(app: &mut App) {
         "gpt-5.3-codex-spark".to_string(),
         "gpt-5.3-codex".to_string(),
         "claude-opus-4-8".to_string(),
+        jcode_provider_core::DEFAULT_OPENAI_MODEL.to_string(),
+        jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string(),
     ];
     app.remote_model_options = app
         .remote_available_entries
         .iter()
-        .filter(|model| model.as_str() != "claude-opus-4-8")
+        .filter(|model| {
+            model.as_str() != "claude-opus-4-8"
+                && model.as_str() != jcode_provider_core::DEFAULT_CLAUDE_MODEL
+        })
         .cloned()
         .map(|model| crate::provider::ModelRoute {
             model,
@@ -1181,6 +1320,7 @@ fn configure_test_remote_models_with_openai_recommendations(app: &mut App) {
             api_method: "openai-oauth".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         })
         .collect();
@@ -1190,6 +1330,7 @@ fn configure_test_remote_models_with_openai_recommendations(app: &mut App) {
         api_method: "claude-oauth".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: None,
     });
     app.remote_model_options.push(crate::provider::ModelRoute {
@@ -1198,8 +1339,20 @@ fn configure_test_remote_models_with_openai_recommendations(app: &mut App) {
         api_method: "claude-api".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: None,
     });
+    for api_method in ["claude-oauth", "claude-api"] {
+        app.remote_model_options.push(crate::provider::ModelRoute {
+            model: jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string(),
+            provider: "Anthropic".to_string(),
+            api_method: api_method.to_string(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        });
+    }
 }
 
 fn configure_test_remote_openrouter_provider_routes(app: &mut App) {
@@ -1214,6 +1367,7 @@ fn configure_test_remote_openrouter_provider_routes(app: &mut App) {
             api_method: "openrouter".to_string(),
             available: true,
             detail: "→ Fireworks".to_string(),
+            usage: None,
             cheapness: None,
         },
         crate::provider::ModelRoute {
@@ -1222,6 +1376,7 @@ fn configure_test_remote_openrouter_provider_routes(app: &mut App) {
             api_method: "openrouter".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         },
         crate::provider::ModelRoute {
@@ -1230,6 +1385,7 @@ fn configure_test_remote_openrouter_provider_routes(app: &mut App) {
             api_method: "openrouter".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         },
     ];
@@ -1282,7 +1438,7 @@ fn test_agents_command_opens_agent_picker() {
         picker
             .entries
             .iter()
-            .any(|entry| entry.name == "Code review")
+            .any(|entry| entry.name == "Code review [session]")
     );
     assert!(picker.entries.iter().any(|entry| matches!(
         entry.action,
@@ -1364,7 +1520,7 @@ fn test_agent_model_picker_inherit_row_uses_provider_default_when_inherited_mode
             .expect("agent model picker should open");
         let inherit_entry = picker.entries.first().expect("inherit row should exist");
 
-        assert_eq!(inherit_entry.name, "inherit (provider default)");
+        assert_eq!(inherit_entry.name, "use global default [session]");
         assert!(matches!(
             inherit_entry.action,
             crate::tui::PickerAction::AgentModelChoice {
@@ -1374,3 +1530,8 @@ fn test_agent_model_picker_inherit_row_uses_provider_default_when_inherited_mode
         ));
     });
 }
+
+include!("panel_image_preview.rs");
+
+#[path = "part_01_additional_tests.rs"]
+mod additional_test_side_diagram_uses_left_splitter_instead_of_rounded_box;

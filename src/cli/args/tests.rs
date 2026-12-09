@@ -2,6 +2,213 @@ use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
 #[test]
+fn jarvis_is_explicitly_opt_in_and_supports_resume() {
+    assert!(!Args::try_parse_from(["jcode"]).unwrap().jarvis);
+    let args = Args::try_parse_from(["jcode", "--jarvis", "--resume", "voice-session"]).unwrap();
+    assert!(args.jarvis);
+    assert_eq!(args.resume.as_deref(), Some("voice-session"));
+}
+
+#[test]
+fn continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
+    let ordinary = Args::try_parse_from(["jcode"]).unwrap();
+    assert!(!ordinary.jarvis_always_on && !ordinary.jarvis_screen);
+    let voice = Args::try_parse_from(["jcode", "--jarvis-always-on"]).unwrap();
+    assert!(voice.jarvis_always_on && !voice.jarvis_screen);
+    let both = Args::try_parse_from(["jcode", "--jarvis-always-on", "--jarvis-screen"]).unwrap();
+    assert!(both.jarvis_always_on && both.jarvis_screen);
+}
+
+#[test]
+fn cloud_move_selection_defaults_to_swarm_and_independent_sessions_are_explicit() {
+    let args = Args::try_parse_from(["jcode", "cloud", "move"]).unwrap();
+    assert!(
+        matches!(args.command, Some(Command::Cloud(CloudCommand::Move {
+        include_sessions, session_only: false, ..
+    })) if include_sessions.is_empty())
+    );
+
+    let args = Args::try_parse_from([
+        "jcode",
+        "cloud",
+        "move",
+        "--include-session",
+        "first",
+        "--include-session",
+        "second",
+        "--dry-run",
+    ])
+    .unwrap();
+    assert!(
+        matches!(args.command, Some(Command::Cloud(CloudCommand::Move {
+        include_sessions, session_only: false, dry_run: true, ..
+    })) if include_sessions == ["first", "second"])
+    );
+
+    let args = Args::try_parse_from(["jcode", "cloud", "move", "--session-only"]).unwrap();
+    assert!(matches!(
+        args.command,
+        Some(Command::Cloud(CloudCommand::Move {
+            session_only: true,
+            ..
+        }))
+    ));
+    assert!(
+        Args::try_parse_from([
+            "jcode",
+            "cloud",
+            "move",
+            "--session-only",
+            "--include-session",
+            "other"
+        ])
+        .is_err()
+    );
+}
+
+#[inline(never)]
+fn parse_update_command(argv: &[&str]) -> Result<(Option<String>, bool, bool, bool), clap::Error> {
+    let owned: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+    std::thread::Builder::new()
+        .name("parse-update-cli".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let args = Args::try_parse_from(owned)?;
+            match args.command {
+                Some(Command::Update {
+                    channel,
+                    prerelease,
+                    stable,
+                    set_channel_only,
+                }) => Ok((channel, prerelease, stable, set_channel_only)),
+                other => panic!("expected Command::Update, got {other:?}"),
+            }
+        })
+        .expect("spawn parse-update-cli thread")
+        .join()
+        .expect("parse-update-cli thread panicked")
+}
+
+#[test]
+fn update_channel_cli_is_explicit_and_limited_to_preview_and_stable() {
+    for channel in ["preview", "prerelease", "stable"] {
+        assert_eq!(
+            parse_update_command(&["jcode", "update", "--channel", channel]).unwrap(),
+            (Some(channel.to_string()), false, false, false)
+        );
+    }
+    for flag in ["--prerelease", "--preview"] {
+        assert_eq!(
+            parse_update_command(&["jcode", "update", flag]).unwrap(),
+            (None, true, false, false)
+        );
+    }
+    assert_eq!(
+        parse_update_command(&["jcode", "update", "--stable"]).unwrap(),
+        (None, false, true, false)
+    );
+    assert_eq!(
+        parse_update_command(&["jcode", "update"]).unwrap(),
+        (None, false, false, false)
+    );
+    assert_eq!(
+        parse_update_command(&[
+            "jcode",
+            "update",
+            "--channel",
+            "preview",
+            "--set-channel-only",
+        ])
+        .unwrap(),
+        (Some("preview".to_string()), false, false, true)
+    );
+    assert!(parse_update_command(&["jcode", "update", "--prerelease", "--stable"]).is_err());
+    assert!(
+        parse_update_command(&["jcode", "update", "--prerelease", "--channel", "stable"]).is_err()
+    );
+    for channel in ["main", "nightly", "unknown"] {
+        assert!(parse_update_command(&["jcode", "update", "--channel", channel]).is_err());
+    }
+}
+
+#[test]
+fn credential_import_cli_requires_stdin_and_preserves_explicit_provider() {
+    for provider in ["openai", "claude"] {
+        let args = Args::try_parse_from([
+            "jcode",
+            "auth",
+            "import",
+            "--provider",
+            provider,
+            "--stdin",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(args.provider.as_arg_value(), provider);
+        assert!(matches!(
+            args.command,
+            Some(Command::Auth(AuthCommand::Import {
+                stdin: true,
+                json: true
+            }))
+        ));
+    }
+    for args in [
+        vec!["jcode", "auth", "import", "--provider", "openai"],
+        vec!["jcode", "auth", "import", "--stdin", "--token", "secret"],
+        vec!["jcode", "auth", "import", "--stdin", "--overwrite"],
+    ] {
+        assert!(Args::try_parse_from(args).is_err());
+    }
+}
+
+#[test]
+fn native_ssh_attach_arguments_parse_and_do_not_steal_local_socket() {
+    let args = Args::try_parse_from([
+        "jcode",
+        "--ssh",
+        "dev",
+        "--ssh-binary",
+        "/opt/jcode",
+        "--ssh-server-socket",
+        "/run/native/jcode.sock",
+        "--remote-working-dir",
+        "/srv/project",
+        "self-dev",
+    ])
+    .unwrap();
+    assert_eq!(args.ssh.as_deref(), Some("dev"));
+    assert_eq!(args.ssh_binary.as_deref(), Some("/opt/jcode"));
+    assert_eq!(
+        args.ssh_server_socket.as_deref(),
+        Some("/run/native/jcode.sock")
+    );
+    assert_eq!(args.remote_working_dir.as_deref(), Some("/srv/project"));
+    assert!(args.socket.is_none());
+    for argv in [
+        vec!["jcode", "--ssh", "dev", "--socket", "/local.sock"],
+        vec!["jcode", "--ssh-binary", "/opt/jcode"],
+        vec!["jcode", "--ssh-server-socket", "/remote.sock"],
+    ] {
+        assert!(Args::try_parse_from(argv).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_server_stdio_preserves_socket_override() {
+    let args =
+        Args::try_parse_from(["jcode", "--socket", "/run/native.sock", "server", "stdio"]).unwrap();
+    assert_eq!(args.socket.as_deref(), Some("/run/native.sock"));
+    assert!(matches!(
+        args.command,
+        Some(Command::Server {
+            action: ServerCommand::Stdio
+        })
+    ));
+}
+
+#[test]
 fn server_start_and_internal_keepalive_parse() {
     let args = Args::try_parse_from(["jcode", "server", "start", "--json"])
         .expect("server start should parse");
@@ -136,9 +343,24 @@ fn remote_working_dir_option_parses() {
 
 #[test]
 fn model_list_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose"]).unwrap();
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_model_list_subcommand)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_model_list_subcommand() {
+    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose", "--efforts"])
+        .unwrap();
     match args.command {
-        Some(Command::Model(ModelCommand::List { json, verbose })) => {
+        Some(Command::Model(ModelCommand::List {
+            json,
+            verbose,
+            efforts,
+        })) => {
+            assert!(efforts);
             assert!(json);
             assert!(verbose);
         }
@@ -384,6 +606,37 @@ fn cloud_sessions_subcommands_parse() {
 }
 
 #[test]
+fn cloud_return_preserves_local_auth_only_when_explicit() {
+    for explicit in [false, true] {
+        let mut argv = vec![
+            "jcode",
+            "cloud",
+            "return",
+            "--session",
+            "old-cloud-session",
+            "--refs-only",
+        ];
+        if explicit {
+            argv.push("--keep-local-auth");
+        }
+        let args = Args::try_parse_from(argv).unwrap();
+        match args.command {
+            Some(Command::Cloud(CloudCommand::Return {
+                session,
+                refs_only,
+                keep_local_auth,
+                ..
+            })) => {
+                assert_eq!(session.as_deref(), Some("old-cloud-session"));
+                assert!(refs_only);
+                assert_eq!(keep_local_auth, explicit);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn login_no_browser_flag_parses() {
     let args = Args::try_parse_from(["jcode", "login", "--no-browser"]).unwrap();
     match args.command {
@@ -396,25 +649,36 @@ fn login_no_browser_flag_parses() {
             auth_code,
             json,
             complete,
-            google_access_tier,
+            google,
             api_base,
             api_key,
             api_key_env,
             no_validate,
+            flow_id,
+            cancel,
+            device_code,
+            region,
         }) => {
+            assert!(region.is_none());
             assert!(provider.is_none());
             assert!(account.is_none());
             assert!(no_browser);
+            assert!(!device_code);
             assert!(!print_auth_url);
             assert!(callback_url.is_none());
             assert!(auth_code.is_none());
             assert!(!json);
             assert!(!complete);
-            assert!(google_access_tier.is_none());
+            assert!(google.google_access_tier.is_none());
+            assert!(google.google_services.is_none());
+            assert!(!google.setup);
+            assert!(google.google_client_json.is_none());
             assert!(api_base.is_none());
             assert!(api_key.is_none());
             assert!(api_key_env.is_none());
             assert!(!no_validate);
+            assert!(flow_id.is_none());
+            assert!(!cancel);
         }
         other => panic!("unexpected command: {:?}", other),
     }
@@ -434,6 +698,70 @@ fn login_accepts_provider_positional() {
             assert_eq!(provider, Some(ProviderChoice::Google));
         }
         other => panic!("unexpected command: {:?}", other),
+    }
+}
+
+#[test]
+fn login_scoped_flow_flags_parse_and_reject_unsafe_ids() {
+    for action in ["--print-auth-url", "--complete", "--cancel"] {
+        let args = Args::try_parse_from([
+            "jcode",
+            "login",
+            "--provider",
+            "openai",
+            "--flow-id",
+            "aB_09-safe",
+            action,
+            "--json",
+        ])
+        .unwrap();
+        assert!(
+            matches!(args.command, Some(Command::Login { flow_id: Some(id), .. }) if id == "aB_09-safe")
+        );
+    }
+    for id in [
+        "", ".", "..", "../other", "a/b", "a\\b", "a b", "a\n", "é", "a.json", "%2f", "x;touch",
+    ] {
+        assert!(
+            Args::try_parse_from(["jcode", "login", "--flow-id", id, "--print-auth-url"]).is_err(),
+            "accepted {id:?}"
+        );
+    }
+    assert!(Args::try_parse_from(["jcode", "login", "--flow-id", &"a".repeat(65)]).is_err());
+    assert!(Args::try_parse_from(["jcode", "login", "--flow-id", &"a".repeat(64)]).is_ok());
+    assert!(Args::try_parse_from(["jcode", "login", "openai", "--cancel"]).is_err());
+    for action in ["--print-auth-url", "--complete"] {
+        assert!(
+            Args::try_parse_from([
+                "jcode",
+                "login",
+                "openai",
+                "--flow-id",
+                "safe",
+                "--cancel",
+                action
+            ])
+            .is_err()
+        );
+    }
+    for input in ["--callback-url", "--auth-code"] {
+        assert!(
+            Args::try_parse_from([
+                "jcode",
+                "login",
+                "openai",
+                "--flow-id",
+                "safe",
+                "--cancel",
+                input,
+                "-"
+            ])
+            .is_err()
+        );
+        assert!(
+            Args::try_parse_from(["jcode", "login", "openai", "--flow-id", "safe", input, "-"])
+                .is_ok()
+        );
     }
 }
 
@@ -501,7 +829,7 @@ fn login_scriptable_flags_parse() {
             callback_url,
             auth_code,
             complete,
-            google_access_tier,
+            google,
             ..
         }) => {
             assert!(print_auth_url);
@@ -509,7 +837,7 @@ fn login_scriptable_flags_parse() {
             assert!(callback_url.is_none());
             assert!(auth_code.is_none());
             assert!(!complete);
-            assert!(google_access_tier.is_none());
+            assert!(google.google_access_tier.is_none());
         }
         other => panic!("unexpected command: {:?}", other),
     }
@@ -549,12 +877,34 @@ fn login_scriptable_flags_parse() {
     .unwrap();
     match args.command {
         Some(Command::Login {
-            complete,
-            google_access_tier,
-            ..
+            complete, google, ..
         }) => {
             assert!(complete);
-            assert_eq!(google_access_tier, Some(GoogleAccessTierArg::Readonly));
+            assert_eq!(
+                google.google_access_tier,
+                Some(GoogleAccessTierArg::Readonly)
+            );
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+
+    let args = Args::try_parse_from([
+        "jcode",
+        "login",
+        "--provider",
+        "google",
+        "--google-services",
+        "gmail,calendar",
+        "--setup",
+        "--google-client-json",
+        "auto",
+    ])
+    .unwrap();
+    match args.command {
+        Some(Command::Login { google, .. }) => {
+            assert_eq!(google.google_services.as_deref(), Some("gmail,calendar"));
+            assert!(google.setup);
+            assert_eq!(google.google_client_json.as_deref(), Some("auto"));
         }
         other => panic!("unexpected command: {:?}", other),
     }
@@ -614,13 +964,29 @@ fn acp_subcommand_parses() {
 
 #[test]
 fn run_json_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "run", "--json", "hello"]).unwrap();
+    on_cli_parser_stack(check_run_json_subcommand);
+}
+
+fn on_cli_parser_stack(check: fn()) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_run_json_subcommand() {
+    let args =
+        Args::try_parse_from(["jcode", "run", "--json", "--effort", "high", "hello"]).unwrap();
     match args.command {
         Some(Command::Run {
             json,
             ndjson,
             message,
+            effort,
         }) => {
+            assert_eq!(effort.as_deref(), Some("high"));
             assert!(json);
             assert!(!ndjson);
             assert_eq!(message, "hello");
@@ -631,13 +997,19 @@ fn run_json_subcommand_parses() {
 
 #[test]
 fn run_ndjson_subcommand_parses() {
+    on_cli_parser_stack(check_run_ndjson_subcommand);
+}
+
+fn check_run_ndjson_subcommand() {
     let args = Args::try_parse_from(["jcode", "run", "--ndjson", "hello"]).unwrap();
     match args.command {
         Some(Command::Run {
             json,
             ndjson,
             message,
+            effort,
         }) => {
+            assert_eq!(effort, None);
             assert!(!json);
             assert!(ndjson);
             assert_eq!(message, "hello");
@@ -819,38 +1191,8 @@ fn onboarding_repair_brief_commands_are_valid_cli() {
 /// and the bridge listened on, and dialled, the same path: it came up looking
 /// healthy and every SDK client got ECONNREFUSED. Keep the names distinct.
 #[cfg(unix)]
-#[test]
-fn api_bridge_socket_flags_do_not_collide() {
-    let args = Args::try_parse_from([
-        "jcode",
-        "--socket",
-        "/tmp/daemon.sock",
-        "api-bridge",
-        "--api-socket",
-        "/tmp/api.sock",
-    ])
-    .expect("api-bridge should accept both socket flags");
-    assert_eq!(args.socket.as_deref(), Some("/tmp/daemon.sock"));
-    assert!(matches!(
-        args.command,
-        Some(Command::ApiBridge { api_socket: Some(ref path) }) if path == "/tmp/api.sock"
-    ));
+#[path = "api_socket_tests.rs"]
+mod api_socket_tests;
 
-    // The bare form must resolve both paths from the environment.
-    let bare = Args::try_parse_from(["jcode", "api-bridge"]).expect("bare api-bridge should parse");
-    assert!(matches!(
-        bare.command,
-        Some(Command::ApiBridge { api_socket: None })
-    ));
-
-    // `--socket` after the subcommand must not be silently accepted as the
-    // API socket, which is the exact confusion this test exists to prevent.
-    let ambiguous = Args::try_parse_from(["jcode", "api-bridge", "--socket", "/tmp/x.sock"]).ok();
-    assert!(
-        matches!(
-            ambiguous.map(|args| (args.socket, args.command)),
-            None | Some((Some(_), Some(Command::ApiBridge { api_socket: None })))
-        ),
-        "`--socket` after api-bridge must bind the daemon socket, never the API socket"
-    );
-}
+#[path = "tests_additional_tests.rs"]
+mod additional_cloud_lifecycle_commands_parse_their_contracts;

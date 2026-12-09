@@ -23,6 +23,8 @@
 //! cancellation reaches the in-flight provider stream no matter which handle
 //! instance received the request.
 
+pub mod remote;
+
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,6 +85,19 @@ pub fn active_turn_signals(session_id: &str) -> Vec<InterruptSignal> {
         .unwrap_or_default()
 }
 
+/// Snapshot the session IDs that currently own at least one running turn.
+/// Unlike swarm status, these registrations follow the actual turn lifetime.
+pub fn active_session_ids() -> Vec<String> {
+    let map = ACTIVE_TURNS.lock().unwrap_or_else(|error| {
+        crate::logging::warn("Recovering poisoned active-turn registry while listing sessions");
+        error.into_inner()
+    });
+    map.iter()
+        .filter(|(_, turns)| !turns.is_empty())
+        .map(|(session_id, _)| session_id.clone())
+        .collect()
+}
+
 /// Move every in-flight turn registration from `old_session_id` to
 /// `new_session_id`.
 ///
@@ -95,6 +110,7 @@ pub fn active_turn_signals(session_id: &str) -> Vec<InterruptSignal> {
 /// "Interrupting..." and the model keeps generating (issue #732, regression of
 /// issue #428).
 pub fn rename_active_turns(old_session_id: &str, new_session_id: &str) {
+    remote::rename(old_session_id, new_session_id);
     if old_session_id == new_session_id {
         return;
     }
@@ -153,9 +169,48 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
+/// Whether any turn is currently registered as running for `session_id`.
+///
+/// A cancel that arrives while the session is idle has nothing to stop, but
+/// the "no local task" path still fires the signal and only clears it on a
+/// 500ms timer, because it cannot tell an idle session from one whose turn is
+/// owned by another connection. Any message sent inside that window is aborted
+/// the instant it starts, which looks to the user like a message that vanished
+/// with no reply. The registry already knows whether a turn exists, so ask it
+/// rather than guessing.
+pub fn has_active_turn(session_id: &str) -> bool {
+    ACTIVE_TURNS
+        .lock()
+        .ok()
+        .is_some_and(|map| map.get(session_id).is_some_and(|turns| !turns.is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_session_snapshot_tracks_unique_ids_rename_and_drop() {
+        let old_id = "turn_cancel_registry_snapshot_old";
+        let new_id = "turn_cancel_registry_snapshot_new";
+        let first = register_active_turn(old_id, InterruptSignal::new());
+        let second = register_active_turn(old_id, InterruptSignal::new());
+        assert_eq!(
+            active_session_ids()
+                .iter()
+                .filter(|id| *id == old_id)
+                .count(),
+            1
+        );
+        rename_active_turns(old_id, new_id);
+        let snapshot = active_session_ids();
+        assert!(!snapshot.iter().any(|id| id == old_id));
+        assert!(snapshot.iter().any(|id| id == new_id));
+        drop(first);
+        assert!(active_session_ids().iter().any(|id| id == new_id));
+        drop(second);
+        assert!(!active_session_ids().iter().any(|id| id == new_id));
+    }
 
     #[test]
     fn register_and_drop_tracks_active_signals() {
@@ -276,20 +331,4 @@ mod tests {
         assert!(registered[0].same_instance(&survivor_signal));
         assert!(active_turn_signals(old_id).is_empty());
     }
-}
-
-/// Whether any turn is currently registered as running for `session_id`.
-///
-/// A cancel that arrives while the session is idle has nothing to stop, but
-/// the "no local task" path still fires the signal and only clears it on a
-/// 500ms timer, because it cannot tell an idle session from one whose turn is
-/// owned by another connection. Any message sent inside that window is aborted
-/// the instant it starts, which looks to the user like a message that vanished
-/// with no reply. The registry already knows whether a turn exists, so ask it
-/// rather than guessing.
-pub fn has_active_turn(session_id: &str) -> bool {
-    ACTIVE_TURNS
-        .lock()
-        .ok()
-        .is_some_and(|map| map.get(session_id).is_some_and(|turns| !turns.is_empty()))
 }

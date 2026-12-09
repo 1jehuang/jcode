@@ -27,7 +27,8 @@ const SIDECAR_CLAUDE_MODEL: &str = "claude-haiku-4-5-20251001";
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const CHATGPT_API_BASE: &str = "https://chatgpt.com/backend-api/codex";
 const OPENAI_RESPONSES_PATH: &str = "responses";
-const OPENAI_ORIGINATOR: &str = "codex_cli_rs";
+/// See `ORIGINATOR` in jcode-provider-openai-runtime: Jcode identifies itself.
+const OPENAI_ORIGINATOR: &str = "jcode";
 
 /// Claude Messages API endpoint (with beta=true for OAuth)
 const CLAUDE_API_URL: &str = "https://api.anthropic.com/v1/messages?beta=true";
@@ -35,15 +36,15 @@ const CLAUDE_API_URL: &str = "https://api.anthropic.com/v1/messages?beta=true";
 /// Claude Messages API endpoint for direct API-key access (no OAuth beta flag).
 const CLAUDE_API_KEY_URL: &str = "https://api.anthropic.com/v1/messages";
 
-/// User-Agent for OAuth requests (must match Claude CLI format)
-const CLAUDE_CLI_USER_AGENT: &str = "claude-cli/1.0.0";
+/// Beta headers required for OAuth. No `claude-code-*` beta, see
+/// `ANTHROPIC_OAUTH_BETA_HEADERS` in jcode-provider-core.
+const OAUTH_BETA_HEADERS: &str = "oauth-2025-04-20";
 
-/// Beta headers required for OAuth
-const OAUTH_BETA_HEADERS: &str = "oauth-2025-04-20,claude-code-20250219";
-
-/// Claude Code identity block required for OAuth direct API access
-const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
-const CLAUDE_CODE_JCODE_NOTICE: &str = "You are jcode, powered by Claude Code. You are a third-party CLI, not the official Claude Code CLI.";
+/// Billing attribution block that Claude subscription (OAuth) requests need.
+/// Anthropic strips it before the model sees it. No identity sentence is sent,
+/// see `OAUTH_BILLING_HEADER` in jcode-provider-anthropic.
+const CLAUDE_OAUTH_BILLING_BLOCK: &str =
+    "x-anthropic-billing-header: cc_version=2.1.280; cc_entrypoint=sdk-cli; cch=33f85;";
 
 /// Maximum tokens for sidecar responses (keep small for speed/cost)
 const DEFAULT_MAX_TOKENS: u32 = 1024;
@@ -160,6 +161,50 @@ impl Sidecar {
     pub fn new() -> Self {
         let configured_model = crate::config::config().agents.memory_model.clone();
         Self::with_configured_model(configured_model)
+    }
+
+    pub fn for_session(session: &crate::session::Session) -> Self {
+        let model = session
+            .effective_agent_model("memory", crate::config::Config::load().agents.memory_model);
+        let inherit = model.as_deref() == Some("inherit");
+        let model = if inherit {
+            session.model.clone()
+        } else {
+            model
+        };
+        if let Some(model) = model.as_deref()
+            && let Some(provider) = crate::provider::active_provider_fork()
+        {
+            let request = if inherit {
+                crate::provider::MultiProvider::model_switch_request_for_session_route(
+                    model,
+                    session.provider_key.as_deref(),
+                    session.route_api_method.as_deref(),
+                )
+            } else {
+                model.to_string()
+            };
+            if crate::provider::set_model_with_auth_refresh(provider.as_ref(), &request).is_ok() {
+                return Self {
+                    client: crate::provider::shared_http_client(),
+                    model: provider.model(),
+                    max_tokens: DEFAULT_MAX_TOKENS,
+                    backend: SidecarBackend::Provider,
+                    provider: Some(provider),
+                    reasoning_override: None,
+                };
+            }
+        }
+        // No live routing provider: retain extraction auto-selection as fallback
+        // for unsupported coordinator models and strip transport prefixes for
+        // the dedicated OpenAI/Claude clients.
+        let model = model.map(|model| {
+            model
+                .split_once(':')
+                .map(|(_, id)| id.to_string())
+                .unwrap_or(model)
+        });
+        Self::with_configured_model(model)
     }
 
     fn with_configured_model(configured_model: Option<String>) -> Self {
@@ -312,10 +357,25 @@ impl Sidecar {
         let provider = self.provider.as_ref().context(
             "No active provider registered for sidecar; memory features require a logged-in provider",
         )?;
-        provider
-            .complete_simple(user_message, system)
+        let (text, usage) = provider
+            .complete_simple_with_usage(user_message, system)
             .await
-            .context("Sidecar completion via active provider failed")
+            .inspect_err(|error| {
+                crate::telemetry::record_simple_completion_failure_usage(
+                    None,
+                    crate::telemetry::UsageSource::Sidecar,
+                    error,
+                );
+            })
+            .context("Sidecar completion via active provider failed")?;
+        crate::telemetry::record_simple_completion_usage(
+            None,
+            provider.name(),
+            &provider.model(),
+            crate::telemetry::UsageSource::Sidecar,
+            usage,
+        );
+        Ok(text)
     }
 
     /// Complete via OpenAI Responses API.
@@ -469,8 +529,11 @@ impl Sidecar {
             }
         }
 
+        // RequestBuilder owns the serialized body. Release the duplicate JSON tree
+        // before waiting for the response (which can include a long SSE stream).
+        let builder = builder.json(&request);
+        drop(request);
         let response = builder
-            .json(&request)
             .send()
             .await
             .context("Failed to send request to OpenAI API")
@@ -483,7 +546,7 @@ impl Sidecar {
         }
 
         if is_chatgpt_mode {
-            collect_openai_sse_text(response)
+            collect_openai_sse_text(response, model)
                 .await
                 .map_err(OpenAiSidecarError::other)
         } else {
@@ -492,6 +555,7 @@ impl Sidecar {
                 .await
                 .context("Failed to parse OpenAI API response")
                 .map_err(OpenAiSidecarError::other)?;
+            record_openai_sidecar_usage(model, Some(&result), None);
             extract_openai_response_text(&result).map_err(OpenAiSidecarError::other)
         }
     }
@@ -548,22 +612,27 @@ impl Sidecar {
             }],
         };
 
-        let response = crate::provider::anthropic::apply_oauth_attribution_headers(
+        let builder = crate::provider::anthropic::apply_oauth_attribution_headers(
             self.client
                 .post(CLAUDE_API_URL)
                 .header("Authorization", format!("Bearer {}", creds.access_token))
-                .header("User-Agent", CLAUDE_CLI_USER_AGENT)
+                .header(
+                    "User-Agent",
+                    crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
+                )
                 .header("anthropic-version", "2023-06-01")
                 .header("anthropic-beta", OAUTH_BETA_HEADERS)
                 .header("content-type", "application/json")
                 .json(&request),
             &crate::provider::anthropic::new_oauth_request_id(),
-        )
-        .send()
-        .await
-        .context("Failed to send request to Claude API")?;
+        );
+        drop(request);
+        let response = builder
+            .send()
+            .await
+            .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(response).await
+        Self::parse_claude_response(response, &self.model).await
     }
 
     /// Direct API-key completion path (`x-api-key`).
@@ -587,23 +656,25 @@ impl Sidecar {
             }],
         };
 
-        let response = self
+        let builder = self
             .client
             .post(CLAUDE_API_KEY_URL)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-beta", "prompt-caching-2024-07-31")
             .header("content-type", "application/json")
-            .json(&request)
+            .json(&request);
+        drop(request);
+        let response = builder
             .send()
             .await
             .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(response).await
+        Self::parse_claude_response(response, &self.model).await
     }
 
     /// Shared response parsing for both Claude credential paths.
-    async fn parse_claude_response(response: reqwest::Response) -> Result<String> {
+    async fn parse_claude_response(response: reqwest::Response, model: &str) -> Result<String> {
         if !response.status().is_success() {
             let status = response.status();
             let error_text = response.text().await.unwrap_or_default();
@@ -619,6 +690,22 @@ impl Sidecar {
             .json()
             .await
             .context("Failed to parse Claude API response")?;
+
+        if let Some(usage) = result.usage.as_ref() {
+            crate::telemetry::record_provider_usage_with_model_attribution(
+                None,
+                "claude",
+                model,
+                jcode_provider_core::nonempty_response_model(result.model.as_deref()),
+                crate::telemetry::UsageSource::Sidecar,
+                crate::telemetry::ProviderUsage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_read_input_tokens: usage.cache_read_input_tokens,
+                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                },
+            );
+        }
 
         let text = result
             .content
@@ -784,104 +871,16 @@ impl Default for Sidecar {
 #[cfg(test)]
 pub const SIDECAR_FAST_MODEL: &str = SIDECAR_OPENAI_MODEL;
 
-fn resolve_openai_request_model(
-    preferred_model: &str,
-    is_chatgpt_mode: bool,
-) -> (&str, Option<&'static str>) {
-    if preferred_model != SIDECAR_OPENAI_MODEL {
-        return (preferred_model, None);
-    }
-
-    match (
-        is_chatgpt_mode,
-        crate::provider::is_model_available_for_account(SIDECAR_OPENAI_MODEL),
-    ) {
-        (true, Some(false)) => (
-            SIDECAR_OPENAI_OAUTH_FALLBACK_MODEL,
-            Some(SIDECAR_OPENAI_OAUTH_FALLBACK_REASONING),
-        ),
-        _ => (SIDECAR_OPENAI_MODEL, Some(SIDECAR_OPENAI_REASONING)),
-    }
-}
-
-fn build_openai_request(
-    model: &str,
-    system: &str,
-    user_message: &str,
-    stream: bool,
-    reasoning_effort: Option<&str>,
-) -> serde_json::Value {
-    let mut instructions = String::new();
-    if !system.is_empty() {
-        instructions.push_str(system);
-    }
-
-    let mut request = serde_json::json!({
-        "model": model,
-        "instructions": instructions,
-        "input": [{
-            "type": "message",
-            "role": "user",
-            "content": [{
-                "type": "input_text",
-                "text": user_message,
-            }],
-        }],
-        "stream": stream,
-        "store": false,
-    });
-
-    if let Some(effort) = reasoning_effort {
-        request["reasoning"] = serde_json::json!({ "effort": effort });
-    }
-
-    request
-}
-
-fn classify_openai_model_unavailable(status: StatusCode, body: &str) -> Option<String> {
-    let lower = body.to_ascii_lowercase();
-    let mentions_model = lower.contains("model")
-        || lower.contains("slug")
-        || lower.contains("engine")
-        || lower.contains("deployment");
-    let unavailable = lower.contains("not available")
-        || lower.contains("unavailable")
-        || lower.contains("does not have access")
-        || lower.contains("not enabled")
-        || lower.contains("not found")
-        || lower.contains("unknown model")
-        || lower.contains("unsupported model")
-        || lower.contains("invalid model");
-
-    if !mentions_model || !unavailable {
-        return None;
-    }
-
-    if matches!(
-        status,
-        StatusCode::NOT_FOUND
-            | StatusCode::FORBIDDEN
-            | StatusCode::BAD_REQUEST
-            | StatusCode::UNPROCESSABLE_ENTITY
-    ) {
-        let trimmed = body.trim();
-        return Some(if trimmed.is_empty() {
-            format!("model denied by OpenAI API (status {})", status)
-        } else {
-            format!(
-                "model denied by OpenAI API (status {}): {}",
-                status, trimmed
-            )
-        });
-    }
-
-    None
-}
-
-fn is_openai_model_unavailable(status: StatusCode, body: &str) -> bool {
-    classify_openai_model_unavailable(status, body).is_some()
-}
-
+#[path = "sidecar/response_helpers.rs"]
+mod response_helpers;
+use response_helpers::{
+    anthropic_sidecar_prefers_api_key, build_claude_api_key_system_param,
+    build_claude_system_param, build_openai_request, classify_openai_model_unavailable,
+    collect_openai_sse_text, extract_openai_response_text, is_anthropic_oauth_forbidden,
+    is_openai_model_unavailable, record_openai_sidecar_usage, resolve_openai_request_model,
+};
+#[cfg(test)]
+use response_helpers::{openai_sidecar_response_model, parse_openai_usage};
 enum OpenAiSidecarError {
     Api { status: StatusCode, body: String },
     Other(anyhow::Error),
@@ -913,86 +912,14 @@ pub struct ExtractedMemory {
     pub trust: String,
 }
 
-/// Collect text from an OpenAI Responses API SSE stream.
-///
-/// Parses `data: <json>` lines and accumulates text deltas from
-/// `response.output_text.delta` events, stopping on completion/done.
-async fn collect_openai_sse_text(response: reqwest::Response) -> Result<String> {
-    use futures::StreamExt;
-    let mut stream = response.bytes_stream();
-    let mut text = String::new();
-    let mut buf = String::new();
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.context("Error reading SSE stream")?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-
-        // Process all complete lines in the buffer
-        while let Some(newline_pos) = buf.find('\n') {
-            let line = buf[..newline_pos].trim_end_matches('\r').to_string();
-            buf = buf[newline_pos + 1..].to_string();
-
-            if let Some(data) = crate::util::sse_data_line(&line) {
-                if data == "[DONE]" {
-                    return Ok(text);
-                }
-                if let Ok(event) = serde_json::from_str::<SseEvent>(data) {
-                    match event.kind.as_str() {
-                        "response.output_text.delta" => {
-                            if let Some(delta) = event.delta {
-                                text.push_str(&delta);
-                            }
-                        }
-                        "response.completed" | "response.incomplete" => {
-                            return Ok(text);
-                        }
-                        "response.failed" | "error" => {
-                            let msg = event
-                                .error
-                                .as_ref()
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("unknown error");
-                            anyhow::bail!("OpenAI SSE error: {}", msg);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(text)
-}
-
-/// Extract text from a non-streaming OpenAI Responses API JSON response.
-fn extract_openai_response_text(result: &serde_json::Value) -> Result<String> {
-    let mut text = String::new();
-    if let Some(output) = result.get("output").and_then(|v| v.as_array()) {
-        for item in output {
-            let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            if item_type == "message"
-                && let Some(content) = item.get("content").and_then(|v| v.as_array())
-            {
-                for block in content {
-                    let block_type = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if (block_type == "output_text" || block_type == "text")
-                        && let Some(t) = block.get("text").and_then(|v| v.as_str())
-                    {
-                        text.push_str(t);
-                    }
-                }
-            }
-        }
-    }
-    Ok(text)
-}
-
 #[derive(Deserialize)]
 struct SseEvent {
     #[serde(rename = "type")]
     kind: String,
     delta: Option<String>,
     error: Option<serde_json::Value>,
+    #[serde(default)]
+    response: Option<serde_json::Value>,
 }
 
 // Claude API types
@@ -1025,70 +952,11 @@ struct ClaudeApiSystemBlock<'a> {
     text: &'a str,
 }
 
-fn build_claude_system_param(system: &str) -> Option<ClaudeApiSystem<'_>> {
-    let mut blocks = Vec::new();
-    blocks.push(ClaudeApiSystemBlock {
-        block_type: "text",
-        text: CLAUDE_CODE_IDENTITY,
-    });
-    blocks.push(ClaudeApiSystemBlock {
-        block_type: "text",
-        text: CLAUDE_CODE_JCODE_NOTICE,
-    });
-    if !system.is_empty() {
-        blocks.push(ClaudeApiSystemBlock {
-            block_type: "text",
-            text: system,
-        });
-    }
-    Some(ClaudeApiSystem::Blocks(blocks))
-}
-
-/// Build the system param for the direct API-key path.
-///
-/// The "You are Claude Code" identity spoof and jcode notice are only valid
-/// for the OAuth/subscription endpoint; a direct API key talks to the standard
-/// Messages API and must not impersonate the official CLI. So this only carries
-/// the caller's own system prompt (if any).
-fn build_claude_api_key_system_param(system: &str) -> Option<ClaudeApiSystem<'_>> {
-    if system.is_empty() {
-        return None;
-    }
-    Some(ClaudeApiSystem::Blocks(vec![ClaudeApiSystemBlock {
-        block_type: "text",
-        text: system,
-    }]))
-}
-
-/// Whether the sidecar's Claude backend should use the direct API key rather
-/// than OAuth. True when the runtime is pinned to Anthropic API-key mode
-/// (`claude-api`), or when no OAuth credentials are present at all. Mirrors the
-/// main provider's resolution so memory features authenticate the same way the
-/// agent does.
-fn anthropic_sidecar_prefers_api_key() -> bool {
-    match jcode_provider_core::runtime_env_pinned_mode(
-        jcode_provider_core::DualAuthProvider::Anthropic,
-    ) {
-        Some(jcode_provider_core::AuthMode::ApiKey) => true,
-        Some(jcode_provider_core::AuthMode::Oauth) => false,
-        None => auth::claude::load_credentials().is_err(),
-    }
-}
-
-/// Recognize the Anthropic "OAuth not allowed for this organization" 403 so the
-/// sidecar can transparently fall back to the API key.
-fn is_anthropic_oauth_forbidden(err: &anyhow::Error) -> bool {
-    let msg = err.to_string();
-    msg.contains("403")
-        && (msg.contains("OAuth authentication is currently not allowed")
-            || msg.contains("permission_error"))
-}
-
 #[derive(Deserialize)]
 struct ClaudeMessagesResponse {
+    model: Option<String>,
     content: Vec<ClaudeContentBlock>,
-    #[serde(rename = "usage")]
-    _usage: Option<ClaudeUsage>,
+    usage: Option<ClaudeUsage>,
 }
 
 #[derive(Deserialize)]
@@ -1102,10 +970,14 @@ enum ClaudeContentBlock {
 
 #[derive(Deserialize)]
 struct ClaudeUsage {
-    #[serde(rename = "input_tokens")]
-    _input_tokens: u32,
-    #[serde(rename = "output_tokens")]
-    _output_tokens: u32,
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
 }
 
 #[cfg(test)]
@@ -1114,6 +986,230 @@ mod tests {
     use crate::auth::codex;
     use std::ffi::OsString;
 
+    #[tokio::test]
+    async fn openai_private_request_preserves_wire_body_headers_and_results() {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+
+        // Only loopback HTTP and explicit dummy auth, never credential discovery.
+        for chatgpt in [false, true] {
+            for success in [false, true] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let url = format!("http://{}/responses", listener.local_addr().unwrap());
+                let server = std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(std::time::Instant::now() < deadline, "request timed out");
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(err) => panic!("accept: {err}"),
+                        }
+                    };
+                    // BSD/macOS accepted sockets can inherit the listener's mode.
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut received = Vec::new();
+                    let (header_end, length) = loop {
+                        let mut chunk = [0; 4096];
+                        let count = socket.read(&mut chunk).unwrap();
+                        assert_ne!(count, 0);
+                        received.extend_from_slice(&chunk[..count]);
+                        if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&received[..end]);
+                            let length = headers
+                                .lines()
+                                .find_map(|line| {
+                                    let (key, value) = line.split_once(':')?;
+                                    key.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().unwrap())
+                                })
+                                .unwrap();
+                            break (end + 4, length);
+                        }
+                    };
+                    while received.len() < header_end + length {
+                        let mut chunk = [0; 4096];
+                        let count = socket.read(&mut chunk).unwrap();
+                        assert_ne!(count, 0);
+                        received.extend_from_slice(&chunk[..count]);
+                    }
+                    let headers = String::from_utf8(received[..header_end].to_vec()).unwrap();
+                    assert!(headers.starts_with("POST /responses HTTP/1.1\r\n"));
+                    let headers: std::collections::HashMap<_, _> = headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_owned()))
+                        .collect();
+                    assert_eq!(
+                        headers.get("authorization").map(String::as_str),
+                        Some("Bearer test-only-token")
+                    );
+                    assert_eq!(
+                        headers.get("content-type").map(String::as_str),
+                        Some("application/json")
+                    );
+                    assert_eq!(
+                        headers.get("originator").map(String::as_str),
+                        chatgpt.then_some(OPENAI_ORIGINATOR)
+                    );
+                    assert_eq!(
+                        headers.get("chatgpt-account-id").map(String::as_str),
+                        chatgpt.then_some("test-account")
+                    );
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&received[header_end..header_end + length]).unwrap();
+                    assert_eq!(
+                        body,
+                        serde_json::json!({
+                            "model": "test-model", "instructions": "system\n\"quoted\"",
+                            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello λ"}]}],
+                            "stream": chatgpt, "store": false, "reasoning": {"effort": "low"}
+                        })
+                    );
+                    let (status, content_type, body) = if !success {
+                        (
+                            "403 Forbidden",
+                            "application/json",
+                            "{\"error\":\"test denial\"}",
+                        )
+                    } else if chatgpt {
+                        (
+                            "200 OK",
+                            "text/event-stream",
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n",
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/json",
+                            "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}",
+                        )
+                    };
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                });
+                let sidecar = Sidecar {
+                    client: reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(10))
+                        .build()
+                        .unwrap(),
+                    model: "test-model".into(),
+                    max_tokens: 16,
+                    backend: SidecarBackend::OpenAI,
+                    provider: None,
+                    reasoning_override: None,
+                };
+                let result = sidecar
+                    .complete_openai_with_model(
+                        &url,
+                        "test-only-token",
+                        Some("test-account"),
+                        chatgpt,
+                        "system\n\"quoted\"",
+                        "hello λ",
+                        "test-model",
+                        Some("low"),
+                    )
+                    .await;
+                server.join().unwrap();
+                if success {
+                    assert_eq!(result.ok().expect("successful response"), "ok");
+                } else {
+                    match result.unwrap_err() {
+                        OpenAiSidecarError::Api { status, body } => {
+                            assert_eq!(status, StatusCode::FORBIDDEN);
+                            assert_eq!(body, "{\"error\":\"test denial\"}");
+                        }
+                        OpenAiSidecarError::Other(error) => panic!("unexpected error: {error}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidecar_model_metadata_never_infers_configured_identity() {
+        assert_eq!(
+            jcode_provider_core::nonempty_response_model(Some("served-snapshot")),
+            Some("served-snapshot")
+        );
+        assert_eq!(
+            jcode_provider_core::nonempty_response_model(Some(" served-snapshot ")),
+            Some("served-snapshot")
+        );
+        for reported in [None, Some(""), Some("  ")] {
+            assert_eq!(jcode_provider_core::nonempty_response_model(reported), None);
+        }
+        for (body, expected) in [
+            (
+                serde_json::json!({"model": " served-snapshot "}),
+                Some("served-snapshot"),
+            ),
+            (serde_json::json!({"model": " "}), None),
+            (serde_json::json!({"model": 42}), None),
+            (serde_json::json!({}), None),
+        ] {
+            assert_eq!(openai_sidecar_response_model(Some(&body)), expected);
+        }
+        assert_eq!(openai_sidecar_response_model(None), None);
+        let parsed: ClaudeMessagesResponse = serde_json::from_value(serde_json::json!({
+            "model": "claude-served-snapshot", "content": []
+        }))
+        .unwrap();
+        assert_eq!(parsed.model.as_deref(), Some("claude-served-snapshot"));
+    }
+
+    #[test]
+    fn parses_openai_responses_usage_with_cached_subset() {
+        let usage = serde_json::json!({
+            "input_tokens": 1200,
+            "input_tokens_details": {"cached_tokens": 900},
+            "output_tokens": 80,
+            "total_tokens": 1280
+        });
+        let parsed = parse_openai_usage(&usage).expect("usage parsed");
+        assert_eq!(parsed.input_tokens, 1200);
+        assert_eq!(parsed.output_tokens, 80);
+        assert_eq!(parsed.cache_read_input_tokens, Some(900));
+        assert_eq!(parsed.cache_creation_input_tokens, None);
+        assert!(parse_openai_usage(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn sse_completed_event_exposes_response_usage() {
+        let data = r#"{"type":"response.completed","response":{"model":"served-snapshot","usage":{"input_tokens":10,"output_tokens":3}}}"#;
+        let event: SseEvent = serde_json::from_str(data).expect("sse event");
+        assert_eq!(
+            openai_sidecar_response_model(event.response.as_ref()),
+            Some("served-snapshot")
+        );
+        let usage = event
+            .response
+            .as_ref()
+            .and_then(|r| r.get("usage"))
+            .and_then(parse_openai_usage)
+            .expect("usage");
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.output_tokens, 3);
+    }
+
+    #[test]
+    fn claude_response_usage_includes_cache_buckets() {
+        let body = r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":400,"cache_creation_input_tokens":30}}"#;
+        let parsed: ClaudeMessagesResponse = serde_json::from_str(body).expect("claude response");
+        let usage = parsed.usage.expect("usage");
+        assert_eq!(usage.input_tokens, 5);
+        assert_eq!(usage.output_tokens, 2);
+        assert_eq!(usage.cache_read_input_tokens, Some(400));
+        assert_eq!(usage.cache_creation_input_tokens, Some(30));
+    }
+
     struct EnvVarGuard {
         key: &'static str,
         previous: Option<OsString>,
@@ -1121,13 +1217,13 @@ mod tests {
 
     impl EnvVarGuard {
         fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, previous }
         }
 
         fn unset(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::remove_var(key);
             Self { key, previous }
         }
@@ -1327,6 +1423,72 @@ mod tests {
         }
     }
 
+    /// Stub that records the model it was switched to.
+    struct SwitchableProvider(std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for SwitchableProvider {
+        async fn complete(
+            &self,
+            _messages: &[crate::message::Message],
+            _tools: &[crate::message::ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            anyhow::bail!("no network in tests")
+        }
+
+        fn name(&self) -> &str {
+            "switchable"
+        }
+
+        fn model(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn set_model(&self, model: &str) -> Result<()> {
+            *self.0.lock().unwrap() = model.to_string();
+            Ok(())
+        }
+
+        fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+            std::sync::Arc::new(SwitchableProvider(std::sync::Mutex::new(self.model())))
+        }
+    }
+
+    /// The local TUI end-of-session path builds its sidecar with
+    /// `for_session`, so a session's `/agents memory` choice must win over the
+    /// global default there too.
+    #[test]
+    fn session_sidecar_uses_session_memory_model_override() {
+        let _guard = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("create temp jcode home");
+        let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+        std::fs::write(
+            temp.path().join("config.toml"),
+            "[agents]\nmemory_model = \"global-memory-model\"\n",
+        )
+        .unwrap();
+        crate::provider::set_active_provider(std::sync::Arc::new(SwitchableProvider(
+            std::sync::Mutex::new("coordinator-model".into()),
+        )));
+        let mut session =
+            crate::session::Session::create_with_id("sidecar_memory".into(), None, None);
+        session.save_prepared().unwrap();
+        session
+            .set_agent_model_override("memory", Some("session-memory-model".into()))
+            .unwrap();
+        assert_eq!(
+            Sidecar::for_session(&session).model_name(),
+            "session-memory-model"
+        );
+        session.set_agent_model_override("memory", None).unwrap();
+        assert_eq!(
+            Sidecar::for_session(&session).model_name(),
+            "global-memory-model"
+        );
+    }
+
     /// With NO OpenAI/Claude credentials, the sidecar must select the live
     /// agent provider (the universal path) instead of failing. This is the core
     /// guarantee that memory features work on every provider, not just two.
@@ -1458,8 +1620,53 @@ mod tests {
     }
 
     #[test]
+    fn claude_serialized_builder_body_survives_request_drop() {
+        for oauth in [false, true] {
+            for system in ["", "be terse λ"] {
+                let request = ClaudeMessagesRequest {
+                    model: "test-claude",
+                    max_tokens: 42,
+                    system: if oauth {
+                        build_claude_system_param(system)
+                    } else {
+                        build_claude_api_key_system_param(system)
+                    },
+                    messages: vec![ClaudeMessage {
+                        role: "user",
+                        content: "hello\n\"world\"",
+                    }],
+                };
+                let builder = reqwest::Client::new()
+                    .post("http://127.0.0.1/unused")
+                    .json(&request);
+                drop(request);
+                let built = builder.build().unwrap();
+                let actual: serde_json::Value =
+                    serde_json::from_slice(built.body().unwrap().as_bytes().unwrap()).unwrap();
+                let mut expected = serde_json::json!({
+                    "model": "test-claude", "max_tokens": 42,
+                    "messages": [{"role": "user", "content": "hello\n\"world\""}]
+                });
+                let mut blocks = Vec::new();
+                if oauth {
+                    blocks.push(
+                        serde_json::json!({"type": "text", "text": CLAUDE_OAUTH_BILLING_BLOCK}),
+                    );
+                }
+                if !system.is_empty() {
+                    blocks.push(serde_json::json!({"type": "text", "text": system}));
+                }
+                if !blocks.is_empty() {
+                    expected["system"] = serde_json::json!(blocks);
+                }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn test_build_claude_api_key_system_param_omits_identity_spoof() {
-        // API-key path must NOT impersonate the official Claude Code CLI.
+        // API-key path carries no OAuth billing block.
         let none = build_claude_api_key_system_param("");
         assert!(none.is_none(), "empty system => no system param");
 
@@ -1468,12 +1675,17 @@ mod tests {
         assert_eq!(blocks.len(), 1, "only the caller's system prompt is sent");
         assert_eq!(blocks[0].text, "be terse");
 
-        // The OAuth builder, by contrast, injects the Claude Code identity spoof.
+        // The OAuth builder adds only the billing block, no identity sentence.
         let ClaudeApiSystem::Blocks(oauth_blocks) =
             build_claude_system_param("be terse").expect("oauth system present");
+        assert_eq!(oauth_blocks.len(), 2);
+        assert_eq!(oauth_blocks[0].text, CLAUDE_OAUTH_BILLING_BLOCK);
+        assert_eq!(oauth_blocks[1].text, "be terse");
         assert!(
-            oauth_blocks.iter().any(|b| b.text == CLAUDE_CODE_IDENTITY),
-            "oauth path keeps the identity block"
+            !oauth_blocks
+                .iter()
+                .any(|b| b.text.contains("You are Claude Code") || b.text.contains("Agent SDK")),
+            "oauth path must not inject a Claude identity sentence"
         );
     }
 

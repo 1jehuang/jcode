@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub output: String,
@@ -77,7 +78,6 @@ pub fn resolve_tool_name(name: &str) -> &str {
     match name {
         "communicate" => "swarm",
         "task" | "task_runner" => "subagent",
-        "launch" => "open",
         "shell" => "bash",
         "shell_exec" => "bash",
         "read_file" => "read",
@@ -86,15 +86,16 @@ pub fn resolve_tool_name(name: &str) -> &str {
         "file_write" => "write",
         "edit_file" => "edit",
         "file_edit" => "edit",
+        // `multiedit` merged into `edit` (which accepts an `edits` array), and
+        // `patch` merged into `apply_patch` (which accepts unified diffs).
+        "multiedit" | "MultiEdit" | "multi_edit" => "edit",
+        "patch" | "Patch" => "apply_patch",
         // The native grep tool was removed in favor of agentgrep, but models
         // still frequently call `grep` (and OAuth's `file_grep`). agentgrep's
         // grep mode accepts `pattern` as an alias for `query`, so these calls
         // work as-is.
         "grep" | "file_grep" => "agentgrep",
         "skill" | "Skill" => "skill_manage",
-        // The integration catalog tool was renamed from `discover_tools`;
-        // models trained on or resuming from the old vocabulary still emit it.
-        "discover_tools" => "integration_tools",
         "todoread" | "todowrite" | "todo_read" | "todo_write" | "todos" => "todo",
         // The Anthropic OAuth surface advertises PascalCase tool names and
         // reverse-maps them provider-side for top-level calls, but nested
@@ -138,6 +139,9 @@ mod tests {
         assert_eq!(resolve_tool_name("Bash"), "bash");
         assert_eq!(resolve_tool_name("Write"), "write");
         assert_eq!(resolve_tool_name("Edit"), "edit");
+        assert_eq!(resolve_tool_name("multiedit"), "edit");
+        assert_eq!(resolve_tool_name("MultiEdit"), "edit");
+        assert_eq!(resolve_tool_name("patch"), "apply_patch");
         assert_eq!(resolve_tool_name("Grep"), "agentgrep");
         assert_eq!(resolve_tool_name("Agent"), "subagent");
         assert_eq!(resolve_tool_name("ScheduleWakeup"), "schedule");

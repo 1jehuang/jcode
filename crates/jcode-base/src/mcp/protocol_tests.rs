@@ -4,7 +4,7 @@ use super::*;
 fn issue_790_load_uses_process_cwd_while_unbound_load_for_dir_does_not() {
     let _guard = crate::storage::lock_test_env();
     let original_cwd = std::env::current_dir().expect("current cwd");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let other_project = tempfile::tempdir().expect("other project tempdir");
@@ -106,6 +106,40 @@ fn test_mcp_config_deserialization() {
 }
 
 #[test]
+fn test_mcp_config_timeout_secs_defaults_to_none_and_accepts_override() {
+    // Issues #802 / #1174: per-server reply timeout. Absent keeps the 30s
+    // default; an explicit value is honored.
+    let json = r#"{
+            "mcpServers": {
+                "fast": {"command": "fast-mcp"},
+                "slow": {"command": "slow-mcp", "timeout_secs": 120}
+            }
+        }"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let fast = config.servers.get("fast").unwrap();
+    let slow = config.servers.get("slow").unwrap();
+    assert_eq!(fast.timeout_secs, None);
+    assert_eq!(slow.timeout_secs, Some(120));
+    assert_eq!(
+        crate::mcp::request_timeout_for(fast),
+        crate::mcp::DEFAULT_MCP_REQUEST_TIMEOUT
+    );
+    assert_eq!(
+        crate::mcp::request_timeout_for(slow),
+        std::time::Duration::from_secs(120)
+    );
+    // Zero is treated as "unset" rather than an instant timeout.
+    let zero = McpServerConfig {
+        timeout_secs: Some(0),
+        ..slow.clone()
+    };
+    assert_eq!(
+        crate::mcp::request_timeout_for(&zero),
+        crate::mcp::DEFAULT_MCP_REQUEST_TIMEOUT
+    );
+}
+
+#[test]
 fn test_mcp_config_empty() {
     let json = r#"{}"#;
     let config: McpConfig = serde_json::from_str(json).unwrap();
@@ -144,6 +178,83 @@ fn test_mcp_http_server_is_not_stdio() {
     let server = config.servers.get("remote").unwrap();
     assert!(!server.is_stdio());
     assert_eq!(server.url.as_deref(), Some("https://example.com/mcp"));
+    assert!(server.is_runnable());
+    assert_eq!(
+        server.remote_transport(),
+        Some(RemoteTransport::StreamableHttp)
+    );
+}
+
+#[test]
+fn remote_transport_inference_respects_explicit_type() {
+    let parse = |value| serde_json::from_value::<McpServerConfig>(value).unwrap();
+    assert_eq!(
+        parse(serde_json::json!({"url": "https://example.com/mcp"})).remote_transport(),
+        Some(RemoteTransport::StreamableHttp)
+    );
+    assert_eq!(
+        parse(serde_json::json!({"type": " SSE ", "url": "https://example.com/mcp"}))
+            .remote_transport(),
+        Some(RemoteTransport::LegacySse)
+    );
+    for kind in ["stdio", "websocket", "unknown"] {
+        let config = parse(serde_json::json!({"type": kind, "url": "https://example.com/mcp"}));
+        assert!(!config.is_runnable(), "explicit {kind} must not infer HTTP");
+        assert!(config.remote_transport().is_none());
+    }
+    let unknown = parse(serde_json::json!({"type": "unknown", "command": "do-not-spawn"}));
+    assert!(!unknown.is_runnable());
+    let local =
+        parse(serde_json::json!({"command": "local-server", "url": "https://example.com/mcp"}));
+    assert!(local.is_stdio());
+    assert!(local.remote_transport().is_none());
+    assert!(!parse(serde_json::json!({"type": "http"})).is_runnable());
+}
+
+#[test]
+fn remote_display_target_does_not_expose_url_credentials() {
+    let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "https://user:secret@example.com/mcp?token=secret#secret",
+    }))
+    .unwrap();
+    assert_eq!(config.display_target(), "http https://example.com/mcp");
+    let opaque: McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "mailto:user:secret@example.com?token=secret",
+    }))
+    .unwrap();
+    assert_eq!(opaque.display_target(), "http [invalid URL]");
+}
+
+#[test]
+fn merged_config_retains_remote_servers_and_expands_headers() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    std::fs::write(project.path().join(".mcp.json"), r#"{
+        "mcpServers": {
+            "remote-http": {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ${MCP_TEST_TOKEN_MISSING:-fixture-token}"}},
+            "remote-sse": {"type": "sse", "url": "https://example.com/events"},
+            "unknown": {"type": "websocket", "url": "https://example.com/ws"},
+            "missing-url": {"type": "http"}
+        }
+    }"#).unwrap();
+    let config = McpConfig::load_for_dir(Some(project.path()));
+    match previous_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    assert_eq!(config.servers.len(), 2);
+    assert!(config.servers["remote-http"].is_remote());
+    assert_eq!(
+        config.servers["remote-http"].headers["Authorization"],
+        "Bearer fixture-token"
+    );
+    assert_eq!(
+        config.servers["remote-sse"].remote_transport(),
+        Some(RemoteTransport::LegacySse)
+    );
 }
 
 #[test]
@@ -228,8 +339,8 @@ fn expansion_after_merge_ignores_shadowed_references() {
 #[test]
 fn load_for_dir_expands_the_winning_merged_definition() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_value = std::env::var_os("JCODE_MCP_EXPANSION_TEST_VALUE");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_value = jcode_env::var_os("JCODE_MCP_EXPANSION_TEST_VALUE");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -568,7 +679,7 @@ fn claude_json_http_entry_does_not_displace_jcode_stdio_server() {
     // server vanished with no indication it had been overwritten.
     let _guard = crate::storage::lock_test_env();
     let original_cwd = std::env::current_dir().expect("current cwd");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
@@ -611,7 +722,7 @@ fn claude_json_http_entry_does_not_displace_jcode_stdio_server() {
 #[test]
 fn claude_is_live_while_codex_is_a_one_time_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -678,9 +789,64 @@ env = { TOKEN = "codex-inline-secret" }
 }
 
 #[test]
+fn codex_import_preserves_enabled_false() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().expect("home tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    let codex_dir = home.path().join("external").join(".codex");
+    std::fs::create_dir_all(&codex_dir).expect("create codex config dir");
+    std::fs::write(
+        codex_dir.join("config.toml"),
+        r#"[mcp_servers.disabled_one]
+command = "disabled-bin"
+enabled = false
+
+[mcp_servers.active_one]
+command = "active-bin"
+"#,
+    )
+    .expect("write Codex config");
+
+    let result = std::panic::catch_unwind(|| {
+        let config = McpConfig::load_for_dir(None);
+        let disabled = config
+            .servers
+            .get("disabled_one")
+            .expect("disabled server is still imported");
+        assert!(
+            !disabled.is_enabled(),
+            "enabled = false must survive the import instead of silently activating the server"
+        );
+        assert!(
+            config
+                .servers
+                .get("active_one")
+                .expect("default-enabled server")
+                .is_enabled()
+        );
+
+        let snapshot =
+            std::fs::read_to_string(home.path().join("mcp.json")).expect("Codex snapshot");
+        assert!(
+            snapshot.contains(r#""enabled": false"#),
+            "snapshot should record the disabled state: {snapshot}"
+        );
+    });
+
+    if let Some(previous_home) = previous_home {
+        crate::env::set_var("JCODE_HOME", previous_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    result.expect("codex enabled=false import assertions");
+}
+
+#[test]
 fn claude_only_config_never_creates_a_jcode_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -712,7 +878,7 @@ fn claude_only_config_never_creates_a_jcode_snapshot() {
 #[test]
 fn legacy_claude_config_is_live_and_deletions_do_not_leave_a_snapshot() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let home = tempfile::tempdir().expect("home tempdir");
     crate::env::set_var("JCODE_HOME", home.path());
 
@@ -760,8 +926,8 @@ fn legacy_claude_config_is_live_and_deletions_do_not_leave_a_snapshot() {
 #[test]
 fn disabling_claude_mcp_skips_both_live_sources_but_preserves_jcode_sources() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_disable = std::env::var_os("JCODE_DISABLE_CLAUDE_MCP");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_disable = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP");
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     crate::env::set_var("JCODE_HOME", home.path());

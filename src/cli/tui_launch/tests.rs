@@ -32,13 +32,13 @@ struct EnvVarGuard {
 #[cfg(unix)]
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn set_value(key: &'static str, value: &str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -95,7 +95,7 @@ fn spawn_resume_in_new_terminal_uses_handterm_exec_mode() {
     let path = format!(
         "{}:{}",
         temp.path().display(),
-        std::env::var("PATH").unwrap_or_default()
+        jcode_env::var("PATH").unwrap_or_default()
     );
     let _path_guard = EnvVarGuard::set_value("PATH", &path);
     let _term_guard = EnvVarGuard::set_value("JCODE_TERMINAL", "handterm");
@@ -109,7 +109,14 @@ fn spawn_resume_in_new_terminal_uses_handterm_exec_mode() {
     assert!(launched);
 
     let lines = wait_for_lines(&output_path, 5);
-    assert_eq!(lines[0], cwd.to_string_lossy());
+    // The fake terminal records the shell's physical cwd; on macOS the temp dir
+    // is reached through the /var -> /private/var symlink (#1153).
+    assert_eq!(
+        lines[0],
+        cwd.canonicalize()
+            .expect("canonicalize cwd")
+            .to_string_lossy()
+    );
     assert_eq!(lines[1], "--backend");
     assert_eq!(lines[2], "gpu");
     assert_eq!(lines[3], "--exec");
@@ -164,7 +171,7 @@ fn spawn_selfdev_in_new_terminal_uses_handterm_exec_mode() {
     let path = format!(
         "{}:{}",
         temp.path().display(),
-        std::env::var("PATH").unwrap_or_default()
+        jcode_env::var("PATH").unwrap_or_default()
     );
     let _path_guard = EnvVarGuard::set_value("PATH", &path);
     let _term_guard = EnvVarGuard::set_value("JCODE_TERMINAL", "handterm");
@@ -178,7 +185,14 @@ fn spawn_selfdev_in_new_terminal_uses_handterm_exec_mode() {
     assert!(launched);
 
     let lines = wait_for_lines(&output_path, 5);
-    assert_eq!(lines[0], cwd.to_string_lossy());
+    // The fake terminal records the shell's physical cwd; on macOS the temp dir
+    // is reached through the /var -> /private/var symlink (#1153).
+    assert_eq!(
+        lines[0],
+        cwd.canonicalize()
+            .expect("canonicalize cwd")
+            .to_string_lossy()
+    );
     assert_eq!(lines[1], "--backend");
     assert_eq!(lines[2], "gpu");
     assert_eq!(lines[3], "--exec");

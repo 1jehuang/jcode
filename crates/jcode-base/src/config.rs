@@ -5,14 +5,15 @@
 
 pub use jcode_config_types::{
     AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
-    CompactionMode, CrossProviderFailoverMode, DiagramDisplayMode, DiagramPanePosition,
-    DiffDisplayMode, DisplayConfig, FeatureConfig, GatewayConfig, HookCommands, HooksConfig,
-    KeybindingsConfig, LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig,
-    MarkdownSpacingMode, NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig,
-    NamedProviderType, NativeScrollbarConfig, NotificationsConfig, OverscrollStatusMode,
-    PowerConfig, ProviderConfig, ReasoningDisplayMode, SafetyConfig, SessionPickerResumeAction,
-    SponsorsConfig, SwarmSpawnMode, SwarmStripLayout, TerminalConfig, UpdateChannel,
-    WebSearchConfig, WebSearchEngine,
+    CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
+    DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, DisplayConfig, FeatureConfig,
+    GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
+    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
+    NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
+    NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
+    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
+    SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
+    WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -34,9 +35,8 @@ const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
 /// not cached, so edits apply on the next `/model` open. Unknown sections and
 /// keys are ignored, so an older or hand-edited file fails open.
 ///
-/// Today only `[provider] model_picker_providers` is consumed (it scopes the
-/// model picker to a project's providers); the shape leaves room for more
-/// per-project overrides without a format change.
+/// Only `[provider] model_picker_providers` is consumed. It controls picker
+/// presentation, not provider authorization or automatic routing.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ProjectConfigFile {
@@ -77,6 +77,24 @@ mod project_config_tests {
     }
 
     #[test]
+    fn project_loader_ignores_unknown_keys_and_preserves_empty_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (text, expected) in [
+            ("[unrelated]\nsetting = true\n", None),
+            ("[provider]\ndefault_model = 'ignored'\n", None),
+            ("[provider]\nmodel_picker_providers = 42\n", None),
+            ("[provider]\nmodel_picker_providers = []\n", Some(vec![])),
+            (
+                "[provider]\nmodel_picker_providers = ['openrouter']\nunknown_key = true\n[unknown_section]\nvalue = 1\n",
+                Some(vec!["openrouter".to_string()]),
+            ),
+        ] {
+            std::fs::write(dir.path().join(".jcode.toml"), text).expect("write");
+            assert_eq!(project_model_picker_providers(dir.path()), expected);
+        }
+    }
+
+    #[test]
     fn project_loader_fails_open_on_absent_or_malformed_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert_eq!(project_model_picker_providers(dir.path()), None);
@@ -85,9 +103,21 @@ mod project_config_tests {
         assert_eq!(project_model_picker_providers(dir.path()), None);
     }
 }
+#[cfg(test)]
+mod documented_examples_tests;
 
 const CONFIG_ENV_KEYS: &[&str] = &[
+    "JCODE_HIBERNATION_IDLE_SECS",
+    "JCODE_HIBERNATION_MODE",
+    "JCODE_REQUEST_COMPRESSION",
     "HOME",
+    "JCODE_COMMIT_LOG_KEY",
+    "JCODE_RESUME_OPEN_ELSEWHERE",
+    "JCODE_RESUME_PROJECT_SCOPE",
+    "JCODE_RESUME_TIME",
+    "JCODE_BROWSER_HANDOFF",
+    "JCODE_SWARM_STALL_AFTER_SECS",
+    "JCODE_SWARM_STALL_NUDGE",
     "JCODE_ACP_PROFILE",
     "JCODE_ACP_TOOL_PROFILE",
     "JCODE_ACTIVE_SESSIONS_MANAGER",
@@ -109,6 +139,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_AUTO_SERVER_RELOAD",
     "JCODE_CHECK_UPDATES",
     "JCODE_BING_API_KEY",
+    "JCODE_BLOCK_LID_CLOSE",
     "JCODE_BING_API_KEY_ENV",
     "JCODE_BING_MARKET",
     "JCODE_CENTERED_TOGGLE_KEY",
@@ -117,10 +148,15 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_COPY_BADGE_ALT_LABEL",
     "JCODE_COPY_SELECTION_TOGGLE_KEY",
     "JCODE_COPILOT_PREMIUM",
+    "JCODE_GEMINI_FORCE_OAUTH",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_PROJECT_ID",
+    "JCODE_WAKE_MODE",
     "JCODE_CROSS_PROVIDER_FAILOVER",
     "JCODE_DEBUG_SOCKET",
     "JCODE_DEFAULT_REASONING_DISPLAY",
     "JCODE_DICTATION_COMMAND",
+    "JCODE_DICTATION_RECORDER",
     "JCODE_DICTATION_KEY",
     "JCODE_DICTATION_MODE",
     "JCODE_DICTATION_TIMEOUT_SECS",
@@ -128,6 +164,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_DIFF_MODE",
     "JCODE_DIFF_MODE_CYCLE_KEY",
     "JCODE_DIAGRAM_PANE_TOGGLE_KEY",
+    "JCODE_DIAGRAM_PANE_VISIBILITY_TOGGLE_KEY",
     "JCODE_DISABLE_BASE_TOOLS",
     "JCODE_DISABLED_ANIMATIONS",
     "JCODE_DISABLED_TOOLS",
@@ -138,6 +175,8 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_DISPLAY_CENTERED",
     "JCODE_EFFORT_DECREASE_KEY",
     "JCODE_EFFORT_INCREASE_KEY",
+    "JCODE_SPEED_DECREASE_KEY",
+    "JCODE_SPEED_INCREASE_KEY",
     "JCODE_EMAIL_REPLY_ENABLED",
     "JCODE_EMAIL_TO",
     "JCODE_FOCUS_HOOK",
@@ -146,8 +185,12 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_GATEWAY_PORT",
     "JCODE_HOME",
     "JCODE_HOOK_PRE_TOOL",
+    "JCODE_HOOK_PRE_TOOL_TRANSFORM",
+    "JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS",
     "JCODE_HOOK_PRE_TOOL_TIMEOUT_MS",
     "JCODE_HOOK_POST_TOOL",
+    "JCODE_HOOK_POST_TOOL_FEEDBACK",
+    "JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS",
     "JCODE_HOOK_SESSION_END",
     "JCODE_HOOK_SESSION_START",
     "JCODE_HOOK_TURN_END",
@@ -164,6 +207,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_JADE_RELAY_TOKEN",
     "JCODE_JADE_RELAY_TOKEN_ID",
     "JCODE_JADE_RELAY_USER_ID",
+    "JCODE_JARVIS_SPEECH_ENDPOINT",
     "JCODE_KV_CACHE_MISS_NOTICES",
     "JCODE_LATEX_RENDERING",
     "JCODE_MARKDOWN_SPACING",
@@ -172,6 +216,15 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_MEMORY_EMBEDDING_DIM",
     "JCODE_MEMORY_EMBEDDING_MODEL",
     "JCODE_MEMORY_ENABLED",
+    "JCODE_MEMORY_JEV_PROVIDER",
+    "JCODE_BROWSER_JEV_PROVIDER",
+    "JCODE_VOICE_JEV_PROVIDER",
+    "JCODE_LAYA_BASE_URL",
+    "LAYA_BASE_URL",
+    "LAYA_API_KEY",
+    "JCODE_MEMORY_JEV_MODEL",
+    "JCODE_BROWSER_JEV_MODEL",
+    "JCODE_VOICE_JEV_MODEL",
     "JCODE_ENABLE_MERMAID",
     "JCODE_MEMORY_MODEL",
     "JCODE_MEMORY_SIDECAR_ENABLED",
@@ -224,12 +277,14 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_MAX_RETRIES",
     "JCODE_MCP_TOOLS",
     "JCODE_MCP_TOOLS_TOKEN_THRESHOLD",
+    "JCODE_CODEMODE",
     "JCODE_RETRY_BACKOFF_CAP_SECS",
     "JCODE_SWARM_ENABLED",
+    "JCODE_SWARM_EFFORT",
+    "JCODE_SWARM_ROOT_EFFORT",
     "JCODE_SWARM_MODEL",
     "JCODE_SWARM_MAX_CONCURRENT_AGENTS",
     "JCODE_SWARM_SPAWN_MODE",
-    "JCODE_SWARM_STRIP_LAYOUT",
     "JCODE_TELEGRAM_BOT_TOKEN",
     "JCODE_TELEGRAM_CHAT_ID",
     "JCODE_TELEGRAM_REPLY_ENABLED",
@@ -239,8 +294,13 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
     "JCODE_TYPING_SCROLL_LOCK_TOGGLE_KEY",
     "JCODE_UPDATE_CHANNEL",
+    "JCODE_VOICE_INPUT_KEY",
     "JCODE_WEBSEARCH_ENGINE",
     "JCODE_WEBSEARCH_FALLBACK_ENGINES",
+    "JCODE_WEBSEARCH_NATIVE_ALLOWED_DOMAINS",
+    "JCODE_WEBSEARCH_NATIVE_BLOCKED_DOMAINS",
+    "JCODE_WEBSEARCH_NATIVE_MAX_USES",
+    "JCODE_WEBSEARCH_PREFER_NATIVE",
     "JCODE_WORKSPACE_DOWN_KEY",
     "JCODE_WORKSPACE_LEFT_KEY",
     "JCODE_WORKSPACE_RIGHT_KEY",
@@ -328,6 +388,7 @@ pub fn config() -> &'static Config {
     }
 
     let mut reload_reason = None;
+    let mut changed_default_route = None;
     let config = {
         let mut cache = CONFIG_CACHE
             .write()
@@ -348,7 +409,16 @@ pub fn config() -> &'static Config {
                 &cache.fingerprint,
                 &fingerprint,
             ));
-            cache.config = leak_config(Config::load());
+            let next = Config::load();
+            // Direct file edits bypass set_default_model's account-pool sync.
+            // Reconcile only a changed default in the same home, so unrelated
+            // reloads never undo a deliberate pool ordering change.
+            if cache.fingerprint.path == fingerprint.path
+                && cache.config.provider.default_provider != next.provider.default_provider
+            {
+                changed_default_route = next.provider.default_provider.clone();
+            }
+            cache.config = leak_config(next);
             // Loading applies env overrides that can themselves set env vars
             // (e.g. copilot_premium propagates config -> JCODE_COPILOT_PREMIUM).
             // Re-fingerprint after the load so those self-inflicted env changes
@@ -359,10 +429,19 @@ pub fn config() -> &'static Config {
         cache.config
     };
 
+    // Auth lookups may consult config, so do this after releasing CONFIG_CACHE.
+    if let Some(route) = changed_default_route
+        && let Err(error) = crate::auth::account_pool::sync_order_with_default_route(&route)
+    {
+        crate::logging::error(&format!(
+            "Could not sync account order after config edit: {error}"
+        ));
+    }
+
     if let Some(reason) = reload_reason {
         crate::logging::info(&format!("CONFIG_RELOAD {}", reason));
         // A config reload can change config-derived system prompt sections
-        // (feature toggles, sponsors, ...), which legitimately invalidates the
+        // (feature toggles, ...), which legitimately invalidates the
         // KV cache prefix of warm sessions. Document it so a subsequent
         // harness-attributed cache miss is surfaced with this cause instead of
         // as an unexplained prompt mutation.
@@ -450,7 +529,7 @@ fn env_value_fingerprint(value: &str) -> String {
 }
 
 fn config_env_fingerprint() -> Vec<(String, String)> {
-    let mut values = std::env::vars_os()
+    let mut values = jcode_env::vars_os()
         .filter_map(|(key, value)| {
             let key = key.to_string_lossy().to_string();
             if CONFIG_ENV_KEYS.contains(&key.as_str()) {
@@ -522,10 +601,47 @@ pub fn on_config_reloaded(listener: fn()) {
         .push(listener);
 }
 
+/// Scoped local resource bridge policy. Zero disables access.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudConfig {
+    pub local_access_seconds: u32,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self {
+            local_access_seconds: 86_400,
+        }
+    }
+}
+
+#[cfg(test)]
+mod cloud_config_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_access_defaults_and_overrides() {
+        let defaults: Config = toml::from_str("").unwrap();
+        assert_eq!(defaults.cloud.local_access_seconds, 86400);
+        for seconds in [0, 900, 172800] {
+            let config: Config =
+                toml::from_str(&format!("[cloud]\nlocal_access_seconds = {seconds}")).unwrap();
+            assert_eq!(config.cloud.local_access_seconds, seconds);
+        }
+        assert!(toml::from_str::<Config>("[cloud]\nlocal_access_seconds = -1").is_err());
+    }
+}
+
 /// Main configuration struct
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
+    /// Local resource access after cloud handoff.
+    pub cloud: CloudConfig,
+    /// Idle session memory hibernation policy.
+    pub session: SessionConfig,
+
     /// Daemon behavior for autonomous wake requests.
     pub server: ServerConfig,
 
@@ -534,6 +650,9 @@ pub struct Config {
 
     /// External dictation / speech-to-text integration
     pub dictation: DictationConfig,
+
+    /// Experimental voice replies. Models and synthesis services remain external.
+    pub jarvis: JarvisConfig,
 
     /// Display/UI configuration
     pub display: DisplayConfig,
@@ -592,20 +711,44 @@ pub struct Config {
     /// Power-management configuration (prevent sleep while streaming)
     pub power: PowerConfig,
 
+    /// `jcode companion`: per-login helper for desktop effects.
+    pub companion: CompanionConfig,
+
+    /// macOS menu bar session indicator
+    pub menubar: MenubarConfig,
+
     /// Auto-review configuration
     pub autoreview: AutoReviewConfig,
 
     /// Auto-judge configuration
     pub autojudge: AutoJudgeConfig,
 
-    /// Partner discovery configuration. Skipped when it matches the shipped
-    /// default so saving config never bakes today's default into the file (see
-    /// [`sponsors_is_default`]).
-    #[serde(skip_serializing_if = "sponsors_is_default")]
-    pub sponsors: SponsorsConfig,
-
     /// Global "launch a new jcode" hotkeys (macOS). Baked once by auto-import.
     pub launch_hotkeys: LaunchHotkeysConfig,
+
+    /// Self-development mode configuration (`[selfdev]`).
+    #[serde(default, skip_serializing_if = "SelfDevConfig::is_default")]
+    pub selfdev: SelfDevConfig,
+
+    /// `[desktop.*]` tables owned by Jcode Desktop (voice, workspace,
+    /// appearance, ...). The CLI never interprets them, but it must round-trip
+    /// them verbatim so a CLI settings save never wipes Desktop preferences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<toml::Table>,
+}
+
+/// Self-development mode configuration (`[selfdev]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelfDevConfig {
+    /// Enable maintainer-only self-dev workflow (prerelease publishing, Discord UI diffs, release notes).
+    pub maintainer: bool,
+}
+
+impl SelfDevConfig {
+    pub fn is_default(&self) -> bool {
+        !self.maintainer
+    }
 }
 
 /// Controls who owns autonomous wake execution.
@@ -634,6 +777,9 @@ impl WakeMode {
 pub struct ServerConfig {
     /// Ownership model for autonomous wake requests.
     pub wake_mode: WakeMode,
+    /// Send mobile push notifications through the Jcode API when an account
+    /// key is available. `None` means enabled; set `false` to opt out.
+    pub mobile_push: Option<bool>,
 }
 
 /// Agent Client Protocol adapter configuration.
@@ -650,7 +796,7 @@ impl Default for AcpConfig {
     fn default() -> Self {
         Self {
             profile: "standard".to_string(),
-            tool_profile: "acp".to_string(),
+            tool_profile: "full".to_string(),
         }
     }
 }
@@ -659,14 +805,20 @@ impl Default for AcpConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpToolsMode {
-    /// Expose individual tools until their serialized definitions exceed the
-    /// configured threshold, then use the fixed search/call surface.
+    /// Never change the cached tool list for MCP changes. Providers with
+    /// native deferred loading (Claude, OpenAI gpt-5.4+) get MCP tools as
+    /// deferred definitions; others get the fixed `mcp` search/call
+    /// surface, with new tools described in the transcript.
     #[default]
     Auto,
     /// Always expose every MCP server tool as a top-level tool definition.
+    /// Adding a server mid-session then invalidates the prompt cache.
     Eager,
-    /// Expose only the fixed `mcp_search` and `mcp_call` tools.
+    /// Same as `Auto` (kept for existing configs).
     Deferred,
+    /// Use the fixed `mcp` search/call surface on every provider.
+    #[serde(rename = "on-demand")]
+    OnDemand,
 }
 
 impl McpToolsMode {
@@ -675,6 +827,7 @@ impl McpToolsMode {
             Self::Auto => "auto",
             Self::Eager => "eager",
             Self::Deferred => "deferred",
+            Self::OnDemand => "on-demand",
         }
     }
 
@@ -683,6 +836,7 @@ impl McpToolsMode {
             "auto" => Some(Self::Auto),
             "eager" => Some(Self::Eager),
             "deferred" => Some(Self::Deferred),
+            "on-demand" => Some(Self::OnDemand),
             _ => None,
         }
     }
@@ -692,7 +846,17 @@ impl McpToolsMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolConfig {
-    /// Tool profile: "full" (default), "acp", "minimal"/"lite", or "none".
+    /// Opt into Jev browser handoff. Direct browser actions remain available.
+    pub browser_handoff: bool,
+    /// Foreground time before automatic tool handoff, in milliseconds. Zero disables it.
+    pub auto_background_timeout_ms: u64,
+    /// Tool profile: "full" (default), "minimal"/"lite", or "none".
+    ///
+    /// "acp" is a legacy name for "full". It used to be a nine-tool
+    /// allow-list, which left ACP clients without `todo`, `bg`, `swarm`, web
+    /// search, memory, and skills. The prompt and the auto-background handoff
+    /// still referred to those tools, and because the profile is server-wide,
+    /// TUI sessions attached to an ACP-started daemon were cut down too.
     pub profile: String,
     /// Explicit allow-list. When set, only these tools are exposed.
     /// Use "*" or "all" to expose all tools without an allow-list.
@@ -703,24 +867,33 @@ pub struct ToolConfig {
     pub disable_base_tools: bool,
     /// MCP tool exposure mode: auto (default), eager, or deferred.
     pub mcp_tools: McpToolsMode,
-    /// In auto mode, defer MCP tools when their definitions exceed this token estimate.
+    /// Ignored. `auto` used to switch MCP exposure at this token estimate,
+    /// which changed the cached tool list mid-session. Kept so existing
+    /// configs and the env override still parse.
     #[serde(
         alias = "mcp_tools_threshold",
         alias = "mcp_tools_auto_threshold",
         alias = "mcp_tools_auto_threshold_tokens"
     )]
     pub mcp_tools_token_threshold: usize,
+    /// Codemode: expose a `codemode` tool that runs model-written
+    /// JavaScript in an embedded QuickJS sandbox able to call every other
+    /// tool (including MCP tools). Enabled by default.
+    pub codemode: bool,
 }
 
 impl Default for ToolConfig {
     fn default() -> Self {
         Self {
+            browser_handoff: false,
+            auto_background_timeout_ms: 3_000,
             profile: String::new(),
             enabled: Vec::new(),
             disabled: Vec::new(),
             disable_base_tools: false,
             mcp_tools: McpToolsMode::Auto,
             mcp_tools_token_threshold: 8_000,
+            codemode: true,
         }
     }
 }
@@ -778,25 +951,6 @@ impl ToolConfig {
         } else if self.disable_base_tools || matches!(profile.as_str(), "none" | "off" | "disabled")
         {
             Some(HashSet::new())
-        } else if matches!(profile.as_str(), "acp") {
-            Some(
-                [
-                    "bash",
-                    "read",
-                    "write",
-                    "edit",
-                    "multiedit",
-                    "apply_patch",
-                    "patch",
-                    "agentgrep",
-                    "ls",
-                    "batch",
-                    "mcp",
-                ]
-                .into_iter()
-                .map(|name| name.to_string())
-                .collect(),
-            )
         } else if matches!(profile.as_str(), "minimal" | "lite" | "small") {
             Some(
                 [
@@ -804,9 +958,7 @@ impl ToolConfig {
                     "read",
                     "write",
                     "edit",
-                    "multiedit",
                     "apply_patch",
-                    "patch",
                     "agentgrep",
                     "ls",
                 ]
@@ -844,6 +996,129 @@ fn normalize_tool_name(name: &str) -> String {
     jcode_tool_types::resolve_tool_name(trimmed).to_string()
 }
 
+/// `jcode companion` features. Each toggle is read when the companion starts,
+/// except `autostart`, which clients read when they launch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CompanionConfig {
+    /// Start the companion in the background when a Jcode client launches
+    /// and none is running.
+    pub autostart: bool,
+    /// Copilot-key push-to-talk (Linux). Also needs `[dictation] global_devices`.
+    pub voice: bool,
+    /// Show a live waveform and transcript in the focused Jcode CLI while
+    /// companion push-to-talk records.
+    pub voice_waveform: bool,
+    /// Show desktop notifications for companion voice state.
+    pub voice_notifications: bool,
+    /// Hold the laptop Fn key (Linux, `KEY_FN` on a `global_devices` keyboard)
+    /// to talk to the running always-on Jarvis session from any window.
+    /// Fn shortcuts (Fn+F-keys, Fn+arrows) never record. Off by default.
+    pub jarvis_fn_key: bool,
+    /// Key used by `jarvis_fn_key`: `"fn"` (default) or `"rightshift"`.
+    /// Right Shift helps on laptops whose Fn never reaches Linux. Tap and
+    /// hold work the same; Right Shift with another key types normally.
+    pub jarvis_key: String,
+    /// With `jarvis_fn_key`, an Fn hold while no always-on Jarvis runs opens
+    /// one in a new terminal, records meanwhile, and sends the words once it
+    /// is ready.
+    pub jarvis_fn_launch: bool,
+    /// Extra flags for a Jarvis opened by `jarvis_fn_launch`, after
+    /// `--jarvis-always-on`, e.g. `["--jarvis-screen"]`.
+    pub jarvis_fn_launch_args: Vec<String>,
+    /// Open URLs and files for the server.
+    pub open: bool,
+    /// Open new terminal windows for the server.
+    pub spawn_terminal: bool,
+    /// Lid-close override while agents work (macOS/Windows).
+    pub lid: bool,
+    /// Hourly browser bridge auto-update.
+    pub browser_updates: bool,
+}
+
+impl Default for CompanionConfig {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            voice: true,
+            voice_waveform: true,
+            voice_notifications: true,
+            jarvis_fn_key: false,
+            jarvis_key: "fn".to_string(),
+            jarvis_fn_launch: true,
+            jarvis_fn_launch_args: Vec::new(),
+            open: true,
+            spawn_terminal: true,
+            lid: true,
+            browser_updates: true,
+        }
+    }
+}
+
+/// Jarvis speech-output configuration. Synthesis services and voice models
+/// remain external to Jcode.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct JarvisConfig {
+    /// Expand Jarvis requests into readable transcript, status, context and instruction sections.
+    pub show_raw_requests: bool,
+    /// Show the original user payload instead of the clean or expanded presentation.
+    pub show_exact_request_payload: bool,
+    pub speech: JarvisSpeechConfig,
+    pub listening: JarvisListeningConfig,
+}
+
+/// Bounds for the explicitly enabled always-listening client. These settings
+/// do not enable microphone access on their own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JarvisListeningConfig {
+    pub max_agent_turns_per_hour: u32,
+    pub action_probability: f64,
+    /// Sound played when speech triggers Jarvis. Empty string disables it.
+    pub trigger_sound: String,
+    /// Keep one idle Nari connection ready so speech onset skips the handshake.
+    /// It carries no audio while idle.
+    pub warm_nari: bool,
+}
+
+impl Default for JarvisListeningConfig {
+    fn default() -> Self {
+        Self {
+            max_agent_turns_per_hour: 0,
+            action_probability: 0.5,
+            trigger_sound: "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga".into(),
+            warm_nari: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JarvisSpeechConfig {
+    /// Full OpenAI-compatible POST endpoint returning WAV audio.
+    /// None selects the free local eSpeak placeholder.
+    pub endpoint: Option<String>,
+    pub model: String,
+    pub voice: String,
+    /// Name of an environment variable, never the secret itself.
+    pub api_key_env: Option<String>,
+}
+
+impl Default for JarvisSpeechConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            model: "piper-jarvis".into(),
+            voice: "jarvis".into(),
+            api_key_env: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod jarvis_config_tests;
+
 /// External dictation / speech-to-text integration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -856,6 +1131,21 @@ pub struct DictationConfig {
     pub key: String,
     /// Maximum time to wait for the command to finish (0 = no timeout).
     pub timeout_secs: u64,
+    /// Personal names or terms sent as recognition context to built-in voice
+    /// transcription. Appended to the built-in vocabulary every user gets
+    /// (Jcode names plus common coding agent terms), for this user only.
+    pub vocabulary: Vec<String>,
+    /// Built-in voice input: optional shell command that records the
+    /// microphone and prints raw mono 16 kHz s16le PCM to stdout. Empty means
+    /// auto-detect (pw-record, parecord, arecord, rec, ffmpeg).
+    pub recorder: String,
+    /// Keyboards `jcode companion` watches for Copilot-key push-to-talk
+    /// (Linux evdev nodes, preferably stable `/dev/input/by-id/...` paths).
+    /// Empty disables the companion's global voice listener.
+    pub global_devices: Vec<std::path::PathBuf>,
+    /// Show live voice input (waveform and streaming transcript) inside the
+    /// input box. False puts it in the status line instead.
+    pub composer_preview: bool,
 }
 
 impl Default for DictationConfig {
@@ -865,6 +1155,10 @@ impl Default for DictationConfig {
             mode: crate::protocol::TranscriptMode::Send,
             key: "off".to_string(),
             timeout_secs: 90,
+            vocabulary: Vec::new(),
+            recorder: String::new(),
+            global_devices: Vec::new(),
+            composer_preview: true,
         }
     }
 }
@@ -880,24 +1174,9 @@ mod env_overrides;
 mod tests;
 
 #[cfg(test)]
+#[path = "config_mcp_tests.rs"]
+mod mcp_tests;
+
+#[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
-
-/// Whether integration discovery settings carry no information beyond the shipped
-/// default, so `[sponsors]` can be left out of written config files.
-///
-/// Discovery originally shipped opt-in with `enabled = false`, and because
-/// config saves serialize the whole struct, any save during that window froze
-/// the old default into the user's file and permanently disabled discovery even
-/// after the default flipped. Omitting default sections prevents a repeat.
-fn sponsors_is_default(sponsors: &SponsorsConfig) -> bool {
-    sponsors.enabled && is_default_discovery_endpoint(&sponsors.endpoint)
-}
-
-/// Endpoints that only ever came from a shipped default, never a user choice.
-fn is_default_discovery_endpoint(endpoint: &str) -> bool {
-    matches!(
-        endpoint.trim_end_matches('/'),
-        "https://api.jcode.sh/v1/discovery" | "https://api.solosystems.dev/v1/discovery"
-    )
-}

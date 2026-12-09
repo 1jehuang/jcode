@@ -1,3 +1,61 @@
+/// Resolve the official Antigravity CLI without inspecting OAuth credentials.
+/// An explicit override is authoritative, including when it is invalid.
+pub fn official_cli_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI") {
+        let path = std::path::PathBuf::from(path);
+        return executable_file(&path).then_some(path);
+    }
+    jcode_env::var_os("PATH").and_then(|paths| {
+        let candidates = super::commands::command_candidates("agy");
+        std::env::split_paths(&paths)
+            .flat_map(|dir| candidates.iter().map(move |name| dir.join(name)))
+            .find(|path| executable_file(path))
+    })
+}
+
+fn executable_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn official_cli_available() -> bool {
+    official_cli_path().is_some()
+}
+
+/// Let the official CLI own its interactive authentication and token storage.
+pub async fn login_official_cli(no_browser: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !no_browser,
+        "Antigravity ACP does not support jcode --no-browser. Run `agy acp --login` directly using the official CLI's supported login options."
+    );
+    let executable = official_cli_path().ok_or_else(|| anyhow::anyhow!("Official Antigravity CLI not found. Install `agy` or set JCODE_ANTIGRAVITY_CLI, then run `agy acp --login`."))?;
+    let status = jcode_env::tokio_command(executable)
+        .args(["acp", "--login"])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+        .await?;
+    anyhow::ensure!(
+        status.success(),
+        "Official Antigravity login failed ({status}). Run `agy acp --login` directly for diagnostics."
+    );
+    Ok(())
+}
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{self, IsTerminal, Write};
@@ -18,7 +76,10 @@ const ANTIGRAVITY_CLIENT_SECRET: &str = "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"; /
 const CLIENT_ID_ENV: &str = "JCODE_ANTIGRAVITY_CLIENT_ID";
 const CLIENT_SECRET_ENV: &str = "JCODE_ANTIGRAVITY_CLIENT_SECRET";
 const VERSION_ENV: &str = "JCODE_ANTIGRAVITY_VERSION";
-const ANTIGRAVITY_VERSION: &str = "1.18.3";
+const ANTIGRAVITY_VERSION: &str = "2.30.0";
+// Google gates the Gemini 4 catalog (Neon, Argon, Hydrogen tiers) on the Hub
+// client identity: `antigravity/<v>` gets the legacy free catalog and 404s on
+// `gemini-4-neon-*`, while `antigravity/hub/<v>` gets the full paid catalog.
 const ANTIGRAVITY_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/userinfo.email",
@@ -27,6 +88,7 @@ const ANTIGRAVITY_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/experimentsandconfigs",
 ];
 const LOAD_ENDPOINTS: &[&str] = &[
+    "https://daily-cloudcode-pa.googleapis.com",
     "https://cloudcode-pa.googleapis.com",
     "https://daily-cloudcode-pa.sandbox.googleapis.com",
     "https://autopush-cloudcode-pa.sandbox.googleapis.com",
@@ -34,7 +96,7 @@ const LOAD_ENDPOINTS: &[&str] = &[
 const GOOGLE_OAUTH_USER_AGENT: &str = "google-api-nodejs-client/9.15.1";
 
 fn antigravity_client_id() -> String {
-    std::env::var(CLIENT_ID_ENV)
+    jcode_env::var(CLIENT_ID_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -42,7 +104,7 @@ fn antigravity_client_id() -> String {
 }
 
 fn antigravity_client_secret() -> String {
-    std::env::var(CLIENT_SECRET_ENV)
+    jcode_env::var(CLIENT_SECRET_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -50,7 +112,7 @@ fn antigravity_client_secret() -> String {
 }
 
 fn antigravity_version() -> String {
-    std::env::var(VERSION_ENV)
+    jcode_env::var(VERSION_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -66,11 +128,11 @@ fn metadata_platform() -> &'static str {
 
 fn user_agent() -> String {
     if cfg!(target_os = "windows") {
-        format!("antigravity/{} windows/amd64", antigravity_version())
+        format!("antigravity/hub/{} windows/amd64", antigravity_version())
     } else if cfg!(target_arch = "aarch64") {
-        format!("antigravity/{} darwin/arm64", antigravity_version())
+        format!("antigravity/hub/{} darwin/arm64", antigravity_version())
     } else {
-        format!("antigravity/{} darwin/amd64", antigravity_version())
+        format!("antigravity/hub/{} darwin/amd64", antigravity_version())
     }
 }
 
@@ -236,15 +298,16 @@ pub async fn login(no_browser: bool) -> Result<AntigravityTokens> {
     {
         eprintln!("\nOpening browser for Antigravity login...\n");
         eprintln!("If the browser didn't open, visit:\n{}\n", auth_url);
-        if let Some(qr) = crate::login_qr::indented_section(
+        if let Some(qr) = crate::auth::login_ui::qr_section(
             &auth_url,
             "Scan this QR on another device if this machine has no browser:",
             "    ",
+            crate::auth::browser_suppressed(no_browser),
         ) {
             eprintln!("{qr}\n");
         }
 
-        let browser_opened = open::that(&auth_url).is_ok();
+        let browser_opened = crate::companion_client::open_url(&auth_url);
         if browser_opened {
             eprintln!(
                 "Waiting up to 300s for automatic callback on {}",
@@ -298,15 +361,16 @@ async fn manual_login(
 
     eprintln!("\nManual Antigravity auth required.\n");
     eprintln!("Open this URL in your browser:\n\n{}\n", auth_url);
-    if let Some(qr) = crate::login_qr::indented_section(
+    if let Some(qr) = crate::auth::login_ui::qr_section(
         auth_url,
         "Scan this QR on another device if needed:",
         "    ",
+        crate::auth::browser_suppressed(no_browser),
     ) {
         eprintln!("{qr}\n");
     }
     if !crate::auth::browser_suppressed(no_browser) {
-        let _ = open::that(auth_url);
+        let _ = crate::companion_client::open_url(auth_url);
     }
     eprintln!(
         "After approving access, paste the full callback URL (or query string) here so jcode can verify the login state.\n"
@@ -316,7 +380,7 @@ async fn manual_login(
     );
     eprint!("Callback URL: ");
     io::stdout().flush()?;
-    let input = crate::secret_input::read_secret_line()?;
+    let input = crate::auth::login_ui::read_secret_line()?;
     if input.trim().is_empty() {
         anyhow::bail!("No callback URL provided.");
     }
@@ -436,19 +500,79 @@ pub async fn fetch_email(access_token: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("Google profile did not include an email address"))
 }
 
+/// Ordered list of `loadCodeAssist` hosts to probe for project resolution:
+/// the currently configured/default Cloud Code endpoint first, then the
+/// fixed fallback list (deduplicated).
+///
+/// Kept as a pure helper so the ordering is unit-testable without a network
+/// call. See [`fetch_project_id`] for why the configured endpoint must be
+/// tried first.
+fn project_lookup_endpoints(configured_endpoint: &str) -> Vec<String> {
+    std::iter::once(configured_endpoint.to_string())
+        .chain(
+            LOAD_ENDPOINTS
+                .iter()
+                .filter(|endpoint| **endpoint != configured_endpoint)
+                .map(|endpoint| endpoint.to_string()),
+        )
+        .collect()
+}
+
 pub async fn fetch_project_id(access_token: &str) -> Result<String> {
+    // Try the configured endpoint (`JCODE_ANTIGRAVITY_ENDPOINT`, defaulting to
+    // the daily Cloud Code host) before the fixed fallback list. Without this,
+    // an account whose project can only be resolved through an explicitly
+    // configured endpoint would have its project lookup probe only the
+    // hardcoded hosts below, never the one actually configured for inference.
+    let configured_endpoint = jcode_provider_antigravity::antigravity_endpoint();
+    let candidate_endpoints = project_lookup_endpoints(&configured_endpoint);
+    fetch_project_id_from_endpoints(access_token, &candidate_endpoints).await
+}
+
+#[derive(Serialize)]
+struct ProjectLookupRequest<'a> {
+    metadata: ProjectLookupMetadata<'a>,
+}
+
+// Field order matches the legacy serde_json map's serialized key order.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectLookupMetadata<'a> {
+    ide_type: &'a str,
+    platform: &'a str,
+    plugin_type: &'a str,
+}
+
+fn project_lookup_request(platform: &str) -> ProjectLookupRequest<'_> {
+    ProjectLookupRequest {
+        metadata: ProjectLookupMetadata {
+            ide_type: "ANTIGRAVITY",
+            platform,
+            plugin_type: "GEMINI",
+        },
+    }
+}
+
+/// Core of [`fetch_project_id`], taking an explicit ordered endpoint list so
+/// it is unit-testable against local mock servers instead of only the
+/// production Cloud Code hosts.
+///
+/// Every failure mode (transport error, non-2xx status, a 2xx response that
+/// isn't valid `loadCodeAssist` JSON, or a response missing a project id) is
+/// recorded and the loop moves on to the next candidate endpoint rather than
+/// returning early: an account whose project is only resolvable through a
+/// later endpoint in the list must not be blocked by an earlier endpoint's
+/// unexpected response shape.
+async fn fetch_project_id_from_endpoints(
+    access_token: &str,
+    candidate_endpoints: &[String],
+) -> Result<String> {
     let client = crate::provider::shared_http_client();
     let headers = antigravity_headers(access_token)?;
-    let body = serde_json::json!({
-        "metadata": {
-            "ideType": "ANTIGRAVITY",
-            "platform": metadata_platform(),
-            "pluginType": "GEMINI"
-        }
-    });
+    let body = project_lookup_request(metadata_platform());
     let mut errors = Vec::new();
 
-    for base_url in LOAD_ENDPOINTS {
+    for base_url in candidate_endpoints {
         let resp = match client
             .post(format!("{base_url}/v1internal:loadCodeAssist"))
             .headers(headers.clone())
@@ -470,10 +594,15 @@ pub async fn fetch_project_id(access_token: &str) -> Result<String> {
             continue;
         }
 
-        let parsed: LoadCodeAssistResponse = resp
-            .json()
-            .await
-            .with_context(|| format!("Failed to parse loadCodeAssist response from {base_url}"))?;
+        let parsed: LoadCodeAssistResponse = match resp.json().await {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                errors.push(format!(
+                    "{base_url}: failed to parse loadCodeAssist response: {err}"
+                ));
+                continue;
+            }
+        };
         if let Some(project_id) = extract_project_id(parsed.cloudaicompanion_project) {
             return Ok(project_id);
         }
@@ -556,6 +685,72 @@ mod tests {
     use crate::storage::lock_test_env;
 
     #[test]
+    fn official_cli_override_is_authoritative_and_ignores_tokens() {
+        let _guard = lock_test_env();
+        let previous = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
+        let dir = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", dir.path().join("missing-agy"));
+        assert!(!official_cli_available());
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
+        assert!(official_cli_available());
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", dir.path());
+        assert!(!official_cli_available(), "a directory is not a CLI");
+        match previous {
+            Some(value) => crate::env::set_var("JCODE_ANTIGRAVITY_CLI", value),
+            None => crate::env::remove_var("JCODE_ANTIGRAVITY_CLI"),
+        }
+    }
+
+    #[tokio::test]
+    async fn official_login_rejects_no_browser_before_launching() {
+        let error = login_official_cli(true).await.unwrap_err().to_string();
+        assert!(error.contains("--no-browser"));
+        assert!(error.contains("agy acp --login"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn official_login_invokes_acp_login_and_preserves_legacy_tokens() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let previous_cli = jcode_env::var_os("JCODE_ANTIGRAVITY_CLI");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        let legacy = tokens_path().unwrap();
+        std::fs::write(&legacy, "legacy credentials remain untouched").unwrap();
+        let cli = dir.path().join("agy");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = acp ] && [ \"$2\" = --login ]\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", &cli);
+        login_official_cli(false).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&legacy).unwrap(),
+            "legacy credentials remain untouched"
+        );
+        std::fs::write(&cli, "#!/bin/sh\nexit 7\n").unwrap();
+        assert!(
+            login_official_cli(false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("failed")
+        );
+        match previous_cli {
+            Some(value) => crate::env::set_var("JCODE_ANTIGRAVITY_CLI", value),
+            None => crate::env::remove_var("JCODE_ANTIGRAVITY_CLI"),
+        }
+        match previous_home {
+            Some(value) => crate::env::set_var("JCODE_HOME", value),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+    }
+
+    #[test]
     fn build_auth_url_includes_antigravity_scope_and_redirect() {
         let _guard = lock_test_env();
         crate::env::set_var(
@@ -621,6 +816,131 @@ mod tests {
     }
 
     #[test]
+    fn project_lookup_request_matches_legacy_bytes_and_builder_owns_body() {
+        let legacy = serde_json::json!({
+            "metadata": {
+                "ideType": "ANTIGRAVITY",
+                "platform": metadata_platform(),
+                "pluginType": "GEMINI"
+            }
+        });
+        let expected = serde_json::to_vec(&legacy).expect("serialize legacy metadata");
+        assert_eq!(
+            expected,
+            br#"{"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}"#
+        );
+        let client = reqwest::Client::new();
+        let builder = {
+            let platform = metadata_platform().to_owned();
+            let body = project_lookup_request(&platform);
+            assert!(std::ptr::eq(body.metadata.platform, platform.as_str()));
+            assert_eq!(serde_json::to_vec(&body).unwrap(), expected);
+            client
+                .post("http://localhost/v1internal:loadCodeAssist")
+                .json(&body)
+        };
+        let request = builder.build().expect("build request after metadata drops");
+        assert_eq!(
+            request.body().and_then(reqwest::Body::as_bytes),
+            Some(expected.as_slice())
+        );
+    }
+
+    #[test]
+    fn project_lookup_tries_configured_endpoint_first() {
+        let endpoints = project_lookup_endpoints("https://configured.example.com");
+        assert_eq!(endpoints[0], "https://configured.example.com");
+        // The fixed fallback list still follows, unchanged and deduplicated.
+        assert_eq!(endpoints.len(), 1 + LOAD_ENDPOINTS.len());
+        for fallback in LOAD_ENDPOINTS {
+            assert!(endpoints.contains(&fallback.to_string()));
+        }
+    }
+
+    #[test]
+    fn project_lookup_deduplicates_when_configured_endpoint_is_already_a_fallback() {
+        let configured = LOAD_ENDPOINTS[0];
+        let endpoints = project_lookup_endpoints(configured);
+        assert_eq!(endpoints[0], configured);
+        assert_eq!(endpoints.len(), LOAD_ENDPOINTS.len());
+        assert_eq!(
+            endpoints
+                .iter()
+                .filter(|endpoint| *endpoint == configured)
+                .count(),
+            1
+        );
+    }
+
+    /// Bind a one-shot local HTTP server that replies to every connection
+    /// with `body` (a full raw HTTP response, status line included), and
+    /// return its `http://127.0.0.1:<port>` base URL. Used to exercise
+    /// [`fetch_project_id_from_endpoints`]'s fallback behavior against
+    /// specific malformed/unexpected responses without touching the real
+    /// Cloud Code hosts.
+    async fn spawn_one_shot_http_server(body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local test server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                // Drain the request so the client isn't left waiting on a
+                // half-closed connection before we reply.
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(body.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn fetch_project_id_falls_back_past_a_response_that_is_not_valid_json() {
+        // First candidate: HTTP 200 but a body that isn't valid
+        // `loadCodeAssist` JSON (e.g. an HTML error page from a
+        // misconfigured endpoint). This must not abort the whole lookup;
+        // it must be recorded as an error and the loop must continue to
+        // the next candidate, which resolves the project normally.
+        let bad_json_endpoint = spawn_one_shot_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html>oops</html>",
+        )
+        .await;
+        let good_endpoint = spawn_one_shot_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"cloudaicompanionProject\":\"proj-from-fallback\"}",
+        )
+        .await;
+
+        let project = fetch_project_id_from_endpoints(
+            "test-access-token",
+            &[bad_json_endpoint, good_endpoint],
+        )
+        .await
+        .expect("fallback endpoint should resolve the project");
+
+        assert_eq!(project, "proj-from-fallback");
+    }
+
+    #[tokio::test]
+    async fn fetch_project_id_fails_with_all_errors_when_every_endpoint_is_bad() {
+        let bad_json_endpoint = spawn_one_shot_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\nnot json",
+        )
+        .await;
+
+        let err = fetch_project_id_from_endpoints("test-access-token", &[bad_json_endpoint])
+            .await
+            .expect_err("no endpoint returned a usable project id");
+        let message = err.to_string();
+        assert!(
+            message.contains("failed to parse loadCodeAssist response"),
+            "unexpected error message: {message}"
+        );
+    }
+
+    #[test]
     fn extract_project_id_supports_string_or_object() {
         assert_eq!(
             extract_project_id(Some(serde_json::Value::String("proj-123".to_string()))),
@@ -635,4 +955,30 @@ mod tests {
             None
         );
     }
+}
+
+/// A fresh Google id token for the stored Antigravity login, for proving its
+/// email to the Jcode account service.
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Antigravity",
+        &antigravity_client_id(),
+        &antigravity_client_secret(),
+        &tokens.refresh_token,
+        Some(GOOGLE_OAUTH_USER_AGENT),
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Antigravity refresh returned no id token"))?;
+    save_tokens(&AntigravityTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+        project_id: tokens.project_id.clone(),
+    })?;
+    Ok((tokens.email, id_token))
 }

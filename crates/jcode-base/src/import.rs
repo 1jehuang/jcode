@@ -375,55 +375,9 @@ fn find_session_file(session_id: &str) -> Result<PathBuf> {
     anyhow::bail!("Session {} not found", session_id);
 }
 
-/// Convert Claude Code content blocks to jcode ContentBlocks
-fn convert_content_blocks(content: &ClaudeCodeContent) -> Vec<ContentBlock> {
-    match content {
-        ClaudeCodeContent::Empty => vec![],
-        ClaudeCodeContent::Text(text) => {
-            if text.is_empty() {
-                vec![]
-            } else {
-                vec![ContentBlock::Text {
-                    text: text.clone(),
-                    cache_control: None,
-                }]
-            }
-        }
-        ClaudeCodeContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                ClaudeCodeContentBlock::Text { text } => Some(ContentBlock::Text {
-                    text: text.clone(),
-                    cache_control: None,
-                }),
-                ClaudeCodeContentBlock::Thinking { thinking, .. } => {
-                    Some(ContentBlock::Reasoning {
-                        text: thinking.clone(),
-                    })
-                }
-                ClaudeCodeContentBlock::ToolUse { id, name, input } => {
-                    Some(ContentBlock::ToolUse {
-                        id: id.clone(),
-                        name: name.clone(),
-                        input: input.clone(),
-                        thought_signature: None,
-                    })
-                }
-                ClaudeCodeContentBlock::ToolResult {
-                    tool_use_id,
-                    content,
-                    is_error,
-                } => Some(ContentBlock::ToolResult {
-                    tool_use_id: tool_use_id.clone(),
-                    content: content.clone(),
-                    is_error: *is_error,
-                }),
-                ClaudeCodeContentBlock::Unknown => None,
-            })
-            .collect(),
-    }
-}
-
+#[path = "import/content_conversion.rs"]
+mod content_conversion;
+use content_conversion::convert_content_blocks;
 fn truncate_import_text(text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text;
@@ -461,7 +415,9 @@ fn imported_message_text(blocks: &[ContentBlock], truncate_blocks: bool) -> (Str
             | ContentBlock::ReasoningTrace { .. }
             | ContentBlock::AnthropicThinking { .. }
             | ContentBlock::OpenAIReasoning { .. }
-            | ContentBlock::OpenAICompaction { .. } => {
+            | ContentBlock::OpenAICompaction { .. }
+            | ContentBlock::ToolReference { .. }
+            | ContentBlock::ProviderNative { .. } => {
                 changed = true;
                 continue;
             }
@@ -528,7 +484,8 @@ fn normalize_imported_history(session: &mut Session, apply_limits: bool) -> bool
         message.content = vec![ContentBlock::Text {
             text,
             cache_control: None,
-        }];
+        }]
+        .into();
         normalized.push(message);
     }
 
@@ -568,7 +525,7 @@ fn normalize_imported_history(session: &mut Session, apply_limits: bool) -> bool
                             "[Imported session: {omitted} older messages were omitted for a fast, provider-safe resume. Use session_search to inspect earlier external history.]"
                         ),
                         cache_control: None,
-                    }],
+                    }].into(),
                     display_role: None,
                     timestamp: None,
                     tool_duration_ms: None,
@@ -705,6 +662,11 @@ pub fn resolve_resume_target_to_jcode(
 }
 
 pub fn import_external_resume_id(resume_id: &str) -> Result<Option<String>> {
+    // Native jcode ids never live in external tool stores; skip their scans.
+    if crate::id::is_generated_session_id(resume_id) {
+        return Ok(None);
+    }
+
     if let Ok(path) = find_codex_session_file(resume_id) {
         let session = import_codex_session_from_path(&path, Some(resume_id))?;
         return Ok(Some(session.id));
@@ -837,7 +799,7 @@ fn import_session_from_file_with_target(
             imported_messages.push(StoredMessage {
                 id: msg_id,
                 role,
-                content: content_blocks,
+                content: content_blocks.into(),
                 display_role: None,
                 timestamp: None,
                 tool_duration_ms: None,
@@ -990,7 +952,8 @@ fn append_text_message(
         content: vec![ContentBlock::Text {
             text: text.to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp,
         tool_duration_ms: None,

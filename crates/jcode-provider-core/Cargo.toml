@@ -8,19 +8,31 @@ name = "jcode_provider_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
+bytes = "1"
+flate2 = "1"
+# Request-body compression for api.openai.com, which accepts only identity or
+# zstd. Default features off: we only need the bulk encoder.
+zstd = { version = "0.14", default-features = false }
 futures = "0.3"
 httpdate = "1"
 jcode-logging = { path = "../jcode-logging" }
 jcode-schema-dialect = { path = "../jcode-schema-dialect" }
 jcode-message-types = { path = "../jcode-message-types" }
+jcode-usage-types = { path = "../jcode-usage-types" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "charset", "http2", "system-proxy", "rustls-tls", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.9.3"
 sha2 = "0.10"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "io-util"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["sync", "macros", "rt"] }
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+tokio = { version = "1", features = ["sync", "macros", "rt", "net", "io-util"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+
+[lints]
+workspace = true

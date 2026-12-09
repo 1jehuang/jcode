@@ -3,6 +3,7 @@
 //! Captures TUI frame state for autonomous debugging by AI agents.
 //! When enabled, writes detailed render information to a debug file
 //! that can be read to understand visual bugs without seeing the terminal.
+#![deny(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -130,8 +131,6 @@ pub struct RenderTimingCapture {
 /// Info widget summary capture
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct InfoWidgetSummary {
-    pub todos_total: usize,
-    pub todos_done: usize,
     pub context_total_chars: Option<usize>,
     pub context_limit: Option<usize>,
     pub queue_mode: Option<bool>,
@@ -333,7 +332,7 @@ pub fn record_frame(frame: FrameCapture) {
 
 /// Get the debug output path
 fn debug_path() -> PathBuf {
-    dirs::config_dir()
+    jcode_env::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("jcode")
         .join("visual-debug.txt")
@@ -722,11 +721,8 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         writeln!(file, "InfoWidgets:")?;
         writeln!(
             file,
-            "  todos: {}/{} done, context_chars: {:?}, model: {:?}",
-            info.summary.todos_done,
-            info.summary.todos_total,
-            info.summary.context_total_chars,
-            info.summary.model
+            "  context_chars: {:?}, model: {:?}",
+            info.summary.context_total_chars, info.summary.model
         )?;
         writeln!(
             file,

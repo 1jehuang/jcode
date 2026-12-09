@@ -9,6 +9,7 @@ name = "jcode_provider_openrouter_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
 futures = "0.3"
@@ -19,6 +20,7 @@ futures = "0.3"
 jcode-base = { path = "../jcode-base", default-features = false }
 jcode-message-types = { path = "../jcode-message-types" }
 jcode-provider-core = { path = "../jcode-provider-core" }
+jcode-provider-openai = { path = "../jcode-provider-openai" }
 jcode-provider-openrouter = { path = "../jcode-provider-openrouter" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "charset", "http2", "system-proxy", "rustls-tls", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +28,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 bytes = "1"
 tokio = { version = "1", features = ["sync", "time", "rt"] }
 tokio-stream = "0.1"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # The migrated openrouter tests use jcode-base's test-env sandbox.
@@ -33,3 +36,6 @@ jcode-base = { path = "../jcode-base", default-features = false, features = ["te
 jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 tempfile = "3"
 toml = "0.8"
+
+[lints]
+workspace = true

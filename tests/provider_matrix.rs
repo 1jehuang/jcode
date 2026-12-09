@@ -1,5 +1,5 @@
 use anyhow::Result;
-use jcode::auth::{AuthState, AuthStatus};
+use jcode::auth::{AuthState, AuthStatus, muse};
 use jcode::cli::provider_init::{
     ProviderChoice, apply_login_provider_profile_env, choice_for_login_provider,
     init_provider_for_validation,
@@ -19,6 +19,75 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[tokio::test]
+async fn provider_matrix_account_switch_rebinds_real_runtime_without_changing_model() -> Result<()>
+{
+    use jcode::auth::codex::{JcodeOpenAiAuthFile, OpenAiAccount};
+    use jcode::provider::{RouteSelection, RuntimeKey};
+    let env = TestEnv::new()?;
+    env.clear_profile_keys();
+    let previous_override = jcode::auth::codex::get_active_account_override();
+    struct RestoreOverride(Option<String>);
+    impl Drop for RestoreOverride {
+        fn drop(&mut self) {
+            jcode::auth::codex::set_active_account_override(self.0.take());
+        }
+    }
+    let _restore = RestoreOverride(previous_override);
+    jcode::auth::codex::set_active_account_override(None);
+    jcode::auth::codex::save_auth_file(&JcodeOpenAiAuthFile {
+        openai_accounts: ["first", "second", "third"]
+            .into_iter()
+            .map(|label| OpenAiAccount {
+                label: label.into(),
+                access_token: format!("test-access-{label}"),
+                refresh_token: format!("test-refresh-{label}"),
+                id_token: None,
+                account_id: Some(format!("test-account-{label}")),
+                expires_at: Some(4_000_000_000_000),
+                email: Some(format!("{label}@example.test")),
+            })
+            .collect(),
+        active_openai_account: Some("first".into()),
+    })?;
+    AuthStatus::invalidate_cache();
+    jcode::cli::startup::register_external_provider_runtimes();
+    let runtime: std::sync::Arc<dyn Provider> =
+        std::sync::Arc::new(jcode::provider::MultiProvider::with_preference_fast(true));
+    let mut agent = jcode::agent::Agent::new(runtime, jcode::tool::Registry::empty());
+    agent.persist_session_now()?;
+    let model = agent.provider_handle().model();
+    for label in ["second", "third", "first"] {
+        agent.set_route_selection(&RouteSelection {
+            model: model.clone(),
+            runtime_key: RuntimeKey::OpenAIOAuth,
+            api_method: format!("openai-oauth@{label}"),
+            provider_label: "OpenAI".into(),
+            detail: String::new(),
+        })?;
+        let runtime = agent.provider_handle();
+        assert_eq!(runtime.model(), model);
+        assert_eq!(
+            runtime.serving_oauth_account_label().as_deref(),
+            Some(label)
+        );
+        assert_eq!(
+            runtime.active_oauth_account_email().as_deref(),
+            Some(format!("{label}@example.test").as_str())
+        );
+        let saved = jcode::session::Session::load(agent.session_id())?;
+        assert_eq!(
+            saved.route_api_method.as_deref(),
+            Some(format!("openai-oauth@{label}").as_str())
+        );
+        assert_eq!(
+            jcode::auth::codex::active_account_label().as_deref(),
+            Some("first")
+        );
+    }
+    Ok(())
+}
+
 fn lock_env() -> MutexGuard<'static, ()> {
     let mutex = ENV_LOCK.get_or_init(|| Mutex::new(()));
     match mutex.lock() {
@@ -29,6 +98,7 @@ fn lock_env() -> MutexGuard<'static, ()> {
 
 fn tracked_env_vars() -> Vec<String> {
     let mut keys: HashSet<String> = [
+        muse::EXPERIMENTAL_ENV_VAR,
         "JCODE_HOME",
         "XDG_CONFIG_HOME",
         "JCODE_OPENROUTER_API_BASE",
@@ -92,7 +162,7 @@ impl TestEnv {
         let saved = tracked_env_vars()
             .into_iter()
             .map(|key| {
-                let value = std::env::var(&key).ok();
+                let value = jcode_env::var(&key).ok();
                 (key, value)
             })
             .collect::<Vec<_>>();
@@ -260,7 +330,20 @@ fn write_profile_login_material(
     label: &str,
 ) -> Result<()> {
     let resolved = resolve_openai_compatible_profile(profile);
-    if resolved.requires_api_key {
+    if resolved.id == "muse-subscription" {
+        // Native Muse login reads its JSON credential store, not a profile env file.
+        jcode::env::set_var(muse::EXPERIMENTAL_ENV_VAR, "1");
+        muse::save_credentials(&muse::MuseCredentials {
+            api_key: format!("sk-{label}-{}", resolved.id),
+            access_token: format!("dca:{label}-test-grant"),
+            base_url: muse::EXPECTED_API_BASE_URL.to_string(),
+            user_email: None,
+            user_full_name: None,
+            is_subs_active: true,
+            minted_at_ms: chrono::Utc::now().timestamp_millis(),
+            subs_usage: None,
+        })?;
+    } else if resolved.requires_api_key {
         write_profile_api_key_file(env, profile, &format!("sk-{label}-{}", resolved.id))?;
     }
     Ok(())
@@ -318,31 +401,31 @@ fn apply_competing_compatible_state(
 fn assert_runtime_profile_env(profile: OpenAiCompatibleProfile, context: &str) {
     let resolved = resolve_openai_compatible_profile(profile);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some(resolved.api_base.as_str()),
         "runtime api base mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some(resolved.api_key_env.as_str()),
         "runtime api key env mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some(resolved.env_file.as_str()),
         "runtime env file mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
             .ok()
             .as_deref(),
         Some(resolved.id.as_str()),
         "runtime cache namespace mismatch for {context}"
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
             .ok()
             .as_deref(),
         (!resolved.requires_api_key).then_some("1"),
@@ -364,9 +447,9 @@ fn assert_no_compatible_runtime_profile_env(context: &str) {
         "JCODE_NAMED_PROVIDER_PROFILE",
     ] {
         assert!(
-            std::env::var_os(key).is_none(),
+            jcode_env::var_os(key).is_none(),
             "{key} should be cleared for {context}; value={:?}",
-            std::env::var_os(key)
+            jcode_env::var_os(key)
         );
     }
 }
@@ -377,9 +460,9 @@ fn assert_no_active_compatible_profile_lock(context: &str) {
         "JCODE_PROVIDER_PROFILE_NAME",
     ] {
         assert!(
-            std::env::var_os(key).is_none(),
+            jcode_env::var_os(key).is_none(),
             "{key} should not stay locked for {context}; value={:?}",
-            std::env::var_os(key)
+            jcode_env::var_os(key)
         );
     }
 }
@@ -699,24 +782,24 @@ fn provider_matrix_openai_compatible_auth_state_space_material_states_preserve_l
                     apply_openai_compatible_profile_env(Some(OPENAI_COMPAT_PROFILE));
                     AuthStatus::invalidate_cache();
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+                        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
                         Some(resolved.api_base.as_str()),
                         "runtime api base mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+                        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
                             .ok()
                             .as_deref(),
                         Some(resolved.api_key_env.as_str()),
                         "runtime api key env mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+                        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
                         Some(resolved.env_file.as_str()),
                         "runtime env file mismatch for {state_label}"
                     );
                     assert_eq!(
-                        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+                        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
                             .ok()
                             .as_deref(),
                         (base_state == OpenAiCompatibleBaseState::SavedLocal).then_some("1"),
@@ -782,27 +865,27 @@ fn provider_matrix_env_credentials_activate_openrouter_runtime() -> Result<()> {
         AuthStatus::invalidate_cache();
 
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
             Some(resolved.api_base.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+            jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
                 .ok()
                 .as_deref(),
             Some(resolved.api_key_env.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+            jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
             Some(resolved.env_file.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+            jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
                 .ok()
                 .as_deref(),
             Some(resolved.id.as_str())
         );
         assert_eq!(
-            std::env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
+            jcode_env::var("JCODE_OPENROUTER_PROVIDER_FEATURES")
                 .ok()
                 .as_deref(),
             Some("0")
@@ -884,17 +967,17 @@ fn provider_matrix_custom_compat_overrides_flow_into_runtime() -> Result<()> {
     assert_eq!(resolved.api_key_env, "GROQ_API_KEY");
     assert_eq!(resolved.env_file, "groq.env");
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://api.groq.com/openai/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
             .ok()
             .as_deref(),
         Some("GROQ_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").ok().as_deref(),
         Some("groq.env")
     );
     assert!(jcode::provider::openrouter::has_credentials());
@@ -923,7 +1006,7 @@ fn provider_matrix_custom_local_compat_without_api_key_activates_openrouter_runt
     assert_eq!(resolved.api_base, "http://localhost:11434/v1");
     assert!(!resolved.requires_api_key);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+        jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
             .ok()
             .as_deref(),
         Some("1")

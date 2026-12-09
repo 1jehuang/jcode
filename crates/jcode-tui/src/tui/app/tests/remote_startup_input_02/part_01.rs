@@ -1,49 +1,4 @@
 #[test]
-fn test_model_picker_copilot_selection_prefixes_model() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_copilot(&mut app);
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-
-    // Find grok-code-fast-1 (which should only be a copilot route)
-    let grok_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "grok-code-fast-1")
-        .expect("grok-code-fast-1 should be in picker");
-
-    // Navigate to it and select
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == grok_idx)
-        .expect("grok-code-fast-1 should be in filtered list");
-
-    // Set the selected position to grok's position
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    // Press Enter to select
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-
-    // In remote mode, selection should produce a pending_model_switch with copilot: prefix
-    if let Some(ref spec) = app.pending_model_switch {
-        assert!(
-            spec.starts_with("copilot:"),
-            "copilot model should be prefixed with 'copilot:', got: {}",
-            spec
-        );
-    }
-    // Picker should be closed
-    assert!(app.inline_interactive_state.is_none());
-}
-
-#[test]
 fn test_model_picker_cursor_models_have_cursor_route() {
     let mut app = create_test_app();
     configure_test_remote_models_with_cursor(&mut app);
@@ -118,6 +73,7 @@ fn test_model_picker_bedrock_selection_prefixes_model() {
         api_method: "bedrock".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: None,
     }];
 
@@ -161,6 +117,7 @@ fn test_model_picker_bedrock_arn_selection_prefixes_model() {
         api_method: "bedrock".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: None,
     }];
 
@@ -232,6 +189,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
             api_method: "remote-catalog".to_string(),
             available: true,
             detail: "refreshing route details…".to_string(),
+            usage: None,
             cheapness: None,
         }];
 
@@ -255,7 +213,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
 #[test]
 fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
     with_temp_jcode_home(|| {
-        let previous_enable = std::env::var_os("JCODE_BEDROCK_ENABLE");
+        let previous_enable = jcode_env::var_os("JCODE_BEDROCK_ENABLE");
         crate::env::set_var("JCODE_BEDROCK_ENABLE", "1");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -270,6 +228,7 @@ fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
             api_method: "remote-catalog".to_string(),
             available: true,
             detail: "compacted route snapshot".to_string(),
+            usage: None,
             cheapness: None,
         }];
 
@@ -379,8 +338,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
     // the picker must add the claude-api route instead of trusting the stale
     // single-route cache forever.
     with_temp_jcode_home(|| {
-        let _api_key_guard =
-            AnthropicApiKeyGuard(std::env::var("ANTHROPIC_API_KEY").ok());
+        let _api_key_guard = AnthropicApiKeyGuard(jcode_env::var("ANTHROPIC_API_KEY").ok());
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -393,6 +351,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
             api_method: "claude-oauth".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         }];
 
@@ -406,26 +365,25 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
             .entries
             .iter()
             .filter(|entry| {
-                entry.name == "claude-fable-5"
-                    || entry.name.starts_with("claude-fable-5 (")
+                entry.name == "claude-fable-5" || entry.name.starts_with("claude-fable-5 (")
             })
             .collect::<Vec<_>>();
         assert!(!fable_entries.is_empty(), "fable should be in the picker");
         assert!(
-            fable_entries.iter().any(|entry| entry.options.iter().any(
-                |option| option.api_method == "claude-api" && option.available
-            )),
+            fable_entries.iter().any(|entry| entry
+                .options
+                .iter()
+                .any(|option| option.api_method == "claude-api" && option.available)),
             "stale oauth-only cached route should be augmented with claude-api, got {:?}",
             fable_entries
         );
-
     });
 }
 
 #[test]
 fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_routes() {
     with_temp_jcode_home(|| {
-        let previous_anthropic_key = std::env::var_os("ANTHROPIC_API_KEY");
+        let previous_anthropic_key = jcode_env::var_os("ANTHROPIC_API_KEY");
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -444,6 +402,7 @@ fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_route
             api_method: "claude-api".to_string(),
             available: true,
             detail: "stale cached route".to_string(),
+            usage: None,
             cheapness: None,
         }];
 
@@ -457,11 +416,19 @@ fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_route
 
         let expected = crate::subscription_catalog::curated_models()
             .iter()
-            .filter(|model| {
-                crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier)
-            })
+            .filter(|model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier))
             .map(|model| model.id)
             .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            expected,
+            std::collections::BTreeSet::from([
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-sonnet-4-6",
+                "claude-haiku-5-5",
+                "gpt-6.1-sol",
+            ])
+        );
         assert_eq!(app.remote_model_options.len(), expected.len());
         assert!(app.remote_model_options.iter().all(|route| {
             route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
@@ -488,107 +455,112 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
     // empty home, which is what the sibling subscription-catalog test already
     // does for exactly this reason.
     with_temp_jcode_home(|| {
-    crate::auth::AuthStatus::invalidate_cache();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+        crate::auth::AuthStatus::invalidate_cache();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_provider_name = Some("Claude".to_string());
-    app.remote_available_entries = vec![
-        "claude-fable-5".to_string(),
-        "claude-opus-4-8".to_string(),
-        "gpt-5.5".to_string(),
-        "gpt-5.6-sol".to_string(),
-        "deepseek/deepseek-v4-pro".to_string(),
-    ];
-    app.remote_model_options = vec![
-        crate::provider::ModelRoute {
-            model: "claude-fable-5".to_string(),
-            provider: "Anthropic".to_string(),
-            api_method: "claude-oauth".to_string(),
-            available: true,
-            detail: String::new(),
-            cheapness: None,
-        },
-        crate::provider::ModelRoute {
-            model: "claude-opus-4-8".to_string(),
-            provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-            api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
-            available: true,
-            detail: "managed subscription route".to_string(),
-            cheapness: None,
-        },
-        crate::provider::ModelRoute {
-            model: "gpt-5.5".to_string(),
-            provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-            api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
-            available: true,
-            detail: "managed subscription route".to_string(),
-            cheapness: None,
-        },
-        crate::provider::ModelRoute {
-            model: "gpt-5.6-sol".to_string(),
-            provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-            api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
-            available: true,
-            detail: "managed subscription route".to_string(),
-            cheapness: None,
-        },
-        crate::provider::ModelRoute {
-            model: "deepseek/deepseek-v4-pro".to_string(),
-            provider: "auto".to_string(),
-            api_method: "openrouter".to_string(),
-            available: true,
-            detail: String::new(),
-            cheapness: None,
-        },
-    ];
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("Claude".to_string());
+        app.remote_available_entries = vec![
+            "claude-fable-5".to_string(),
+            "claude-opus-4-8".to_string(),
+            "gpt-5.5".to_string(),
+            "gpt-5.6-sol".to_string(),
+            "deepseek/deepseek-v4-pro".to_string(),
+        ];
+        app.remote_model_options = vec![
+            crate::provider::ModelRoute {
+                model: "claude-fable-5".to_string(),
+                provider: "Anthropic".to_string(),
+                api_method: "claude-oauth".to_string(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "claude-opus-4-8".to_string(),
+                provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
+                api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
+                available: true,
+                detail: "managed subscription route".to_string(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "gpt-5.5".to_string(),
+                provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
+                api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
+                available: true,
+                detail: "managed subscription route".to_string(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "gpt-5.6-sol".to_string(),
+                provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
+                api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
+                available: true,
+                detail: "managed subscription route".to_string(),
+                usage: None,
+                cheapness: None,
+            },
+            crate::provider::ModelRoute {
+                model: "deepseek/deepseek-v4-pro".to_string(),
+                provider: "auto".to_string(),
+                api_method: "openrouter".to_string(),
+                available: true,
+                detail: String::new(),
+                usage: None,
+                cheapness: None,
+            },
+        ];
 
-    app.open_model_picker();
+        app.open_model_picker();
 
-    assert_eq!(app.remote_model_options.len(), 5);
-    let jcode_routes = app
-        .remote_model_options
-        .iter()
-        .filter(|route| {
-            route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                && route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(jcode_routes.len(), 3);
-    assert_eq!(
-        jcode_routes
+        assert_eq!(app.remote_model_options.len(), 5);
+        let jcode_routes = app
+            .remote_model_options
             .iter()
-            .map(|route| route.model.as_str())
-            .collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from(["claude-opus-4-8", "gpt-5.5", "gpt-5.6-sol",])
-    );
-    assert!(app.remote_model_options.iter().any(|route| {
-        route.model == "claude-fable-5"
-            && route.provider == "Anthropic"
-            && route.api_method == "claude-oauth"
-    }));
-    assert!(app.remote_model_options.iter().any(|route| {
-        route.model == "deepseek/deepseek-v4-pro"
-            && route.provider == "auto"
-            && route.api_method == "openrouter"
-    }));
-    assert!(app.remote_model_options.iter().all(|route| {
-        route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-            || matches!(
-                route.model.as_str(),
-                "claude-opus-4-8" | "gpt-5.5" | "gpt-5.6-sol"
-            )
-    }));
+            .filter(|route| {
+                route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
+                    && route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(jcode_routes.len(), 3);
+        assert_eq!(
+            jcode_routes
+                .iter()
+                .map(|route| route.model.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["claude-opus-4-8", "gpt-5.5", "gpt-5.6-sol",])
+        );
+        assert!(app.remote_model_options.iter().any(|route| {
+            route.model == "claude-fable-5"
+                && route.provider == "Anthropic"
+                && route.api_method == "claude-oauth"
+        }));
+        assert!(app.remote_model_options.iter().any(|route| {
+            route.model == "deepseek/deepseek-v4-pro"
+                && route.provider == "auto"
+                && route.api_method == "openrouter"
+        }));
+        assert!(app.remote_model_options.iter().all(|route| {
+            route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
+                || matches!(
+                    route.model.as_str(),
+                    "claude-opus-4-8" | "gpt-5.5" | "gpt-5.6-sol"
+                )
+        }));
     });
 }
 
 #[test]
 fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
     with_temp_jcode_home(|| {
-        let previous_key = std::env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_key = jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(
             crate::subscription_catalog::JCODE_API_KEY_ENV,
             "jcode_test_subscription_key",
@@ -612,6 +584,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
                 api_method: "claude-api".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -620,6 +593,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
                 api_method: "openai-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -628,6 +602,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
                 api_method: "openai-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -636,6 +611,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
                 api_method: "openrouter".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
         ];
@@ -663,9 +639,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
             .collect::<Vec<_>>();
         let expected = crate::subscription_catalog::curated_models()
             .iter()
-            .filter(|model| {
-                crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier)
-            })
+            .filter(|model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier))
             .map(|model| model.id)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(jcode_routes.len(), expected.len());
@@ -688,10 +662,9 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
         }));
         assert!(app.remote_model_options.iter().all(|route| {
             route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                || crate::subscription_catalog::find_curated_model(&route.model)
-                    .is_some_and(|model| {
-                        crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier)
-                    })
+                || crate::subscription_catalog::find_curated_model(&route.model).is_some_and(
+                    |model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier),
+                )
         }));
     });
 }
@@ -699,17 +672,17 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
 #[test]
 fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
     with_temp_jcode_home(|| {
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![
-            "claude-fable-5".to_string(),
-            "claude-opus-4-8".to_string(),
-            "gpt-5.5".to_string(),
-            "gpt-5.6-sol".to_string(),
+            "claude-haiku-5-5".to_string(),
+            "claude-opus-5-5".to_string(),
+            "claude-sonnet-5-5".to_string(),
+            "gpt-6.1-sol".to_string(),
             "deepseek/deepseek-v4-pro".to_string(),
         ];
         app.remote_model_options = app
@@ -721,6 +694,7 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
                 api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
                 available: true,
                 detail: "poisoned version 1 cache".to_string(),
+                usage: None,
                 cheapness: None,
             })
             .collect();
@@ -746,10 +720,10 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
                 .map(|route| route.model.as_str())
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([
-                "claude-opus-4-8",
-                "claude-fable-5",
-                "gpt-5.5",
-                "gpt-5.6-sol",
+                "claude-opus-5-5",
+                "claude-haiku-5-5",
+                "claude-sonnet-5-5",
+                "gpt-6.1-sol",
             ])
         );
         assert!(app.remote_model_options.iter().any(|route| {
@@ -760,7 +734,7 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
             route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
                 || matches!(
                     route.model.as_str(),
-                    "claude-fable-5" | "claude-opus-4-8" | "gpt-5.5" | "gpt-5.6-sol"
+                    "claude-haiku-5-5" | "claude-opus-5-5" | "claude-sonnet-5-5" | "gpt-6.1-sol"
                 )
         }));
     });
@@ -778,6 +752,7 @@ fn test_model_picker_ctrl_b_bedrock_selection_saves_bedrock_default() {
             api_method: "bedrock".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         }];
 
@@ -858,6 +833,25 @@ fn test_handle_key_ctrl_word_movement_and_delete() {
         .unwrap();
     assert_eq!(app.input(), "hello again");
     assert_eq!(app.cursor_pos(), "hello ".len());
+}
+
+#[test]
+fn test_handle_key_ctrl_alt_hl_word_movement() {
+    let mut app = create_test_app();
+    app.set_input_for_test("hello world again");
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world again".len());
 }
 
 #[test]
@@ -960,7 +954,8 @@ fn test_handle_key_super_left_right_move_to_edges() {
         app.handle_key(KeyCode::Left, KeyModifiers::SUPER).unwrap();
         assert_eq!(app.cursor_pos(), before);
 
-        app.handle_key(KeyCode::Home, KeyModifiers::empty()).unwrap();
+        app.handle_key(KeyCode::Home, KeyModifiers::empty())
+            .unwrap();
         assert_eq!(app.cursor_pos(), 0);
 
         app.handle_key(KeyCode::End, KeyModifiers::empty()).unwrap();
@@ -1009,8 +1004,88 @@ fn test_handle_key_super_z_undoes_input_change() {
     app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
         .unwrap();
 
-    assert_eq!(app.input(), "a");
-    assert_eq!(app.cursor_pos(), 1);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor_pos(), 0);
+}
+
+#[test]
+fn test_korean_typing_undo_groups_contiguous_syllables() {
+    let mut app = create_test_app();
+    for syllable in ['가', '나', '다'] {
+        app.handle_key(KeyCode::Char(syllable), KeyModifiers::empty())
+            .unwrap();
+    }
+    assert_eq!(app.input(), "가나다");
+    app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
+        .unwrap();
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor_pos(), 0);
+
+    input::handle_text_input(&mut app, "가");
+    input::handle_text_input(&mut app, "나다");
+    assert_eq!(app.input(), "가나다");
+    app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
+        .unwrap();
+    assert_eq!(app.input(), "");
+}
+
+#[test]
+fn test_typing_undo_preserves_space_and_cursor_edit_boundaries() {
+    let mut app = create_test_app();
+    for c in ['가', '나', ' ', '다'] {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+            .unwrap();
+    }
+    app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
+        .unwrap();
+    assert_eq!(app.input(), "가나 ");
+    app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
+        .unwrap();
+    assert_eq!(app.input(), "가나");
+    app.handle_key(KeyCode::Left, KeyModifiers::empty())
+        .unwrap();
+    app.handle_key(KeyCode::Char('다'), KeyModifiers::empty())
+        .unwrap();
+    app.handle_key(KeyCode::Char('z'), KeyModifiers::SUPER)
+        .unwrap();
+    assert_eq!(app.input(), "가나");
+}
+
+#[test]
+fn test_typing_undo_does_not_merge_paste_or_later_burst() {
+    let mut app = create_test_app();
+    app.handle_key(KeyCode::Char('가'), KeyModifiers::empty())
+        .unwrap();
+    input::insert_input_text(&mut app, "붙여넣기");
+    app.handle_key(KeyCode::Char('나'), KeyModifiers::empty())
+        .unwrap();
+    app.undo_input_change();
+    assert_eq!(app.input(), "가붙여넣기");
+    app.undo_input_change();
+    assert_eq!(app.input(), "가");
+
+    app.input_typing_undo = Some((Instant::now() - Duration::from_secs(2), app.cursor_pos()));
+    app.handle_key(KeyCode::Char('다'), KeyModifiers::empty())
+        .unwrap();
+    app.undo_input_change();
+    assert_eq!(app.input(), "가");
+}
+
+#[test]
+fn test_picker_swallowed_space_starts_new_typing_undo_step() {
+    let mut app = create_test_app();
+    for c in "/model".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+            .unwrap();
+    }
+    assert_eq!(app.input(), "/model ");
+    app.handle_key(KeyCode::Char(' '), KeyModifiers::empty())
+        .unwrap();
+    app.handle_key(KeyCode::Char('g'), KeyModifiers::empty())
+        .unwrap();
+    assert_eq!(app.input(), "/model g");
+    app.undo_input_change();
+    assert_eq!(app.input(), "/model ");
 }
 
 #[test]
@@ -1085,13 +1160,13 @@ fn test_handle_key_ctrl_z_undoes_typing() {
 
     app.handle_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
         .unwrap();
-    assert_eq!(app.input(), "ab");
-    assert_eq!(app.cursor_pos(), 2);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor_pos(), 0);
 
     app.handle_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
         .unwrap();
-    assert_eq!(app.input(), "a");
-    assert_eq!(app.cursor_pos(), 1);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor_pos(), 0);
 }
 
 #[test]
@@ -1150,7 +1225,9 @@ fn test_submit_input_commits_pending_streaming_assistant_text_before_user_messag
             id: "tool_read".to_string(),
             name: "read".to_string(),
             input: serde_json::json!({"file_path": "src/main.rs"}),
-            intent: None, thought_signature: None, },
+            intent: None,
+            thought_signature: None,
+        },
     ));
     app.bump_display_messages_version();
     app.streaming.streaming_text = "Here is the final paragraph".to_string();
@@ -1224,30 +1301,36 @@ fn test_ctrl_tab_toggles_queue_mode() {
 
 #[test]
 fn test_auto_poke_starts_enabled_by_default() {
-    let app = create_test_app();
+    // Hold the shared env lock with a clean home so a concurrent test that
+    // saves `features.auto_poke = false` cannot leak into this app's config.
+    with_temp_jcode_home(|| {
+        let app = create_test_app();
 
-    assert!(app.auto_poke_incomplete_todos);
+        assert!(app.auto_poke_incomplete_todos);
+    });
 }
 
 #[test]
 fn test_ctrl_p_toggles_auto_poke_locally() {
-    let mut app = create_test_app();
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
 
-    assert!(app.auto_poke_incomplete_todos);
+        assert!(app.auto_poke_incomplete_todos);
 
-    app.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    assert!(!app.auto_poke_incomplete_todos);
-    assert_eq!(app.status_notice(), Some("Poke: OFF".to_string()));
+        app.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(!app.auto_poke_incomplete_todos);
+        assert_eq!(app.status_notice(), Some("Poke: OFF".to_string()));
 
-    app.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    assert!(app.auto_poke_incomplete_todos);
-    assert_eq!(app.status_notice(), Some("Poke: ON".to_string()));
-    assert!(app.display_messages().iter().any(|msg| {
-        msg.content
-            .contains("Auto-poke enabled. Nothing unfinished right now")
-    }));
+        app.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(app.auto_poke_incomplete_todos);
+        assert_eq!(app.status_notice(), Some("Poke: ON".to_string()));
+        assert!(app.display_messages().iter().any(|msg| {
+            msg.content
+                .contains("Auto-poke enabled. Nothing unfinished right now")
+        }));
+    });
 }
 
 #[test]
@@ -1276,13 +1359,15 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
         app.session.working_dir = Some("/tmp".to_string());
         app.session.model = Some("test-model".to_string());
         app.session.provider_key = Some("test-provider".to_string());
+        app.session.system_prompt = Some("custom transfer prompt".to_string());
         app.session.messages.push(crate::session::StoredMessage {
             id: "msg-1".to_string(),
             role: Role::User,
             content: vec![ContentBlock::Text {
                 text: "full transcript should not be copied".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: None,
             tool_duration_ms: None,
@@ -1298,6 +1383,10 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Carry this forward".to_string(),
@@ -1308,6 +1397,9 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: vec!["parent-build-task".to_string()],
             }],
         )
         .expect("save todos");
@@ -1323,12 +1415,29 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
 
         assert_eq!(child.parent_id.as_deref(), Some(app.session.id.as_str()));
         assert!(child.messages.is_empty());
-        assert_eq!(child.compaction, Some(transfer_compaction));
+        assert_eq!(child.compaction.as_deref(), Some(&transfer_compaction));
         assert_eq!(child.model.as_deref(), Some("test-model"));
         assert_eq!(child.provider_key.as_deref(), Some("test-provider"));
+        assert_eq!(child.system_prompt, app.session.system_prompt);
         assert_eq!(child.working_dir.as_deref(), Some("/tmp"));
         assert_eq!(child_todos.len(), 1);
         assert_eq!(child_todos[0].content, "Carry this forward");
+        assert!(child_todos[0].waiting_on.is_empty());
+        assert_eq!(
+            crate::todo::load_todos(&app.session.id).unwrap()[0].waiting_on,
+            ["parent-build-task"]
+        );
+        for prompt in [None, Some("")] {
+            app.session.system_prompt = prompt.map(str::to_string);
+            let (child_id, _) = super::commands::create_transfer_session_from_parent(
+                &app.session.id,
+                &app.session,
+                None,
+            )
+            .expect("create transfer session with optional prompt");
+            let child = crate::session::Session::load(&child_id).expect("load child session");
+            assert_eq!(child.system_prompt, app.session.system_prompt);
+        }
     });
 }
 
@@ -1463,6 +1572,10 @@ fn test_escape_interrupt_disables_auto_poke_while_processing() {
     app.queued_messages
         .push(super::commands::build_poke_message(&[
             crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "keep going".to_string(),
@@ -1473,6 +1586,9 @@ fn test_escape_interrupt_disables_auto_poke_while_processing() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             },
         ]));
 
@@ -1592,12 +1708,14 @@ fn test_retrieve_pending_message_edits_queued_message() {
 fn test_retrieve_pending_message_with_alt_and_super_up() {
     // Ctrl+Up, Alt(Option)+Up and Cmd(Super)+Up must all recall a queued message
     // so the gesture works regardless of which modifier the terminal forwards.
+    // Alt+Up only recalls when the speed-tier keys are unbound.
     for modifier in [
         KeyModifiers::CONTROL,
         KeyModifiers::ALT,
         KeyModifiers::SUPER,
     ] {
         let mut app = create_test_app();
+        app.speed_switch_keys = crate::tui::keybind::SpeedSwitchKeys::default();
         app.queue_mode = true;
         app.is_processing = true;
 
@@ -1616,6 +1734,254 @@ fn test_retrieve_pending_message_with_alt_and_super_up() {
         assert_eq!(app.queued_count(), 0, "modifier {modifier:?}");
         assert_eq!(app.input(), "hello", "modifier {modifier:?}");
         assert_eq!(app.cursor_pos(), 5, "modifier {modifier:?}");
+    }
+}
+
+#[test]
+fn test_alt_up_down_cycle_speed_tier_by_default() {
+    use crate::tui::TuiState as _;
+    let mut app = create_test_app();
+    app.speed_switch_keys = crate::tui::keybind::SpeedSwitchKeys {
+        increase: Some(crate::tui::keybind::KeyBinding {
+            code: KeyCode::Up,
+            modifiers: KeyModifiers::ALT,
+        }),
+        decrease: Some(crate::tui::keybind::KeyBinding {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::ALT,
+        }),
+    };
+    app.set_input_for_test("draft");
+
+    app.handle_key(KeyCode::Up, KeyModifiers::ALT).unwrap();
+
+    // The speed key is consumed: no history recall, draft untouched, and a
+    // speed notice (or an availability notice for the mock provider) shows.
+    assert_eq!(app.input(), "draft");
+    let notice = app.status_notice().unwrap_or_default();
+    assert!(notice.starts_with("Speed"), "unexpected notice: {notice}");
+
+    app.handle_key(KeyCode::Down, KeyModifiers::ALT).unwrap();
+    assert_eq!(app.input(), "draft");
+    let notice = app.status_notice().unwrap_or_default();
+    assert!(notice.starts_with("Speed"), "unexpected notice: {notice}");
+}
+
+#[test]
+fn test_local_speed_cycle_walks_standard_fast_ultrafast_and_clamps() {
+    use crate::tui::TuiState as _;
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+    #[derive(Clone)]
+    struct UltraMock(
+        StdArc<StdMutex<Option<String>>>,
+        &'static str,
+        Vec<&'static str>,
+    );
+
+    #[async_trait::async_trait]
+    impl Provider for UltraMock {
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[crate::message::ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            unimplemented!("UltraMock")
+        }
+        fn name(&self) -> &str {
+            "openai"
+        }
+        fn model(&self) -> String {
+            self.1.to_string()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn available_service_tiers(&self) -> Vec<&'static str> {
+            self.2.clone()
+        }
+        fn service_tier(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+        fn set_service_tier(&self, tier: &str) -> anyhow::Result<()> {
+            *self.0.lock().unwrap() = match tier {
+                "off" => None,
+                other => Some(other.to_string()),
+            };
+            Ok(())
+        }
+    }
+
+    for model in ["gpt-6-astra", "gpt-6.1-sol"] {
+        let tier = StdArc::new(StdMutex::new(None));
+        let provider: Arc<dyn Provider> = Arc::new(UltraMock(
+            tier.clone(),
+            model,
+            vec!["priority", "ultrafast", "flex"],
+        ));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.speed_switch_keys = crate::tui::keybind::SpeedSwitchKeys {
+            increase: Some(crate::tui::keybind::KeyBinding {
+                code: KeyCode::Up,
+                modifiers: KeyModifiers::ALT,
+            }),
+            decrease: Some(crate::tui::keybind::KeyBinding {
+                code: KeyCode::Down,
+                modifiers: KeyModifiers::ALT,
+            }),
+        };
+
+        let press = |app: &mut App, code| {
+            app.handle_key(code, KeyModifiers::ALT).unwrap();
+            (
+                tier.lock().unwrap().clone(),
+                app.status_notice().unwrap_or_default(),
+            )
+        };
+
+        assert_eq!(
+            press(&mut app, KeyCode::Up),
+            (Some("priority".into()), "Speed: Fast ○●○".into())
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Up),
+            (Some("ultrafast".into()), "Speed: Ultrafast ○○●".into())
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Up),
+            (
+                Some("ultrafast".into()),
+                "Speed: Ultrafast ○○● (already at max)".into()
+            )
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Down),
+            (Some("priority".into()), "Speed: Fast ○●○".into())
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Down),
+            (None, "Speed: Standard ●○○".into())
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Down),
+            (None, "Speed: Standard ●○○ (already at min)".into())
+        );
+
+        for (available, expected) in [(vec!["priority", "flex"], Some("priority")), (vec![], None)]
+        {
+            *tier.lock().unwrap() = None;
+            app.provider = Arc::new(UltraMock(tier.clone(), model, available));
+            app.handle_key(KeyCode::Up, KeyModifiers::ALT).unwrap();
+            app.handle_key(KeyCode::Up, KeyModifiers::ALT).unwrap();
+            assert_eq!(tier.lock().unwrap().as_deref(), expected);
+        }
+    }
+}
+
+#[test]
+fn test_remote_speed_capabilities_skip_unavailable_rungs() {
+    use tokio::io::AsyncBufReadExt;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for (tiers, current, label) in [
+        (
+            vec!["priority".into(), "flex".into()],
+            Some("priority"),
+            "Fast",
+        ),
+        (vec![], None, "Standard"),
+    ] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("openai".into());
+        app.remote_provider_model = Some("gpt-6-astra".into());
+        app.remote_available_service_tiers = Some(tiers);
+        app.remote_service_tier = current.map(str::to_string);
+        app.speed_switch_keys = crate::tui::keybind::SpeedSwitchKeys {
+            increase: Some(crate::tui::keybind::KeyBinding {
+                code: KeyCode::Up,
+                modifiers: KeyModifiers::ALT,
+            }),
+            decrease: None,
+        };
+        rt.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            let peer = remote.take_dummy_peer().unwrap();
+            let mut reader = tokio::io::BufReader::new(peer);
+            app.handle_remote_key(KeyCode::Up, KeyModifiers::ALT, &mut remote)
+                .await
+                .unwrap();
+            let notice = app.status_notice().unwrap();
+            assert!(
+                notice.contains(label) && notice.contains("already at max"),
+                "{notice}"
+            );
+            let mut line = String::new();
+            assert!(
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(20),
+                    reader.read_line(&mut line)
+                )
+                .await
+                .is_err()
+            );
+        });
+    }
+}
+
+#[test]
+fn test_remote_alt_up_sends_next_speed_tier_over_the_wire() {
+    use tokio::io::AsyncBufReadExt;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for model in ["gpt-6-astra", "gpt-6.1-sol"] {
+        for (current, expected) in [(None, "priority"), (Some("priority"), "ultrafast")] {
+            let mut app = create_test_app();
+            app.is_remote = true;
+            app.remote_provider_name = Some("openai".to_string());
+            app.remote_provider_model = Some(model.to_string());
+            app.remote_service_tier = current.map(str::to_string);
+            app.speed_switch_keys = crate::tui::keybind::SpeedSwitchKeys {
+                increase: Some(crate::tui::keybind::KeyBinding {
+                    code: KeyCode::Up,
+                    modifiers: KeyModifiers::ALT,
+                }),
+                decrease: None,
+            };
+            rt.block_on(async {
+                let mut remote = crate::tui::backend::RemoteConnection::dummy();
+                let peer = remote.take_dummy_peer().unwrap();
+                let mut reader = tokio::io::BufReader::new(peer);
+                app.handle_remote_key(KeyCode::Up, KeyModifiers::ALT, &mut remote)
+                    .await
+                    .unwrap();
+                assert_eq!(app.remote_service_tier.as_deref(), current);
+                assert_eq!(
+                    app.status_notice(),
+                    Some(format!(
+                        "Speed: {} requested (waiting for server)",
+                        service_tier_display_label(expected)
+                    ))
+                );
+                let mut line = String::new();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    reader.read_line(&mut line),
+                )
+                .await
+                .expect("speed key must send a wire request")
+                .unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["type"], "set_service_tier", "request: {line}");
+                assert_eq!(
+                    request["service_tier"], expected,
+                    "model: {model}, request: {line}"
+                );
+            });
+        }
     }
 }
 
@@ -1678,7 +2044,10 @@ fn test_interleave_submission_preserves_pending_images() {
 
     assert!(input::handle_enter(&mut app));
 
-    assert_eq!(app.interleave_message.as_deref(), Some("[image 1] describe this"));
+    assert_eq!(
+        app.interleave_message.as_deref(),
+        Some("[image 1] describe this")
+    );
     assert_eq!(app.interleave_images, images);
     assert!(app.pending_images.is_empty());
 }
@@ -1760,7 +2129,10 @@ fn test_model_picker_effort_variant_selection_stages_effort_in_remote_mode() {
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
-    assert!(app.inline_interactive_state.is_none(), "picker should close");
+    assert!(
+        app.inline_interactive_state.is_none(),
+        "picker should close"
+    );
     assert!(
         app.pending_route_selection.is_some(),
         "model switch should be staged for the remote dispatcher"
@@ -1782,6 +2154,7 @@ fn test_model_picker_effort_variants_follow_each_route_vocabulary() {
         api_method: "openrouter".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: None,
     });
 
@@ -1814,210 +2187,11 @@ fn test_model_picker_effort_variants_follow_each_route_vocabulary() {
 /// Plain model rows (no effort suffix) must not stage a reasoning effort.
 /// Routes whose runtime cannot apply a reasoning effort (e.g. Copilot) get
 /// plain rows even for models that have an effort ladder elsewhere.
-#[test]
-fn test_model_picker_plain_selection_stages_no_effort_in_remote_mode() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
-    // A Copilot-backed route cannot apply per-request reasoning effort, so it
-    // must render as a plain row (issue #458 route gating).
-    app.remote_model_options.push(crate::provider::ModelRoute {
-        model: "claude-opus-4-8".to_string(),
-        provider: "Copilot".to_string(),
-        api_method: "copilot".to_string(),
-        available: true,
-        detail: String::new(),
-        cheapness: None,
-    });
 
-    app.open_model_picker();
+include!("catalog_refresh.rs");
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
+#[path = "part_01_additional_tests.rs"]
+mod additional_test_model_picker_copilot_selection_prefixes_model;
 
-    let entry_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "claude-opus-4-8" && m.effort.is_none())
-        .expect("claude-opus-4-8 should be in picker without an effort variant");
-
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == entry_idx)
-        .expect("claude-opus-4-8 should be in filtered list");
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-
-    assert!(app.inline_interactive_state.is_none(), "picker should close");
-    assert!(
-        app.pending_reasoning_effort.is_none(),
-        "plain rows must not override the server's effort"
-    );
-}
-
-#[test]
-fn test_model_switch_notice_omits_placeholder_route_details() {
-    // Selecting a model whose chosen row is a placeholder ("remote-catalog")
-    // must not advertise a bogus provider/method or the "refreshing route
-    // details…" text; those describe a catalog still being refreshed.
-    with_temp_jcode_home(|| {
-        let model = "placeholder-only-model";
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_provider_name = Some("Some Server".to_string());
-        app.remote_provider_model = Some("other-model".to_string());
-        app.remote_available_entries = vec![model.to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "Some Server".to_string(),
-            api_method: "remote-catalog".to_string(),
-            available: true,
-            detail: "refreshing route details…".to_string(),
-            cheapness: None,
-        }];
-
-        app.open_model_picker();
-        // Placeholder-only entries also get real routes synthesized, so locate
-        // the entry/option pair that is still the placeholder and pick it.
-        let (entry_idx, option_idx) = {
-            let picker = app
-                .inline_interactive_state
-                .as_ref()
-                .expect("model picker should be open");
-            picker
-                .entries
-                .iter()
-                .enumerate()
-                .find_map(|(entry_idx, entry)| {
-                    entry
-                        .options
-                        .iter()
-                        .position(|route| route.api_method == "remote-catalog")
-                        .map(|option_idx| (entry_idx, option_idx))
-                })
-                .expect("a placeholder route option should be present")
-        };
-        let filtered_pos = app
-            .inline_interactive_state
-            .as_ref()
-            .unwrap()
-            .filtered
-            .iter()
-            .position(|&i| i == entry_idx)
-            .expect("placeholder entry should be in the filtered list");
-        {
-            let picker = app.inline_interactive_state.as_mut().unwrap();
-            picker.selected = filtered_pos;
-            picker.entries[entry_idx].selected_option = option_idx;
-        }
-
-        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-            .unwrap();
-
-        let notice = app
-            .status_notice
-            .as_ref()
-            .map(|(text, _)| text.clone())
-            .expect("a model switch notice should be set");
-        assert!(!notice.contains("remote-catalog"), "got {notice}");
-        assert!(
-            !notice.contains("refreshing route details"),
-            "got {notice}"
-        );
-        assert!(notice.starts_with("Model → "), "got {notice}");
-        assert!(!notice.contains(" via "), "got {notice}");
-    });
-}
-
-#[test]
-fn test_favorite_hotkey_does_not_confirm_remote_placeholder_without_matching_favorite() {
-    with_temp_jcode_home(|| {
-        let model = "placeholder-favorite-hotkey-model";
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_provider_name = Some("Some Server".to_string());
-        app.remote_provider_model = Some(model.to_string());
-        app.remote_available_entries = vec![model.to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "Some Server".to_string(),
-            api_method: "remote-catalog".to_string(),
-            available: true,
-            detail: "refreshing route details…".to_string(),
-            cheapness: None,
-        }];
-
-        app.cycle_model_favorite_hotkey();
-
-        assert!(app.inline_interactive_state.is_some());
-        assert!(app.pending_model_switch.is_none());
-    });
-}
-
-#[test]
-fn test_catalog_update_rebuilds_open_model_picker_with_real_routes() {
-    // A picker opened while the catalog is still names-only shows placeholder
-    // rows. When the detailed catalog lands, the open picker must be rebuilt
-    // rather than left stale until the user reopens it.
-    with_temp_jcode_home(|| {
-        let model = "gpt-5.5";
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_provider_name = Some("OpenAI".to_string());
-        app.remote_provider_model = Some(model.to_string());
-        app.remote_available_entries = vec![model.to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "OpenAI".to_string(),
-            api_method: "remote-catalog".to_string(),
-            available: true,
-            detail: "refreshing route details…".to_string(),
-            cheapness: None,
-        }];
-
-        app.open_model_picker();
-        assert!(app.inline_interactive_state.is_some());
-
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "OpenAI".to_string(),
-            api_method: "openai-api".to_string(),
-            available: true,
-            detail: String::new(),
-            cheapness: None,
-        }];
-        app.invalidate_model_picker_cache();
-        app.refresh_open_model_picker_after_catalog_update();
-
-        let picker = app
-            .inline_interactive_state
-            .as_ref()
-            .expect("picker should still be open after the catalog update");
-        assert!(
-            picker.entries.iter().any(|entry| entry.name.starts_with(model)),
-            "rebuilt picker should still list the model"
-        );
-        assert!(
-            picker.entries.iter().all(|entry| {
-                entry
-                    .options
-                    .iter()
-                    .all(|route| route.api_method != "remote-catalog")
-            }),
-            "rebuilt picker should not keep placeholder rows"
-        );
-        assert!(
-            picker.entries.iter().any(|entry| {
-                entry
-                    .options
-                    .iter()
-                    .any(|route| route.api_method == "openai-api")
-            }),
-            "rebuilt picker should expose the real route"
-        );
-    });
-}
+#[path = "part_01_model_switch_notices.rs"]
+mod model_switch_notices;

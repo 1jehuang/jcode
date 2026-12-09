@@ -1,81 +1,57 @@
-#[test]
-fn test_model_picker_preview_arrow_keys_navigate() {
-    let mut app = create_test_app();
-    configure_test_remote_models(&mut app);
+include!("model_picker_startup_tests.rs");
 
-    // Type /model to open preview
-    for c in "/model".chars() {
-        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+#[test]
+fn test_cloud_handoff_defers_turn_end_auto_poke_without_disarming_it() {
+    with_temp_jcode_home(|| {
+        for command in ["/cloud", "/local"] {
+            let mut app = create_test_app();
+            crate::todo::save_todos(
+                &app.session.id,
+                &[crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
+                    group: None,
+                    id: "open".into(),
+                    content: "Continue on the destination".into(),
+                    status: "in_progress".into(),
+                    priority: "high".into(),
+                    blocked_by: Vec::new(),
+                    assigned_to: None,
+                    confidence: None,
+                    completion_confidence: None,
+                    confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
+                }],
+            )
             .unwrap();
-    }
+            app.auto_poke_default_on = true;
+            app.auto_poke_incomplete_todos = true;
+            app.is_processing = true;
+            let session = app.session.id.clone();
+            assert!(super::commands_cloud::handle_cloud_command(
+                &mut app, command, &session
+            ));
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker preview should be open");
-    assert!(picker.preview);
-    let initial_selected = picker.selected;
+            // The local completion path used to enqueue a poke here, which
+            // immediately made the pending transfer fail its safety check.
+            // Remote Done uses the same turn-end scheduling entry point.
+            super::local::finish_turn(&mut app);
+            assert!(app.pending_cloud_handoff.is_some());
+            assert!(app.queued_messages.is_empty());
+            assert!(!app.pending_queued_dispatch);
+            assert!(app.auto_poke_incomplete_todos);
+            assert!(app.last_auto_poke_fingerprint.is_none());
 
-    // Down arrow should navigate in preview mode
-    app.handle_key(KeyCode::Down, KeyModifiers::empty())
-        .unwrap();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("picker should still be open");
-    assert!(picker.preview, "should remain in preview mode");
-    assert_eq!(picker.selected, initial_selected + 1);
-
-    // Up arrow should navigate back
-    app.handle_key(KeyCode::Up, KeyModifiers::empty()).unwrap();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("picker should still be open");
-    assert!(picker.preview, "should remain in preview mode");
-    assert_eq!(picker.selected, initial_selected);
-
-    // Opening the preview should place the cursor in the model filter argument.
-    assert_eq!(app.input(), "/model ");
-}
-
-#[test]
-fn test_open_model_picker_without_routes_shows_actionable_guidance() {
-    let mut app = create_test_app();
-
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
-
-    assert!(app.inline_interactive_state.is_none());
-    assert_eq!(app.status_notice(), Some("No models available".to_string()));
-
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("/login"));
-    assert!(last.content.contains("/account"));
-    assert!(last.content.contains("/model"));
-}
-
-#[test]
-fn test_remote_model_picker_during_startup_waits_for_session_catalog() {
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.set_remote_startup_phase(crate::tui::app::RemoteStartupPhase::LoadingSession);
-    app.remote_provider_model = Some("gpt-5.6-sol".to_string());
-    app.remote_available_entries.clear();
-    app.remote_model_options.clear();
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("loading model picker should be open");
-    assert_eq!(picker.entries.len(), 1);
-    assert_eq!(picker.entries[0].name, "gpt-5.6-sol");
-    assert_eq!(picker.entries[0].options[0].detail, "updating model list…");
+            // Cancellation restores normal scheduling, not a disabled poke.
+            super::commands_cloud::handle_cloud_command(&mut app, "/cloud cancel", &session);
+            assert!(app.schedule_turn_end_followups());
+            assert!(!app.queued_messages.is_empty());
+        }
+    });
 }
 
 #[test]
@@ -89,12 +65,8 @@ fn test_remote_model_command_opens_picker_without_catalog_request() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     let request_id_before = remote.next_request_id_for_test();
 
-    rt.block_on(app.handle_remote_key(
-        KeyCode::Enter,
-        KeyModifiers::empty(),
-        &mut remote,
-    ))
-    .unwrap();
+    rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote))
+        .unwrap();
 
     assert!(app.inline_interactive_state.is_some());
     assert_eq!(
@@ -156,6 +128,7 @@ impl AuthUxStateSpaceProvider {
                 } else {
                     "no API key".to_string()
                 },
+                usage: None,
                 cheapness: None,
             });
         }
@@ -170,6 +143,7 @@ impl AuthUxStateSpaceProvider {
                 } else {
                     "no API key".to_string()
                 },
+                usage: None,
                 cheapness: None,
             });
             if self.include_generic_profile_duplicate {
@@ -183,6 +157,7 @@ impl AuthUxStateSpaceProvider {
                     } else {
                         "no API key".to_string()
                     },
+                    usage: None,
                     cheapness: None,
                 });
             }
@@ -200,6 +175,7 @@ impl MixedModelRoutesProvider {
                 api_method: "openai-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -208,6 +184,7 @@ impl MixedModelRoutesProvider {
                 api_method: "claude-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -216,6 +193,7 @@ impl MixedModelRoutesProvider {
                 api_method: "openai-compatible:chutes".to_string(),
                 available: true,
                 detail: "https://llm.chutes.ai/v1".to_string(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -224,6 +202,7 @@ impl MixedModelRoutesProvider {
                 api_method: "openrouter".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
         ]
@@ -478,6 +457,7 @@ impl Provider for CountingModelRoutesProvider {
                 api_method: "test".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             })
             .collect()
@@ -537,17 +517,25 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
     app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
         .unwrap();
     let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(!picker.filtered.is_empty(), "typed input should filter models");
+    assert!(
+        !picker.filtered.is_empty(),
+        "typed input should filter models"
+    );
     assert!(picker.filtered.len() < picker.entries.len());
 
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty()).unwrap();
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty()).unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
     assert!(app.session.subagent_model.is_some());
     assert_eq!(app.provider.model(), "counting-a");
 }
 
 #[test]
 fn test_model_picker_reuses_cached_entries_until_invalidated() {
+    // The cache key includes account/config paths. Keep them stable while
+    // account-selection regressions scope their own temporary homes.
+    let _env_lock = crate::storage::lock_test_env();
     ensure_test_jcode_home_if_unset();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
@@ -801,18 +789,7 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
         .content
         .clone();
     assert!(prompt.contains("Cerebras API Key"), "{prompt}");
-    assert!(
-        prompt.contains("Stored variable: CEREBRAS_API_KEY"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("Endpoint: https://api.cerebras.ai/v1"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("Suggested default model: gpt-oss-120b"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("Default model: gpt-oss-120b"), "{prompt}");
     assert!(prompt.contains("Paste your API key below"), "{prompt}");
 
     let pending = app
@@ -846,11 +823,9 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
                         .unwrap()
                         .join("cerebras.env");
                     assert!(
-                        login
-                            .message
-                            .contains(&format!("Stored at {}.", expected_path.display())),
-                        "{}",
-                        login.message
+                        expected_path.exists(),
+                        "expected saved key file at {}",
+                        expected_path.display()
                     );
                     assert!(login.message.contains("Fetching models now."));
                     assert!(!login.message.contains("did not switch models"));
@@ -1611,6 +1586,7 @@ impl Provider for AzureLoginMockProvider {
             api_method: "openai-compatible".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         }]
     }
@@ -1632,7 +1608,7 @@ impl AzureLoginEnvGuard {
     fn save(keys: &[&'static str]) -> Self {
         let saved = keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -1721,7 +1697,7 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
     assert_eq!(auth_changed.load(Ordering::SeqCst), 1);
     assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("azure-openai")
     );
     assert_eq!(
@@ -1872,10 +1848,8 @@ fn test_local_model_picker_render_shows_antigravity_models_exactly_as_user_sees_
     let gpt_text = render_filtered(&mut app, "gpt-oss-120b-medium");
 
     assert!(
-        claude_text.contains("MODEL")
-            && claude_text.contains("PROVIDER")
-            && claude_text.contains("METHOD"),
-        "rendered /model view should include picker columns, got:
+        claude_text.contains("▸ Claude Sonnet 4.6") && claude_text.contains("↑↓ choose"),
+        "rendered /model suggestions should show the selected row and navigation, got:
 {}",
         claude_text
     );
@@ -1945,10 +1919,8 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
     let openrouter_openai_text = render_filtered(&mut app, "openai/gpt-5.5");
 
     assert!(
-        openai_text.contains("MODEL")
-            && openai_text.contains("PROVIDER")
-            && openai_text.contains("METHOD"),
-        "rendered /model view should include user-visible picker columns, got:\n{}",
+        openai_text.contains("▸ GPT-5.4") && openai_text.contains("↑↓ choose"),
+        "rendered /model suggestions should show the selected row and navigation, got:\n{}",
         openai_text
     );
     assert!(
@@ -2194,12 +2166,23 @@ fn test_login_preview_enter_after_navigation_starts_selected_login() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
     }
-    // Explicit navigation makes the selection deliberate, so Enter activates.
-    // Navigate to the Anthropic API key row (an offline api-key prompt flow).
-    app.handle_key(KeyCode::Down, KeyModifiers::empty())
-        .unwrap();
-    app.handle_key(KeyCode::Down, KeyModifiers::empty())
-        .unwrap();
+    // Navigate deliberately to the offline API-key flow by semantic action,
+    // rather than assuming a fixed number of saved-account/add-account rows.
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    let target = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            matches!(
+                &picker.entries[index].action,
+                crate::tui::PickerAction::AutoApiKey
+            )
+        })
+        .expect("Paste an API key login should be listed in starter view");
+    for _ in 0..target {
+        app.handle_key(KeyCode::Down, KeyModifiers::empty())
+            .unwrap();
+    }
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
@@ -2210,6 +2193,131 @@ fn test_login_preview_enter_after_navigation_starts_selected_login() {
     assert!(
         app.pending_login.is_some(),
         "selected provider login flow should start"
+    );
+}
+
+#[test]
+fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter() {
+    let mut app = create_test_app();
+    app.open_login_picker_inline();
+
+    let picker = app
+        .inline_interactive_state
+        .as_ref()
+        .expect("login picker should be open");
+    assert_eq!(picker.kind, crate::tui::PickerKind::Login);
+    // Starter view should stay compact (<= 7 rows, never pushed below the fold
+    // by saved accounts or other configured providers) and end with
+    // "More providers (N)…".
+    assert!(
+        picker.filtered.len() <= 7,
+        "starter list should stay compact (<= 7 rows), got {}",
+        picker.filtered.len()
+    );
+    assert!(
+        picker.filtered.len() < picker.entries.len(),
+        "starter list ({}) should be shorter than full catalog ({})",
+        picker.filtered.len(),
+        picker.entries.len()
+    );
+    let expand_pos = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            matches!(
+                picker.entries[index].action,
+                crate::tui::PickerAction::ExpandLoginProviders
+            )
+        })
+        .expect("More providers expand row should be visible in starter view");
+    assert!(
+        picker.filtered.iter().any(|&i| matches!(
+            picker.entries[i].action,
+            crate::tui::PickerAction::AutoApiKey
+        )),
+        "Paste an API key should be in starter view"
+    );
+    let starter_names: Vec<&str> = picker
+        .filtered
+        .iter()
+        .map(|&i| picker.entries[i].name.as_str())
+        .collect();
+    assert_eq!(
+        &starter_names[..5],
+        &[
+            "OpenAI",
+            "Anthropic/Claude",
+            "Google (Antigravity)",
+            "Paste an API key",
+            "Auto Import",
+        ],
+        "starter view should list OpenAI, Anthropic/Claude, Google (Antigravity), Paste an API key, Auto Import first; got {:?}",
+        starter_names
+    );
+    assert!(
+        !starter_names.contains(&"GitHub Copilot"),
+        "GitHub Copilot should be collapsed under More providers"
+    );
+    assert!(
+        !picker
+            .filtered
+            .iter()
+            .any(|&i| picker.entries[i].name == "Z.AI"),
+        "non-starter unconfigured provider should be collapsed by default"
+    );
+
+    // Typing a filter immediately searches hidden providers without expanding.
+    for ch in "z.ai".chars() {
+        app.handle_key(KeyCode::Char(ch), KeyModifiers::empty())
+            .unwrap();
+    }
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    assert!(
+        picker
+            .filtered
+            .iter()
+            .any(|&i| picker.entries[i].name == "Z.AI"),
+        "typing filter should immediately surface hidden providers like Z.AI"
+    );
+    assert!(
+        !picker.filtered.iter().any(|&i| matches!(
+            picker.entries[i].action,
+            crate::tui::PickerAction::ExpandLoginProviders
+        )),
+        "More providers expand row should not clutter filtered search results"
+    );
+    for _ in 0.."z.ai".len() {
+        app.handle_key(KeyCode::Backspace, KeyModifiers::empty())
+            .unwrap();
+    }
+
+    // Clearing the filter returns to the collapsed starter list, and pressing
+    // Enter on "More providers" expands in place without closing picker.
+    for _ in 0..expand_pos {
+        app.handle_key(KeyCode::Down, KeyModifiers::empty())
+            .unwrap();
+    }
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+
+    let picker = app
+        .inline_interactive_state
+        .as_ref()
+        .expect("expanding More providers should keep login picker open");
+    assert_eq!(picker.filtered.len(), picker.entries.len());
+    assert!(
+        picker
+            .filtered
+            .iter()
+            .any(|&i| picker.entries[i].name == "Z.AI"),
+        "expanded login picker should reveal hidden providers like Z.AI"
+    );
+    assert!(
+        !picker
+            .entries
+            .iter()
+            .any(|e| matches!(e.action, crate::tui::PickerAction::ExpandLoginProviders)),
+        "ExpandLoginProviders row should be removed once expanded"
     );
 }
 
@@ -2293,6 +2401,10 @@ fn test_poke_arms_auto_poke_until_todos_are_done() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Finish the remaining task".to_string(),
@@ -2303,6 +2415,9 @@ fn test_poke_arms_auto_poke_until_todos_are_done() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2326,6 +2441,10 @@ fn test_poke_status_reports_current_state() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Finish the remaining task".to_string(),
@@ -2336,6 +2455,9 @@ fn test_poke_status_reports_current_state() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2380,6 +2502,10 @@ fn test_poke_off_disarms_and_clears_queued_followup() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Keep going".to_string(),
@@ -2390,6 +2516,9 @@ fn test_poke_off_disarms_and_clears_queued_followup() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2429,6 +2558,10 @@ fn test_poke_queues_when_turn_is_in_progress() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Finish the remaining task".to_string(),
@@ -2439,6 +2572,9 @@ fn test_poke_queues_when_turn_is_in_progress() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2465,6 +2601,10 @@ fn test_poke_queues_when_turn_is_in_progress() {
             &app.session.id,
             &[
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "todo-1".to_string(),
                     content: "Finish the remaining task".to_string(),
@@ -2475,8 +2615,15 @@ fn test_poke_queues_when_turn_is_in_progress() {
                     confidence: None,
                     completion_confidence: None,
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "todo-2".to_string(),
                     content: "Pick up the newly discovered task".to_string(),
@@ -2487,6 +2634,9 @@ fn test_poke_queues_when_turn_is_in_progress() {
                     confidence: None,
                     completion_confidence: None,
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
             ],
         )
@@ -2497,7 +2647,7 @@ fn test_poke_queues_when_turn_is_in_progress() {
         assert!(app.pending_queued_dispatch);
         assert_eq!(app.queued_messages().len(), 1);
         assert!(app.queued_messages()[0].contains("You have 2 incomplete todos"));
-        assert!(!app.queued_messages()[0].contains("Pick up the newly discovered task"));
+        assert!(app.queued_messages()[0].contains("Pick up the newly discovered task"));
         assert!(!app.queued_messages()[0].contains("/poke off"));
     });
 }
@@ -2530,6 +2680,10 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Keep going".to_string(),
@@ -2540,6 +2694,9 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2557,11 +2714,16 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
 #[test]
 fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
     with_temp_jcode_home(|| {
+        write_test_config("[features]\ntodo_gate_digest = true\n");
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
             &[
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "todo-1".to_string(),
                     content: "Finish risky provider path".to_string(),
@@ -2569,13 +2731,18 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
                     priority: "high".to_string(),
                     blocked_by: Vec::new(),
                     assigned_to: None,
-                    confidence: Some(crate::todo::ConfidenceState::from_legacy_score(70)),
-                    completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(
-                        80,
-                    )),
+                    confidence: Some(crate::todo::ConfidenceState::Plausible),
+                    completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "todo-2".to_string(),
                     content: "Document straightforward behavior".to_string(),
@@ -2583,11 +2750,12 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
                     priority: "medium".to_string(),
                     blocked_by: Vec::new(),
                     assigned_to: None,
-                    confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
-                    completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(
-                        95,
-                    )),
+                    confidence: Some(crate::todo::ConfidenceState::Plausible),
+                    completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
             ],
         )
@@ -2596,7 +2764,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
@@ -2624,7 +2792,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         // The continuation self-identifies as an automated follow-up so the model
         // does not mistake it for a user message, but never discloses private
         // calibration details.
-        assert!(summary.contains("automated follow-up"));
+        assert!(summary.starts_with("[auto]"));
         assert!(!summary.to_ascii_lowercase().contains("threshold"));
         // The model is told exactly which completed todos to recheck.
         assert!(summary.contains("Finish risky provider path"));
@@ -2650,7 +2818,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         // todo tool, the next completion check requests one clean final answer.
         let mut validated = crate::todo::load_todos(&app.session.id).expect("load todos");
         for todo in &mut validated {
-            todo.completion_confidence = Some(crate::todo::ConfidenceState::from_legacy_score(100));
+            todo.completion_confidence = Some(crate::todo::ConfidenceState::Verified);
             todo.confidence_history = match todo.id.as_str() {
                 "todo-1" => vec![
                     crate::todo::ConfidenceState::Speculative,
@@ -2678,7 +2846,7 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
             vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
         );
         assert!(app.hidden_queued_system_messages.is_empty());
-        assert!(app.display_messages().iter().any(|msg| {
+        assert!(!app.display_messages().iter().any(|msg| {
             msg.content
                 .contains("All todos done. Completion confidence: verified.")
         }));
@@ -2699,16 +2867,22 @@ fn test_todo_completion_gate_detects_abrupt_confidence_increase() {
     let summary = super::commands::todo_confidence_summary(&[crate::todo::TodoItem {
         status: "completed".to_string(),
         priority: "high".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(0)),
-        completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+        confidence: Some(crate::todo::ConfidenceState::Speculative),
+        completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+        waiting_reason: None,
+        requires_user_auth: None,
+        waiting_on: Vec::new(),
         confidence_history: vec![
-            crate::todo::ConfidenceState::from_legacy_score(0),
-            crate::todo::ConfidenceState::from_legacy_score(100),
+            crate::todo::ConfidenceState::Speculative,
+            crate::todo::ConfidenceState::Verified,
         ],
         ..Default::default()
     }]);
 
-    assert_eq!(summary.completion_average, Some(100));
+    assert_eq!(
+        summary.completion_average,
+        Some(crate::todo::ConfidenceState::Verified)
+    );
     assert!(!summary.completion_confidence_needs_validation);
     assert!(summary.confidence_spike_detected);
     assert!(summary.needs_more_work);
@@ -2719,8 +2893,11 @@ fn test_todo_completion_gate_allows_evidence_backed_confidence_steps() {
     let summary = super::commands::todo_confidence_summary(&[crate::todo::TodoItem {
         status: "completed".to_string(),
         priority: "high".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-        completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+        confidence: Some(crate::todo::ConfidenceState::Verified),
+        completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+        waiting_reason: None,
+        requires_user_auth: None,
+        waiting_on: Vec::new(),
         confidence_history: vec![
             crate::todo::ConfidenceState::Speculative,
             crate::todo::ConfidenceState::Plausible,
@@ -2730,7 +2907,10 @@ fn test_todo_completion_gate_allows_evidence_backed_confidence_steps() {
         ..Default::default()
     }]);
 
-    assert_eq!(summary.completion_average, Some(100));
+    assert_eq!(
+        summary.completion_average,
+        Some(crate::todo::ConfidenceState::Verified)
+    );
     assert!(!summary.completion_confidence_needs_validation);
     assert!(!summary.confidence_spike_detected);
     assert!(!summary.needs_more_work);
@@ -2739,6 +2919,7 @@ fn test_todo_completion_gate_allows_evidence_backed_confidence_steps() {
 #[test]
 fn test_finish_turn_challenges_confidence_spike_once() {
     with_temp_jcode_home(|| {
+        write_test_config("[features]\ntodo_gate_digest = true\n");
         let mut app = create_test_app();
         crate::todo::save_todos(
             &app.session.id,
@@ -2747,11 +2928,14 @@ fn test_finish_turn_challenges_confidence_spike_once() {
                 content: "Validate provider result".to_string(),
                 status: "completed".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+                confidence: Some(crate::todo::ConfidenceState::Verified),
+                completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
                 confidence_history: vec![
-                    crate::todo::ConfidenceState::from_legacy_score(70),
-                    crate::todo::ConfidenceState::from_legacy_score(100),
+                    crate::todo::ConfidenceState::Speculative,
+                    crate::todo::ConfidenceState::Verified,
                 ],
                 ..Default::default()
             }],
@@ -2761,7 +2945,7 @@ fn test_finish_turn_challenges_confidence_spike_once() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -2819,7 +3003,7 @@ fn test_finish_turn_challenges_confidence_spike_once() {
                 .iter()
                 .filter(|message| message.content.contains("All todos done"))
                 .count(),
-            1
+            0
         );
     });
 }
@@ -2845,6 +3029,10 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "todo-1".to_string(),
                 content: "Done without poke".to_string(),
@@ -2852,9 +3040,12 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
                 priority: "high".to_string(),
                 blocked_by: Vec::new(),
                 assigned_to: None,
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
+                completion_confidence: Some(crate::todo::ConfidenceState::Plausible),
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");
@@ -2873,143 +3064,13 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
     });
 }
 
-#[test]
-fn test_finish_turn_auto_poke_preserves_visible_turn_started() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        crate::todo::save_todos(
-            &app.session.id,
-            &[crate::todo::TodoItem {
-                group: None,
-                id: "todo-1".to_string(),
-                content: "Keep going".to_string(),
-                status: "in_progress".to_string(),
-                priority: "high".to_string(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-                confidence: None,
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-            }],
-        )
-        .expect("save todos");
+include!("overnight_commands.rs");
 
-        let started = Instant::now() - Duration::from_secs(45);
-        app.auto_poke_incomplete_todos = true;
-        app.is_processing = true;
-        app.visible_turn_started = Some(started);
+#[path = "state_model_poke_03/prompt_history_keys.rs"]
+mod prompt_history_keys;
 
-        super::local::finish_turn(&mut app);
+#[path = "state_model_poke_03_additional_tests.rs"]
+mod additional_test_open_work_rearms_auto_poke_after_completion_gate_breaker;
 
-        assert_eq!(app.visible_turn_started, Some(started));
-        assert!(app.pending_queued_dispatch);
-    });
-}
-
-#[test]
-fn test_help_topic_shows_overnight_command_details() {
-    let mut app = create_test_app();
-    app.input = "/help overnight".to_string();
-    app.submit_input();
-
-    let msg = app
-        .display_messages()
-        .last()
-        .expect("missing help response");
-    assert_eq!(msg.role, "system");
-    assert!(msg.content.contains("/overnight <hours>[h|m] [mission]"));
-    assert!(msg.content.contains("review HTML page"));
-    assert!(msg.content.contains("/overnight status"));
-}
-
-#[test]
-fn test_overnight_status_without_runs_is_handled() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        assert!(super::commands::handle_session_command(
-            &mut app,
-            "/overnight status"
-        ));
-
-        let msg = app
-            .display_messages()
-            .last()
-            .expect("missing overnight status response");
-        assert_eq!(msg.role, "system");
-        assert!(msg.content.contains("No overnight runs found"));
-    });
-}
-
-#[test]
-fn test_overnight_help_command_is_handled() {
-    let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(
-        &mut app,
-        "/overnight help"
-    ));
-
-    let msg = app
-        .display_messages()
-        .last()
-        .expect("missing overnight help response");
-    assert_eq!(msg.role, "system");
-    assert!(msg.content.contains("/overnight <hours>[h|m] [mission]"));
-    assert!(msg.content.contains("/overnight review"));
-}
-
-#[test]
-fn test_overnight_start_runs_as_visible_local_turn() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        assert!(super::commands::handle_session_command(
-            &mut app,
-            "/overnight 1m hi"
-        ));
-
-        assert!(
-            app.pending_turn,
-            "local overnight should start a visible turn"
-        );
-        assert!(
-            app.is_processing,
-            "local overnight should enter processing state"
-        );
-        assert!(
-            app.queued_messages.is_empty(),
-            "local overnight should not use remote queue"
-        );
-        let last_message = app
-            .session
-            .messages
-            .last()
-            .expect("overnight prompt message");
-        assert!(last_message.content.iter().any(|block| matches!(
-            block,
-            crate::message::ContentBlock::Text { text, .. }
-                if text.contains("visible Overnight Coordinator")
-        )));
-    });
-}
-
-#[test]
-fn test_overnight_start_queues_remote_turn_without_stuck_sending() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        app.is_remote = true;
-        assert!(super::commands::handle_session_command(
-            &mut app,
-            "/overnight 1m hi"
-        ));
-
-        assert!(
-            !app.pending_turn,
-            "remote overnight should not set local pending_turn"
-        );
-        assert!(
-            !app.is_processing,
-            "remote overnight should not get stuck in local Sending"
-        );
-        assert_eq!(app.queued_messages.len(), 1);
-        assert!(app.queued_messages[0].contains("visible Overnight Coordinator"));
-    });
-}
+#[path = "state_model_poke_03_turn_completion.rs"]
+mod turn_completion;

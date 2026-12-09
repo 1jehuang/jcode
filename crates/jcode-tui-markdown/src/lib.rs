@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::prelude::*;
 use serde::Serialize;
@@ -28,6 +29,8 @@ pub use types::{
 pub struct MarkdownConfigSnapshot {
     pub diagram_mode: DiagramDisplayMode,
     pub markdown_spacing: MarkdownSpacingMode,
+    /// Append link destinations after labels. Disabled by default.
+    pub show_link_urls: bool,
     pub mermaid_enabled: bool,
     pub latex_rendering: LatexRenderingMode,
 }
@@ -37,6 +40,7 @@ impl Default for MarkdownConfigSnapshot {
         Self {
             diagram_mode: DiagramDisplayMode::default(),
             markdown_spacing: MarkdownSpacingMode::default(),
+            show_link_urls: false,
             mermaid_enabled: true,
             latex_rendering: LatexRenderingMode::default(),
         }
@@ -79,6 +83,9 @@ pub fn set_latex_log_hook(hook: fn(&str)) {
     latex_image::set_log_hook(hook);
 }
 
+/// Missing optional TeX tooling is configuration information, not a warning.
+pub use latex_image::error_is_missing_toolchain as latex_error_is_missing_toolchain;
+
 pub use latex_image::{
     HandtermNativeLatex, encode_handterm_latex_apc, handterm_native_latex_for_hash,
 };
@@ -106,8 +113,8 @@ mod wrap;
 pub(crate) use context::with_markdown_spacing_mode_override;
 pub use context::{
     center_code_blocks, get_diagram_mode_override, mermaid_rendering_enabled,
-    set_center_code_blocks, set_diagram_mode_override, with_deferred_mermaid_render_context,
-    with_diagram_mode_scope, with_mermaid_rendering_override,
+    set_center_code_blocks, set_diagram_mode_override, with_center_code_blocks,
+    with_deferred_mermaid_render_context, with_diagram_mode_scope, with_mermaid_rendering_override,
 };
 use context::{
     deferred_mermaid_render_context_enabled, effective_diagram_mode,
@@ -117,6 +124,12 @@ use context::{
 
 #[path = "markdown_latex_image.rs"]
 mod latex_image;
+#[path = "markdown_math_copy.rs"]
+mod math_copy;
+pub use math_copy::{
+    InlineMathSpan, inline_math_spans, inline_math_spans_for_plain_line,
+    record_inline_math_for_line,
+};
 #[path = "markdown_render_full.rs"]
 mod render_full;
 #[path = "markdown_render_lazy.rs"]
@@ -124,13 +137,18 @@ mod render_lazy;
 #[path = "markdown_render_support.rs"]
 mod render_support;
 
+mod markdown_links;
+pub use markdown_links::markdown_link_target;
+
 mod render_core_adapter;
 pub use render_core_adapter::{
     document_to_lines, render_markdown_via_core, render_markdown_via_core_wrapped,
     styled_line_to_line,
 };
 
-pub use render_full::{render_markdown_with_width, thread_render_count};
+pub use render_full::{
+    render_markdown_with_width, render_markdown_with_width_and_prose_color, thread_render_count,
+};
 pub use render_lazy::render_markdown_lazy;
 pub use render_support::extract_copy_targets_from_rendered_lines;
 
@@ -164,12 +182,21 @@ fn should_render_mermaid_block(lang: Option<&str>) -> bool {
 pub use render_support::{highlight_file_lines, highlight_line, render_table_with_width};
 
 // Syntax highlighting resources (loaded once)
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 // Syntax highlighting cache - keyed by (code content hash, language)
 static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> =
     LazyLock::new(|| Mutex::new(HighlightCache::new()));
+
+/// Release derived syntax-highlighted lines. Syntax definitions and themes
+/// remain available, so waking a view only needs to re-highlight its content.
+pub fn clear_highlight_cache() {
+    let mut cache = HIGHLIGHT_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.release();
+}
 
 const HIGHLIGHT_CACHE_LIMIT: usize = 256;
 
@@ -444,6 +471,10 @@ impl HighlightCache {
         self.entries.get(&hash).cloned()
     }
 
+    fn release(&mut self) {
+        *self = Self::new();
+    }
+
     fn insert(&mut self, hash: u64, lines: Vec<Line<'static>>) {
         // Evict if cache is too large
         if self.entries.len() >= HIGHLIGHT_CACHE_LIMIT {
@@ -451,6 +482,24 @@ impl HighlightCache {
         }
         self.entries.insert(hash, lines);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn highlight_cache_release_drops_capacity_and_can_rebuild() {
+    let mut cache = HighlightCache::new();
+    cache.insert(1, vec![Line::from("highlighted text".repeat(100))]);
+    let retained_lines = cache.get(1).unwrap();
+    cache.release();
+    assert!(cache.entries.is_empty());
+    assert_eq!(cache.entries.capacity(), 0);
+    assert!(cache.get(1).is_none());
+    assert!(
+        !retained_lines.is_empty(),
+        "caller-owned lines remain valid"
+    );
+    cache.insert(2, vec![Line::from("rebuilt")]);
+    assert_eq!(cache.get(2).unwrap()[0].to_string(), "rebuilt");
 }
 
 fn hash_code(code: &str, lang: Option<&str>) -> u64 {
@@ -622,6 +671,35 @@ fn with_blockquote_prefix(line: Line<'static>, blockquote_depth: usize) -> Line<
     match alignment {
         Some(align) => line.alignment(align),
         None => line.left_aligned(),
+    }
+}
+
+/// Decorate internal spacing only after the quote closes, so its final block
+/// separator stays outside the gutter. Inner quotes close first and retain
+/// their deeper gutters when the enclosing quote is finished.
+fn fill_blockquote_separators(lines: &mut [Line<'static>], depth: usize) {
+    let Some(last_content) = lines.iter().rposition(|line| !line_is_blank(line)) else {
+        return;
+    };
+    let mut image_rows = 0usize;
+    for line in &mut lines[..=last_content] {
+        if line_is_blank(line) {
+            if image_rows > 0 {
+                image_rows -= 1;
+            } else {
+                *line = with_blockquote_prefix(Line::default(), depth);
+            }
+        } else {
+            // Image placeholder fill rows are reserved for the image renderer,
+            // not paragraph spacing. Keep their blank-run geometry intact.
+            image_rows = if let Some((_, rows, _)) = mermaid::parse_inline_image_placeholder(line) {
+                rows.saturating_sub(1) as usize
+            } else if mermaid::parse_image_placeholder(line).is_some() {
+                usize::MAX
+            } else {
+                0
+            };
+        }
     }
 }
 
@@ -940,32 +1018,10 @@ fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
     trimmed[fence_len..].trim().is_empty()
 }
 
-fn count_unescaped_double_dollar(line: &str) -> usize {
-    let bytes = line.as_bytes();
-    let mut count = 0usize;
-    let mut ix = 0usize;
-
-    while ix + 1 < bytes.len() {
-        if bytes[ix] == b'\\' {
-            ix += 2;
-            continue;
-        }
-        if bytes[ix] == b'$' && bytes[ix + 1] == b'$' {
-            count += 1;
-            ix += 2;
-            continue;
-        }
-        ix += 1;
-    }
-
-    count
-}
-
 fn math_inline_span(math: &str) -> Span<'static> {
-    Span::styled(
-        jcode_render_core::render_inline_latex(math),
-        Style::default().fg(math_inline_fg()),
-    )
+    let rendered = jcode_render_core::render_inline_latex(math);
+    math_copy::register_inline_math(&rendered, math);
+    Span::styled(rendered, Style::default().fg(math_inline_fg()))
 }
 
 fn raw_math_inline_span(math: &str) -> Span<'static> {
@@ -976,7 +1032,9 @@ fn math_display_lines(math: &str) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let dim = Style::default().fg(md_dim_color());
     out.push(Line::from(Span::styled("┌─ math ", dim)).left_aligned());
-    for line in jcode_render_core::render_display_latex(math) {
+    let rendered = jcode_render_core::render_display_latex(math);
+    math_copy::register_display_math(&rendered, math);
+    for line in rendered {
         out.push(
             Line::from(vec![
                 Span::styled("│ ", dim),
@@ -1011,25 +1069,14 @@ fn raw_math_display_lines(math: &str) -> Vec<Line<'static>> {
     out
 }
 
-fn latex_image_lines(
-    math: &str,
-    display: bool,
-    max_width: Option<usize>,
-) -> Option<Vec<Line<'static>>> {
-    if let Some(lines) = latex_image::render_handterm_native_latex(math, display, max_width) {
-        return Some(lines);
-    }
-    match latex_image::render_latex_image(math, display, max_width) {
-        latex_image::LatexImageOutcome::Ready(lines) => Some(lines),
-        latex_image::LatexImageOutcome::Pending => Some(vec![mermaid_sidebar_placeholder(
-            MATH_PENDING_PLACEHOLDER_TEXT,
-        )]),
-        latex_image::LatexImageOutcome::Failed(error) => {
-            latex_image::report_error(&error);
-            None
-        }
-    }
-}
+/// Shown once per rendered message when image mode had to fall back to the
+/// Unicode approximation because no TeX toolchain is installed.
+pub const LATEX_INSTALL_HINT_TEXT: &str = "LaTeX is not installed, so math is shown as a text approximation. Install TeX Live (latex + dvipng) for typeset math, or set display.latex_rendering = \"unicode\" to hide this.";
+
+#[path = "latex_fallback.rs"]
+mod latex_fallback;
+use latex_fallback::{latex_image_lines, push_latex_install_hint_if_needed};
+
 fn table_color() -> Color {
     rgb(150, 150, 150)
 }
@@ -1110,22 +1157,12 @@ pub fn debug_stats_json() -> Option<serde_json::Value> {
     serde_json::to_value(debug_stats()).ok()
 }
 
-/// Render markdown with optional width constraint for tables
-pub fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    wrap::wrap_line(line, width, repeated_gutter_prefix)
-}
-
-pub fn wrap_lines(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
-    wrap::wrap_lines(lines, width, repeated_gutter_prefix)
-}
-
-pub fn progress_bar(progress: f32, width: usize) -> String {
-    wrap::progress_bar(progress, width)
-}
-
-pub fn progress_line(label: &str, progress: f32, width: usize) -> Line<'static> {
-    wrap::progress_line(label, progress, width)
-}
+#[path = "display_helpers.rs"]
+mod display_helpers;
+pub use display_helpers::progress_bar;
+pub use display_helpers::progress_line;
+pub use display_helpers::wrap_line;
+pub use display_helpers::wrap_lines;
 
 #[cfg(test)]
 #[path = "markdown_tests/mod.rs"]

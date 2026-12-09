@@ -6,8 +6,8 @@ use std::path::PathBuf;
 /// Get path to builds directory
 pub fn builds_dir() -> Result<PathBuf> {
     let dir = resolve_builds_dir(
-        std::env::var_os("JCODE_HOME").map(PathBuf::from),
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        jcode_env::var_os("JCODE_HOME").map(PathBuf::from),
+        jcode_env::var_os("LOCALAPPDATA").map(PathBuf::from),
         storage::jcode_dir()?,
         cfg!(windows),
     );
@@ -61,48 +61,6 @@ pub fn current_binary_path() -> Result<PathBuf> {
 /// Get path to the shared server symlink (approved daemon channel).
 pub fn shared_server_binary_path() -> Result<PathBuf> {
     Ok(builds_dir()?.join("shared-server").join(binary_name()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_builds_dir;
-    use std::path::PathBuf;
-
-    #[test]
-    fn windows_builds_use_local_app_data() {
-        let resolved = resolve_builds_dir(
-            None,
-            Some(PathBuf::from("/local-app-data")),
-            PathBuf::from("/home/test/.jcode"),
-            true,
-        );
-
-        assert_eq!(resolved, PathBuf::from("/local-app-data/jcode/builds"));
-    }
-
-    #[test]
-    fn jcode_home_override_wins_on_windows() {
-        let resolved = resolve_builds_dir(
-            Some(PathBuf::from("/isolated-jcode")),
-            Some(PathBuf::from("/local-app-data")),
-            PathBuf::from("/home/test/.jcode"),
-            true,
-        );
-
-        assert_eq!(resolved, PathBuf::from("/isolated-jcode/builds"));
-    }
-
-    #[test]
-    fn non_windows_builds_stay_under_jcode_home() {
-        let resolved = resolve_builds_dir(
-            None,
-            Some(PathBuf::from("/ignored/local-app-data")),
-            PathBuf::from("/home/test/.jcode"),
-            false,
-        );
-
-        assert_eq!(resolved, PathBuf::from("/home/test/.jcode/builds"));
-    }
 }
 
 /// Get path to canary binary
@@ -280,4 +238,46 @@ pub fn clear_build_progress() -> Result<()> {
     }
     invalidate_build_progress_cache();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_builds_dir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn windows_builds_use_local_app_data() {
+        let resolved = resolve_builds_dir(
+            None,
+            Some(PathBuf::from("/local-app-data")),
+            PathBuf::from("/home/test/.jcode"),
+            true,
+        );
+
+        assert_eq!(resolved, PathBuf::from("/local-app-data/jcode/builds"));
+    }
+
+    #[test]
+    fn jcode_home_override_wins_on_windows() {
+        let resolved = resolve_builds_dir(
+            Some(PathBuf::from("/isolated-jcode")),
+            Some(PathBuf::from("/local-app-data")),
+            PathBuf::from("/home/test/.jcode"),
+            true,
+        );
+
+        assert_eq!(resolved, PathBuf::from("/isolated-jcode/builds"));
+    }
+
+    #[test]
+    fn non_windows_builds_stay_under_jcode_home() {
+        let resolved = resolve_builds_dir(
+            None,
+            Some(PathBuf::from("/ignored/local-app-data")),
+            PathBuf::from("/home/test/.jcode"),
+            false,
+        );
+
+        assert_eq!(resolved, PathBuf::from("/home/test/.jcode/builds"));
+    }
 }

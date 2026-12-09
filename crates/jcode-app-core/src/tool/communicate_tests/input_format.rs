@@ -89,13 +89,11 @@ fn communicate_input_accepts_prefer_spawn() {
 #[test]
 fn communicate_input_accepts_cleanup_lifecycle_flags() {
     let parsed: CommunicateInput = serde_json::from_value(serde_json::json!({
-        "action": "run_plan",
-        "force": true,
-        "retain_agents": true
+        "action": "stop",
+        "force": true
     }))
     .expect("lifecycle flags should deserialize");
     assert_eq!(parsed.force, Some(true));
-    assert_eq!(parsed.retain_agents, Some(true));
 }
 
 #[test]
@@ -259,12 +257,14 @@ fn format_members_renders_activity_progress_churn_and_turns() {
             live_attachments: Some(1),
             status_age_secs: Some(8),
             last_activity_age_secs: Some(3),
+            stalled_secs: None,
             activity: Some(SessionActivitySnapshot {
                 is_processing: true,
                 current_tool_name: Some("edit".to_string()),
             }),
             provider_name: Some("anthropic".to_string()),
             provider_model: Some("claude-sonnet".to_string()),
+            provider_effort: Some("medium".to_string()),
             turn_count: Some(7),
             recent_total_tokens: Some(12_345),
             recent_output_tokens: Some(2_000),
@@ -281,13 +281,41 @@ fn format_members_renders_activity_progress_churn_and_turns() {
     assert!(text.contains("12.3k tok/10s"), "got: {text}");
     assert!(text.contains("7 turns"), "got: {text}");
     assert!(text.contains("98.8k tok total"), "got: {text}");
-    assert!(text.contains("Model: anthropic/claude-sonnet"), "got: {text}");
+    assert!(
+        text.contains("Model: anthropic/claude-sonnet (medium)"),
+        "got: {text}"
+    );
     // Running agent shows current-turn duration, not an "idle" label.
     assert!(text.contains("· 8s"), "got: {text}");
     // Running agent also surfaces last observed activity so a long turn does
     // not read as a dead worker.
     assert!(text.contains("· active 3s ago"), "got: {text}");
     assert!(!text.contains("idle"), "got: {text}");
+    assert!(!text.contains("STALLED"), "got: {text}");
+}
+
+#[test]
+fn format_members_flags_watchdog_stalled_worker() {
+    let ctx = test_ctx(
+        "session_self_1234567890_deadbeefcafebabe",
+        std::path::Path::new("."),
+    );
+    let output = format_members(
+        &ctx,
+        &[AgentInfo {
+            session_id: "session_peer_1234567890_aaaaaaaaaaaa0002".to_string(),
+            friendly_name: Some("heron".to_string()),
+            status: Some("running".to_string()),
+            role: Some("agent".to_string()),
+            status_age_secs: Some(900),
+            last_activity_age_secs: Some(700),
+            stalled_secs: Some(700),
+            ..Default::default()
+        }],
+    );
+    let text = output.output;
+    assert!(text.contains("STALLED (no activity for 11m"), "got: {text}");
+    assert!(!text.contains("active 11m"), "got: {text}");
 }
 
 #[test]
@@ -402,6 +430,7 @@ fn format_status_snapshot_includes_activity_and_metadata() {
         live_attachments: Some(0),
         status_age_secs: Some(7),
         last_activity_age_secs: Some(3),
+        stalled_secs: None,
         joined_age_secs: Some(42),
         files_touched: vec!["src/server/comm_sync.rs".to_string()],
         activity: Some(SessionActivitySnapshot {

@@ -55,6 +55,26 @@ Credential discovery order is:
 jcode owns the full runtime path itself: auth, refresh, request shaping, tool
 compatibility, and transport.
 
+#### Anthropic API-key setup
+
+The direct API-key route is separate from both a Claude subscription login and
+OpenRouter. In the TUI, run `/login anthropic-api` and enter your key in the
+login prompt, not in an agent message. The CLI equivalent is
+`jcode login --provider anthropic-api`. You can also configure
+`ANTHROPIC_API_KEY` in the process environment. Login persists the key in
+`anthropic.env` inside jcode's configuration directory.
+
+To explicitly select the direct API route, use
+`/model claude-api:claude-opus-5-5`. The Claude subscription route uses
+`claude-oauth:` instead. These route prefixes avoid accidentally selecting an
+OpenRouter entry for the same model.
+
+Configured direct Anthropic routes discover models from Anthropic's Models API.
+New releases do not require a bundled-list update once the authenticated catalog
+advertises them. API-key and OAuth availability can differ, so a model advertised
+for one route does not establish access on the other. Without credentials, jcode
+can only show its bundled fallback list, not verify account availability.
+
 #### Claude OAuth direct API compatibility
 Claude Code OAuth tokens can be used directly against the Messages API, but only
 if the request matches the Claude Code "OAuth contract". jcode applies this
@@ -90,19 +110,10 @@ Notes:
 - Without the identity line and allow-listed tool names, the API will reject
   OAuth requests even if the token is otherwise valid.
 
-### Deprecated Claude CLI transport
-The old Claude CLI shell-out path is deprecated and should only be used for
-legacy compatibility.
-
-You can still force it temporarily with:
-- `JCODE_USE_CLAUDE_CLI=1`
-- or `--provider claude-subprocess` (deprecated hidden compatibility value)
-
-These environment variables control the deprecated Claude Code CLI transport:
-- `JCODE_CLAUDE_CLI_PATH` (default: `claude`)
-- `JCODE_CLAUDE_CLI_MODEL` (default: `claude-opus-4-5-20251101`)
-- `JCODE_CLAUDE_CLI_PERMISSION_MODE` (default: `bypassPermissions`)
-- `JCODE_CLAUDE_CLI_PARTIAL` (set to `0` to disable partial streaming)
+### Removed Claude CLI transport
+The old Claude Code CLI shell-out transport has been removed. Jcode always talks
+to the Anthropic API directly. `--provider claude-subprocess` is accepted as an
+alias for `--provider claude`, and `JCODE_USE_CLAUDE_CLI` is ignored.
 
 ## OpenAI / Codex OAuth
 
@@ -149,6 +160,90 @@ jcode appends `/responses` itself, derives the WebSocket and `/compact`
 endpoints from the same base, and also points the `/models` catalog probe at it.
 The override is ignored in ChatGPT/Codex OAuth mode (that backend is fixed), and
 a malformed value is logged and ignored rather than breaking requests.
+
+### Banked Codex usage resets
+
+Agents automatically spend an earned reset and continue when the OpenAI weekly
+limit is exhausted and no approved pool route is ready. To opt out, set the
+following under `[provider]` in `~/.jcode/config.toml`:
+
+```toml
+[provider]
+openai_auto_banked_reset = false
+```
+
+This is enabled by default. Automatic recovery checks fresh, account-scoped
+usage and requires an enforced limit plus exhausted weekly usage, not just a
+rounded percentage or a transient 429. It redeems the soonest-expiring reset for
+that OAuth login and retries the request once when no approved pool route is ready.
+It never purchases credits or enables paid overage. Concurrent agents serialize
+automatic redemption, and uncertain redemption results have a five-minute
+cooldown to avoid spending another reset immediately. Manual resets remain
+available independently of this setting.
+
+Anthropic Fable earned resets have a separate opt-in:
+
+```toml
+[provider]
+anthropic_auto_fable_reset = true
+```
+
+This uses the Fable-specific `cedar_ember` grant, not the five-hour-only
+`juniper_tide` session reset. It requires a named saved OAuth account, fresh
+server-confirmed weekly exhaustion, and a usable earned Fable grant. A successful
+claim must be confirmed against fresh quota before the waiting request resumes.
+Uncertain claims retain a durable journal to prevent another automatic spend.
+It never purchases usage credits. See [Fable reset details](docs/anthropic-fable-resets.md).
+
+Both automatic reset options default to **route first, reset last**. When the
+existing account router can offer another ready account or provider in your
+auto-switch pool, it offers that exact route instead of spending a reset.
+Normal route approval and cross-provider countdown/manual rules still apply.
+Excluded accounts, cooling-down routes, and models that cannot fit the request
+do not postpone reset recovery. To prefer spending a reset before routing instead:
+
+```toml
+[provider]
+auto_reset_only_when_no_routes = false
+```
+
+This ordering option does not enable automatic reset spending by itself. The
+provider-specific opt-in is still required, and the reset must pass fresh
+weekly-exhaustion and earned-grant checks.
+
+Account headers report session, weekly, and each model-specific/additional usage
+window that the provider reports, rather than selecting just one window.
+
+`/reset` (or `/reset usage limits openai`) checks the active OpenAI OAuth account's banked
+resets and shows the selected reset, account, and expiry. It selects the
+soonest-expiring available reset. With automatic recovery disabled, nothing is spent until you run
+`/reset usage limits openai confirm`. Use `/reset usage limits openai cancel`
+to dismiss the pending confirmation. API keys cannot redeem these resets.
+
+When the active ChatGPT account is fully limited and has a banked reset, the
+TUI notification shows the reset count and each known expiry in UTC, followed by
+`/reset usage limits openai`. The hint wraps on narrow terminals. Expiries that
+cannot be retrieved are explicitly marked unknown. Credit details are fetched
+read-only alongside usage data and are also listed in the confirmation review.
+This uses fresh, account-matched quota data and respects OpenAI's `allowed`
+flag rather than suggesting a reset merely because a percentage rounds to 100%.
+Hard quota failures trigger a read-only refresh. The hint never redeems a reset.
+
+The implementation follows [Codex's backend client](https://github.com/openai/codex/blob/5c5308fc9a9ee789049d646ef11e5400384b9c6f/codex-rs/backend-client/src/client/rate_limit_resets.rs):
+
+- Read: `GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits`
+- Redeem: `POST` to that URL plus `/consume`, with JSON `credit_id` and a UUID
+  `redeem_request_id`.
+- Both requests use the ChatGPT OAuth bearer token and `chatgpt-account-id`
+  when available. This is the Codex backend contract, not a public OpenAI API-key
+  endpoint, and availability depends on the account.
+- Confirmation pins the original account and credit. Retrying a failed or
+  timed-out confirmation reuses the same redemption UUID, since the original
+  request may already have succeeded. Check `/usage` before abandoning an
+  uncertain redemption. Pending confirmations are session-local, not persisted.
+- A reset spends one earned, single-use grant. It does not purchase credits,
+  increase the subscription's limits, or bypass OpenAI's eligibility rules.
+  See [OpenAI's banked reset explanation](https://help.openai.com/en/articles/20001498-how-banked-codex-resets-work).
 
 ### Troubleshooting
 - Claude 401/auth errors: run `jcode login --provider claude`.
@@ -269,7 +364,7 @@ jcode --provider-profile my-api auth-test --no-tool-smoke
 
 This writes `[providers.my-api]` in `~/.jcode/config.toml` and stores the key in jcode's private app config dir, for example `~/.config/jcode/provider-my-api.env`. For localhost servers, use `--no-api-key`.
 
-Two notable presets are:
+Notable presets include:
 
 ### Fireworks
 - Login: `jcode login --provider fireworks`
@@ -278,6 +373,16 @@ Two notable presets are:
 - Base URL: `https://api.fireworks.ai/inference/v1`
 - Default model hint: `accounts/fireworks/routers/kimi-k2p5-turbo`
 - Docs: <https://docs.fireworks.ai/tools-sdks/openai-compatibility>
+
+### Novita AI
+- Login: `jcode login --provider novita` or `/login novita` in the TUI
+- Authentication: pay-as-you-go API key, not a subscription login or browser OAuth
+- Stored env file: `~/.config/jcode/novita.env`
+- API key env var: `NOVITA_API_KEY`
+- Base URL: `https://api.novita.ai/openai`
+- Default model hint: `zai-org/glm-5.3`
+- Get a key: <https://novita.ai/settings/key-management>
+- Docs: <https://novita.ai/docs/guides/llm-api>
 
 ### MiniMax
 - Login: `jcode login --provider minimax`
@@ -294,12 +399,13 @@ If jcode finds matching API keys in trusted OpenCode/pi auth files, it can reuse
 
 ## Experimental CLI Providers
 
-J-Code also supports experimental CLI-backed providers, plus Antigravity with native OAuth login:
+J-Code includes these provider integrations:
 - `--provider cursor`
 - `--provider copilot`
-- `--provider antigravity`
+- `--provider antigravity` (official agent through ACP)
 
-Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth. Antigravity login/auth storage is handled natively by jcode.
+Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth.
+Antigravity uses the official `agy` runtime, which owns its OAuth login.
 
 ### Cursor
 - Login: `jcode login --provider cursor`
@@ -329,25 +435,51 @@ Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth
   - `JCODE_COPILOT_CLI_PATH` (optional override for CLI path)
   - `JCODE_COPILOT_MODEL` (default: `claude-sonnet-4`)
 
-### Antigravity
-- Login: `jcode login --provider antigravity` (native Google OAuth flow; does **not** require Antigravity to be installed)
-  - Headless / SSH: `jcode login --provider antigravity --no-browser`
-  - Scriptable remote flow: `jcode login --provider antigravity --print-auth-url`, then later complete with `--callback-url`
-- Tokens: `~/.jcode/antigravity_oauth.json`
-- Credential discovery order:
-  1. native jcode tokens at `~/.jcode/antigravity_oauth.json`
-  2. trusted OpenCode/pi OAuth entries when present
-- Runtime:
-  - jcode authenticates directly and stores/refreshes Antigravity OAuth tokens itself
-  - the provider transport still shells out to the Antigravity CLI for completions if you choose `--provider antigravity`
-- Env vars:
-  - `JCODE_ANTIGRAVITY_CLIENT_ID` (optional override for OAuth client id)
-  - `JCODE_ANTIGRAVITY_CLIENT_SECRET` (optional override for OAuth client secret)
-  - `JCODE_ANTIGRAVITY_VERSION` (optional override for Antigravity request fingerprint/version)
-  - `JCODE_ANTIGRAVITY_CLI_PATH` (default: `antigravity`, runtime only)
-  - `JCODE_ANTIGRAVITY_MODEL` (default: `default`)
-  - `JCODE_ANTIGRAVITY_PROMPT_FLAG` (default: `-p`)
-  - `JCODE_ANTIGRAVITY_MODEL_FLAG` (default: `--model`)
+### Antigravity (official agent via ACP)
+
+Select Antigravity through the existing `/model` route or
+`jcode --provider antigravity`. Jcode starts the **unmodified Antigravity agent**
+through `agy acp` and displays its streamed response and activity. Antigravity
+runs its own agent loop, tools, permissions, settings, and OAuth login.
+There is no model-callable Antigravity tool and no internal model-API fallback.
+
+Setup:
+1. Install the official Antigravity CLI using Google's installation instructions.
+2. Run `agy acp --help` to verify ACP support.
+3. Run `jcode login --provider antigravity` to sign in through the official CLI.
+4. Select Antigravity with `/model` or `--provider antigravity`.
+
+Set `JCODE_ANTIGRAVITY_CLI_PATH` to override the executable path (default `agy`).
+Jcode supplies the current workspace and user input through ACP, not its own
+inference system prompt, tools, memory injections, or automatic continuations.
+The Antigravity agent owns conversation state and executes its own tools.
+The bridge accepts text and images using native ACP content blocks. Image
+prompts require the official runtime to advertise its ACP `image` capability;
+otherwise Jcode reports the limitation without sending or dropping the image.
+Serialized prompts are bounded at 24 MiB.
+
+For runtimes advertising `loadSession`, Jcode saves the ACP conversation ID
+before sending the first task and uses `session/load` after a restart,
+cancellation, or transport failure. The mapping contains no credentials and is
+scoped to the Jcode session, canonical workspace, and executable. Loaded history
+is not displayed as a new answer, and prior tasks are never replayed. If the
+runtime cannot load a saved session, Jcode stops with an explanation instead
+of silently discarding its context.
+Model choices come from the official runtime's ACP session metadata rather
+than a private inference catalog.
+
+Permission requests are declined rather than silently approved. Configure
+permissions in the official runtime as needed. Stopping a task does not roll
+back changes its agent already made. Failed tasks are not automatically
+replayed, because native tool actions may already have occurred.
+
+Native Antigravity OAuth tokens previously saved by Jcode are not migrated or
+deleted, and are not used by ACP. The old direct internal-API completion path
+is removed. Installing ACP does not lift an account suspension.
+
+Official documentation:
+- https://antigravity.google/docs/cli/acp/
+- https://antigravity.google/terms
 
 ## Google / Gmail OAuth
 

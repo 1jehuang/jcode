@@ -9,7 +9,7 @@ use std::time::Instant;
 fn with_temp_home<T>(f: impl FnOnce(&Path) -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let previous_home = std::env::var("JCODE_HOME").ok();
+    let previous_home = jcode_env::var("JCODE_HOME").ok();
     crate::env::set_var("JCODE_HOME", temp.path());
     std::fs::create_dir_all(temp.path().join("sessions")).expect("create sessions dir");
 
@@ -113,6 +113,83 @@ fn tool_use_input_is_hidden_by_default_and_searchable_when_requested() {
 }
 
 #[test]
+fn tool_intents_are_searchable_by_default_without_raw_arguments() {
+    with_temp_home(|home| {
+        save_test_session(
+            "todo-intent-session",
+            vec![(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "todo-1".to_string(),
+                    name: "todo".to_string(),
+                    input: json!({
+                        "intent": "Investigate marmalade synchronization",
+                        "plan": {"user_intention": "hiddenrawneedle"}
+                    }),
+                    thought_signature: None,
+                }],
+            )],
+        );
+        let options = SearchOptions::for_test("current-session");
+        let results = run_search(home, "marmalade synchronization", &options);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].snippet.contains("marmalade"));
+        assert!(!results[0].snippet.contains("hiddenrawneedle"));
+        assert!(run_search(home, "hiddenrawneedle", &options).is_empty());
+    });
+}
+
+#[test]
+fn todo_task_names_and_descriptions_are_searchable_by_default() {
+    with_temp_home(|home| {
+        let inputs = [
+            json!({"phases": [{"lanes": [{"items": [{"name": "plannameprobe", "description": "plandescriptionprobe", "priority": "hiddenpriorityprobe"}]}]}]}),
+            json!({"add": [{"name": "addnameprobe", "description": "adddescriptionprobe"}]}),
+            json!({"update": [{"name": "updatenameprobe", "rename_to": "renamednameprobe", "description": "updatedescriptionprobe"}]}),
+        ];
+        save_test_session(
+            "todo-tasks-session",
+            inputs
+                .into_iter()
+                .enumerate()
+                .map(|(i, input)| {
+                    (
+                        Role::Assistant,
+                        vec![ContentBlock::ToolUse {
+                            id: format!("todo-{i}"),
+                            name: "todo".to_string(),
+                            input,
+                            thought_signature: None,
+                        }],
+                    )
+                })
+                .collect(),
+        );
+        let options = SearchOptions::for_test("current-session");
+        for query in [
+            "plannameprobe",
+            "plandescriptionprobe",
+            "addnameprobe",
+            "adddescriptionprobe",
+            "updatenameprobe",
+            "renamednameprobe",
+            "updatedescriptionprobe",
+        ] {
+            let results = run_search(home, query, &options);
+            assert_eq!(results.len(), 1, "expected default match for {query}");
+            assert!(results[0].snippet.contains(query));
+        }
+        assert!(run_search(home, "hiddenpriorityprobe", &options).is_empty());
+        let mut raw_options = options;
+        raw_options.include_tools = true;
+        assert_eq!(
+            run_search(home, "hiddenpriorityprobe", &raw_options).len(),
+            1
+        );
+    });
+}
+
+#[test]
 fn journal_entries_are_searchable() {
     with_temp_home(|home| {
         let mut session = Session::create_with_id("journal-session".to_string(), None, None);
@@ -185,7 +262,7 @@ fn timestamped_session_collection_respects_recent_limit_without_mtime_stat() {
 #[test]
 #[ignore = "local performance benchmark over the real ~/.jcode session corpus"]
 fn bench_real_session_search_corpus() {
-    if std::env::var("JCODE_SESSION_SEARCH_BENCH_REAL")
+    if jcode_env::var("JCODE_SESSION_SEARCH_BENCH_REAL")
         .ok()
         .as_deref()
         != Some("1")
@@ -307,6 +384,63 @@ fn metadata_is_searchable_and_returned_with_locator() {
 }
 
 #[test]
+fn session_search_prefers_todo_plan_title_over_prompt_title() {
+    with_temp_home(|home| {
+        let mut session = save_test_session(
+            "todo-title-session",
+            vec![(
+                Role::User,
+                vec![text("tel lme baotu os architecutre unique-needle-xyz")],
+            )],
+        );
+        session.save().expect("save session");
+        assert!(
+            session
+                .title
+                .as_deref()
+                .is_some_and(|t| t.contains("tel lme baotu")),
+            "expected prompt fallback title"
+        );
+
+        let plan = crate::todo::TodoPlan {
+            title: Some("Bootstrap rust-kernel Repository".to_string()),
+            user_intention: Some("Scaffold a Rust framekernel".to_string()),
+            ..Default::default()
+        };
+        crate::todo::save_plan(&session.id, &plan).expect("save todo plan");
+
+        let options = SearchOptions::for_test("current-session");
+        let results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].title.as_deref(),
+            Some("Bootstrap rust-kernel Repository")
+        );
+
+        // Metadata hits should render the todo plan title as Title:.
+        let meta_results = run_search(home, "todo-title-session", &options);
+        assert!(
+            meta_results
+                .iter()
+                .any(|r| r.kind == SearchResultKind::Metadata
+                    && r.title.as_deref() == Some("Bootstrap rust-kernel Repository")
+                    && r.snippet
+                        .contains("Title: Bootstrap rust-kernel Repository")),
+            "expected todo plan title in metadata snippet"
+        );
+
+        // Explicit custom_title still takes precedence over todo plan title.
+        session.custom_title = Some("Explicit Custom Name".to_string());
+        session.save().expect("save custom title");
+        let custom_results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(
+            custom_results[0].title.as_deref(),
+            Some("Explicit Custom Name")
+        );
+    });
+}
+
+#[test]
 fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
     with_temp_home(|home| {
         let mut session = Session::create_with_id("system-session".to_string(), None, None);
@@ -322,7 +456,9 @@ fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
             vec![text("display-role-needle")],
             Some(StoredDisplayRole::System),
         );
-        session.save().expect("save system session");
+        // Only hidden messages here, so bypass the untouched-session gate
+        // (783c979a0) to exercise search over persisted hidden content.
+        session.save_prepared().expect("save system session");
 
         let options = SearchOptions::for_test("current-session");
         assert!(run_search(home, "secret-system-needle", &options).is_empty());

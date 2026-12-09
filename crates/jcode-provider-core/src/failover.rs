@@ -2,12 +2,68 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Shared permission gate for automatic account/model switches. Explicit user
+/// selections do not use this gate. Eligibility must be recomputed immediately
+/// before applying a switch, not trusted from an earlier offer or countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutomaticFailoverEligibility {
+    pub automatic_consent: bool,
+    pub source_pool_member: bool,
+    pub target_pool_approved: bool,
+}
+
+impl AutomaticFailoverEligibility {
+    pub fn denial_reason(self) -> Option<&'static str> {
+        if !self.automatic_consent {
+            Some("countdown auto-switch is disabled")
+        } else if !self.source_pool_member {
+            Some("source account is not in the auto-switch group")
+        } else if !self.target_pool_approved {
+            Some("target account is not eligible in the auto-switch group")
+        } else {
+            None
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        self.denial_reason().is_none()
+    }
+}
+
+#[cfg(test)]
+mod automatic_eligibility_tests {
+    use super::AutomaticFailoverEligibility;
+
+    #[test]
+    fn every_permission_is_required_and_can_be_revoked() {
+        for automatic_consent in [false, true] {
+            for source_pool_member in [false, true] {
+                for target_pool_approved in [false, true] {
+                    let gate = AutomaticFailoverEligibility {
+                        automatic_consent,
+                        source_pool_member,
+                        target_pool_approved,
+                    };
+                    assert_eq!(
+                        gate.allowed(),
+                        automatic_consent && source_pool_member && target_pool_approved
+                    );
+                    assert_eq!(gate.denial_reason().is_none(), gate.allowed());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderFailoverPrompt {
     pub from_provider: String,
     pub from_label: String,
     pub to_provider: String,
     pub to_label: String,
+    /// Exact pool-approved model request. Old prompts without a route require manual consent.
+    #[serde(default)]
+    pub target_route: Option<String>,
     pub reason: String,
     pub estimated_input_chars: usize,
     pub estimated_input_tokens: usize,
@@ -66,6 +122,33 @@ fn contains_independent_status_code(haystack: &str, code: &str) -> bool {
     })
 }
 
+/// Only explicit plan/window or balance exhaustion bypasses the TUI countdown.
+/// HTTP 429, rate limits, billing errors and generic quota errors are ambiguous.
+pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "usage_limit_reached",
+        "usage limit reached",
+        "usage limit has been reached",
+        "you have reached your usage limit",
+        "you have reached your weekly limit",
+        "usage exhausted",
+        "quota exhausted",
+        "quota has been exhausted",
+        "quota_exhausted",
+        "individual quota reached",
+        "credits have run out",
+        "credit balance is too low",
+        "insufficient_quota",
+        "insufficient credit",
+        "weekly limit reached",
+        "weekly limit has been reached",
+        "weekly usage limit reached",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     let lower = message.to_ascii_lowercase();
 
@@ -90,20 +173,24 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryNextProvider;
     }
 
-    let rate_or_quota = [
-        "rate limit",
-        "rate-limited",
-        "too many requests",
-        "quota",
-        "credit balance",
-        "credits have run out",
-        "insufficient credit",
-        "billing",
-        "payment required",
-        "usage tier",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    let rate_or_quota = is_definitive_usage_exhaustion(message)
+        || [
+            "rate limit",
+            "rate-limited",
+            "too many requests",
+            "quota",
+            "credit balance",
+            "credits have run out",
+            "insufficient credit",
+            "billing",
+            "payment required",
+            "usage tier",
+            // Plan/usage-window exhaustion, e.g. OpenAI OAuth `usage_limit_reached`.
+            "usage_limit",
+            "usage limit",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
         || contains_independent_status_code(&lower, "429")
         || contains_independent_status_code(&lower, "402");
     if rate_or_quota {
@@ -111,6 +198,22 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     }
 
     let auth_or_access = [
+        // Some backends omit HTTP status codes for disabled accounts.
+        "account_deactivated",
+        "account_disabled",
+        "account_banned",
+        "account_suspended",
+        "account has been deactivated",
+        "account has been disabled",
+        "account has been banned",
+        "account has been suspended",
+        "account is deactivated",
+        "account is disabled",
+        "account is banned",
+        "account is suspended",
+        "account suspended",
+        "account banned",
+        "organization has been disabled",
         "access denied",
         "not accessible by integration",
         "provider unavailable",
@@ -121,6 +224,9 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         "credentials are not configured",
         "no credentials",
         "token exchange failed",
+        // Cached permanent refresh rejection no longer carries the original
+        // OAuth error code or HTTP status, but still needs account failover.
+        "refresh token was previously rejected",
         "authentication failed",
         "unauthorized",
         "forbidden",
@@ -141,12 +247,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_accounts_trigger_rotation_without_http_status() {
+        for message in [
+            "account_deactivated: contact support",
+            "Your account has been banned",
+            "Your account is suspended",
+            "account_disabled",
+            "account_suspended",
+            "account banned",
+            "Your organization has been disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "{message}"
+            );
+        }
+        for message in [
+            "content blocked by safety policy",
+            "tool execution disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+    }
+
+    #[test]
+    fn definitive_exhaustion_excludes_ambiguous_rate_limits() {
+        for message in [
+            "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
+            "429 Too Many Requests",
+            "quota exceeded",
+            "billing error",
+            "usage tier limit",
+            "rate limit exceeded; retry in 60 seconds",
+        ] {
+            assert!(!is_definitive_usage_exhaustion(message), "{message}");
+        }
+        for message in [
+            "usage_limit_reached: The usage limit has been reached",
+            "You have reached your usage limit",
+            "You have reached your weekly limit",
+            "OAuth usage exhausted",
+            "429 quota exhausted",
+            "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h16m14s.",
+            "\"reason\": \"QUOTA_EXHAUSTED\"",
+            "credits have run out",
+            "insufficient_quota",
+            "Your credit balance is too low",
+        ] {
+            assert!(is_definitive_usage_exhaustion(message), "{message}");
+        }
+    }
+
+    #[test]
     fn failover_prompt_roundtrips_from_error_message() {
         let prompt = ProviderFailoverPrompt {
             from_provider: "claude".to_string(),
             from_label: "Anthropic".to_string(),
             to_provider: "openai".to_string(),
             to_label: "OpenAI".to_string(),
+            target_route: Some("openai-oauth@work:gpt-5.4".into()),
             reason: "rate limit".to_string(),
             estimated_input_chars: 1200,
             estimated_input_tokens: 300,
@@ -157,11 +320,55 @@ mod tests {
     }
 
     #[test]
+    fn legacy_prompt_without_target_route_requires_manual_selection() {
+        let wire = r#"[jcode-provider-failover]{"from_provider":"claude","from_label":"Anthropic","to_provider":"openai","to_label":"OpenAI","reason":"rate limit","estimated_input_chars":1200,"estimated_input_tokens":300}"#;
+        let prompt = parse_failover_prompt_message(wire).expect("legacy prompt");
+        assert_eq!(prompt.target_route, None);
+    }
+
+    #[test]
     fn classifier_marks_rate_limits_unavailable() {
         assert_eq!(
             classify_failover_error_message("429 Too Many Requests"),
             FailoverDecision::RetryAndMarkUnavailable
         );
+    }
+
+    #[test]
+    fn classifier_marks_usage_limit_unavailable() {
+        assert_eq!(
+            classify_failover_error_message(
+                "usage_limit_reached: The usage limit has been reached"
+            ),
+            FailoverDecision::RetryAndMarkUnavailable
+        );
+    }
+
+    #[test]
+    fn classifier_marks_cached_refresh_rejection_unavailable() {
+        for message in [
+            "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token.",
+            "claude refresh token was previously rejected by the provider and cannot be refreshed. Run `jcode login`.",
+            "Failed to load credentials: REFRESH TOKEN WAS PREVIOUSLY REJECTED by the provider",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "cached permanent refresh rejection must permit account failover: {message}",
+            );
+        }
+        // Generic refresh failures are not evidence of invalid credentials.
+        for message in [
+            "Claude token refresh failed: 503 Service Unavailable",
+            "Claude token refresh failed: connection reset by peer",
+            "Claude token refresh failed: request timed out",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None,
+                "transient refresh failure must not poison an account: {message}",
+            );
+        }
     }
 
     #[test]

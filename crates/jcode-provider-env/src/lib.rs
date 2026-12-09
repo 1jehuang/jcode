@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::{LazyLock, RwLock};
 
 use jcode_provider_metadata::{is_safe_env_file_name, is_safe_env_key_name};
@@ -98,7 +99,7 @@ pub fn load_api_key_from_env_or_config(env_key: &str, file_name: &str) -> Option
         return None;
     }
 
-    if let Ok(key) = std::env::var(env_key)
+    if let Ok(key) = jcode_env::var(env_key)
         && let Some(key) = clean_loaded_value(&key, env_key)
     {
         return Some(key);
@@ -118,7 +119,7 @@ pub fn load_api_key_from_env_or_config(env_key: &str, file_name: &str) -> Option
     }
 
     if env_key == "ZHIPU_API_KEY" {
-        if let Ok(key) = std::env::var("ZAI_API_KEY")
+        if let Ok(key) = jcode_env::var("ZAI_API_KEY")
             && let Some(key) = clean_loaded_value(&key, "ZAI_API_KEY")
         {
             return Some(key);
@@ -157,7 +158,7 @@ pub fn load_env_value_from_env_or_config(env_key: &str, file_name: &str) -> Opti
         return None;
     }
 
-    if let Ok(value) = std::env::var(env_key)
+    if let Ok(value) = jcode_env::var(env_key)
         && let Some(value) = clean_loaded_value(&value, env_key)
     {
         return Some(value);
@@ -231,6 +232,24 @@ pub fn save_env_value_to_env_file(
     Ok(())
 }
 
+/// Persist a named API key to its provider env file, file-only.
+///
+/// Deliberately unlike [`save_env_value_to_env_file`]: no process env write.
+/// Env wins over file in [`load_api_key_from_env_or_config`], so a `set_var`
+/// here would shadow later file edits until restart (issue #1386).
+pub fn save_named_api_key(env_file: &str, key_name: &str, key: &str) -> anyhow::Result<()> {
+    if !is_safe_env_key_name(key_name) {
+        anyhow::bail!("Invalid API key variable name: {}", key_name);
+    }
+    if !is_safe_env_file_name(env_file) {
+        anyhow::bail!("Invalid env file name: {}", env_file);
+    }
+
+    let file_path = jcode_storage::app_config_dir()?.join(env_file);
+    jcode_storage::upsert_env_file_value(&file_path, key_name, Some(key))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +270,7 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let saved = keys
                 .iter()
-                .map(|key| (*key, std::env::var_os(key)))
+                .map(|key| (*key, jcode_env::var_os(key)))
                 .collect::<Vec<_>>();
             for key in keys {
                 jcode_core::env::remove_var(key);
@@ -343,6 +362,54 @@ mod tests {
         assert_eq!(
             load_api_key_from_env_or_config("ZHIPU_API_KEY", "zai.env").as_deref(),
             Some("legacy-zai-key")
+        );
+    }
+
+    #[test]
+    fn save_named_api_key_writes_file_without_poisoning_process_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _guard = EnvGuard::new(&["JCODE_HOME", "TEST_NAMED_API_KEY"]);
+        jcode_core::env::set_var("JCODE_HOME", temp.path());
+
+        save_named_api_key("test-named.env", "TEST_NAMED_API_KEY", "sk-live").expect("save key");
+
+        assert_eq!(
+            load_api_key_from_env_or_config("TEST_NAMED_API_KEY", "test-named.env").as_deref(),
+            Some("sk-live"),
+            "the env file must be the source of truth"
+        );
+        assert!(
+            jcode_env::var_os("TEST_NAMED_API_KEY").is_none(),
+            "saving must not poison the process env"
+        );
+    }
+
+    /// The #1386 scenario end to end: a key pasted in `/login`, then corrected
+    /// by editing the env file, must take effect on the next lookup without a
+    /// restart.
+    #[test]
+    fn corrected_env_file_wins_after_a_saved_key() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _guard = EnvGuard::new(&["JCODE_HOME", "TEST_CORRECTED_API_KEY"]);
+        jcode_core::env::set_var("JCODE_HOME", temp.path());
+
+        save_named_api_key("test-corrected.env", "TEST_CORRECTED_API_KEY", "sk-wrong")
+            .expect("save pasted key");
+        let file_path = jcode_storage::app_config_dir()
+            .expect("config dir")
+            .join("test-corrected.env");
+        jcode_storage::upsert_env_file_value(
+            &file_path,
+            "TEST_CORRECTED_API_KEY",
+            Some("sk-corrected"),
+        )
+        .expect("edit env file");
+
+        assert_eq!(
+            load_api_key_from_env_or_config("TEST_CORRECTED_API_KEY", "test-corrected.env")
+                .as_deref(),
+            Some("sk-corrected"),
+            "an edited env file must not be shadowed by the earlier save"
         );
     }
 

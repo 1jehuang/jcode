@@ -151,7 +151,7 @@ pub(crate) fn render_idle_animation_into(buf: &mut Buffer, area: Rect, elapsed: 
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];
-            cell.fg = jcode_tui_style::adapt_color_for_theme(cell.fg);
+            cell.fg = jcode_tui_style::adapt_foreground_for_display(cell.fg, cell.bg);
         }
     }
 }
@@ -291,7 +291,9 @@ pub(crate) fn idle_donut_reserved_height(show_donut: bool, input_height: u16) ->
 pub(super) fn draw_idle_animation(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     // Remember the animated rows so the run loop can repaint only them between
     // full frames. Sizes the animation rejects are recorded as "no animation".
-    record_idle_animation_area((area.width >= 4 && area.height >= 2).then_some(area));
+    if !super::secondary_render_active() {
+        record_idle_animation_area((area.width >= 4 && area.height >= 2).then_some(area));
+    }
     render_idle_animation(frame.buffer_mut(), area, app.animation_elapsed());
 }
 

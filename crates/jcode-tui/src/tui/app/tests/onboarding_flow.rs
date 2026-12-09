@@ -1,8 +1,6 @@
 // Integration tests for the first-run onboarding flow control logic.
 
-use super::onboarding_flow::{
-    ExternalCli, ImportReview, OnboardingFlow, OnboardingPhase, SummaryPill,
-};
+use super::onboarding_flow::{ExternalCli, OnboardingFlow, OnboardingPhase};
 
 #[derive(Clone)]
 struct QualityFirstOpenAiProvider {
@@ -37,6 +35,7 @@ impl Provider for QualityFirstOpenAiProvider {
                 api_method: "claude-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -45,6 +44,7 @@ impl Provider for QualityFirstOpenAiProvider {
                 api_method: "openai-api-key".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
             crate::provider::ModelRoute {
@@ -53,6 +53,7 @@ impl Provider for QualityFirstOpenAiProvider {
                 api_method: "openai-api-key".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             },
         ]
@@ -98,7 +99,9 @@ fn direct_api_key_login_does_not_advertise_a_static_model_default() {
         .last()
         .expect("missing OpenAI API key prompt")
         .content;
-    assert!(openai_prompt.contains("Endpoint: https://api.openai.com/v1"));
+    assert!(openai_prompt.contains("OpenAI API Key"));
+    assert!(openai_prompt.contains("Paste your API key below"));
+    assert!(!openai_prompt.contains("Default model:"));
     assert!(!openai_prompt.contains("Suggested default model:"));
 
     app.start_login_provider(
@@ -110,14 +113,16 @@ fn direct_api_key_login_does_not_advertise_a_static_model_default() {
         .last()
         .expect("missing Anthropic API key prompt")
         .content;
-    assert!(anthropic_prompt.contains("Endpoint: https://api.anthropic.com"));
+    assert!(anthropic_prompt.contains("Anthropic API Key"));
+    assert!(anthropic_prompt.contains("Paste your API key below"));
+    assert!(!anthropic_prompt.contains("Default model:"));
     assert!(!anthropic_prompt.contains("Suggested default model:"));
 }
 
 #[test]
 fn onboarding_strongest_model_only_runs_without_explicit_defaults() {
     with_temp_jcode_home(|| {
-        let previous_explicit = std::env::var_os("JCODE_INITIAL_PROVIDER_EXPLICIT");
+        let previous_explicit = jcode_env::var_os("JCODE_INITIAL_PROVIDER_EXPLICIT");
         crate::env::remove_var("JCODE_INITIAL_PROVIDER_EXPLICIT");
 
         let mut app = onboarding_test_app();
@@ -240,10 +245,10 @@ fn import_review_collects_checked_logins() {
         ExternalAuthReviewCandidate::fixture("Gemini", "Gemini CLI"),
     ])
     .unwrap();
-    // The default is the summary screen with Jcode subscription preselected.
+    // The default is the summary screen with Import preselected.
     assert!(!review.choosing);
-    assert!(!review.continue_focused);
-    assert_eq!(review.summary_pill, crate::tui::app::onboarding_flow::SummaryPill::Subscription);
+    assert!(review.continue_focused);
+    assert_eq!(review.summary_pill, crate::tui::app::onboarding_flow::SummaryPill::Continue);
     assert_eq!(review.total(), 3);
     // All candidates remain pre-checked when the user chooses an import action.
     assert_eq!(review.approved_indices(), vec![0, 1, 2]);
@@ -304,6 +309,7 @@ fn import_review_cursor_navigation_wraps() {
 #[test]
 fn login_phase_advances_to_model_select_without_telemetry_prompt() {
     with_temp_jcode_home(|| {
+        mark_serverless_offer_answered();
         let mut app = create_test_app();
         app.onboarding_flow = None;
         // Force the bare Login phase (the recovery/import path) so we exercise
@@ -332,23 +338,23 @@ fn login_phase_advances_to_model_select_without_telemetry_prompt() {
 
 #[test]
 fn login_openai_phase_is_default_when_no_imports() {
-    use crate::tui::OnboardingWelcomeKind;
+    use crate::tui::{OnboardingLoginChoice, OnboardingWelcomeKind};
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         // Fresh temp home has no importable logins, so begin_at_login lands on
-        // the "Log in to OpenAI?" Yes/No prompt (not the bare provider picker).
+        // the 4-option login choice screen defaulting to OpenAI.
         app.begin_onboarding_flow_at_login();
         assert!(matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true
+                choice: OnboardingLoginChoice::OpenAi
             })
         ));
         assert!(matches!(
             app.onboarding_welcome_kind(),
             OnboardingWelcomeKind::LoginOpenAi {
-                yes_highlighted: true
+                choice: OnboardingLoginChoice::OpenAi
             }
         ));
     });
@@ -356,27 +362,24 @@ fn login_openai_phase_is_default_when_no_imports() {
 
 #[test]
 fn login_openai_no_finishes_onboarding_with_login_hint() {
+    use crate::tui::OnboardingLoginChoice;
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true,
+                choice: OnboardingLoginChoice::OpenAi,
             };
         }
         assert!(app.inline_interactive_state.is_none());
         let before = app.display_messages().len();
-        // 'n' exits onboarding straight to the normal screen (no flaky inline
-        // provider picker) and tells the user to run /login when ready.
+        // 'n' (or 's' / Skip) exits onboarding straight to the normal screen
+        // and tells the user to run /login when ready.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
-        // No inline picker is opened.
         assert!(app.inline_interactive_state.is_none());
-        // Onboarding is finished (Done phase is inactive, so the accessor
-        // reports no active phase).
         assert!(app.onboarding_phase().is_none());
         assert!(!app.onboarding_flow_active());
-        // A system message guides the user to /login.
         let messages = app.display_messages();
         assert_eq!(messages.len(), before + 1, "exactly one guidance message");
         assert!(
@@ -388,32 +391,57 @@ fn login_openai_no_finishes_onboarding_with_login_hint() {
 }
 
 #[test]
-fn login_openai_arrows_toggle_highlight() {
+fn login_openai_arrows_cycle_four_choices_and_api_key_launches_auto_detect() {
+    use crate::tui::OnboardingLoginChoice;
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true,
+                choice: OnboardingLoginChoice::OpenAi,
             };
         }
-        // Right highlights No, Left highlights Yes; nothing commits yet.
+        // Right steps OpenAI -> Claude -> API key -> Skip -> OpenAI.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
         assert!(matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::LoginOpenAi {
-                yes_highlighted: false
+                choice: OnboardingLoginChoice::Claude
+            })
+        ));
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
+        assert!(matches!(
+            app.onboarding_phase(),
+            Some(OnboardingPhase::LoginOpenAi {
+                choice: OnboardingLoginChoice::ApiKey
+            })
+        ));
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
+        assert!(matches!(
+            app.onboarding_phase(),
+            Some(OnboardingPhase::LoginOpenAi {
+                choice: OnboardingLoginChoice::Skip
             })
         ));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Left));
         assert!(matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true
+                choice: OnboardingLoginChoice::ApiKey
             })
         ));
         assert!(app.inline_interactive_state.is_none());
+
+        // Pressing Enter on API key launches the paste-any-API-key flow and
+        // yields the welcome screen takeover so the prompt + masked input show.
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+        assert!(matches!(
+            app.pending_login,
+            Some(crate::tui::app::PendingLogin::AutoApiKey)
+        ));
+        assert!(app.login_input_is_secret());
+        assert!(!app.onboarding_welcome_active());
     });
 }
 
@@ -453,33 +481,6 @@ fn login_phase_enter_opens_login_picker() {
         // With a picker already open, Enter is no longer consumed by onboarding
         // so the picker can commit the selection.
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-    });
-}
-
-#[test]
-fn subscription_choice_exposes_the_canonical_pricing_page() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let mut review = ImportReview::new(vec![
-            crate::external_auth::ExternalAuthReviewCandidate::fixture("OpenAI", "Codex"),
-        ])
-        .unwrap();
-        review.focus_summary_pill(SummaryPill::Subscription);
-        app.onboarding_flow = Some(OnboardingFlow {
-            phase: OnboardingPhase::Login {
-                import: Some(review),
-            },
-        });
-
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-        assert_eq!(
-            app.status_notice(),
-            Some(format!(
-                "Open Jcode pricing: {}",
-                crate::subscription_catalog::JCODE_PRICING_URL
-            ))
-        );
-        assert!(app.pending_login.is_none());
     });
 }
 
@@ -572,8 +573,10 @@ fn openrouter_key_typed_through_full_key_path_does_not_reopen_picker() {
         assert!(app.input.is_empty(), "input buffer should clear after submit");
 
         // Crucially: the key must actually be *persisted*, not just "not loop".
-        // It is written to $JCODE_HOME/config/jcode/openrouter.env and exported
-        // to OPENROUTER_API_KEY so the provider can authenticate.
+        // It is written to $JCODE_HOME/config/jcode/openrouter.env, which is
+        // where the provider resolves it from at request time. It must not be
+        // copied into the process env, where it would shadow later edits of the
+        // file and leak into child processes (#1386).
         let env_file = crate::storage::app_config_dir().unwrap().join("openrouter.env");
         let contents = std::fs::read_to_string(&env_file)
             .unwrap_or_else(|e| panic!("openrouter.env should exist at {env_file:?}: {e}"));
@@ -582,9 +585,17 @@ fn openrouter_key_typed_through_full_key_path_does_not_reopen_picker() {
             "saved env file must contain the typed key, got:\n{contents}"
         );
         assert_eq!(
-            std::env::var("OPENROUTER_API_KEY").ok().as_deref(),
+            crate::provider_catalog::load_api_key_from_env_or_config(
+                "OPENROUTER_API_KEY",
+                "openrouter.env"
+            )
+            .as_deref(),
             Some(key),
-            "key must be exported to the process env for immediate use"
+            "the saved key must be immediately resolvable for authentication"
+        );
+        assert!(
+            jcode_env::var_os("OPENROUTER_API_KEY").is_none(),
+            "the key must not be copied into the process env (#1386)"
         );
     });
 }
@@ -648,7 +659,7 @@ fn import_review_decline_all_falls_back_to_manual_login() {
         // checked we don't spawn an import, the list clears, and the card falls
         // back to the manual-login prompt.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('c')));
         assert!(matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::Login { import: None })
@@ -660,7 +671,7 @@ fn import_review_decline_all_falls_back_to_manual_login() {
 }
 
 #[test]
-fn answering_no_on_continue_prompt_shows_suggestions() {
+fn answering_no_on_continue_prompt_lands_on_regular_session() {
     with_temp_jcode_home(|| {
         let mut app = onboarding_test_app();
         if let Some(flow) = app.onboarding_flow.as_mut() {
@@ -671,10 +682,17 @@ fn answering_no_on_continue_prompt_shows_suggestions() {
             };
         }
         app.onboarding_answer_continue(false);
-        assert!(matches!(
-            app.onboarding_phase(),
-            Some(OnboardingPhase::Suggestions)
-        ));
+        // "No" lands on the regular new-session screen: no starter prompts.
+        // The only welcome body left is the unauthenticated "log in" hint,
+        // which appears on hosts without credentials (CI runners).
+        assert!(!app.onboarding_flow_active());
+        assert!(
+            app.suggestion_prompts()
+                .iter()
+                .all(|(_, prompt)| prompt == "/login"),
+            "{:?}",
+            app.suggestion_prompts()
+        );
         // No session picker overlay opened on the "No" path.
         assert!(app.session_picker_overlay.is_none());
     });
@@ -1095,7 +1113,7 @@ fn liveness_every_login_phase_has_a_single_keypress_exit() {
             (
                 "LoginOpenAi",
                 OnboardingPhase::LoginOpenAi {
-                    yes_highlighted: true,
+                    choice: crate::tui::OnboardingLoginChoice::OpenAi,
                 },
                 KeyCode::Char('n'),
             ),
@@ -1153,7 +1171,9 @@ fn liveness_import_review_decline_all_then_enter_escapes() {
         }
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
+        // Down past the last row focuses Continue; Enter there commits.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         // No async import was spawned (declined all), so we are not stuck on the
         // progress screen; we are on the recovery screen.
@@ -1239,7 +1259,7 @@ fn liveness_esc_always_exits_onboarding_from_every_guided_phase() {
             (
                 "LoginOpenAi",
                 OnboardingPhase::LoginOpenAi {
-                    yes_highlighted: true,
+                    choice: crate::tui::OnboardingLoginChoice::OpenAi,
                 },
                 false,
             ),
@@ -1457,6 +1477,7 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
 
         // App construction performs synchronous runtime-backed setup, so build
         // it before entering the async test runtime to avoid nested `block_on`.
+        mark_serverless_offer_answered();
         let mut app = quality_first_openai_test_app();
         let runtime = tokio::runtime::Runtime::new().expect("test runtime");
         runtime.block_on(async {
@@ -1581,56 +1602,11 @@ fn import_summary_choose_pill_opens_checkbox_list() {
     });
 }
 
-#[test]
-fn recent_project_review_prompt_is_bounded_read_only_and_requires_approval() {
-    let repository = std::path::Path::new("/home/example/projects/demo");
-    let prompt = App::onboarding_recent_project_review_prompt(repository);
+include!("onboarding_recent_project_tests.rs");
 
-    assert_eq!(
-        prompt,
-        "Find the most critical architecture problems in the repository at \"/home/example/projects/demo\". Do not fix them yet, and ask me whether I want them fixed once you find them."
-    );
-}
 
-#[test]
-fn preparing_recent_project_review_finishes_onboarding_and_seeds_the_first_turn() {
-    let mut app = onboarding_test_app();
-    let repository = app
-        .onboarding_recent_project_path()
-        .expect("test session should start in a Git repository");
-    let expected = App::onboarding_recent_project_review_prompt(&repository);
 
-    assert!(app.onboarding_prepare_recent_project_review());
 
-    assert!(!app.onboarding_flow_active());
-    assert_eq!(app.input, expected);
-    assert_eq!(app.cursor_pos, app.input.len());
-}
-
-#[test]
-fn starting_recent_project_review_runs_as_a_visible_local_turn() {
-    let mut app = onboarding_test_app();
-    let repository = app
-        .onboarding_recent_project_path()
-        .expect("test session should start in a Git repository");
-    let expected = App::onboarding_recent_project_review_prompt(&repository);
-
-    app.onboarding_start_recent_project_review();
-
-    assert!(!app.onboarding_flow_active());
-    assert!(app.pending_turn, "local review should start a local turn");
-    assert!(app.is_processing, "local review should enter Sending");
-    assert!(app.queued_messages.is_empty());
-    assert_eq!(
-        app.session.messages.last().and_then(|message| {
-            message.content.iter().find_map(|block| match block {
-                crate::message::ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-        }),
-        Some(expected.as_str())
-    );
-}
 
 #[test]
 fn starting_recent_project_review_queues_remote_turn_without_stuck_sending() {
@@ -1663,72 +1639,22 @@ fn starting_recent_project_review_queues_remote_turn_without_stuck_sending() {
 fn recent_project_review_falls_back_cleanly_when_no_repo_is_known() {
     let mut app = onboarding_test_app();
     app.is_remote = true;
-    app.session.working_dir = dirs::home_dir().map(|path| path.to_string_lossy().into_owned());
+    app.session.working_dir = jcode_env::home_dir().map(|path| path.to_string_lossy().into_owned());
 
     app.onboarding_start_recent_project_review();
 
     assert!(!app.pending_turn);
     assert!(app.queued_messages.is_empty());
-    assert!(matches!(app.onboarding_phase(), Some(OnboardingPhase::Suggestions)));
+    assert!(!app.onboarding_flow_active());
     assert!(app.status_notice.as_ref().is_some_and(|(notice, _)| {
-        notice.contains("No recent Git repository found")
+        notice.contains("No active Git repository found")
     }));
 }
 
-#[test]
-fn telemetry_pill_opens_settings_page_and_commits_choice() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::{ImportReview, TelemetryLevel};
-
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        app.onboarding_flow = None;
-        app.begin_onboarding_flow_at_login();
-        let review =
-            ImportReview::new(vec![ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json")])
-                .unwrap();
-        if let Some(flow) = app.onboarding_flow.as_mut() {
-            flow.phase = OnboardingPhase::Login {
-                import: Some(review),
-            };
-        }
-
-        // Right twice: Subscription -> Import less -> Telemetry settings.
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-
-        // The page opens defaulted to "Send everything".
-        match app.onboarding_phase() {
-            Some(OnboardingPhase::Login {
-                import: Some(review),
-            }) => assert_eq!(review.telemetry, Some(TelemetryLevel::Everything)),
-            other => panic!("expected telemetry page open, got {other:?}"),
-        }
-        // The import countdown is paused while the page is open, so the screen
-        // cannot commit the import out from under the user.
-        assert!(!app.onboarding_flow.as_ref().unwrap().decision_timed_out());
-
-        // Enter commits "Send everything": usage on, content sharing on.
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-        assert!(crate::telemetry::is_enabled());
-        assert!(crate::telemetry::content_sharing_enabled());
-        // We are back on the summary screen with the import still pending.
-        match app.onboarding_phase() {
-            Some(OnboardingPhase::Login {
-                import: Some(review),
-            }) => {
-                assert!(review.telemetry.is_none());
-                assert!(!review.choosing);
-            }
-            other => panic!("expected import summary, got {other:?}"),
-        }
-        assert!(app.onboarding_import_in_progress.is_none());
-    });
-}
+include!("onboarding_flow_telemetry.rs");
 
 #[test]
-fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
+fn import_less_enter_on_row_toggles_instead_of_committing() {
     use crate::external_auth::ExternalAuthReviewCandidate;
     use crate::tui::app::onboarding_flow::ImportReview;
 
@@ -1736,83 +1662,51 @@ fn telemetry_page_send_nothing_disables_telemetry_and_esc_goes_back() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
-        let review =
-            ImportReview::new(vec![ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json")])
-                .unwrap();
+        let review = ImportReview::new(vec![
+            ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json"),
+            ExternalAuthReviewCandidate::fixture("Claude", "Claude Code"),
+            ExternalAuthReviewCandidate::fixture("Cursor", "Cursor auth.json"),
+        ])
+        .unwrap();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login {
                 import: Some(review),
             };
         }
-
-        // t is the direct shortcut onto the telemetry page; Esc returns without
-        // changing anything and keeps onboarding active.
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('t')));
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
-        assert!(matches!(
-            app.onboarding_phase(),
-            Some(OnboardingPhase::Login { import: Some(_) })
-        ));
-        assert!(crate::telemetry::is_enabled());
-
-        // Reopen, walk down to "Send nothing", commit.
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('t')));
-        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
+        // Summary -> Import less.
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+        // Move to the second row and press Enter: it must only deselect it.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-        assert!(!crate::telemetry::is_enabled());
-        assert!(!crate::telemetry::content_sharing_enabled());
+        match app.onboarding_phase() {
+            Some(OnboardingPhase::Login {
+                import: Some(review),
+            }) => {
+                assert!(review.choosing, "still on the Import less list");
+                assert_eq!(review.checked, vec![true, false, true]);
+                // The auto-commit countdown is paused while choosing.
+                let mut stale = review.clone();
+                stale.shown_at = std::time::Instant::now()
+                    - crate::tui::app::onboarding_flow::DECISION_TIMEOUT
+                    - std::time::Duration::from_secs(1);
+                assert!(!stale.timed_out());
+            }
+            other => panic!("Enter on a row must not leave the import list: {other:?}"),
+        }
+        assert!(app.onboarding_import_in_progress.is_none());
+        assert!(app.session_picker_overlay.is_none());
     });
 }
 
-#[test]
-fn start_choice_prefetches_recent_project_so_enter_does_not_block() {
-    let mut app = onboarding_test_app();
-    assert!(
-        app.onboarding_recent_project_prefetch.is_none(),
-        "no prefetch before the start choice is shown"
-    );
-
-    app.onboarding_open_start_choice();
-
-    let slot = app
-        .onboarding_recent_project_prefetch
-        .clone()
-        .expect("opening the start choice should warm the recent-project lookup");
-
-    // Wait briefly for the background scan; the action must not depend on it.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        if slot.lock().expect("prefetch slot").is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(
-        slot.lock().expect("prefetch slot").is_some(),
-        "prefetch should resolve in the background"
-    );
-
-    // Opening the choice twice must not spawn a second scan.
-    app.onboarding_open_start_choice();
-    assert!(
-        std::sync::Arc::ptr_eq(
-            &slot,
-            app.onboarding_recent_project_prefetch
-                .as_ref()
-                .expect("prefetch retained")
-        ),
-        "the warm prefetch should be reused"
-    );
-
-    // The resolved path is still the repository the session runs in.
-    assert_eq!(
-        app.onboarding_recent_project_path(),
-        crate::import::repo_ranking::resolve_git_root(std::path::Path::new(
-            app.session
-                .working_dir
-                .as_deref()
-                .expect("test session working dir")
-        ))
-    );
+/// Record that the one-time serverless offer was already answered, so a test
+/// that drives the post-login path lands where it did before that page existed.
+fn mark_serverless_offer_answered() {
+    let home = jcode_env::var("JCODE_HOME").expect("temp JCODE_HOME");
+    std::fs::write(
+        std::path::Path::new(&home).join("config.toml"),
+        "[features]\nserverless = false\n",
+    )
+    .expect("seed serverless choice");
+    crate::config::invalidate_config_cache();
 }

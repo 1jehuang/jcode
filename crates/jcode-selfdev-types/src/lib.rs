@@ -1,7 +1,11 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+mod desktop;
+pub use desktop::desktop_repo_root;
 
 /// Environment variable that marks a child process as running in self-dev client
 /// mode. Defined here (a low-level crate) so cross-cutting consumers (telemetry,
@@ -13,7 +17,7 @@ pub const CLIENT_SELFDEV_ENV: &str = "JCODE_CLIENT_SELFDEV_MODE";
 /// (i.e. `CLIENT_SELFDEV_ENV` is set). Defined in this low-level crate so any
 /// consumer can check self-dev mode without depending on the `cli` subsystem.
 pub fn client_selfdev_requested() -> bool {
-    std::env::var(CLIENT_SELFDEV_ENV).is_ok()
+    jcode_env::var(CLIENT_SELFDEV_ENV).is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

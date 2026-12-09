@@ -598,21 +598,18 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
         if text.trim().is_empty() {
             continue;
         }
-        match message.display_role {
-            Some(StoredDisplayRole::System) => {
-                out.push(DisplayMessage::system(text));
-                continue;
+        let display_msg = match message.display_role {
+            Some(StoredDisplayRole::JarvisUser) => DisplayMessage::jarvis_user(text),
+            Some(StoredDisplayRole::System | StoredDisplayRole::FileActivity) => {
+                DisplayMessage::system(text)
             }
-            Some(StoredDisplayRole::BackgroundTask) => {
-                out.push(DisplayMessage::background_task(text));
-                continue;
-            }
-            None => {}
-        }
-        match message.role {
-            Role::User => out.push(DisplayMessage::user(text)),
-            Role::Assistant => out.push(DisplayMessage::assistant(text)),
-        }
+            Some(StoredDisplayRole::BackgroundTask) => DisplayMessage::background_task(text),
+            None => match message.role {
+                Role::User => DisplayMessage::user(text),
+                Role::Assistant => DisplayMessage::assistant(text),
+            },
+        };
+        out.push(display_msg);
     }
 
     if out.is_empty() {
@@ -648,7 +645,9 @@ fn stored_message_visible_text(message: &jcode::session::StoredMessage) -> Strin
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::AnthropicThinking { .. }
             | ContentBlock::ReasoningTrace { .. }
-            | ContentBlock::OpenAIReasoning { .. } => {}
+            | ContentBlock::OpenAIReasoning { .. }
+            | ContentBlock::ToolReference { .. }
+            | ContentBlock::ProviderNative { .. } => {}
         }
     }
     parts.join("\n\n")
@@ -697,6 +696,7 @@ fn reconstruct_side_panel_snapshot_from_session(session: &Session) -> SidePanelS
                             title: title.clone(),
                             file_path: format!("session://{}/{}.md", session.id, page_id),
                             format: SidePanelPageFormat::Markdown,
+                            pdf_data: None,
                             source: SidePanelPageSource::Managed,
                             content: String::new(),
                             updated_at_ms: revision,
@@ -758,6 +758,7 @@ fn reconstruct_side_panel_snapshot_from_session(session: &Session) -> SidePanelS
                             title,
                             file_path: file_path.to_string(),
                             format: SidePanelPageFormat::Markdown,
+                            pdf_data: None,
                             source: SidePanelPageSource::LinkedFile,
                             content,
                             updated_at_ms: revision,
@@ -801,6 +802,7 @@ fn reconstruct_side_panel_snapshot_from_session(session: &Session) -> SidePanelS
     }
 
     SidePanelSnapshot {
+        focus_revision: 0,
         focused_page_id,
         pages,
     }
@@ -1124,9 +1126,6 @@ impl TuiState for BenchState {
         jcode::config::config().display.native_scrollbars.side_panel
     }
 
-    fn diff_line_wrap(&self) -> bool {
-        true
-    }
     fn inline_interactive_state(&self) -> Option<&jcode::tui::InlineInteractiveState> {
         None
     }
@@ -1208,7 +1207,7 @@ fn make_text(len: usize) -> String {
 }
 
 fn main() -> Result<()> {
-    if std::env::var("JCODE_TUI_PROFILE").is_ok() {
+    if jcode_env::var("JCODE_TUI_PROFILE").is_ok() {
         jcode::logging::init();
         if let Some(path) = jcode::logging::log_path() {
             println!("profile_log: {}", path.display());

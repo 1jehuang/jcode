@@ -1,7 +1,16 @@
+#[path = "state_ui_display_stats.rs"]
+mod display_stats;
+
+#[path = "state_ui_count_format.rs"]
+mod count_format;
 use super::state_ui_storage::infer_spawned_session_startup_hints;
+#[path = "state_ui_reload_input.rs"]
+mod reload_input;
+
 use super::*;
 use crate::tui::ui::tools_ui;
 use crate::tui::{TuiState, backend};
+use count_format::*;
 
 pub(super) struct RestoredReloadInput {
     pub input: String,
@@ -9,6 +18,8 @@ pub(super) struct RestoredReloadInput {
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
     pub queued_messages: Vec<String>,
+    pub queued_images: Vec<(String, String)>,
+    pub queued_commands: Vec<String>,
     pub hidden_queued_system_messages: Vec<String>,
     pub startup_status_notice: Option<String>,
     pub startup_display_message: Option<(String, String)>,
@@ -23,6 +34,10 @@ pub(super) struct RestoredReloadInput {
     pub split_view_enabled: bool,
     pub todos_view_enabled: bool,
     pub todo_confidence_spike_challenged: bool,
+    pub last_todo_ownership_fingerprint: Option<String>,
+    pub final_response_todo_fingerprint: Option<String>,
+    pub last_auto_poke_fingerprint: Option<String>,
+    pub auto_poke_attempts: u8,
 }
 
 impl App {
@@ -39,46 +54,6 @@ impl App {
         true
     }
 
-    fn recompute_display_message_stats(&mut self) {
-        self.display_user_message_count = self
-            .display_messages
-            .iter()
-            .filter(|message| message.effective_role() == "user")
-            .count();
-        self.display_edit_tool_message_count = self
-            .display_messages
-            .iter()
-            .filter(|message| Self::display_message_is_edit_tool(message))
-            .count();
-    }
-
-    /// Whether a single display message counts as an edit-tool message for the
-    /// incrementally-maintained `display_edit_tool_message_count`.
-    fn display_message_is_edit_tool(message: &DisplayMessage) -> bool {
-        message
-            .tool_data
-            .as_ref()
-            .map(|tool| tools_ui::is_edit_tool_name(&tool.name))
-            .unwrap_or(false)
-    }
-
-    /// Fold a single message into the cached display-message counters with the
-    /// given sign (+1 when added, -1 when removed). This keeps the counters
-    /// O(1) per mutation instead of rescanning the whole transcript via
-    /// `recompute_display_message_stats`, which made appending M messages one at
-    /// a time cumulatively O(M^2).
-    pub(super) fn adjust_display_message_stats(&mut self, message: &DisplayMessage, added: bool) {
-        let delta: isize = if added { 1 } else { -1 };
-        if message.effective_role() == "user" {
-            self.display_user_message_count =
-                (self.display_user_message_count as isize + delta).max(0) as usize;
-        }
-        if Self::display_message_is_edit_tool(message) {
-            self.display_edit_tool_message_count =
-                (self.display_edit_tool_message_count as isize + delta).max(0) as usize;
-        }
-    }
-
     pub(super) fn active_client_session_id(&self) -> Option<&str> {
         if self.is_remote {
             self.remote_session_id.as_deref()
@@ -88,6 +63,9 @@ impl App {
     }
 
     pub(super) fn note_client_focus(&mut self, force: bool) {
+        if crate::tui::is_ssh_remote() {
+            return;
+        }
         let Some(session_id) = self.active_client_session_id() else {
             return;
         };
@@ -102,13 +80,28 @@ impl App {
             return;
         }
 
-        if crate::dictation::remember_last_focused_session(&session_id).is_ok() {
+        if crate::client_focus::remember_last_focused_session(&session_id).is_ok() {
             self.last_client_focus_recorded_at = Some(Instant::now());
             self.last_client_focus_session_id = Some(session_id);
         }
     }
 
+    /// Record this client PID's active session without overwriting the global
+    /// last-focused session marker (safe for unfocused background clients).
+    pub(super) fn note_client_session_only(&self) {
+        if crate::tui::is_ssh_remote() {
+            return;
+        }
+        let Some(session_id) = self.active_client_session_id() else {
+            return;
+        };
+        if let Err(error) = crate::client_focus::remember_current_client_session(session_id) {
+            crate::logging::debug(&format!("Could not record active client session: {error}"));
+        }
+    }
+
     pub(super) fn note_client_interaction(&mut self) {
+        self.wake_idle_hibernation();
         // Every key/mouse/paste event routes through here, which makes this the
         // one place that reliably knows the user is actively driving the UI.
         self.last_user_interaction = Some(std::time::Instant::now());
@@ -120,10 +113,17 @@ impl App {
         // wrongly stuck as "unfocused idle". In that state the run loop throttles
         // repaints to ~1 Hz, so scrolling updates state but the screen only
         // repaints about once a second -- the intermittent "can't scroll" bug.
+        if !self.client_focus_confirmed {
+            self.client_focus_confirmed = true;
+            crate::tui::focus_carryover::confirm();
+        }
         if !self.client_focused {
             self.set_client_focused(true);
-        }
-        if !crate::perf::tui_policy().enable_focus_change {
+        } else {
+            // Keep the last-focused session file aligned with active input
+            // (debounced by CLIENT_FOCUS_RECORD_DEBOUNCE) so a missed
+            // FocusGained or external write cannot break push-to-talk routing
+            // until the user focuses away and returns.
             self.note_client_focus(false);
         }
     }
@@ -141,19 +141,57 @@ impl App {
     /// backend here. Doing so sends an ED2 clear followed by every terminal cell on
     /// each tab switch, which makes focus changes visibly lag on large terminals.
     pub(super) fn set_client_focused(&mut self, focused: bool) -> bool {
+        // Every caller acts on a focus report or an input event.
+        if !self.client_focus_confirmed {
+            self.client_focus_confirmed = true;
+            crate::tui::focus_carryover::confirm();
+        }
         if self.client_focused == focused {
             return false;
         }
         self.client_focused = focused;
+        crate::tui::focus_carryover::record(focused);
+        crate::tui::cloud_git::note_client_focus(focused);
         if focused {
             // Schedule an immediate differential frame so a newly-focused window
             // catches up and resumes animation timing from "now".
             self.note_client_focus(true);
+            // The todo poll runs slowly while unfocused, so catch up now.
+            self.request_remote_todos_refresh_soon();
             true
         } else {
             false
         }
     }
+
+    /// Stop presuming focus that nothing has confirmed.
+    ///
+    /// A client starts out assuming it is focused, because a terminal reports
+    /// focus *changes* only and some terminals report nothing at all. A window
+    /// that started in the background, or re-executed from a build that did
+    /// not carry its focus state over, therefore stays "focused" until the
+    /// user visits it. Measured on such a window on a hidden workspace: 13
+    /// full frames and about 55 wakeups a second animating swarm spinners.
+    ///
+    /// If neither a focus report nor a single key, mouse or paste event has
+    /// arrived after [`Self::PRESUMED_FOCUS_TIMEOUT`], treat the window as
+    /// unfocused. Any later input or focus report restores it at once, and a
+    /// client that has been confirmed once is never expired, so terminals
+    /// without focus reporting keep today's behaviour after the first key.
+    /// Confirmation is carried across a re-exec, so a window the user is
+    /// only watching is not demoted two minutes after every reload.
+    pub(super) fn expire_presumed_focus(&mut self) {
+        if self.client_focus_confirmed
+            || !self.client_focused
+            || self.app_started.elapsed() < Self::PRESUMED_FOCUS_TIMEOUT
+        {
+            return;
+        }
+        self.set_client_focused(false);
+    }
+
+    pub(super) const PRESUMED_FOCUS_TIMEOUT: std::time::Duration =
+        std::time::Duration::from_secs(120);
 
     /// Whether a redraw is worth performing while the terminal is unfocused.
     ///
@@ -167,6 +205,8 @@ impl App {
     /// conditions, minus the purely decorative idle donut (gated off when unfocused).
     pub(crate) fn unfocused_redraw_warranted(&self) -> bool {
         crate::tui::periodic_redraw_required(self)
+            || self.voice_input.is_some()
+            || self.external_voice.is_some()
     }
 
     pub fn display_messages(&self) -> &[DisplayMessage] {
@@ -185,10 +225,20 @@ impl App {
         self.side_pane_images_signature_cache.set(None);
     }
 
+    /// Drop rendered inline images and every cache keyed by their contents.
+    /// Use this when the entire transcript is discarded.
+    pub(crate) fn clear_inline_image_state(&mut self) {
+        self.remote_side_pane_images.clear();
+        self.invalidate_side_pane_images_signature();
+        self.expanded_images.clear();
+        self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
+    }
+
     /// Bump the display-messages version without rescanning the transcript to
     /// recompute counters. Callers that have already maintained the cached
     /// counters incrementally (e.g. a single append) use this to stay O(1).
     pub(super) fn bump_display_messages_version_no_stats(&mut self) {
+        self.wake_idle_hibernation();
         self.display_messages_version = self.display_messages_version.wrapping_add(1);
         self.bump_context_revision();
         self.refresh_split_view_if_needed();
@@ -196,131 +246,6 @@ impl App {
 
     pub(super) fn bump_context_revision(&mut self) {
         self.context_revision = self.context_revision.wrapping_add(1);
-    }
-
-    pub(super) fn save_input_for_reload(&self, session_id: &str) {
-        let resume_prompt = self.rate_limit_pending_message.as_ref().filter(|pending| {
-            !pending.auto_retry
-                && !pending.is_system
-                && (!pending.content.trim().is_empty() || !pending.images.is_empty())
-        });
-        // A queued follow-up that was dequeued and is currently in flight lives
-        // only in `rate_limit_pending_message` (is_system). Without a scheduled
-        // retry reset, that shape has no dispatch path after a restore (the
-        // tick resend requires `rate_limit_reset`), so persist it back into
-        // the queued/hidden lists instead; the restored queue re-sends it once
-        // the turn is proven idle (issue #391).
-        let inflight_continuation = self.rate_limit_pending_message.as_ref().filter(|pending| {
-            pending.is_system
-                && self.rate_limit_reset.is_none()
-                && (!pending.content.trim().is_empty() || pending.system_reminder.is_some())
-        });
-        if self.input.is_empty()
-            && self.pending_images.is_empty()
-            && self.queued_messages.is_empty()
-            && self.hidden_queued_system_messages.is_empty()
-            && self.interleave_message.is_none()
-            && self.pending_soft_interrupts.is_empty()
-            && self.pending_soft_interrupt_requests.is_empty()
-            && self.rate_limit_pending_message.is_none()
-            && resume_prompt.is_none()
-            && !self.observe_mode_enabled
-            && !self.split_view_enabled
-            && !self.todos_view_enabled
-            && !self.todo_confidence_spike_challenged
-        {
-            // Nothing to save, but a stale file from an earlier run could
-            // still hold old queued messages/input. Leaving it behind would
-            // resurrect that stale state on the next restore. Only remove
-            // clearly stale files: another client attached to the same session
-            // may have just saved ITS queued messages during the same reload
-            // handoff, and deleting a fresh file here would drop them.
-            if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-                let path = jcode_dir.join(format!("client-input-{}", session_id));
-                let is_stale = std::fs::metadata(&path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-                    .and_then(|mtime| mtime.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(300));
-                if is_stale {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-            return;
-        }
-        if let Ok(jcode_dir) = crate::storage::jcode_dir() {
-            let path = jcode_dir.join(format!("client-input-{}", session_id));
-            let rate_limit_reset_in_ms =
-                if resume_prompt.is_some() || inflight_continuation.is_some() {
-                    None
-                } else {
-                    self.rate_limit_reset.map(|reset| {
-                        let now = Instant::now();
-                        if reset <= now {
-                            0
-                        } else {
-                            (reset - now).as_millis().min(u64::MAX as u128) as u64
-                        }
-                    })
-                };
-            let rate_limit_pending_message =
-                if resume_prompt.is_some() || inflight_continuation.is_some() {
-                    None
-                } else {
-                    self.rate_limit_pending_message.as_ref().map(|pending| {
-                        serde_json::json!({
-                            "content": pending.content,
-                            "images": pending.images,
-                            "is_system": pending.is_system,
-                            "system_reminder": pending.system_reminder,
-                            "auto_retry": pending.auto_retry,
-                            "retry_attempts": pending.retry_attempts,
-                        })
-                    })
-                };
-            let mut queued_messages = self.queued_messages.clone();
-            let mut hidden_queued_system_messages = self.hidden_queued_system_messages.clone();
-            if let Some(pending) = inflight_continuation {
-                if !pending.content.trim().is_empty() {
-                    queued_messages.insert(0, pending.content.clone());
-                }
-                if let Some(reminder) = pending.system_reminder.clone() {
-                    hidden_queued_system_messages.insert(0, reminder);
-                }
-            }
-            let resume_input = resume_prompt.map(|pending| pending.content.as_str());
-            let resume_images = resume_prompt.map(|pending| pending.images.as_slice());
-            let rate_limit_reset_in_ms =
-                rate_limit_reset_in_ms.or_else(|| resume_prompt.map(|_| 0));
-            let pending_soft_interrupt_resend = self
-                .pending_soft_interrupt_requests
-                .iter()
-                .map(|(_, content)| content.clone())
-                .collect::<Vec<_>>();
-            let data = serde_json::json!({
-                "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
-                "input": resume_input.unwrap_or(self.input.as_str()),
-                "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
-                    "media_type": media_type,
-                    "data": data,
-                })).collect::<Vec<_>>(),
-                "submit_on_restore": resume_prompt.is_some(),
-                "queued_messages": queued_messages,
-                "hidden_queued_system_messages": hidden_queued_system_messages,
-                "interleave_message": self.interleave_message,
-                "pending_soft_interrupts": self.pending_soft_interrupts,
-                "pending_soft_interrupt_resend": pending_soft_interrupt_resend,
-                "rate_limit_pending_message": rate_limit_pending_message,
-                "rate_limit_reset_in_ms": rate_limit_reset_in_ms,
-                "observe_mode_enabled": self.observe_mode_enabled,
-                "observe_page_markdown": self.observe_page_markdown,
-                "observe_page_updated_at_ms": self.observe_page_updated_at_ms,
-                "split_view_enabled": self.split_view_enabled,
-                "todos_view_enabled": self.todos_view_enabled,
-                "todo_confidence_spike_challenged": self.todo_confidence_spike_challenged,
-            });
-            let _ = std::fs::write(&path, data.to_string());
-        }
     }
 
     pub(crate) fn save_startup_message_for_session(session_id: &str, message: String) {
@@ -351,7 +276,9 @@ impl App {
                 "split_view_enabled": false,
                 "todos_view_enabled": false,
             });
-            let _ = std::fs::write(&path, data.to_string());
+            if let Err(error) = std::fs::write(&path, data.to_string()) {
+                crate::logging::warn(&format!("Could not save reload input: {error}"));
+            }
         }
     }
 
@@ -370,7 +297,11 @@ impl App {
             return None;
         }
         let data = std::fs::read_to_string(&path).ok()?;
-        let _ = std::fs::remove_file(&path);
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!("Could not remove restored input file: {error}"));
+        }
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
             let input = value
@@ -400,6 +331,16 @@ impl App {
                 .unwrap_or(false);
             let queued_messages = value
                 .get("queued_messages")
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let queued_commands = value
+                .get("queued_commands")
                 .and_then(|v| v.as_array())
                 .map(|items| {
                     items
@@ -465,6 +406,10 @@ impl App {
                 .get("rate_limit_pending_message")
                 .and_then(|pending| pending.as_object())
                 .map(|pending| super::PendingRemoteMessage {
+                    jarvis_voice: pending
+                        .get("jarvis_voice")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                     content: pending
                         .get("content")
                         .and_then(|v| v.as_str())
@@ -545,6 +490,18 @@ impl App {
                 pending_images,
                 submit_on_restore,
                 queued_messages,
+                queued_images: match value.get("queued_images") {
+                    None => Vec::new(),
+                    Some(images) => {
+                        serde_json::from_value(images.clone()).unwrap_or_else(|error| {
+                            crate::logging::warn(&format!(
+                                "Cannot restore queued image list: {error}"
+                            ));
+                            Vec::new()
+                        })
+                    }
+                },
+                queued_commands,
                 hidden_queued_system_messages,
                 startup_status_notice,
                 startup_display_message,
@@ -559,6 +516,23 @@ impl App {
                 split_view_enabled,
                 todos_view_enabled,
                 todo_confidence_spike_challenged,
+                final_response_todo_fingerprint: value
+                    .get("final_response_todo_fingerprint")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                last_auto_poke_fingerprint: value
+                    .get("last_auto_poke_fingerprint")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                auto_poke_attempts: value
+                    .get("auto_poke_attempts")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(u8::MAX as u64) as u8,
+                last_todo_ownership_fingerprint: value
+                    .get("last_todo_ownership_fingerprint")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
             });
         }
 
@@ -571,6 +545,8 @@ impl App {
             pending_images: Vec::new(),
             submit_on_restore: false,
             queued_messages: Vec::new(),
+            queued_images: Vec::new(),
+            queued_commands: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             startup_status_notice: None,
             startup_display_message: None,
@@ -585,6 +561,10 @@ impl App {
             split_view_enabled: false,
             todos_view_enabled: false,
             todo_confidence_spike_challenged: false,
+            last_todo_ownership_fingerprint: None,
+            final_response_todo_fingerprint: None,
+            last_auto_poke_fingerprint: None,
+            auto_poke_attempts: 0,
         })
     }
 
@@ -634,21 +614,26 @@ impl App {
         } else {
             snapshot
         };
-        let mut snapshot = if self.observe_mode_enabled {
+        let snapshot = if self.observe_mode_enabled {
             self.decorate_side_panel_with_observe(snapshot, focus_observe)
         } else {
             snapshot
         };
-        if self.side_panel_user_hidden && snapshot.focused_page_id.is_some() {
-            snapshot.focused_page_id = None;
-        }
         self.apply_side_panel_snapshot(snapshot);
     }
 
     pub(super) fn apply_side_panel_snapshot(
         &mut self,
-        snapshot: crate::side_panel::SidePanelSnapshot,
+        mut snapshot: crate::side_panel::SidePanelSnapshot,
     ) {
+        // Local app panels refresh through this path too. Content updates must
+        // not undo a user dismissal or replace the saved selection.
+        if self.side_panel_user_hidden {
+            snapshot.focused_page_id = None;
+        }
+        if snapshot != self.side_panel {
+            self.wake_idle_hibernation();
+        }
         let focused_before = self.side_panel.focused_page_id.clone();
         let focused_after = snapshot.focused_page_id.clone();
         let focused_changed = focused_before != focused_after;
@@ -662,6 +647,9 @@ impl App {
         }
         self.last_side_panel_refresh = None;
         self.side_panel = snapshot;
+        if self.side_panel.focused_page().is_none() {
+            self.side_panel_fullscreen = false;
+        }
         self.note_runtime_memory_event("side_panel_updated", "side_panel_snapshot_applied");
         if focused_changed {
             self.diff_pane_scroll = 0;
@@ -686,6 +674,10 @@ impl App {
     }
 
     pub(super) fn refresh_side_panel_linked_content_if_due(&mut self) -> bool {
+        if crate::tui::is_ssh_remote() {
+            // Linked paths in server snapshots belong to the remote filesystem.
+            return false;
+        }
         let refresh_interval = crate::perf::tui_policy().linked_side_panel_refresh_interval;
 
         let should_refresh = self
@@ -775,6 +767,9 @@ impl App {
     }
 
     fn prewarm_focused_side_panel(&self) {
+        if self.idle_hibernation.frame.is_some() {
+            return;
+        }
         let Ok((terminal_width, terminal_height)) = crossterm::terminal::size() else {
             return;
         };
@@ -924,8 +919,16 @@ impl App {
                 let (_, writer) = stream.into_split();
                 let mut writer = writer;
 
-                let snapshot_json =
-                    serde_json::to_string(&initial_snapshot).unwrap_or_default() + "\n";
+                let mut snapshot_json = match serde_json::to_string(&initial_snapshot) {
+                    Ok(json) => json,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "Cannot encode initial debug snapshot: {error}"
+                        ));
+                        continue;
+                    }
+                };
+                snapshot_json.push('\n');
                 if writer.write_all(snapshot_json.as_bytes()).await.is_ok() {
                     clients.lock().await.push(writer);
                 }
@@ -940,89 +943,6 @@ impl App {
     pub fn debug_socket_path() -> std::path::PathBuf {
         crate::storage::runtime_dir().join("jcode-debug.sock")
     }
-}
-
-fn cache_ratio_pct(numerator: u64, denominator: u64) -> u8 {
-    if denominator == 0 {
-        0
-    } else {
-        ((numerator as f64 / denominator as f64) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u8
-    }
-}
-
-fn grouped_u64(value: u64) -> String {
-    let raw = value.to_string();
-    let mut grouped = String::with_capacity(raw.len() + raw.len() / 3);
-    for (index, ch) in raw.chars().enumerate() {
-        if index > 0 && (raw.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    grouped
-}
-
-fn trim_decimal_zeros(mut value: String) -> String {
-    if value.contains('.') {
-        while value.ends_with('0') {
-            value.pop();
-        }
-        if value.ends_with('.') {
-            value.pop();
-        }
-    }
-    value
-}
-
-fn compact_count(value: u64) -> String {
-    let Some((unit, suffix)) = [(1_000_000_000_u64, "b"), (1_000_000, "m"), (1_000, "k")]
-        .into_iter()
-        .find(|(unit, _)| value >= *unit)
-    else {
-        return value.to_string();
-    };
-
-    let scaled = value as f64 / unit as f64;
-    let decimals = if scaled >= 10.0 { 1 } else { 2 };
-    format!(
-        "{}{}",
-        trim_decimal_zeros(format!("{scaled:.decimals$}")),
-        suffix
-    )
-}
-
-fn human_count(value: u64) -> String {
-    if value < 1_000 {
-        value.to_string()
-    } else {
-        format!("{} ({})", compact_count(value), grouped_u64(value))
-    }
-}
-
-fn bold_count(value: u64) -> String {
-    human_count(value).to_string()
-}
-
-fn bold_count_usize(value: usize) -> String {
-    bold_count(value as u64)
-}
-
-fn opt_u64(value: Option<u64>) -> String {
-    value.map(human_count).unwrap_or_else(|| "None".to_string())
-}
-
-fn opt_usize(value: Option<usize>) -> String {
-    value
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "None".to_string())
-}
-
-fn opt_string(value: Option<&str>) -> String {
-    value
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "None".to_string())
 }
 
 fn push_cache_signature(
@@ -1105,6 +1025,16 @@ fn push_cache_baseline(lines: &mut Vec<String>, label: &str, baseline: Option<&K
         lines.push(format!("- {}.provider: {}", label, baseline.provider));
         lines.push(format!("- {}.model: {}", label, baseline.model));
         lines.push(format!(
+            "- {}.cache_ttl_secs: {:?}",
+            label, baseline.cache_ttl_secs
+        ));
+        lines.push(format!(
+            "- {}.cache_ttl_is_estimate: {}",
+            label,
+            crate::provider::cache_ttl_is_estimate(&baseline.provider)
+        ));
+
+        lines.push(format!(
             "- {}.upstream_provider: {}",
             label,
             opt_string(baseline.upstream_provider.as_deref())
@@ -1135,26 +1065,31 @@ fn format_cache_stats(app: &App) -> String {
     let read = remote_cache_read.saturating_add(app.token_accounting.total_cache_read_tokens);
     let write = remote_cache_write.saturating_add(app.token_accounting.total_cache_creation_tokens);
     let optimal = app.token_accounting.total_cache_optimal_input_tokens;
-    // `reported` is the aggregate of provider-reported `input_tokens`, which for
-    // split-accounting providers (Anthropic) excludes cached + cache-creation
-    // tokens. Percentages must use the effective prompt size so they stay in
-    // 0-100% instead of clamping at 100%.
-    let effective_reported =
-        crate::tui::info_widget::effective_prompt_tokens(reported, read, write);
-    let read_pct = cache_ratio_pct(read, effective_reported);
-    let write_pct = cache_ratio_pct(write, effective_reported);
-    let optimal_pct = (optimal > 0).then(|| cache_ratio_pct(read, optimal));
+    // Preserve per-request accounting across providers. Legacy history without an
+    // explicit denominator remains unknown rather than guessing from aggregate writes.
+    let effective_reported = remote_usage
+        .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+        .map(|prompt| prompt.saturating_add(app.token_accounting.total_cache_prompt_tokens));
+    let format_pct = |tokens, prompt: Option<u64>| {
+        prompt
+            .filter(|prompt| *prompt > 0)
+            .map(|prompt| format!("{}%", cache_ratio_pct(tokens, prompt)))
+            .unwrap_or_else(|| "unknown (prompt accounting unavailable)".to_string())
+    };
+    let read_pct = format_pct(read, effective_reported);
+    let write_pct = format_pct(write, effective_reported);
+    let optimal_pct =
+        (optimal > 0 && remote_cache_read == 0).then(|| cache_ratio_pct(read, optimal));
     let cache_totals_source = match (
         remote_usage.is_some(),
-        app.token_accounting.total_cache_reported_input_tokens > 0,
+        app.token_accounting.total_cache_prompt_tokens > 0,
     ) {
         (true, true) => "remote_history+client_observed_api_calls",
         (true, false) => "remote_history",
         (false, true) => "client_observed_api_calls",
         (false, false) => "none_yet",
     };
-    let live_cache_telemetry = app.streaming.streaming_input_tokens > 0
-        && !app.kv_cache.current_api_usage_recorded
+    let live_cache_telemetry = !app.kv_cache.current_api_usage_recorded
         && (app.streaming.streaming_cache_read_tokens.is_some()
             || app.streaming.streaming_cache_creation_tokens.is_some());
     let live_reported = if live_cache_telemetry {
@@ -1173,22 +1108,19 @@ fn format_cache_stats(app: &App) -> String {
     } else {
         0
     });
-    let read_pct_including_live = cache_ratio_pct(
-        read_including_live,
+    let live_prompt = if live_cache_telemetry {
         crate::tui::info_widget::effective_prompt_tokens(
-            reported_including_live,
-            read_including_live,
-            write_including_live,
-        ),
-    );
-    let write_pct_including_live = cache_ratio_pct(
-        write_including_live,
-        crate::tui::info_widget::effective_prompt_tokens(
-            reported_including_live,
-            read_including_live,
-            write_including_live,
-        ),
-    );
+            &app.kv_cache_provider_name(),
+            live_reported,
+            app.streaming.streaming_cache_read_tokens.unwrap_or(0),
+            app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+        )
+    } else {
+        0
+    };
+    let prompt_including_live = effective_reported.map(|prompt| prompt.saturating_add(live_prompt));
+    let read_pct_including_live = format_pct(read_including_live, prompt_including_live);
+    let write_pct_including_live = format_pct(write_including_live, prompt_including_live);
     let ttl = if crate::provider::anthropic::is_cache_ttl_1h() {
         "1 hour"
     } else {
@@ -1321,11 +1253,45 @@ fn format_cache_stats(app: &App) -> String {
     lines.push(String::new());
 
     lines.push("Current route / settings".to_string());
-    lines.push(format!("- cache_ttl_setting: {}", ttl));
+    lines.push(format!(
+        "- anthropic_cache_ttl_setting: {} (subsequent requests)",
+        ttl
+    ));
     lines.push(format!("- is_remote: {}", app.is_remote));
     lines.push(format!("- is_replay: {}", app.is_replay));
     lines.push(format!("- current_provider: {}", current_provider));
     lines.push(format!("- current_model: {}", current_model));
+    let route_provider = app.kv_cache_provider_name();
+    let route_ttl = crate::tui::cache_ttl_for_provider_model(&route_provider, Some(&current_model));
+    let retention = match route_ttl {
+        Some(seconds) if crate::provider::cache_ttl_is_estimate(&route_provider) => format!(
+            "{} minutes, provider estimate/minimum, not a guaranteed expiry",
+            seconds / 60
+        ),
+        Some(seconds) => format!("{} minutes", seconds / 60),
+        None => "unknown, provider-managed retention".to_string(),
+    };
+    lines.push(format!("- active_route_cache_retention: {}", retention));
+    let expiry_policy =
+        if route_ttl.is_none() || crate::provider::cache_ttl_is_estimate(&route_provider) {
+            "disabled (retention is estimated or provider-managed)"
+        } else {
+            "explicit TTL only"
+        };
+    lines.push(format!(
+        "- cache_expiry_notification_policy: {}",
+        expiry_policy
+    ));
+    lines.push(format!(
+        "- cache_expiry_notification_active: {}",
+        app.cache_ttl_status()
+            .is_some_and(|info| info.expiry_notification_active())
+    ));
+
+    lines.push(
+        "- anthropic_cache_ttl_setting_scope: Anthropic only, does not configure OpenAI retention"
+            .to_string(),
+    );
     lines.push(format!(
         "- upstream_provider: {}",
         opt_string(app.upstream_provider.as_deref())
@@ -1422,15 +1388,23 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- effective_prompt_tokens (input+read+creation for split providers): {}",
-        bold_count(effective_reported)
+        effective_reported
+            .map(bold_count)
+            .unwrap_or_else(|| "unknown (legacy history lacks per-request accounting)".to_string())
     ));
     lines.push(format!(
-        "- cache_read_pct_of_effective_prompt: {}%",
+        "- cache_read_pct_of_effective_prompt: {}",
         read_pct
     ));
     lines.push(format!(
-        "- cache_write_pct_of_effective_prompt: {}%",
+        "- cache_write_pct_of_effective_prompt: {}",
         write_pct
+    ));
+    lines.push(format!(
+        "- effective_prompt_tokens_including_unrecorded_live: {}",
+        prompt_including_live
+            .map(bold_count)
+            .unwrap_or_else(|| "unknown".to_string())
     ));
     lines.push(format!(
         "- total_cache_reported_input_tokens_including_unrecorded_live: {}",
@@ -1445,11 +1419,11 @@ fn format_cache_stats(app: &App) -> String {
         bold_count(write_including_live)
     ));
     lines.push(format!(
-        "- cache_read_pct_of_effective_prompt_including_unrecorded_live: {}%",
+        "- cache_read_pct_of_effective_prompt_including_unrecorded_live: {}",
         read_pct_including_live
     ));
     lines.push(format!(
-        "- cache_write_pct_of_effective_prompt_including_unrecorded_live: {}%",
+        "- cache_write_pct_of_effective_prompt_including_unrecorded_live: {}",
         write_pct_including_live
     ));
     lines.push(format!(
@@ -1641,109 +1615,9 @@ fn format_cache_stats(app: &App) -> String {
     lines.join("\n")
 }
 
-/// Build the `/skills` report: currently loaded skills (marking the active one)
-/// plus the curated list of jcode-endorsed skills (marking which are installed).
-fn build_skills_report(app: &App) -> String {
-    let mut out = String::new();
-
-    let active = app.active_skill().map(|s| s.to_string());
-
-    // Loaded skills. In remote mode we only have names; locally we have full
-    // skill metadata (description + path).
-    out.push_str("Loaded skills\n");
-    if app.is_remote && !app.remote_skills.is_empty() {
-        let mut names = app.remote_skills.clone();
-        names.sort();
-        for name in &names {
-            let marker = if active.as_deref() == Some(name.as_str()) {
-                " (active)"
-            } else {
-                ""
-            };
-            out.push_str(&format!("- /{}{}\n", name, marker));
-        }
-    } else {
-        let snapshot = app.current_skills_snapshot();
-        let mut skills = snapshot.list();
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
-        if skills.is_empty() {
-            out.push_str(
-                "- none loaded\n  Add skills under ~/.jcode/skills/<name>/SKILL.md or ./.jcode/skills/<name>/SKILL.md\n",
-            );
-        } else {
-            for skill in skills {
-                let marker = if active.as_deref() == Some(skill.name.as_str()) {
-                    " (active)"
-                } else {
-                    ""
-                };
-                out.push_str(&format!("- /{}{}\n", skill.name, marker));
-                out.push_str(&format!("    {}\n", skill.description));
-                out.push_str(&format!("    path: {}\n", skill.path.display()));
-            }
-        }
-    }
-
-    // Endorsed skills, marking which are installed. Build the installed set in a
-    // remote-aware way (the inherent `available_skills()` ignores remote skills).
-    let installed: std::collections::HashSet<String> =
-        if app.is_remote && !app.remote_skills.is_empty() {
-            app.remote_skills.iter().cloned().collect()
-        } else {
-            app.current_skills_snapshot()
-                .list()
-                .iter()
-                .map(|s| s.name.clone())
-                .collect()
-        };
-    out.push_str("\nEndorsed skills (recommended by jcode)\n");
-    // Group by category, preserving first-seen category order.
-    let mut category_order: Vec<&str> = Vec::new();
-    for endorsed in crate::skill::endorsed_skills() {
-        if !category_order.contains(&endorsed.category) {
-            category_order.push(endorsed.category);
-        }
-    }
-    for category in category_order {
-        let installed_in_category = crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category && installed.contains(e.name))
-            .count();
-        let total_in_category = crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category)
-            .count();
-        out.push_str(&format!(
-            "\n  {} ({}/{} installed)\n",
-            category, installed_in_category, total_in_category
-        ));
-        for endorsed in crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category)
-        {
-            let is_installed = installed.contains(endorsed.name);
-            let status = if is_installed {
-                "installed"
-            } else {
-                "not installed"
-            };
-            out.push_str(&format!("  - /{} [{}]\n", endorsed.name, status));
-            out.push_str(&format!("      {}\n", endorsed.description));
-            out.push_str(&format!("      source: {}\n", endorsed.source));
-            if !is_installed && let Some(install) = endorsed.install {
-                out.push_str(&format!("      install: {}\n", install));
-            }
-        }
-    }
-
-    out.push_str("\nActivate a skill by typing its slash command (e.g. /optimization).\n");
-    out.push_str("Manage skills with the skill_manage tool (list/load/read/reload).\n");
-    out.push_str(
-        "NVIDIA CUDA-X skills come from the official catalog at https://github.com/NVIDIA/skills.\n",
-    );
-
-    out.trim_end().to_string()
-}
+#[path = "state_ui_skills_report.rs"]
+mod skills_report;
+use skills_report::build_skills_report;
 
 pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/skills" {
@@ -1755,6 +1629,54 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             DisplayMessage::system(build_skills_report(app)).with_title("Skills"),
         );
         app.set_status_notice("Skills");
+        return true;
+    }
+
+    if trimmed == "/id" {
+        use crate::tui::TuiState;
+
+        let client_name = TuiState::session_display_name(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unnamed".to_string());
+        let session_id = TuiState::current_session_id(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let server_name = if app.is_remote {
+            TuiState::server_display_name(app).unwrap_or_else(|| "connected server".to_string())
+        } else {
+            "local (in-process)".to_string()
+        };
+        let mode = if crate::tui::is_ssh_remote() {
+            "ssh-remote"
+        } else if app.is_remote {
+            "remote/shared-server"
+        } else {
+            "local/in-process"
+        };
+        let client_version = jcode_build_meta::version();
+
+        let mut clipboard_text = format!(
+            "client: {client_name}\nsession_id: {session_id}\nserver: {server_name}\nmode: {mode}\nclient_version: {client_version}"
+        );
+        if app.is_remote
+            && let Some(server_version) = app.remote_server_version.as_deref()
+        {
+            clipboard_text.push_str(&format!("\nserver_version: {server_version}"));
+        }
+
+        let copied = super::helpers::copy_to_clipboard(&clipboard_text);
+        let content = if copied {
+            format!("{clipboard_text}\n(copied to clipboard)")
+        } else {
+            clipboard_text
+        };
+
+        app.push_display_message(DisplayMessage::system(content).with_title("Identity"));
+        app.set_status_notice(if copied {
+            "Copied ID info to clipboard"
+        } else {
+            "Session ID info"
+        });
         return true;
     }
 
@@ -1812,7 +1734,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/cache" || trimmed.starts_with("/cache ") {
         let arg = trimmed.strip_prefix("/cache").unwrap_or("").trim();
         match arg {
-            "stats" | "status" => {
+            "" | "stats" | "status" => {
                 app.push_display_message(DisplayMessage {
                     role: "usage".to_string(),
                     content: format_cache_stats(app),
@@ -1823,32 +1745,27 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                 });
                 app.set_status_notice("Cache stats");
             }
-            "1h" | "1hour" | "extended" => {
-                crate::provider::anthropic::set_cache_ttl_1h(true);
-                app.push_display_message(DisplayMessage::system(
-                    "Cache TTL set to 1 hour. Cache writes cost 2x base input tokens.".to_string(),
-                ));
-            }
-            "5m" | "5min" | "default" | "reset" => {
-                crate::provider::anthropic::set_cache_ttl_1h(false);
-                app.push_display_message(DisplayMessage::system(
-                    "Cache TTL set to 5 minutes.".to_string(),
-                ));
-            }
-            "" => {
-                let current = crate::provider::anthropic::is_cache_ttl_1h();
-                let new_state = !current;
-                crate::provider::anthropic::set_cache_ttl_1h(new_state);
-                let msg = if new_state {
-                    "Cache TTL toggled to 1 hour. Cache writes cost 2x base input tokens.\nUse /cache 5m to revert."
-                } else {
-                    "Cache TTL toggled to 5 minutes.\nUse /cache 1h to extend."
-                };
-                app.push_display_message(DisplayMessage::system(msg.to_string()));
+            "extend" | "1h" | "1hour" | "extended" | "5m" | "5min" | "default" | "reset" => {
+                let enabled = !matches!(arg, "5m" | "5min" | "default" | "reset");
+                match crate::config::Config::set_anthropic_cache_ttl_1h(enabled) {
+                    Ok(()) => {
+                        let message = if enabled {
+                            "Saved Anthropic cache TTL: 1 hour, including future sessions. Cache writes cost 2x base input tokens.\nApplies to subsequent requests, not already-written cache entries. Use /cache 5m to revert."
+                        } else {
+                            "Saved Anthropic cache TTL: 5 minutes, including future sessions. Applies to subsequent requests. Use /cache extend for 1 hour."
+                        };
+                        app.push_display_message(DisplayMessage::system(format!(
+                            "{message}\nOpenAI cache retention is provider/model-managed and is not changed by this setting."
+                        )));
+                    }
+                    Err(error) => app.push_display_message(DisplayMessage::error(format!(
+                        "Could not save cache preference: {error}"
+                    ))),
+                }
             }
             _ => {
                 app.push_display_message(DisplayMessage::error(
-                    "Usage: /cache (toggle), /cache stats, /cache 1h (1 hour), /cache 5m (default)"
+                    "Usage: /cache or /cache stats (report), /cache extend (save Anthropic 1 hour), /cache 5m (save Anthropic 5 minutes)"
                         .to_string(),
                 ));
             }

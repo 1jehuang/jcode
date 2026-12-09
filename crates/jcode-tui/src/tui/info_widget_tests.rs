@@ -3,23 +3,60 @@ use super::{
     Margins, MemoryActivity, MemoryEvent, MemoryEventKind, MemoryInfo, MemoryState, PipelineState,
     StepStatus, SwarmInfo, UsageInfo, UsageProvider, WidgetKind, calculate_placements,
     calculate_widget_height, effective_prompt_tokens, occasional_status_tip,
-    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_model_widget,
-    render_todos_compact, render_todos_expanded, render_todos_widget, render_usage_compact,
-    render_usage_widget, swarm_plan_todos, truncate_smart,
+    render_kv_cache_widget, render_memory_compact, render_memory_widget, render_usage_compact,
+    render_usage_widget,
 };
 use crate::protocol::SwarmMemberStatus;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
+#[path = "info_widget_runtime_tests.rs"]
+mod runtime_tests;
+
+fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
+    lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn widget_selection_has_no_plan_or_todo_variants() {
+    let names: Vec<_> = WidgetKind::all_by_priority()
+        .iter()
+        .map(|kind| kind.as_str())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.contains("todo") || name.contains("plan"))
+    );
+    for retained in ["overview", "memory", "swarm", "background", "usage", "git"] {
+        assert!(
+            names.contains(&retained),
+            "missing non-plan widget {retained}"
+        );
+    }
+}
+
 #[test]
 fn effective_prompt_tokens_handles_split_and_subset_accounting() {
     // Anthropic-style split accounting: `input` is only the uncached remainder,
     // so cache_read pushed beyond input means the true prompt is the sum.
-    assert_eq!(effective_prompt_tokens(2449, 19499, 684), 22632);
+    assert_eq!(
+        effective_prompt_tokens("anthropic", 2449, 19499, 684),
+        22632
+    );
     // OpenAI-style subset accounting: cached tokens are inside `input`.
-    assert_eq!(effective_prompt_tokens(10000, 6000, 0), 10000);
+    assert_eq!(effective_prompt_tokens("openai", 10000, 6000, 0), 10000);
     // No cache telemetry at all behaves like a plain input count.
-    assert_eq!(effective_prompt_tokens(5000, 0, 0), 5000);
+    assert_eq!(effective_prompt_tokens("openai", 5000, 0, 0), 5000);
 }
 
 #[test]
@@ -28,6 +65,7 @@ fn cache_hit_ratio_uses_effective_prompt_for_split_providers() {
     // clamped the ratio to 100%.
     let cache = CacheHitInfo {
         reported_input_tokens: 2449,
+        prompt_tokens: Some(22632),
         read_tokens: 19499,
         creation_tokens: 684,
         ..Default::default()
@@ -35,13 +73,6 @@ fn cache_hit_ratio_uses_effective_prompt_for_split_providers() {
     // 19499 / (2449 + 19499 + 684) = 0.8616...
     let ratio = cache.hit_ratio().expect("ratio");
     assert!((ratio - 0.8616).abs() < 0.01, "ratio was {ratio}");
-}
-
-#[test]
-fn truncate_smart_handles_unicode() {
-    let s = "eagle running - keep going";
-    let out = truncate_smart(s, 15);
-    assert_eq!(out, "eagle runnin...");
 }
 
 #[test]
@@ -59,6 +90,8 @@ fn kv_cache_widget_shows_session_hit_ratio() {
     let data = InfoWidgetData {
         cache_hit_info: Some(CacheHitInfo {
             reported_input_tokens: 20_000,
+            prompt_tokens: Some(38_000),
+            last_prompt_tokens: Some(10_000),
             read_tokens: 15_000,
             creation_tokens: 3_000,
             optimal_input_tokens: 16_667,
@@ -77,536 +110,113 @@ fn kv_cache_widget_shows_session_hit_ratio() {
     };
 
     assert!(data.has_data_for(WidgetKind::KvCache));
-    let lines = render_kv_cache_widget(&data, Rect::new(0, 0, 40, 5));
-    let text = lines_text(&lines);
+    assert!(!WidgetKind::all_by_priority().contains(&WidgetKind::KvCache));
+    let overview = super::render_overview_framed(&data, Rect::new(0, 0, 60, 30));
+    if let Some(overview) = overview {
+        assert!(!lines_text(&overview.all_lines()).contains("KV cache"));
+    }
+    let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 40, 5));
+    let text = lines_text(&framed.all_lines());
 
-    assert_eq!(lines.len(), 4);
-    assert!(text.contains("KV cache:"));
-    assert!(text.contains("yield "));
+    // Body: the rates line plus one miss row. Headline and totals ride the border.
+    assert_eq!(framed.lines.len(), 2);
+    assert!(text.contains("KV cache"));
+    assert!(text.contains("yield"));
     assert!(text.contains("90%"));
     assert!(text.contains("last "));
     assert!(text.contains("94%"));
     assert!(text.contains("session "));
     assert!(text.contains("39%"));
-    assert!(text.contains("miss attribution"));
-    assert!(text.contains("69k missed total"));
+    assert!(text.contains("69k\n missed"), "{text}");
     assert!(text.contains("20>"));
     assert!(text.contains("69k miss"));
     assert!(text.contains("provider switch"));
 }
 
 #[test]
-fn todos_widgets_show_item_and_aggregate_confidence() {
-    let data = InfoWidgetData {
-        todos: vec![
-            crate::todo::TodoItem {
-                group: None,
-                id: "todo-1".to_string(),
-                content: "Validate confidence UI".to_string(),
-                status: "in_progress".to_string(),
-                priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-            },
-            crate::todo::TodoItem {
-                group: None,
-                id: "todo-2".to_string(),
-                content: "Ship completed item".to_string(),
-                status: "completed".to_string(),
-                priority: "medium".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(70)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(95)),
-                confidence_history: Vec::new(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-            },
-        ],
+fn kv_cache_without_reuse_baseline_shows_observed_hit_rate() {
+    let cache = CacheHitInfo {
+        prompt_tokens: Some(100_000),
+        read_tokens: 4_000,
+        last_prompt_tokens: Some(100_000),
+        last_read_tokens: Some(4_000),
         ..Default::default()
     };
-
-    let normal_text = lines_text(&render_todos_widget(&data, Rect::new(0, 0, 80, 8)));
-    assert!(normal_text.contains("plausible"));
-    assert!(normal_text.contains("plausible"));
-    assert!(normal_text.contains("plausible"));
-
-    let expanded_text = lines_text(&render_todos_expanded(&data, Rect::new(0, 0, 80, 8)));
-    assert!(expanded_text.contains("plausible"));
-    assert!(expanded_text.contains("plausible"));
-    assert!(expanded_text.contains("plausible"));
-
-    let compact_text = lines_text(&render_todos_compact(&data, Rect::new(0, 0, 80, 2)));
-    assert!(compact_text.contains("plausible"));
+    let data = InfoWidgetData {
+        cache_hit_info: Some(cache.clone()),
+        ..Default::default()
+    };
+    let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 50, 5));
+    let text = lines_text_concat(&framed.all_lines());
+    assert!(text.contains("4% hit"), "{text}");
+    assert!(!text.contains("priming"), "{text}");
+    let compact = lines_text_concat(&[super::render_kv_cache_summary_line(&cache)]);
+    assert!(compact.contains("hit 4%"), "{compact}");
+    assert!(compact.contains("last 4%"), "{compact}");
+    assert!(!compact.contains("priming"), "{compact}");
 }
 
 #[test]
-fn todos_widgets_render_group_headers_when_groups_present() {
-    let mk = |group: Option<&str>, id: &str, status: &str| crate::todo::TodoItem {
-        group: group.map(|g| g.to_string()),
-        id: id.to_string(),
-        content: format!("task {id}"),
-        status: status.to_string(),
-        priority: "medium".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
-        completion_confidence: None,
-        confidence_history: Vec::new(),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-    };
-    let data = InfoWidgetData {
-        todos: vec![
-            mk(Some("optimize rendering"), "a", "completed"),
-            mk(Some("optimize rendering"), "b", "in_progress"),
-            mk(Some("fix scrollback"), "c", "pending"),
-            mk(None, "d", "pending"),
-        ],
+fn openai_limit_reached_overrides_nonexhausted_usage_windows() {
+    let usage = UsageInfo {
+        provider: UsageProvider::OpenAI,
+        primary_limit_label: Some("5-hour".to_string()),
+        five_hour: 0.18,
+        secondary_limit_label: Some("Weekly".to_string()),
+        seven_day: 0.03,
+        available: true,
+        limit_reached: true,
         ..Default::default()
     };
-
-    let expanded = lines_text_concat(&render_todos_expanded(&data, Rect::new(0, 0, 80, 14)));
-    // Group headers appear with per-group progress counters, first-seen order,
-    // and the ungrouped bucket renders under "Other".
-    assert!(expanded.contains("optimize rendering"), "{expanded}");
-    assert!(expanded.contains("1/2"), "{expanded}");
-    assert!(
-        expanded.contains("1/2 · confidence plausible"),
-        "group confidence missing: {expanded}"
-    );
-    assert!(expanded.contains("fix scrollback"), "{expanded}");
-    assert!(expanded.contains("Other"), "{expanded}");
-    let opt_idx = expanded.find("optimize rendering").unwrap();
-    let fix_idx = expanded.find("fix scrollback").unwrap();
-    let other_idx = expanded.find("Other").unwrap();
-    assert!(opt_idx < fix_idx, "first-seen group order: {expanded}");
-    assert!(fix_idx < other_idx, "ungrouped bucket last: {expanded}");
+    assert_usage_limit_warning(usage);
 }
 
 #[test]
-fn task_group_headers_render_their_own_weighted_confidence() {
-    let mk = |group: &str, id: &str, priority: &str, confidence: u8| crate::todo::TodoItem {
-        group: Some(group.to_string()),
-        id: id.to_string(),
-        content: format!("task {id}"),
-        status: "pending".to_string(),
-        priority: priority.to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(confidence)),
-        completion_confidence: None,
-        confidence_history: Vec::new(),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-    };
-    let data = InfoWidgetData {
-        todos: vec![
-            mk("high confidence", "a", "high", 100),
-            mk("high confidence", "b", "low", 40),
-            mk("lower confidence", "c", "medium", 60),
-        ],
+fn openai_limit_reached_without_snapshot_or_windows_is_visible() {
+    let usage = UsageInfo {
+        provider: UsageProvider::OpenAI,
+        limit_reached: true,
         ..Default::default()
     };
+    assert!(!usage.available);
+    assert_usage_limit_warning(usage);
+}
 
-    for text in [
-        lines_text_concat(&render_todos_widget(&data, Rect::new(0, 0, 90, 10))),
-        lines_text_concat(&render_todos_expanded(&data, Rect::new(0, 0, 90, 14))),
-    ] {
-        assert!(
-            text.contains("high confidence 0/2 · confidence plausible"),
-            "weighted group confidence missing: {text}"
-        );
-        assert!(
-            text.contains("lower confidence 0/1 · confidence plausible"),
-            "group-scoped confidence missing: {text}"
-        );
+#[test]
+fn usage_limit_reached_defaults_to_false() {
+    assert!(!UsageInfo::default().limit_reached);
+}
+
+fn assert_usage_limit_warning(usage: UsageInfo) {
+    assert_eq!(usage.max_usage_pct(), 100);
+    let data = InfoWidgetData {
+        usage_info: Some(usage.clone()),
+        ..Default::default()
+    };
+    assert!(data.has_data_for(WidgetKind::UsageLimits));
+    for display_used in [false, true] {
+        let data = InfoWidgetData {
+            usage_display_used: display_used,
+            ..data.clone()
+        };
+        let expanded = render_usage_widget(&data, Rect::new(0, 0, 40, 4));
+        let compact = render_usage_compact(&usage, 40, display_used);
+        let overview = super::render_sections(&data, Rect::new(0, 0, 40, 10), None);
+        for text in [
+            lines_text(&expanded.all_lines()),
+            lines_text(&compact),
+            lines_text(&overview),
+        ] {
+            assert!(text.contains("Usage limit reached"), "{text}");
+            assert!(!text.contains('%'), "{text}");
+            assert!(!text.contains('▰') && !text.contains('▱'), "{text}");
+            assert!(!text.contains("Usage unavailable"), "{text}");
+        }
     }
 }
 
 #[test]
-fn todos_widgets_stay_flat_without_groups() {
-    let mk = |id: &str, status: &str| crate::todo::TodoItem {
-        group: None,
-        id: id.to_string(),
-        content: format!("task {id}"),
-        status: status.to_string(),
-        priority: "medium".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
-        completion_confidence: None,
-        confidence_history: Vec::new(),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-    };
-    let data = InfoWidgetData {
-        todos: vec![mk("a", "completed"), mk("b", "pending")],
-        ..Default::default()
-    };
-    let expanded = lines_text(&render_todos_expanded(&data, Rect::new(0, 0, 80, 14)));
-    assert!(!expanded.contains("Other"), "no group bucket: {expanded}");
-}
-
-#[test]
-fn todos_widget_renders_exact_pips_for_small_lists() {
-    let mk = |status: &str| crate::todo::TodoItem {
-        group: None,
-        id: status.to_string(),
-        content: format!("item {status}"),
-        status: status.to_string(),
-        priority: "medium".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
-        completion_confidence: None,
-        confidence_history: Vec::new(),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-    };
-    let data = InfoWidgetData {
-        todos: vec![
-            mk("completed"),
-            mk("completed"),
-            mk("in_progress"),
-            mk("pending"),
-        ],
-        ..Default::default()
-    };
-
-    let lines = render_todos_widget(&data, Rect::new(0, 0, 80, 8));
-    let header = lines_text(&lines[..1]);
-    // Exact 1:1 pips on the header: 2 done + 1 active render as filled ●,
-    // 1 open renders as hollow ○. (Active is full amber, not half.)
-    assert_eq!(
-        header.matches('●').count(),
-        3,
-        "expected 3 filled pips: {header}"
-    );
-    assert_eq!(
-        header.matches('○').count(),
-        1,
-        "expected 1 open pip: {header}"
-    );
-    assert!(
-        !header.contains('◐'),
-        "active pip should be full, not half: {header}"
-    );
-    // The old block bar should be gone everywhere.
-    let all = lines_text(&lines);
-    assert!(!all.contains('█'), "old block bar should be gone: {all}");
-    assert!(!all.contains('░'), "old empty bar should be gone: {all}");
-}
-
-fn plan_item(id: &str, status: &str) -> crate::plan::PlanItem {
-    crate::plan::PlanItem {
-        content: format!("task {id}"),
-        status: status.to_string(),
-        priority: "medium".to_string(),
-        id: id.to_string(),
-        subsystem: None,
-        file_scope: Vec::new(),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-    }
-}
-
-#[test]
-fn swarm_plan_todos_normalizes_scheduler_statuses() {
-    let items = vec![
-        plan_item("a", "running"),
-        plan_item("b", "running_stale"),
-        plan_item("c", "done"),
-        plan_item("d", "completed"),
-        plan_item("e", "failed"),
-        plan_item("f", "stopped"),
-        plan_item("g", "crashed"),
-        plan_item("h", "queued"),
-        plan_item("i", "ready"),
-        plan_item("j", "blocked"),
-        plan_item("k", "pending"),
-        plan_item("l", "in_progress"),
-        plan_item("m", "weird_custom_status"),
-    ];
-    let todos = swarm_plan_todos(&items);
-    let status_of = |id: &str| {
-        todos
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.status.clone())
-            .unwrap()
-    };
-    // Active scheduler states surface as in_progress (▶ amber, sorts first).
-    assert_eq!(status_of("a"), "in_progress");
-    assert_eq!(status_of("b"), "in_progress");
-    // Terminal success maps onto completed (✓).
-    assert_eq!(status_of("c"), "completed");
-    assert_eq!(status_of("d"), "completed");
-    // Terminal failure maps onto cancelled (✗) instead of an open circle.
-    assert_eq!(status_of("e"), "cancelled");
-    assert_eq!(status_of("f"), "cancelled");
-    assert_eq!(status_of("g"), "cancelled");
-    // Runnable / blocked states render as pending (○).
-    assert_eq!(status_of("h"), "pending");
-    assert_eq!(status_of("i"), "pending");
-    assert_eq!(status_of("j"), "pending");
-    // Statuses the todo renderer already understands pass through.
-    assert_eq!(status_of("k"), "pending");
-    assert_eq!(status_of("l"), "in_progress");
-    // Arbitrary strings pass through unchanged (rendered as open ○).
-    assert_eq!(status_of("m"), "weird_custom_status");
-}
-
-#[test]
-fn swarm_plan_todos_preserve_blockers_and_assignee_and_flow_to_renderer() {
-    let mut blocked = plan_item("audit-x", "queued");
-    blocked.blocked_by = vec!["audit-y".to_string()];
-    let mut running = plan_item("audit-y", "running");
-    running.assigned_to = Some("worker-1".to_string());
-    let items = vec![blocked, running];
-
-    let todos = swarm_plan_todos(&items);
-    assert_eq!(todos[0].blocked_by, vec!["audit-y".to_string()]);
-    assert_eq!(todos[1].assigned_to.as_deref(), Some("worker-1"));
-
-    let data = InfoWidgetData {
-        todos,
-        ..Default::default()
-    };
-    let text = lines_text(&render_todos_expanded(&data, Rect::new(0, 0, 80, 14)));
-    // Blocked items get the dependency marker and suffix.
-    assert!(text.contains("⊳"), "blocked glyph missing: {text}");
-    assert!(text.contains("(blocked)"), "blocked suffix missing: {text}");
-    // The running item sorts first as in_progress.
-    let running_idx = text.find("task audit-y").unwrap();
-    let blocked_idx = text.find("task audit-x").unwrap();
-    assert!(running_idx < blocked_idx, "active-first order: {text}");
-}
-
-#[test]
-fn swarm_plan_running_items_render_before_completed_in_large_plans() {
-    // 120-item deep plan: 100 completed, 1 running near the end, rest queued.
-    // The running item must be visible in the small line budget instead of
-    // hiding behind the "+N more" footer.
-    let mut items: Vec<crate::plan::PlanItem> = (0..100)
-        .map(|i| plan_item(&format!("done-{i}"), "completed"))
-        .collect();
-    items.push(plan_item("hot-task", "running"));
-    for i in 0..19 {
-        items.push(plan_item(&format!("queued-{i}"), "queued"));
-    }
-
-    let data = InfoWidgetData {
-        todos: swarm_plan_todos(&items),
-        ..Default::default()
-    };
-    let text = lines_text(&render_todos_widget(&data, Rect::new(0, 0, 60, 8)));
-    assert!(
-        text.contains("task hot-task"),
-        "running plan item should be visible in the budgeted list: {text}"
-    );
-    assert!(text.contains("+"), "footer summarizes the rest: {text}");
-}
-
-#[test]
-fn todo_widget_header_says_plan_when_showing_swarm_plan_projection() {
-    let items = vec![plan_item("a", "running"), plan_item("b", "queued")];
-    let plan_data = InfoWidgetData {
-        todos: swarm_plan_todos(&items),
-        todos_are_swarm_plan: true,
-        ..Default::default()
-    };
-    for text in [
-        lines_text(&render_todos_widget(&plan_data, Rect::new(0, 0, 60, 8))),
-        lines_text(&render_todos_expanded(&plan_data, Rect::new(0, 0, 60, 14))),
-        lines_text(&render_todos_compact(&plan_data, Rect::new(0, 0, 60, 3))),
-    ] {
-        assert!(text.contains("Plan"), "plan header missing: {text}");
-        assert!(!text.contains("Todos"), "plan must not claim Todos: {text}");
-    }
-
-    let todo_data = InfoWidgetData {
-        todos: swarm_plan_todos(&items),
-        todos_are_swarm_plan: false,
-        ..Default::default()
-    };
-    let text = lines_text(&render_todos_widget(&todo_data, Rect::new(0, 0, 60, 8)));
-    assert!(text.contains("Todos"), "todos header missing: {text}");
-}
-
-fn todo_item(id: &str, content: &str, status: &str, group: Option<&str>) -> crate::todo::TodoItem {
-    crate::todo::TodoItem {
-        content: content.to_string(),
-        status: status.to_string(),
-        priority: "medium".to_string(),
-        id: id.to_string(),
-        group: group.map(|g| g.to_string()),
-        blocked_by: Vec::new(),
-        assigned_to: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
-        completion_confidence: None,
-        confidence_history: Vec::new(),
-    }
-}
-
-/// Join spans without separators so assertions can match text that spans
-/// multiple styled segments (e.g. "loop " + "85%").
-fn lines_text_concat(lines: &[ratatui::text::Line<'_>]) -> String {
-    lines
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[test]
-fn flat_todo_list_shows_feedback_loop_assessments_on_header_in_all_widget_sizes() {
-    let data = InfoWidgetData {
-        todos: vec![
-            todo_item("a", "optimize grep", "in_progress", None),
-            todo_item("b", "add bench", "pending", None),
-        ],
-        todo_goals: vec![crate::todo::TodoGoal {
-            group: None,
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(85)),
-            feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
-            feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    for text in [
-        lines_text_concat(&render_todos_widget(&data, Rect::new(0, 0, 70, 8))),
-        lines_text_concat(&render_todos_expanded(&data, Rect::new(0, 0, 70, 14))),
-        lines_text_concat(&render_todos_compact(&data, Rect::new(0, 0, 70, 3))),
-    ] {
-        assert!(
-            text.contains("loop strong/representative/main_paths"),
-            "loop suffix missing: {text}"
-        );
-    }
-}
-
-#[test]
-fn grouped_todos_show_closed_feedback_loop_on_their_group_headers() {
-    let data = InfoWidgetData {
-        todos: vec![
-            todo_item("a", "speed up search", "in_progress", Some("optimize grep")),
-            todo_item("b", "sketch layout", "pending", Some("onboarding design")),
-        ],
-        todo_goals: vec![
-            crate::todo::TodoGoal {
-                group: Some("optimize grep".to_string()),
-                closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(90)),
-                ..Default::default()
-            },
-            crate::todo::TodoGoal {
-                group: Some("onboarding design".to_string()),
-                closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(20)),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    for text in [
-        lines_text_concat(&render_todos_widget(&data, Rect::new(0, 0, 70, 10))),
-        lines_text_concat(&render_todos_expanded(&data, Rect::new(0, 0, 70, 14))),
-    ] {
-        assert!(text.contains("loop strong"), "group loop missing: {text}");
-        assert!(text.contains("loop weak"), "low group loop missing: {text}");
-    }
-}
-
-#[test]
-fn todos_without_goals_render_no_loop_suffix() {
-    let data = InfoWidgetData {
-        todos: vec![todo_item("a", "do a thing", "pending", None)],
-        ..Default::default()
-    };
-    for text in [
-        lines_text_concat(&render_todos_widget(&data, Rect::new(0, 0, 70, 8))),
-        lines_text_concat(&render_todos_expanded(&data, Rect::new(0, 0, 70, 14))),
-        lines_text_concat(&render_todos_compact(&data, Rect::new(0, 0, 70, 3))),
-    ] {
-        assert!(!text.contains("loop "), "unexpected loop suffix: {text}");
-    }
-}
-
-#[test]
-fn loop_suffix_renders_safely_at_tiny_sizes() {
-    let data = InfoWidgetData {
-        todos: vec![todo_item(
-            "a",
-            "very long content that will need truncation 汉字 emoji 🚀",
-            "in_progress",
-            Some("a very long group name that must truncate"),
-        )],
-        todo_goals: vec![crate::todo::TodoGoal {
-            group: Some("a very long group name that must truncate".to_string()),
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(100)),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    for (w, h) in [(0, 0), (1, 1), (5, 2), (12, 4), (200, 50)] {
-        let rect = Rect::new(0, 0, w, h);
-        let _ = render_todos_widget(&data, rect);
-        let _ = render_todos_expanded(&data, rect);
-        let _ = render_todos_compact(&data, rect);
-    }
-}
-
-#[test]
-fn swarm_plan_gate_items_render_like_normal_items() {
-    // Deep-mode critique gates share the plan item shape; only the id differs.
-    let mut gate = plan_item("explore-root::gate", "queued");
-    gate.content = "Critique the work of 'explore-root' adversarially.".to_string();
-    gate.blocked_by = vec!["explore-root".to_string()];
-    let items = vec![plan_item("explore-root", "running"), gate];
-
-    let data = InfoWidgetData {
-        todos: swarm_plan_todos(&items),
-        ..Default::default()
-    };
-    let text = lines_text(&render_todos_expanded(&data, Rect::new(0, 0, 80, 14)));
-    assert!(text.contains("Critique the work"), "{text}");
-    assert!(text.contains("(blocked)"), "gate blocked on parent: {text}");
-}
-
-#[test]
-fn swarm_plan_todos_render_safely_at_extreme_sizes() {
-    // Panic-safety sweep: long ids, wide glyphs, huge plans, tiny rects.
-    let mut items: Vec<crate::plan::PlanItem> = (0..300)
-        .map(|i| {
-            let mut item = plan_item(
-                &format!("very-long-node-id-{i}::gate::retry::{}", "x".repeat(80)),
-                match i % 5 {
-                    0 => "running",
-                    1 => "completed",
-                    2 => "failed",
-                    3 => "queued",
-                    _ => "blocked",
-                },
-            );
-            item.content = format!("宽字符 emoji 🚀 test {} {}", i, "汉".repeat(40));
-            item.blocked_by = vec!["dep".to_string()];
-            item
-        })
-        .collect();
-    items.push(plan_item("", ""));
-
-    let data = InfoWidgetData {
-        todos: swarm_plan_todos(&items),
-        ..Default::default()
-    };
-    for (w, h) in [(0, 0), (1, 1), (2, 5), (7, 3), (20, 8), (200, 50)] {
-        let rect = Rect::new(0, 0, w, h);
-        let _ = render_todos_widget(&data, rect);
-        let _ = render_todos_expanded(&data, rect);
-        let _ = render_todos_compact(&data, rect);
-    }
-}
-
-#[test]
-fn cost_based_usage_widgets_show_price_and_tokens() {
+fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
     let usage = UsageInfo {
         provider: UsageProvider::CostBased,
         total_cost: 0.01234,
@@ -622,12 +232,17 @@ fn cost_based_usage_widgets_show_price_and_tokens() {
 
     assert!(data.has_data_for(WidgetKind::UsageLimits));
 
-    let expanded_text = lines_text(&render_usage_widget(&data, Rect::new(0, 0, 40, 4)));
-    assert!(expanded_text.contains("$0.0123"));
+    let expanded_text = lines_text(&render_usage_widget(&data, Rect::new(0, 0, 40, 4)).all_lines());
+    assert!(!expanded_text.contains('$'));
+    assert!(
+        crate::tui::ui::input_ui::preview_overscroll_line(&data, 100)
+            .to_string()
+            .contains("$0.0123")
+    );
     assert!(expanded_text.contains("12.3K in + 678 out"));
 
     let compact_text = lines_text(&render_usage_compact(&usage, 40, false));
-    assert!(compact_text.contains("$0.0123"));
+    assert!(!compact_text.contains('$'));
     assert!(compact_text.contains("12.3K in + 678 out"));
 }
 
@@ -676,6 +291,7 @@ fn memory_widget_hides_sidecar_model_when_idle() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 40, 5))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -737,6 +353,7 @@ fn memory_widget_renders_current_cycle_activity() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 40, 8))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -745,13 +362,13 @@ fn memory_widget_renders_current_cycle_activity() {
         .to_lowercase();
 
     assert!(text.contains("7 memories"));
-    assert!(text.contains("find matches"));
-    assert!(text.contains("check relevance"));
+    assert!(text.contains("load memories"));
+    assert!(text.contains("jev relevance"));
     assert!(text.contains("1/3"));
     assert!(text.contains("inject context"));
     assert!(text.contains("update memory"));
     assert!(text.contains("now:"));
-    assert!(text.contains("checking 3 candidate"));
+    assert!(text.contains("jev relevance: 3"));
     assert!(!text.contains("model:"));
     assert!(!text.contains("gpt-5.3"));
     assert!(!text.contains("4 project"));
@@ -792,6 +409,7 @@ fn memory_widget_marks_completed_pipeline_even_when_state_is_idle() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 40, 4))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -837,6 +455,7 @@ fn memory_widget_does_not_stay_done_after_idle_settles() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 50, 6))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -867,6 +486,7 @@ fn memory_widget_never_renders_uppercase_state_badges() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 40, 8))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -874,7 +494,7 @@ fn memory_widget_never_renders_uppercase_state_badges() {
 
     assert!(text.contains("128 memories"), "{text}");
     for badge in [
-        "IDLE", "SEARCH", "VERIFY", "READY", "INJECT", "SAVE", "UPDATE", "TOOL", "DONE", "FAILED",
+        "IDLE", "SEARCH", "JEV", "READY", "INJECT", "SAVE", "UPDATE", "TOOL", "DONE", "FAILED",
         "DISABLED",
     ] {
         assert!(!text.contains(badge), "unexpected badge {badge}: {text}");
@@ -915,6 +535,7 @@ fn memory_widget_uses_distinct_trace_label_when_idle() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 60, 8))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1013,6 +634,7 @@ fn memory_widget_shows_option_a_steps_without_pipeline_object() {
     };
 
     let text = render_memory_widget(&data, Rect::new(0, 0, 40, 8))
+        .all_lines()
         .iter()
         .flat_map(|line| line.spans.iter())
         .map(|span| span.content.as_ref())
@@ -1020,11 +642,11 @@ fn memory_widget_shows_option_a_steps_without_pipeline_object() {
         .join("\n")
         .to_lowercase();
 
-    assert!(text.contains("find matches"), "{text}");
-    assert!(text.contains("check relevance"), "{text}");
+    assert!(text.contains("load memories"), "{text}");
+    assert!(text.contains("jev relevance"), "{text}");
     assert!(text.contains("inject context"), "{text}");
     assert!(text.contains("update memory"), "{text}");
-    assert!(text.contains("checking 3 candidate"), "{text}");
+    assert!(text.contains("jev relevance: 3"), "{text}");
 }
 
 #[test]
@@ -1094,14 +716,25 @@ fn contextual_subgraph_prefers_memory_hub() {
 
 #[test]
 fn overview_requires_multiple_sections() {
-    let one_section = InfoWidgetData {
+    // Status-line facts (model identity) are never an overview section.
+    let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
+        connection_type: Some("websocket".to_string()),
+        queue_mode: Some(true),
+        ..Default::default()
+    };
+    assert!(!identity_only.has_data_for(WidgetKind::Overview));
+    assert!(!identity_only.has_data_for(WidgetKind::ModelInfo));
+
+    let one_section = InfoWidgetData {
+        upstream_provider: Some("upstream".into()),
         ..Default::default()
     };
     assert!(!one_section.has_data_for(WidgetKind::Overview));
 
     let two_sections = InfoWidgetData {
-        model: Some("gpt-test".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1121,7 +754,7 @@ fn overview_widget_is_placed_when_space_allows() {
     }
 
     let data = InfoWidgetData {
-        model: Some("gpt-test".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1157,7 +790,7 @@ fn workspace_widget_has_high_priority_when_enabled() {
             focused_index: Some(0),
             sessions: vec![crate::tui::workspace_map::WorkspaceSessionTile::new("fox")],
         }],
-        model: Some("gpt-test".to_string()),
+        session_name: Some("sauropod".to_string()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1175,127 +808,6 @@ fn workspace_widget_has_high_priority_when_enabled() {
     assert_eq!(
         placements.first().map(|p| p.kind),
         Some(WidgetKind::WorkspaceMap)
-    );
-}
-
-#[test]
-fn model_widget_renders_connection_type() {
-    let data = InfoWidgetData {
-        model: Some("gpt-5.3-codex".to_string()),
-        provider_name: Some("openai".to_string()),
-        connection_type: Some("websocket".to_string()),
-        ..Default::default()
-    };
-    let lines = render_model_widget(&data, Rect::new(0, 0, 40, 10));
-    let text = lines
-        .iter()
-        .flat_map(|line| line.spans.iter())
-        .map(|span| span.content.as_ref())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
-    assert!(text.contains("websocket"));
-}
-
-#[test]
-fn usage_pill_renders_filled_and_empty_segments() {
-    let line = super::render_usage_pill(200_000, 1_000_000, 26);
-    let text: String = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-
-    assert!(text.contains('▰'), "expected filled pill segments: {text}");
-    assert!(text.contains('▱'), "expected empty pill segments: {text}");
-}
-
-#[test]
-fn usage_pill_renders_when_narrow() {
-    let line = super::render_usage_pill(200_000, 1_000_000, 10);
-    let text: String = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-
-    assert!(
-        text.contains('▰') || text.contains('▱'),
-        "narrow bar should still render pill segments: {text}"
-    );
-}
-
-#[test]
-fn context_usage_line_shows_numeric_label_inside_bar() {
-    let line = super::render_context_usage_line("Context", 50_000, 200_000, 40);
-    let text: String = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-
-    assert!(text.contains("Context"), "expected context label: {text}");
-    assert!(
-        text.contains("50k/200k"),
-        "expected inline token label: {text}"
-    );
-}
-
-#[test]
-fn render_context_compact_prefers_observed_token_usage_for_label() {
-    let data = InfoWidgetData {
-        context_info: Some(crate::prompt::ContextInfo {
-            total_chars: 400_000,
-            ..Default::default()
-        }),
-        context_limit: Some(200_000),
-        observed_context_tokens: Some(50_000),
-        ..Default::default()
-    };
-
-    let lines = super::render_context_compact(&data, Rect::new(0, 0, 40, 1));
-    let text: String = lines[0]
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-
-    assert!(
-        text.contains("50k/200k"),
-        "expected observed token count: {text}"
-    );
-    assert!(
-        !text.contains("100k/200k"),
-        "should not fall back to char estimate when observed tokens exist: {text}"
-    );
-}
-
-#[test]
-fn render_context_compact_reports_updating_when_snapshot_is_stale() {
-    let data = InfoWidgetData {
-        context_info_stale: true,
-        context_info: Some(crate::prompt::ContextInfo {
-            total_chars: 400_000,
-            ..Default::default()
-        }),
-        context_limit: Some(200_000),
-        ..Default::default()
-    };
-
-    let lines = super::render_context_compact(&data, Rect::new(0, 0, 40, 1));
-    let text: String = lines[0]
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-
-    assert!(
-        text.contains("updating"),
-        "expected updating marker: {text}"
-    );
-    assert!(
-        !text.contains("100k/200k"),
-        "stale snapshots must not render old usage as current: {text}"
     );
 }
 
@@ -1318,9 +830,8 @@ fn managed_member(id: &str, status: &str, role: Option<&str>) -> SwarmMemberStat
     }
 }
 
-/// With managed members present, the SwarmStatus widget switches to compact
-/// mode: agents tally + node progress bar, and has_data_for admits the
-/// widget into layout.
+/// The legacy renderer remains usable, but managed agents no longer make
+/// the redundant swarm margin widget eligible for layout.
 #[test]
 fn swarm_widget_dock_mode_lists_managed_agents() {
     let data = InfoWidgetData {
@@ -1329,30 +840,188 @@ fn swarm_widget_dock_mode_lists_managed_agents() {
                 managed_member("researcher", "running", Some("coordinator")),
                 managed_member("reviewer", "completed", None),
             ],
-            plan_progress: Some((3, 2, 7)),
             selected: 0,
             ..Default::default()
         }),
         ..Default::default()
     };
-    assert!(data.has_data_for(WidgetKind::SwarmStatus));
+    assert!(!data.has_data_for(WidgetKind::SwarmStatus));
     // Managing agents bumps the dock's effective priority near the top.
     assert!(data.effective_priority(WidgetKind::SwarmStatus) < WidgetKind::SwarmStatus.priority());
 
-    let lines = super::render_swarm_widget(&data, Rect::new(0, 0, 34, 10));
-    let text = lines_text(&lines);
-    assert!(text.contains("1/2 agents"), "got: {text}");
-    assert!(text.contains("nodes 3/7"), "got: {text}");
-    // Second line is the plan progress bar (low-profile underline cells).
-    assert_eq!(lines.len(), 2, "compact widget is exactly two lines");
-    let bar: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+    let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 34, 10));
+    let title = lines_text_concat(framed.title.as_slice());
+    assert!(title.contains("1/2 active"), "got: {title}");
+    let footer = lines_text_concat(framed.footer_right.as_slice());
+    assert!(footer.is_empty(), "plan meter must not render: {footer}");
+    assert!(!lines_text_concat(&framed.lines).contains("2/5"));
+    // One row per agent: working agents before finished ones.
+    assert_eq!(framed.lines.len(), 2, "one row per agent");
+    let rows: Vec<String> = framed
+        .lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(rows[0].contains("★ researcher"), "{rows:?}");
     assert!(
-        bar.chars().all(|c| c == '▁') && !bar.is_empty(),
-        "expected underline bar cells: {bar}"
+        !rows[0].contains("2/5"),
+        "todo progress must not appear on the row: {rows:?}"
     );
-    // Height: summary line + bar (+ borders).
-    let h = calculate_widget_height(WidgetKind::SwarmStatus, &data, 34, 20);
-    assert_eq!(h, 4, "compact height should be 2 content + 2 border: {h}");
+    assert!(rows[1].starts_with("✓ reviewer"), "{rows:?}");
+    for line in &framed.lines {
+        assert!(line.width() <= 34, "row too wide: {rows:?}");
+    }
+    let h = calculate_widget_height(WidgetKind::SwarmStatus, &data, 36, 20);
+    assert_eq!(h, 0, "removed swarm widget must not reserve space");
+}
+
+#[test]
+fn swarm_dock_surfaces_attention_and_collapses_overflow() {
+    let mut failed = managed_member("reviewer", "failed", None);
+    failed.detail = Some("cargo test failed".to_string());
+    let mut members: Vec<_> = (0..8)
+        .map(|i| managed_member(&format!("w{i}"), "completed", None))
+        .collect();
+    members.push(failed);
+    let data = InfoWidgetData {
+        swarm_info: Some(SwarmInfo {
+            managed_members: members,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 40, 20));
+    let first: String = framed.lines[0]
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        first.contains("reviewer") && first.contains("cargo test failed"),
+        "{first}"
+    );
+    assert!(lines_text(framed.title_right.as_slice()).contains("⚠ 1"));
+    assert_eq!(framed.lines.len(), 6, "rows capped");
+    assert!(lines_text(framed.footer.as_slice()).contains("+3 more"));
+    // Tiny sizes never panic or overflow.
+    for (w, h) in [(0, 0), (1, 1), (8, 2), (14, 3)] {
+        let f = super::render_swarm_widget(&data, Rect::new(0, 0, w, h));
+        for line in &f.lines {
+            assert!(line.width() <= usize::from(w), "w={w}");
+        }
+    }
+}
+
+#[test]
+fn swarm_dock_shows_health_without_repeating_todo_activity() {
+    let mut worker = managed_member("blowfish", "running", None);
+    worker.detail = Some("You work across the toolchain and compiler runtime".to_string());
+    worker.todo_items = vec![
+        crate::protocol::SwarmTodoItem {
+            content: "Measure baseline".to_string(),
+            status: "completed".to_string(),
+            tool_intents: Vec::new(),
+        },
+        crate::protocol::SwarmTodoItem {
+            content: "Build the per-step ranking script for rustc passes".to_string(),
+            status: "in_progress".to_string(),
+            tool_intents: Vec::new(),
+        },
+    ];
+    let data = InfoWidgetData {
+        swarm_info: Some(SwarmInfo {
+            managed_members: vec![worker],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let width = 40u16;
+    let framed = super::render_swarm_widget(&data, Rect::new(0, 0, width, 10));
+    let title = lines_text_concat(framed.title.as_slice());
+    assert!(title.starts_with("🐝 1/1 active"), "icon only: {title}");
+    assert!(!title.contains("Swarm"), "no spelled-out label: {title}");
+    let row: String = framed.lines[0]
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        row.contains(crate::id::session_icon("blowfish")),
+        "agent icon: {row}"
+    );
+    assert!(
+        !row.contains("blowfish"),
+        "no spelled-out agent name: {row}"
+    );
+    assert!(row.contains("running"), "lifecycle health: {row}");
+    assert!(
+        !row.contains("You work across"),
+        "no duplicate activity: {row}"
+    );
+    assert!(
+        !row.contains("Build the per-step"),
+        "todo must stay out: {row}"
+    );
+    assert!(
+        !row.contains("...") && !row.contains('…'),
+        "no ellipsis: {row}"
+    );
+    // The compact health row still respects the available display cells.
+    assert!(
+        unicode_width::UnicodeWidthStr::width(row.as_str()) <= usize::from(width),
+        "{row}"
+    );
+}
+
+#[test]
+fn swarm_dock_preserves_messages_blockers_and_quiet_health() {
+    for (status, detail, activity_age, expected) in [
+        (
+            "running",
+            "DM from fox: tests ready",
+            0,
+            "DM from fox: tests ready",
+        ),
+        (
+            "running",
+            "Cross-swarm DM from fox: hello",
+            0,
+            "Cross-swarm DM from fox: hello",
+        ),
+        (
+            "blocked",
+            "Need approval to proceed",
+            0,
+            "Need approval to proceed",
+        ),
+        ("failed", "Tests failed", 0, "Tests failed"),
+        ("running", "Implement parser", 180, "quiet 3m"),
+        ("completed", "Implement parser", 180, "completed"),
+    ] {
+        let mut worker = managed_member("fox", status, None);
+        worker.detail = Some(detail.to_string());
+        worker.runtime.activity_age_secs = Some(activity_age);
+        let data = InfoWidgetData {
+            swarm_info: Some(SwarmInfo {
+                managed_members: vec![worker],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 80, 5));
+        let row = lines_text_concat(&framed.lines);
+        assert!(row.contains(expected), "{status}: {row}");
+        assert!(!row.contains("streaming some work"), "{row}");
+        for width in [0, 1, 8, 14, 24] {
+            let narrow = super::render_swarm_widget(&data, Rect::new(0, 0, width, 5));
+            assert!(
+                narrow
+                    .lines
+                    .iter()
+                    .all(|line| line.width() <= width as usize)
+            );
+        }
+    }
 }
 
 /// Without managed members the legacy session-list rendering is preserved and
@@ -1419,10 +1088,10 @@ fn swarm_widget_renders_member_roles_and_details() {
         ..Default::default()
     };
 
-    let text = lines_text(&super::render_swarm_widget(&data, Rect::new(0, 0, 80, 4)));
+    let text = lines_text(&super::render_swarm_widget(&data, Rect::new(0, 0, 80, 4)).all_lines());
 
     assert!(text.contains("3s"), "got: {text}");
-    assert!(text.contains("1c"), "got: {text}");
+    assert!(text.contains("1 client"), "got: {text}");
     assert!(text.contains("★"), "got: {text}");
     assert!(
         text.contains("coord running - orchestrating patch"),
@@ -1445,10 +1114,10 @@ fn swarm_widget_handles_empty_swarm_and_zero_area_without_panic() {
         swarm_info: Some(SwarmInfo::default()),
         ..Default::default()
     };
-    let lines = super::render_swarm_widget(&data, Rect::new(0, 0, 40, 4));
-    assert_eq!(lines.len(), 1, "expected only the stats line");
+    let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 40, 4)).settle();
+    assert_eq!(framed.lines.len(), 1, "expected only the stats line");
     // session_count == 0 and client_count == None: stats line is just the bee icon.
-    let text = lines_text(&lines);
+    let text = lines_text(&framed.all_lines());
     assert!(
         !text.contains("0s"),
         "zero sessions must not render: {text}"
@@ -1508,12 +1177,12 @@ fn swarm_widget_caps_member_rows_for_large_swarms() {
         ..Default::default()
     };
 
-    let lines = super::render_swarm_widget(&data, Rect::new(0, 0, 30, 10));
-    // Stats line + at most 3 member rows regardless of swarm size.
-    assert_eq!(lines.len(), 4, "expected stats line + capped member rows");
-    let text = lines_text(&lines);
+    let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 30, 10));
+    // Stats on the border, at most 3 member rows regardless of swarm size.
+    assert_eq!(framed.lines.len(), 3, "expected capped member rows");
+    let text = lines_text(&framed.all_lines());
     assert!(text.contains("500s"), "got: {text}");
-    assert!(text.contains("3c"), "got: {text}");
+    assert!(text.contains("3 clients"), "got: {text}");
 }
 
 #[test]
@@ -1528,7 +1197,7 @@ fn background_widget_handles_empty_and_large_task_lists() {
         running_tasks: vec!["stale".to_string()],
         ..Default::default()
     };
-    assert!(super::render_background_compact(&info).is_empty());
+    assert!(super::render_background_compact(&info, 40).is_empty());
 
     // Large task list: summary + 3 rows + overflow line, no panic at tiny width.
     let info = BackgroundInfo {
@@ -1541,13 +1210,133 @@ fn background_widget_handles_empty_and_large_task_lists() {
         background_info: Some(info.clone()),
         ..Default::default()
     };
-    let lines = super::render_background_widget(&data, Rect::new(0, 0, 40, 8));
-    assert_eq!(lines.len(), 5, "summary + 3 tasks + overflow");
-    let text = lines_text(&lines);
+    let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 8));
+    assert_eq!(
+        framed.lines.len(),
+        6,
+        "6 task rows; summary and overflow on the border"
+    );
+    let text = lines_text(&framed.all_lines());
     assert!(text.contains("200 running"), "got: {text}");
-    assert!(text.contains("+197 more"), "got: {text}");
+    assert!(text.contains("+194 more"), "got: {text}");
     // Zero-size rect must not panic (row width clamps to a minimum).
     let _ = super::render_background_widget(&data, Rect::new(0, 0, 0, 0));
+}
+
+#[test]
+fn background_widget_renders_session_task_rows_with_progress() {
+    use crate::tui::{BackgroundTaskRow, BackgroundTaskRowStatus};
+    let row = |id: &str, label: &str, percent: Option<f32>, status| BackgroundTaskRow {
+        task_id: id.to_string(),
+        label: label.to_string(),
+        percent,
+        status,
+        completed_at: None,
+    };
+    let info = BackgroundInfo {
+        rows: vec![
+            row(
+                "a",
+                "integration tests",
+                Some(30.0),
+                BackgroundTaskRowStatus::Failed,
+            ),
+            row(
+                "b",
+                "release build",
+                Some(100.0),
+                BackgroundTaskRowStatus::Completed,
+            ),
+            row(
+                "c",
+                "cargo test",
+                Some(50.0),
+                BackgroundTaskRowStatus::Running,
+            ),
+        ],
+        ..Default::default()
+    };
+    let data = InfoWidgetData {
+        background_info: Some(info.clone()),
+        ..Default::default()
+    };
+    assert!(data.has_data_for(WidgetKind::BackgroundTasks));
+
+    let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 8));
+    let rows: Vec<String> = framed
+        .lines
+        .iter()
+        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "◌ cargo test  ━━━╺── 50%",
+            "✓ release build  ━━━━━━ 100%",
+            "× integration tests  ━━──── failed",
+        ]
+    );
+    let title = lines_text(framed.title.as_slice());
+    assert!(title.contains("Background · 1 running"), "got: {title}");
+
+    // Height-limited: newest rows first, the rest collapse into the footer.
+    let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 1));
+    assert_eq!(framed.lines.len(), 1);
+    assert!(lines_text(&framed.all_lines()).contains("+2 more"));
+
+    // Only finished tasks: still renders, without a running count.
+    let finished = InfoWidgetData {
+        background_info: Some(BackgroundInfo {
+            rows: vec![row(
+                "b",
+                "release build",
+                None,
+                BackgroundTaskRowStatus::Completed,
+            )],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let framed = super::render_background_widget(&finished, Rect::new(0, 0, 40, 4));
+    assert_eq!(lines_text(framed.title.as_slice()), "⏳ \nBackground");
+
+    // Compact (overview) form mirrors its computed height.
+    let compact = super::render_background_compact(&info, 40);
+    assert_eq!(compact.len(), 4);
+}
+
+#[test]
+fn running_background_task_outranks_passive_stat_widgets() {
+    use crate::tui::{BackgroundTaskRow, BackgroundTaskRowStatus};
+    let row = |status| BackgroundTaskRow {
+        task_id: "t".to_string(),
+        label: "cargo test".to_string(),
+        percent: Some(10.0),
+        status,
+        completed_at: None,
+    };
+    let with = |status| InfoWidgetData {
+        background_info: Some(BackgroundInfo {
+            rows: vec![row(status)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for status in [
+        BackgroundTaskRowStatus::Running,
+        BackgroundTaskRowStatus::Failed,
+    ] {
+        let data = with(status);
+        let bg = data.effective_priority(WidgetKind::BackgroundTasks);
+        assert!(bg < data.effective_priority(WidgetKind::KvCache));
+        assert!(bg < data.effective_priority(WidgetKind::ModelInfo));
+        assert!(bg < data.effective_priority(WidgetKind::UsageLimits));
+    }
+    let done = with(BackgroundTaskRowStatus::Completed);
+    assert_eq!(
+        done.effective_priority(WidgetKind::BackgroundTasks),
+        WidgetKind::BackgroundTasks.priority()
+    );
 }
 
 #[test]
@@ -1564,27 +1353,32 @@ fn background_widget_and_compact_share_summary_format() {
         progress_detail: Some("[#####-------] 42% · Building (parsed)".to_string()),
         memory_agent_active: false,
         memory_agent_turns: 0,
+        rows: Vec::new(),
     };
     let data = InfoWidgetData {
         background_info: Some(info.clone()),
         ..Default::default()
     };
 
-    let widget_text = lines_text(&super::render_background_widget(
-        &data,
-        Rect::new(0, 0, 40, 1),
-    ));
-    let compact_text = lines_text(&super::render_background_compact(&info));
+    let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 1));
+    let widget_text = lines_text(&framed.all_lines());
+    let compact = super::render_background_compact(&info, 40);
 
-    assert_eq!(widget_text, compact_text);
+    // The framed widget carries the summary on its top border and the compact
+    // (Overview) form carries it inline on its first row: same summary text.
+    let title = lines_text(framed.title.as_slice());
+    let compact_head = lines_text(&compact[..1]);
+    assert_eq!(title, compact_head);
+    assert!(widget_text.contains("+3 more"), "got: {widget_text}");
+    assert!(lines_text(&compact).contains("+1 more"));
     assert!(widget_text.contains("Background"), "got: {widget_text}");
     assert!(widget_text.contains("4"), "got: {widget_text}");
     assert!(!widget_text.contains("mem:"), "got: {widget_text}");
     assert!(widget_text.contains("selfdev build"), "got: {widget_text}");
-    assert!(widget_text.contains("train.py"), "got: {widget_text}");
-    assert!(widget_text.contains("cargo test"), "got: {widget_text}");
-    assert!(widget_text.contains("+1 more"), "got: {widget_text}");
     assert!(widget_text.contains("[#####-------]"), "got: {widget_text}");
+    let compact_text = lines_text(&compact);
+    assert!(compact_text.contains("train.py"), "got: {compact_text}");
+    assert!(compact_text.contains("cargo test"), "got: {compact_text}");
 }
 
 #[test]
@@ -1600,7 +1394,7 @@ fn sticky_placement_clamps_width_to_current_margin() {
     }
 
     let data = InfoWidgetData {
-        model: Some("gpt-test".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     };
@@ -1670,18 +1464,6 @@ fn placements_never_include_border_only_widgets() {
             total_chars: 40_000,
             ..Default::default()
         }),
-        todos: vec![crate::todo::TodoItem {
-            group: None,
-            content: "ship patch".to_string(),
-            status: "in_progress".to_string(),
-            priority: "high".to_string(),
-            id: "todo-1".to_string(),
-            blocked_by: Vec::new(),
-            assigned_to: None,
-            confidence: None,
-            completion_confidence: None,
-            confidence_history: Vec::new(),
-        }],
         queue_mode: Some(true),
         memory_info: Some(MemoryInfo {
             total_count: 1,
@@ -1734,7 +1516,7 @@ fn placements_never_include_border_only_widgets() {
 fn compact_page_height_estimate_matches_rendered_lines() {
     use super::InfoPageKind;
 
-    // No todos/memory so the only candidate page is CompactOnly, and the
+    // No memory so the only candidate page is CompactOnly, and the
     // background section (rendered last) is included.
     let data = InfoWidgetData {
         model: Some("claude-test-1".to_string()),
@@ -1761,6 +1543,7 @@ fn compact_page_height_estimate_matches_rendered_lines() {
         }),
         cache_hit_info: Some(CacheHitInfo {
             reported_input_tokens: 1_000,
+            prompt_tokens: Some(1_000),
             read_tokens: 800,
             ..Default::default()
         }),
@@ -1813,3 +1596,9 @@ fn compact_page_height_matches_for_cost_based_usage() {
     let lines = super::render_page(InfoPageKind::CompactOnly, &data, inner);
     assert_eq!(lines.len() as u16, layout.pages[0].height);
 }
+
+#[path = "info_widget_gallery_tests.rs"]
+mod gallery;
+
+#[path = "info_widget_footer_tests.rs"]
+mod footers;

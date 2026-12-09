@@ -2,15 +2,14 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 
-use crate::{browser, gateway, memory, session, storage, tui};
+use crate::{browser, gateway, memory, session, storage};
 
-use super::{output::terminal_title, terminal::init_tui_runtime};
+mod ambient;
 
 mod menubar;
 mod provider_setup;
@@ -33,13 +32,7 @@ pub use restart::{
     run_restart_restore_command, run_restart_save_command, run_restart_status_command,
 };
 
-pub enum AmbientSubcommand {
-    Status,
-    Log,
-    Trigger,
-    Stop,
-    RunVisible,
-}
+pub use ambient::{AmbientSubcommand, run_ambient_command};
 
 pub enum CloudSubcommand {
     Sessions(CloudSessionsSubcommand),
@@ -329,7 +322,7 @@ fn run_cloud_sessions_configure(
         config.api_token = Some(value);
     }
     if let Some(var) = non_empty(api_token_env) {
-        let value = std::env::var(&var)
+        let value = jcode_env::var(&var)
             .map_err(|err| anyhow::anyhow!("failed to read {var} for --api-token-env: {err}"))?;
         let value = non_empty(Some(value))
             .ok_or_else(|| anyhow::anyhow!("{var} for --api-token-env was empty"))?;
@@ -519,12 +512,12 @@ fn resolve_sync_sessions_dir(override_path: Option<&str>) -> Result<PathBuf> {
 
 fn expand_home_path(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(stripped);
     }
     if path == "~"
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home;
     }
@@ -1083,8 +1076,10 @@ fn run_cloud_sessions_dashboard(request: CloudSessionsDashboardRequest) -> Resul
         items.len(),
         output_path.display()
     );
-    if request.open {
-        let _ = open::that(&output_path);
+    if request.open
+        && let Err(error) = open::that(&output_path)
+    {
+        eprintln!("Dashboard saved, but could not open it: {error}");
     }
     Ok(())
 }
@@ -1356,7 +1351,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         return Ok(PathBuf::from(path));
     }
 
-    if let Some(path) = std::env::var_os("JCODE_JADE_SESSIONS_HELPER")
+    if let Some(path) = jcode_env::var_os("JCODE_JADE_SESSIONS_HELPER")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
     {
@@ -1368,7 +1363,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         candidates.push(cwd.join("../jade/scripts/jade_sessions.py"));
         candidates.push(cwd.join("jade/scripts/jade_sessions.py"));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         candidates.push(home.join("jade/scripts/jade_sessions.py"));
     }
 
@@ -1398,22 +1393,6 @@ fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-pub async fn run_ambient_command(cmd: AmbientSubcommand) -> Result<()> {
-    if let AmbientSubcommand::RunVisible = cmd {
-        return run_ambient_visible().await;
-    }
-
-    let debug_cmd = match cmd {
-        AmbientSubcommand::Status => "ambient:status",
-        AmbientSubcommand::Log => "ambient:log",
-        AmbientSubcommand::Trigger => "ambient:trigger",
-        AmbientSubcommand::Stop => "ambient:stop",
-        AmbientSubcommand::RunVisible => unreachable!(),
-    };
-
-    super::debug::run_debug_command(debug_cmd, "", None, None, false).await
-}
-
 pub async fn run_transcript_command(
     text: Option<String>,
     mode: crate::protocol::TranscriptMode,
@@ -1431,11 +1410,18 @@ pub async fn run_transcript_command(
         trimmed.to_string()
     };
 
+    // Focused-window lookup needs the user's compositor, so it happens here in
+    // the client rather than in the (possibly remote) server.
+    let session = session.or_else(|| {
+        jcode_voice::dictation::focused_jcode_session()
+            .ok()
+            .flatten()
+    });
     let mut client = crate::server::Client::connect_debug().await?;
     let request_id = client.send_transcript(&text, mode, session).await?;
 
     loop {
-        match client.read_event().await? {
+        match unwrap_turn_event(client.read_event().await?) {
             crate::protocol::ServerEvent::Ack { id } if id == request_id => {}
             crate::protocol::ServerEvent::Done { id } if id == request_id => return Ok(()),
             crate::protocol::ServerEvent::Error { id, message, .. } if id == request_id => {
@@ -1446,11 +1432,61 @@ pub async fn run_transcript_command(
     }
 }
 
+/// `jcode companion --no-*` flags. Each turns a feature off on top of the
+/// `[companion]` config. A flag can never turn on something config disables.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CompanionFlags {
+    pub no_voice: bool,
+    pub no_voice_waveform: bool,
+    pub no_voice_notifications: bool,
+    pub no_jarvis_fn_key: bool,
+    pub no_jarvis_fn_launch: bool,
+    pub no_open: bool,
+    pub no_spawn_terminal: bool,
+    pub no_lid: bool,
+    pub no_browser_updates: bool,
+}
+
+impl CompanionFlags {
+    pub fn apply(self, options: &mut jcode_companion::CompanionOptions) {
+        options.voice &= !self.no_voice;
+        options.voice_waveform &= !self.no_voice_waveform;
+        options.voice_notifications &= !self.no_voice_notifications;
+        options.jarvis_fn_key &= !self.no_jarvis_fn_key;
+        options.jarvis_fn_launch &= !self.no_jarvis_fn_launch;
+        options.open &= !self.no_open;
+        options.spawn_terminal &= !self.no_spawn_terminal;
+        options.lid &= !self.no_lid;
+        options.browser_updates &= !self.no_browser_updates;
+    }
+}
+
+pub async fn run_companion_command(status: bool, flags: CompanionFlags) -> Result<()> {
+    use crate::companion_client::{CompanionRequest, request_async};
+    if status {
+        match request_async(CompanionRequest::Status, std::time::Duration::from_secs(2)).await {
+            Ok(response) => {
+                println!(
+                    "{} at {} (capabilities: {})",
+                    response.message,
+                    crate::companion_client::socket_path().display(),
+                    response.capabilities.join(", ")
+                );
+                return Ok(());
+            }
+            Err(error) => anyhow::bail!("{error}"),
+        }
+    }
+    let mut options = jcode_companion::CompanionOptions::from_config();
+    flags.apply(&mut options);
+    jcode_companion::run(options).await
+}
+
 pub async fn run_dictate_command(type_output: bool) -> Result<()> {
-    let run = crate::dictation::run_configured().await?;
+    let run = jcode_voice::dictation::run_configured().await?;
 
     if type_output {
-        crate::dictation::type_text(&run.text)
+        jcode_voice::dictation::type_text(&run.text)
     } else {
         run_transcript_command(Some(run.text), run.mode, None).await
     }
@@ -1509,51 +1545,6 @@ pub fn run_session_rename_command(
     Ok(())
 }
 
-async fn run_ambient_visible() -> Result<()> {
-    use crate::ambient::VisibleCycleContext;
-
-    let context = VisibleCycleContext::load().map_err(|e| {
-        anyhow::anyhow!(
-            "Failed to load visible cycle context: {}\nIs the ambient runner running?",
-            e
-        )
-    })?;
-
-    let (provider, registry) = super::provider_init::init_provider_and_registry(
-        &super::provider_init::ProviderChoice::Auto,
-        None,
-    )
-    .await?;
-
-    registry.register_ambient_tools().await;
-
-    let safety = std::sync::Arc::new(crate::safety::SafetySystem::new());
-    crate::tool::ambient::init_safety_system(safety);
-
-    let (terminal, tui_runtime) = init_tui_runtime()?;
-
-    let mut app = tui::App::new(provider, registry);
-    app.set_ambient_mode(context.system_prompt, context.initial_message);
-
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::terminal::SetTitle(terminal_title("🤖 jcode ambient cycle"))
-    );
-
-    let result = app.run(terminal).await;
-
-    tui_runtime.finish(true);
-
-    if let Some(cycle_result) = crate::tool::ambient::take_cycle_result() {
-        let result_path = VisibleCycleContext::result_path()?;
-        crate::storage::write_json(&result_path, &cycle_result)?;
-        eprintln!("Ambient cycle result saved.");
-    }
-
-    result?;
-    Ok(())
-}
-
 pub enum MemorySubcommand {
     List {
         scope: String,
@@ -1576,254 +1567,10 @@ pub enum MemorySubcommand {
     ClearTest,
 }
 
-pub fn run_memory_command(cmd: MemorySubcommand) -> Result<()> {
-    run_memory_command_for_dir(cmd, std::env::current_dir().ok())
-}
-
-fn run_memory_command_for_dir(
-    cmd: MemorySubcommand,
-    project_dir: Option<std::path::PathBuf>,
-) -> Result<()> {
-    use memory::{MemoryEntry, MemoryManager};
-
-    let project_dir = project_dir.filter(|dir| !dir.as_os_str().is_empty());
-    // Match agent-side memory resolution: project memory is available only when
-    // the caller supplied a concrete working directory.
-    let manager = match project_dir.as_ref() {
-        Some(dir) => MemoryManager::new().with_project_dir(dir),
-        _ => MemoryManager::new(),
-    };
-
-    match cmd {
-        MemorySubcommand::List { scope, tag } => {
-            let mut all_memories: Vec<MemoryEntry> = Vec::new();
-
-            if (scope == "all" || scope == "project")
-                && let Ok(graph) = manager.load_project_graph()
-            {
-                all_memories.extend(graph.all_memories().cloned());
-            }
-            if (scope == "all" || scope == "global")
-                && let Ok(graph) = manager.load_global_graph()
-            {
-                all_memories.extend(graph.all_memories().cloned());
-            }
-
-            if let Some(tag_filter) = tag {
-                all_memories.retain(|m| m.tags.contains(&tag_filter));
-            }
-
-            all_memories.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-
-            if all_memories.is_empty() {
-                println!("No memories found.");
-            } else {
-                println!("Found {} memories:\n", all_memories.len());
-                for entry in &all_memories {
-                    let tags_str = if entry.tags.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", entry.tags.join(", "))
-                    };
-                    let conf = entry.effective_confidence();
-                    println!(
-                        "- [{}] {}{}\n  id: {} (conf: {:.0}%, accessed: {}x)",
-                        entry.category,
-                        entry.content,
-                        tags_str,
-                        entry.id,
-                        conf * 100.0,
-                        entry.access_count
-                    );
-                    println!();
-                }
-            }
-        }
-
-        MemorySubcommand::Search { query, semantic } => {
-            if semantic {
-                match manager.find_similar(&query, 0.3, 20) {
-                    Ok(results) => {
-                        if results.is_empty() {
-                            println!("No memories found matching '{}'", query);
-                        } else {
-                            println!(
-                                "Found {} memories matching '{}' (semantic):\n",
-                                results.len(),
-                                query
-                            );
-                            for (entry, score) in results {
-                                let tags_str = if entry.tags.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" [{}]", entry.tags.join(", "))
-                                };
-                                println!(
-                                    "- [{}] {}{}\n  id: {} (score: {:.0}%)",
-                                    entry.category,
-                                    entry.content,
-                                    tags_str,
-                                    entry.id,
-                                    score * 100.0
-                                );
-                                println!();
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Search failed: {}", e);
-                    }
-                }
-            } else {
-                match manager.search(&query) {
-                    Ok(results) => {
-                        if results.is_empty() {
-                            println!("No memories found matching '{}'", query);
-                        } else {
-                            println!(
-                                "Found {} memories matching '{}' (keyword):\n",
-                                results.len(),
-                                query
-                            );
-                            for entry in results {
-                                let tags_str = if entry.tags.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" [{}]", entry.tags.join(", "))
-                                };
-                                println!(
-                                    "- [{}] {}{}\n  id: {}",
-                                    entry.category, entry.content, tags_str, entry.id
-                                );
-                                println!();
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Search failed: {}", e);
-                    }
-                }
-            }
-        }
-
-        MemorySubcommand::Export { output, scope } => {
-            let mut all_memories: Vec<memory::MemoryEntry> = Vec::new();
-
-            if (scope == "all" || scope == "project")
-                && let Ok(graph) = manager.load_project_graph()
-            {
-                all_memories.extend(graph.all_memories().cloned());
-            }
-            if (scope == "all" || scope == "global")
-                && let Ok(graph) = manager.load_global_graph()
-            {
-                all_memories.extend(graph.all_memories().cloned());
-            }
-
-            let json = serde_json::to_string_pretty(&all_memories)?;
-            std::fs::write(&output, json)?;
-            println!("Exported {} memories to {}", all_memories.len(), output);
-        }
-
-        MemorySubcommand::Import {
-            input,
-            scope,
-            overwrite,
-        } => {
-            if scope != "global" && project_dir.is_none() {
-                anyhow::bail!("cannot import project memories without a project directory");
-            }
-            let content = std::fs::read_to_string(&input)?;
-            let memories: Vec<memory::MemoryEntry> = serde_json::from_str(&content)?;
-
-            let mut imported = 0;
-            let mut skipped = 0;
-
-            for entry in memories {
-                let entry_id = entry.id.clone();
-                let result = if scope == "global" {
-                    if !overwrite
-                        && let Ok(graph) = manager.load_global_graph()
-                        && graph.get_memory(&entry.id).is_some()
-                    {
-                        skipped += 1;
-                        continue;
-                    }
-                    manager.remember_global(entry)
-                } else {
-                    if !overwrite
-                        && let Ok(graph) = manager.load_project_graph()
-                        && graph.get_memory(&entry.id).is_some()
-                    {
-                        skipped += 1;
-                        continue;
-                    }
-                    manager.remember_project(entry)
-                };
-
-                result.map_err(|error| {
-                    anyhow::anyhow!(
-                        "failed to durably import memory {entry_id} into {scope} scope: {error}"
-                    )
-                })?;
-                imported += 1;
-            }
-
-            println!("Imported {} memories ({} skipped)", imported, skipped);
-        }
-
-        MemorySubcommand::Stats => {
-            let mut project_count = 0;
-            let mut global_count = 0;
-            let mut total_tags = std::collections::HashSet::new();
-            let mut categories: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-
-            if let Ok(graph) = manager.load_project_graph() {
-                project_count = graph.memory_count();
-                for entry in graph.all_memories() {
-                    for tag in &entry.tags {
-                        total_tags.insert(tag.clone());
-                    }
-                    *categories.entry(entry.category.to_string()).or_default() += 1;
-                }
-            }
-
-            if let Ok(graph) = manager.load_global_graph() {
-                global_count = graph.memory_count();
-                for entry in graph.all_memories() {
-                    for tag in &entry.tags {
-                        total_tags.insert(tag.clone());
-                    }
-                    *categories.entry(entry.category.to_string()).or_default() += 1;
-                }
-            }
-
-            println!("Memory Statistics:");
-            println!("  Project memories: {}", project_count);
-            println!("  Global memories:  {}", global_count);
-            println!("  Total:            {}", project_count + global_count);
-            println!("  Unique tags:      {}", total_tags.len());
-            println!("\nBy category:");
-            for (cat, count) in &categories {
-                println!("  {}: {}", cat, count);
-            }
-        }
-
-        MemorySubcommand::ClearTest => {
-            let test_dir = storage::jcode_dir()?.join("memory").join("test");
-            if test_dir.exists() {
-                let count = std::fs::read_dir(&test_dir)?.count();
-                std::fs::remove_dir_all(&test_dir)?;
-                println!("Cleared test memory storage ({} files)", count);
-            } else {
-                println!("Test memory storage is already empty");
-            }
-        }
-    }
-
-    Ok(())
-}
+mod memory_commands;
+pub use memory_commands::run_memory_command;
+#[cfg(test)]
+use memory_commands::run_memory_command_for_dir;
 
 pub fn run_pair_command(list: bool, revoke: Option<String>) -> Result<()> {
     let mut registry = gateway::DeviceRegistry::load();
@@ -1879,7 +1626,7 @@ pub fn run_pair_command(list: bool, revoke: Option<String>) -> Result<()> {
 
     eprintln!();
     eprintln!("  \x1b[1mScan with the jcode iOS app:\x1b[0m\n");
-    match crate::login_qr::render_unicode_qr(&pair_uri) {
+    match jcode_terminal_prompt::qr::render_unicode_qr(&pair_uri) {
         Ok(qr) => {
             for line in qr.lines() {
                 eprintln!("  {line}");
@@ -1924,14 +1671,49 @@ pub fn run_pair_command(list: bool, revoke: Option<String>) -> Result<()> {
 
 pub use gateway::{detect_tailscale_dns_name, parse_tailscale_dns_name, resolve_connect_host};
 
-pub async fn run_browser(action: &str) -> Result<()> {
+pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
     match action {
-        "setup" => browser::run_setup_command().await?,
+        "setup" => browser::run_setup_command_for(requested).await?,
+        "detect" => {
+            let target = browser::resolve_target_browser(requested)?;
+            println!("Browser detection");
+            println!(
+                "  target: {} ({})",
+                target.kind.display_name(),
+                target.source.describe()
+            );
+            match crate::browser_detect::system_default_browser_id() {
+                Some(id) => println!("  system default: {}", id),
+                None => println!("  system default: unknown"),
+            }
+            let installed: Vec<&str> = crate::browser_detect::ALL_BROWSERS
+                .iter()
+                .filter(|k| k.is_installed())
+                .map(|k| k.id())
+                .collect();
+            println!(
+                "  installed: {}",
+                if installed.is_empty() {
+                    "none detected".to_string()
+                } else {
+                    installed.join(", ")
+                }
+            );
+            if let Some(saved) = browser::saved_browser_preference() {
+                println!("  configured by setup: {}", saved.id());
+            }
+            println!("\nOverride with `jcode browser setup <browser>` or JCODE_BROWSER=<browser>.");
+        }
         "status" => {
-            let status = browser::ensure_browser_ready_noninteractive().await?;
+            let target = browser::resolve_target_browser(requested)?;
+            let name = target.kind.display_name();
+            let status = browser::ensure_browser_ready_noninteractive_for(&target).await?;
             println!("Browser automation");
             println!("  backend: {}", status.backend);
-            println!("  browser: {}", status.browser);
+            println!("  browser: {} ({})", status.browser, status.detected_via);
+            if let Some(connected) = &status.connected_browser {
+                println!("  connected browser: {}", connected);
+            }
             println!(
                 "  binary: {}",
                 if status.binary_installed {
@@ -1960,6 +1742,9 @@ pub async fn run_browser(action: &str) -> Result<()> {
                 "  compatibility: {}",
                 if status.compatible {
                     "ok"
+                } else if !status.responding {
+                    // Nothing answered, so there is no extension to compare.
+                    "unknown (bridge not responding)"
                 } else {
                     "extension/bridge mismatch"
                 }
@@ -1968,47 +1753,52 @@ pub async fn run_browser(action: &str) -> Result<()> {
                 println!("  missing actions: {}", status.missing_actions.join(", "));
             }
 
-            if status.ready {
+            if status.ready && !browser::status_answered_by(&status, target.kind) {
+                let answering = status
+                    .connected_browser
+                    .as_deref()
+                    .unwrap_or("another browser");
+                println!(
+                    "\n{name} is not connected: the bridge that answered belongs to {answering}. Browser actions with browser={} will fail until {name} runs the Browser Agent Bridge extension. Run `jcode browser setup {}` to set it up.",
+                    target.kind.id(),
+                    target.kind.id()
+                );
+                if browser::is_browser_running(target.kind)
+                    && let Some(diagnosis) = browser::diagnose_silent_chromium_bridge(target.kind)
+                {
+                    println!("{diagnosis}");
+                }
+            } else if status.ready {
                 println!("\nBuilt-in browser tool is ready.");
             } else if status.responding && !status.compatible {
                 println!(
-                    "\nThe browser bridge is connected, but the installed Firefox extension is out of date for this jcode build. Run `jcode browser setup` to repair or update it."
+                    "\nThe browser bridge is connected, but the installed extension is out of date for this jcode build. Run `jcode browser setup` to repair or update it."
                 );
-            } else if status.binary_installed && !browser::is_firefox_running() {
+            } else if status.binary_installed && !browser::is_browser_running(target.kind) {
                 println!(
-                    "\nFirefox is not running, so the bridge cannot respond. Start Firefox (or run a browser tool action, which launches it automatically), then re-check status. Setup is one-time and does not need to be re-run."
+                    "\n{} is not running, so the bridge cannot respond. Start {} (or run a browser tool action, which launches it automatically), then re-check status. Setup is one-time and does not need to be re-run.",
+                    name, name
                 );
             } else if status.binary_installed {
                 println!(
-                    "\nFirefox is running, but the bridge is not responding. Check that the Browser Agent Bridge extension is enabled in the running profile. Run `jcode browser setup` only to repair the install."
+                    "\n{} is running, but the bridge is not responding. Check that the Browser Agent Bridge extension is enabled ({}). Run `jcode browser setup` only to repair the install.",
+                    name,
+                    target.kind.extensions_page()
                 );
+                if let Some(diagnosis) = browser::diagnose_silent_chromium_bridge(target.kind) {
+                    println!("{diagnosis}");
+                }
             } else {
                 println!("\nRun `jcode browser setup` to install or repair it.");
             }
         }
         other => {
             eprintln!("Unknown browser action: {}", other);
-            eprintln!("Available: setup, status");
+            eprintln!("Available: setup [browser], status [browser], detect");
             std::process::exit(1);
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListReport {
-    provider: String,
-    selected_model: String,
-    models: Vec<String>,
-    routes: Vec<ModelListRouteReport>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListRouteReport {
-    provider: String,
-    model: String,
-    method: String,
-    available: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -2028,7 +1818,36 @@ struct NdjsonRunState {
     connection_type: Option<String>,
     connection_phase: Option<String>,
     status_detail: Option<String>,
+    requested_service_tier: Option<String>,
+    served_service_tier: Option<String>,
     usage: crate::agent::TokenUsage,
+}
+
+impl NdjsonRunState {
+    /// Compare wire metadata only. A match is not independent confirmation of
+    /// backend routing or billing, especially on subscription-backed endpoints.
+    fn service_tier_report_status(&self) -> &'static str {
+        let Some(reported) = self.served_service_tier.as_deref() else {
+            return "not_reported";
+        };
+        if reported == "auto" {
+            return "unresolved";
+        }
+        fn canonical(tier: &str) -> &str {
+            match tier {
+                "off" | "standard" | "default" | "auto" => "default",
+                "fast" | "priority" => "priority",
+                _ => tier,
+            }
+        }
+        if canonical(self.requested_service_tier.as_deref().unwrap_or("default"))
+            == canonical(reported)
+        {
+            "reported_match"
+        } else {
+            "reported_mismatch"
+        }
+    }
 }
 
 pub fn run_auth_status_command(emit_json: bool) -> Result<()> {
@@ -2114,6 +1933,38 @@ pub fn run_server_promote_command(version: Option<&str>, emit_json: bool) -> Res
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+struct ServerReloadReport {
+    socket: String,
+    had_listener: bool,
+    forced: bool,
+    reloaded: bool,
+    already_current: bool,
+    handoff_ready: bool,
+    detail: String,
+}
+
+fn validate_server_reload_report(report: &ServerReloadReport) -> Result<()> {
+    // A reload that asked the old server to hand over, and then never saw the
+    // new one take the socket, did not succeed. It is the one outcome a caller
+    // cannot infer from the exit status alone: until now every path here
+    // returned Ok(()), and the distinction lived only inside the JSON body.
+    //
+    // Scope is deliberately narrow, because the comment below documents that
+    // an installer may call `jcode server reload` unconditionally. The two
+    // states that are arguably a success keep exit 0: there was nothing
+    // running (`had_listener == false`), or the binary was already current
+    // (`already_current`). Only the not-ready handoff, where the daemon is
+    // genuinely not serving yet, reports failure.
+    if report.had_listener && !report.already_current && !report.handoff_ready {
+        anyhow::bail!(
+            "jcode server reload was requested but the new server never became ready: {}",
+            report.detail
+        );
+    }
+    Ok(())
+}
+
 /// Gracefully reload the running background server onto the newest binary.
 ///
 /// This is the preferred upgrade path (issue #291): instead of killing the
@@ -2130,29 +1981,31 @@ pub fn run_server_promote_command(version: Option<&str>, emit_json: bool) -> Res
 /// - If no server is running, this is a successful no-op so installers can call
 ///   it unconditionally.
 pub async fn run_server_reload_command(force: bool, emit_json: bool) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    run_server_reload_command_to(force, emit_json, &mut stdout).await
+}
+
+async fn run_server_reload_command_to(
+    force: bool,
+    emit_json: bool,
+    stdout: &mut impl Write,
+) -> Result<()> {
     use crate::protocol::ServerEvent;
     use std::time::Duration;
 
     let socket = crate::server::socket_path();
 
-    #[derive(Serialize)]
-    struct ServerReloadReport {
-        socket: String,
-        had_listener: bool,
-        forced: bool,
-        reloaded: bool,
-        already_current: bool,
-        handoff_ready: bool,
-        detail: String,
-    }
-
-    let emit = |report: ServerReloadReport| -> Result<()> {
+    let mut emit = |report: ServerReloadReport| -> Result<()> {
+        let outcome = validate_server_reload_report(&report);
         if emit_json {
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            serde_json::to_writer_pretty(&mut *stdout, &report)?;
+            stdout.write_all(b"\n")?;
         } else if !report.detail.is_empty() {
-            println!("{}", report.detail);
+            writeln!(stdout, "{}", report.detail)?;
         }
-        Ok(())
+        // Keep printing the report above the status check so --json output is
+        // byte-identical for callers that parse it.
+        outcome
     };
 
     // No server? Nothing to reload. This is a success so an installer can call
@@ -2221,7 +2074,7 @@ pub async fn run_server_reload_command(force: bool, emit_json: bool) -> Result<(
     // exec's a new process, which drops this connection after it sends Done;
     // we treat a disconnect after observing Reloading as the expected handoff.
     loop {
-        match client.read_event().await {
+        match client.read_event().await.map(unwrap_turn_event) {
             Ok(ServerEvent::Ack { id }) if id == request_id => {}
             Ok(ServerEvent::Reloading { .. }) => {
                 reloading = true;
@@ -2444,19 +2297,33 @@ Re-run with `--force` if you really want to stop the server.";
     Ok(())
 }
 
+/// Run a standalone, in-process agent, including its local continuation loop.
+///
+/// Even when a daemon is available (or started on demand for swarm tools), it
+/// does not own this agent or receive its turns. Daemon-owned auto-poke applies
+/// only to daemon sessions, so these local loops must remain enabled here.
 pub async fn run_single_message_command(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
     resume_session: Option<&str>,
+    effort: Option<&str>,
     message: &str,
     emit_json: bool,
     emit_ndjson: bool,
 ) -> Result<()> {
-    let provider = if emit_json || emit_ndjson {
-        super::provider_init::init_provider_quiet(choice, model).await?
-    } else {
-        super::provider_init::init_provider_for_validation(choice, model).await?
-    };
+    let provider =
+        super::provider_init::init_provider_for_run(choice, model, emit_json || emit_ndjson)
+            .await?;
+    // Older model caches contain names but no account-scoped speed capabilities.
+    // Hydrate those before the first headless request so an unsupported saved
+    // tier cannot slip through the backward-compatible unknown-catalog path.
+    if provider.model_capabilities_need_refresh()
+        && let Err(error) = provider.prefetch_models().await
+    {
+        crate::logging::warn(&format!(
+            "Could not refresh model capabilities before headless run: {error}"
+        ));
+    }
     let registry = crate::tool::Registry::new(provider.clone()).await;
     // Load MCP servers from ~/.jcode/mcp.json so headless `jcode run` has the
     // same `mcp__*` tools as interactive/server sessions. This is non-blocking:
@@ -2483,7 +2350,37 @@ pub async fn run_single_message_command(
         return Err(error);
     }
 
+    if let Some(effort) = effort
+        && let Err(error) = agent.set_reasoning_effort(effort)
+    {
+        agent.mark_closed();
+        return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
+    }
+
     run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await
+}
+
+/// Provider id for `jcode run --json`/`--ndjson` output.
+///
+/// Every direct OpenAI-compatible profile (Ollama, LM Studio, DeepSeek, custom
+/// endpoints, ...) runs on the OpenRouter transport, whose `name()` is the
+/// fixed slot id `openrouter`. Reporting that attributed purely local runs to
+/// a paid third-party aggregator (#804). The session already records the
+/// resolved route identity, so prefer it for that slot and leave every other
+/// provider's established value unchanged.
+fn run_report_provider_name(
+    provider: &dyn crate::provider::Provider,
+    session_provider_key: Option<&str>,
+) -> String {
+    let name = provider.name();
+    if name.eq_ignore_ascii_case("openrouter")
+        && let Some(key) = session_provider_key
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+    {
+        return key.to_string();
+    }
+    name.to_string()
 }
 
 async fn run_single_message_with_agent(
@@ -2493,12 +2390,20 @@ async fn run_single_message_with_agent(
     emit_json: bool,
     emit_ndjson: bool,
 ) -> Result<()> {
+    // A detached dependency can outlive a model turn without holding an
+    // in-process activity guard. Keep this CLI continuation alive across the
+    // wait too, rather than letting an idle-only runtime replacement lose it.
+    // run_once's nested read reservations are deliberately safe.
     let result: Result<()> = async {
+        let _runtime_activity = crate::runtime_activity::global().try_enter()?;
         if emit_json {
             let text = run_single_message_command_capture_with_auto_poke(agent, message).await?;
             let report = RunCommandReport {
                 session_id: agent.session_id().to_string(),
-                provider: provider.name().to_string(),
+                provider: run_report_provider_name(
+                    provider.as_ref(),
+                    agent.session_provider_key().as_deref(),
+                ),
                 model: provider.model(),
                 text,
                 usage: agent.last_usage().clone(),
@@ -2524,7 +2429,7 @@ async fn run_single_message_with_agent(
 }
 
 fn run_command_auto_poke_enabled() -> bool {
-    std::env::var("JCODE_RUN_AUTO_POKE")
+    jcode_env::var("JCODE_RUN_AUTO_POKE")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2537,7 +2442,7 @@ fn run_command_auto_poke_enabled() -> bool {
 /// Enabled by default; set `JCODE_RUN_MCP=0` (or `false`/`off`/`no`) to skip MCP
 /// registration for latency-sensitive scripting. (#390)
 fn run_command_mcp_enabled() -> bool {
-    std::env::var("JCODE_RUN_MCP")
+    jcode_env::var("JCODE_RUN_MCP")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2550,7 +2455,7 @@ fn run_command_mcp_enabled() -> bool {
 /// tools before running the single turn. Override with `JCODE_RUN_MCP_WAIT_MS`
 /// (0 disables the wait).
 fn run_command_mcp_cold_wait() -> std::time::Duration {
-    let ms = std::env::var("JCODE_RUN_MCP_WAIT_MS")
+    let ms = jcode_env::var("JCODE_RUN_MCP_WAIT_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(5000);
@@ -2563,17 +2468,25 @@ fn run_command_mcp_cold_wait() -> std::time::Duration {
 /// would otherwise miss the single-turn snapshot.
 fn cold_cache_mcp_servers() -> Vec<String> {
     let config = crate::mcp::McpConfig::load();
-    if config.servers.is_empty() {
-        return Vec::new();
-    }
     let cache = crate::mcp::McpSchemaCache::load();
+    uncached_enabled_mcp_servers(&config, &cache)
+}
+
+fn uncached_enabled_mcp_servers(
+    config: &crate::mcp::McpConfig,
+    cache: &crate::mcp::McpSchemaCache,
+) -> Vec<String> {
     config
         .servers
         .iter()
-        .filter(|(name, cfg)| cache.tools_for(name, cfg).is_none())
+        .filter(|(name, cfg)| cfg.is_enabled() && cache.tools_for(name, cfg).is_none())
         .map(|(name, _)| name.clone())
         .collect()
 }
+
+#[cfg(test)]
+#[path = "mcp_startup_tests.rs"]
+mod mcp_startup_tests;
 
 /// Bridge the cold-cache gap for `jcode run`: if any configured MCP server has
 /// no cached schema, briefly poll the registry until its `mcp__*` tools appear
@@ -2596,11 +2509,9 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
     ));
     let deadline = std::time::Instant::now() + budget;
     loop {
-        let names = registry.tool_names().await;
-        let covered = cold_servers.iter().all(|server| {
-            let prefix = format!("mcp__{}__", server);
-            names.iter().any(|name| name.starts_with(&prefix))
-        });
+        let covered = cold_servers
+            .iter()
+            .all(|server| registry.has_mcp_tools_for_server(server));
         if covered {
             crate::logging::info(
                 "jcode run: cold-cache MCP server(s) registered tools; proceeding",
@@ -2619,7 +2530,7 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
 }
 
 fn run_command_auto_poke_max_turns() -> Option<usize> {
-    std::env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
+    jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|value| *value > 0)
@@ -2631,149 +2542,14 @@ fn run_command_auto_poke_limit_reached(turns_completed: usize, max_turns: Option
         .unwrap_or(false)
 }
 
-#[derive(Debug)]
-enum RunAutoPokeFollowUp {
-    Incomplete {
-        count: usize,
-        message: String,
-    },
-    ConfidenceSummary {
-        total_todos: usize,
-        message: String,
-        confidence_spike_challenge: bool,
-    },
-    /// Deferred quality-check reminder for the points this turn flagged and
-    /// never resolved. Delivered once, ahead of the confidence summary.
-    GateDigest {
-        message: String,
-    },
-}
-
-fn run_todos(session_id: &str) -> Vec<crate::todo::TodoItem> {
-    crate::todo::load_todos(session_id).unwrap_or_default()
-}
-
-/// Build the deferred quality-check reminder for a headless run, consuming the
-/// turn's observation log.
-///
-/// The log is cleared whether or not a reminder results, so one turn's points
-/// cannot be raised again against the next turn's work. Returns `None` only when
-/// the turn recorded nothing.
-fn take_run_gate_digest(session_id: &str, already_delivered: bool) -> Option<String> {
-    if already_delivered {
-        return None;
-    }
-    let observations = crate::todo::load_gate_observations(session_id).unwrap_or_default();
-    if observations.is_empty() {
-        return None;
-    }
-    let plan = crate::todo::load_plan(session_id).unwrap_or_default();
-    let goals = crate::todo::load_goals(session_id).unwrap_or_default();
-    let digest = crate::todo::build_gate_digest(&observations, &plan, &goals);
-    let _ = crate::todo::clear_gate_observations(session_id);
-    digest
-}
-
-/// Consume the observation log only once the turn has actually ended.
-///
-/// `take_run_gate_digest` clears the log, so calling it while todos are still
-/// open would destroy the reminder: auto-poke iterates many times with open work
-/// on a long run, and the incomplete-todo follow-up takes precedence, so the
-/// digest string would be dropped on the floor with the log already emptied.
-fn take_run_gate_digest_if_turn_ended(
-    session_id: &str,
-    already_delivered: bool,
-    todos: &[crate::todo::TodoItem],
-) -> Option<String> {
-    let work_remains = todos.iter().any(|todo| {
-        !crate::todo::todo_status_is_completed(&todo.status)
-            && !crate::todo::todo_status_is_cancelled(&todo.status)
-    });
-    if work_remains {
-        return None;
-    }
-    take_run_gate_digest(session_id, already_delivered)
-}
-
-fn build_run_auto_poke_follow_up_from_todos(
-    todos: &[crate::todo::TodoItem],
-    confidence_spike_challenged: bool,
-    gate_digest: Option<String>,
-) -> Option<RunAutoPokeFollowUp> {
-    let incomplete: Vec<_> = todos
-        .iter()
-        .filter(|todo| {
-            !crate::todo::todo_status_is_completed(&todo.status)
-                && !crate::todo::todo_status_is_cancelled(&todo.status)
-        })
-        .cloned()
-        .collect();
-    if !incomplete.is_empty() {
-        return Some(RunAutoPokeFollowUp::Incomplete {
-            count: incomplete.len(),
-            message: build_run_poke_message(&incomplete),
-        });
-    }
-    // Verify the weak points before judging completion confidence: the digest
-    // may prompt work that changes those very assessments.
-    if let Some(message) = gate_digest {
-        return Some(RunAutoPokeFollowUp::GateDigest { message });
-    }
-    if !todos.is_empty()
-        && let Some((message, confidence_spike_challenge)) =
-            build_run_todo_validation_message(todos, !confidence_spike_challenged)
-    {
-        return Some(RunAutoPokeFollowUp::ConfidenceSummary {
-            total_todos: todos.len(),
-            message,
-            confidence_spike_challenge,
-        });
-    }
-    None
-}
-
-fn build_run_poke_message(incomplete: &[crate::todo::TodoItem]) -> String {
-    crate::todo::build_auto_poke_message(incomplete.len())
-}
-
-fn build_run_todo_validation_message(
-    todos: &[crate::todo::TodoItem],
-    allow_confidence_spike_challenge: bool,
-) -> Option<(String, bool)> {
-    let completed: Vec<&crate::todo::TodoItem> = todos
-        .iter()
-        .filter(|todo| crate::todo::todo_status_is_completed(&todo.status))
-        .collect();
-    if completed.is_empty() {
-        return None;
-    }
-
-    let completion_confidence_needs_validation = completed
-        .iter()
-        .any(|todo| !crate::todo::completion_confidence_passes(todo.completion_confidence));
-    let confidence_spike_detected =
-        allow_confidence_spike_challenge && !crate::todo::spike_completed_todos(todos).is_empty();
-
-    if !completion_confidence_needs_validation && !confidence_spike_detected {
-        // Nothing actionable: completing the loop with a generic summary just
-        // spends tokens on "all good" theater, so send nothing and end the run.
-        return None;
-    }
-
-    if completion_confidence_needs_validation {
-        crate::telemetry::record_todo_gate(crate::telemetry::TodoGateKind::Completion);
-        Some((
-            crate::todo::build_todo_completion_continuation_message(todos),
-            false,
-        ))
-    } else {
-        crate::telemetry::record_todo_gate(crate::telemetry::TodoGateKind::ConfidenceSpike);
-        Some((
-            crate::todo::build_todo_confidence_spike_continuation_message(todos),
-            true,
-        ))
-    }
-}
+mod todo_followup;
+use todo_followup::{
+    RunAutoPokeFollowUp, build_run_auto_poke_follow_up_from_todos, prepare_run_todo_follow_up,
+    run_actionable_poke_message, run_blocked_notice, run_cannot_complete_notice, run_goals,
+    run_todos, run_user_auth_notice, take_run_gate_digest_if_turn_ended,
+};
+#[cfg(test)]
+use todo_followup::{run_actionable_todos, take_run_gate_digest};
 
 async fn run_single_message_command_plain_with_auto_poke(
     agent: &mut crate::agent::Agent,
@@ -2784,6 +2560,8 @@ async fn run_single_message_command_plain_with_auto_poke(
     let mut turns_completed = 0usize;
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
+    let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
+    let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
         agent.run_once(&next_message).await?;
         turns_completed += 1;
@@ -2791,10 +2569,60 @@ async fn run_single_message_command_plain_with_auto_poke(
             break;
         }
         let todos = run_todos(agent.session_id());
-        let gate_digest =
-            take_run_gate_digest_if_turn_ended(agent.session_id(), gate_digest_delivered, &todos);
-        match build_run_auto_poke_follow_up_from_todos(
+        let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
+            crate::background::global(),
+            agent.session_id(),
             &todos,
+            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        )
+        .await;
+        if let Some(message) = dependency_resume {
+            incomplete_budget = crate::todo::IncompleteTodoBudget::default();
+            gate_digest_delivered = false;
+            next_message = message;
+            continue;
+        }
+        if todos.iter().any(crate::todo::is_incomplete_todo)
+            && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
+        {
+            eprintln!("{}", run_blocked_notice(&todos, &run_goals(agent.session_id())).unwrap_or_else(||
+                "Stopped at the turn limit with unfinished todos waiting on background dependencies.".into()
+            ));
+            break;
+        }
+        if !incomplete_budget.allow_follow_up(&actionable_todos) {
+            eprintln!(
+                "We stopped poking after {} attempts without todo progress; unfinished todos remain.",
+                crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS
+            );
+            break;
+        }
+        if let Some(delivery) = delivery_budget.follow_up(
+            &todos,
+            || run_goals(agent.session_id()),
+            run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        ) {
+            match delivery {
+                Ok(message) => {
+                    eprintln!("Continuing because a requested goal is still undelivered.");
+                    next_message = message;
+                    continue;
+                }
+                Err(reason) => {
+                    eprintln!("Stopped with an undelivered goal ({reason}).");
+                    break;
+                }
+            }
+        }
+        let gate_digest = take_run_gate_digest_if_turn_ended(
+            agent.session_id(),
+            gate_digest_delivered,
+            &todos,
+            crate::config::config().features.todo_gate_digest,
+        );
+        match build_run_auto_poke_follow_up_from_todos(
+            crate::config::config().features.todo_gate_digest,
+            &actionable_todos,
             confidence_spike_challenged,
             gate_digest,
         ) {
@@ -2835,6 +2663,8 @@ async fn run_single_message_command_plain_with_auto_poke(
                 continue;
             }
             Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
+                let message = run_actionable_poke_message(message, &todos, &actionable_todos);
+                gate_digest_delivered = false;
                 if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
                     if let Some(max_turns) = max_turns {
                         eprintln!(
@@ -2866,6 +2696,8 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut turns_completed = 0usize;
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
+    let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
+    let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
         outputs.push(agent.run_once_capture(&next_message).await?);
         turns_completed += 1;
@@ -2873,10 +2705,60 @@ async fn run_single_message_command_capture_with_auto_poke(
             break;
         }
         let todos = run_todos(agent.session_id());
-        let gate_digest =
-            take_run_gate_digest_if_turn_ended(agent.session_id(), gate_digest_delivered, &todos);
-        match build_run_auto_poke_follow_up_from_todos(
+        let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
+            crate::background::global(),
+            agent.session_id(),
             &todos,
+            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        )
+        .await;
+        if let Some(message) = dependency_resume {
+            incomplete_budget = crate::todo::IncompleteTodoBudget::default();
+            gate_digest_delivered = false;
+            next_message = message;
+            continue;
+        }
+        if todos.iter().any(crate::todo::is_incomplete_todo)
+            && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
+        {
+            eprintln!("{}", run_blocked_notice(&todos, &run_goals(agent.session_id())).unwrap_or_else(||
+                "Stopped at the turn limit with unfinished todos waiting on background dependencies.".into()
+            ));
+            break;
+        }
+        if !incomplete_budget.allow_follow_up(&actionable_todos) {
+            eprintln!(
+                "We stopped poking after {} attempts without todo progress; unfinished todos remain.",
+                crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS
+            );
+            break;
+        }
+        if let Some(delivery) = delivery_budget.follow_up(
+            &todos,
+            || run_goals(agent.session_id()),
+            run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        ) {
+            match delivery {
+                Ok(message) => {
+                    eprintln!("Continuing because a requested goal is still undelivered.");
+                    next_message = message;
+                    continue;
+                }
+                Err(reason) => {
+                    eprintln!("Stopped with an undelivered goal ({reason}).");
+                    break;
+                }
+            }
+        }
+        let gate_digest = take_run_gate_digest_if_turn_ended(
+            agent.session_id(),
+            gate_digest_delivered,
+            &todos,
+            crate::config::config().features.todo_gate_digest,
+        );
+        match build_run_auto_poke_follow_up_from_todos(
+            crate::config::config().features.todo_gate_digest,
+            &actionable_todos,
             confidence_spike_challenged,
             gate_digest,
         ) {
@@ -2914,6 +2796,8 @@ async fn run_single_message_command_capture_with_auto_poke(
                 continue;
             }
             Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
+                let message = run_actionable_poke_message(message, &todos, &actionable_todos);
+                gate_digest_delivered = false;
                 if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
                     if let Some(max_turns) = max_turns {
                         outputs.push(format!(
@@ -2948,6 +2832,8 @@ async fn run_single_message_command_ndjson(
 ) -> Result<()> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     let session_id = agent.session_id().to_string();
+    let provider_name =
+        run_report_provider_name(provider.as_ref(), agent.session_provider_key().as_deref());
     let mut stdout = std::io::stdout().lock();
     let mut state = NdjsonRunState {
         session_id: Some(session_id.clone()),
@@ -2958,7 +2844,7 @@ async fn run_single_message_command_ndjson(
         &serde_json::json!({
             "type": "start",
             "session_id": session_id,
-            "provider": provider.name(),
+            "provider": provider_name,
             "model": provider.model(),
         }),
     )?;
@@ -2969,6 +2855,8 @@ async fn run_single_message_command_ndjson(
     let mut turns_completed = 0usize;
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
+    let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
+    let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
         let turn_result = {
             let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
@@ -3009,10 +2897,93 @@ async fn run_single_message_command_ndjson(
             break;
         }
         let todos = run_todos(&session_id);
-        let gate_digest =
-            take_run_gate_digest_if_turn_ended(agent.session_id(), gate_digest_delivered, &todos);
-        match build_run_auto_poke_follow_up_from_todos(
+        let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
+            crate::background::global(),
+            &session_id,
             &todos,
+            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        )
+        .await;
+        if let Some(message) = dependency_resume {
+            incomplete_budget = crate::todo::IncompleteTodoBudget::default();
+            gate_digest_delivered = false;
+            next_message = message;
+            write_json_line(
+                &mut stdout,
+                &serde_json::json!({
+                    "type": "auto_poke_dependency_resolved",
+                    "session_id": session_id,
+                    "message": next_message,
+                }),
+            )?;
+            continue;
+        }
+        if todos.iter().any(crate::todo::is_incomplete_todo)
+            && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
+        {
+            write_json_line(
+                &mut stdout,
+                &serde_json::json!({
+                    "type": "auto_poke_stopped",
+                    "session_id": session_id,
+                    "reason": if run_user_auth_notice(&todos).is_some() { "requires_user_auth" } else if run_cannot_complete_notice(&todos, &run_goals(&session_id)).is_some() { "cannot_complete" } else { "turn_limit" },
+                    "message": run_blocked_notice(&todos, &run_goals(&session_id)),
+                    "requires_user_auth": todos.iter().any(crate::todo::todo_requires_user_auth),
+                    "waiting_on_background": todos.iter().any(|todo| !todo.waiting_on.is_empty()),
+                    "max_turns": max_turns,
+                }),
+            )?;
+            break;
+        }
+        if !incomplete_budget.allow_follow_up(&actionable_todos) {
+            writeln!(
+                stdout,
+                "{}",
+                serde_json::json!({
+                    "type": "auto_poke_stopped",
+                    "reason": "unchanged_todos",
+                    "max_attempts": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS,
+                    "incomplete_todos": todos.iter().filter(|todo| crate::todo::is_incomplete_todo(todo)).count(),
+                })
+            )?;
+            break;
+        }
+        if let Some(delivery) = delivery_budget.follow_up(
+            &todos,
+            || run_goals(agent.session_id()),
+            run_command_auto_poke_limit_reached(turns_completed, max_turns),
+        ) {
+            match delivery {
+                Ok(message) => {
+                    write_json_line(
+                        &mut stdout,
+                        &serde_json::json!({
+                            "type": "auto_poke_goal_delivery", "session_id": session_id, "message": message,
+                        }),
+                    )?;
+                    next_message = message;
+                    continue;
+                }
+                Err(reason) => {
+                    write_json_line(
+                        &mut stdout,
+                        &serde_json::json!({
+                            "type": "auto_poke_stopped", "session_id": session_id, "reason": reason,
+                        }),
+                    )?;
+                    break;
+                }
+            }
+        }
+        let gate_digest = take_run_gate_digest_if_turn_ended(
+            agent.session_id(),
+            gate_digest_delivered,
+            &todos,
+            crate::config::config().features.todo_gate_digest,
+        );
+        match build_run_auto_poke_follow_up_from_todos(
+            crate::config::config().features.todo_gate_digest,
+            &actionable_todos,
             confidence_spike_challenged,
             gate_digest,
         ) {
@@ -3066,6 +3037,8 @@ async fn run_single_message_command_ndjson(
                 continue;
             }
             Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
+                let message = run_actionable_poke_message(message, &todos, &actionable_todos);
+                gate_digest_delivered = false;
                 if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
                     if let Some(max_turns) = max_turns {
                         write_json_line(
@@ -3102,7 +3075,7 @@ async fn run_single_message_command_ndjson(
                 &serde_json::json!({
                     "type": "done",
                     "session_id": session_id,
-                    "provider": provider.name(),
+                    "provider": provider_name,
                     "model": provider.model(),
                     "text": state.text,
                     "usage": state.usage,
@@ -3110,6 +3083,12 @@ async fn run_single_message_command_ndjson(
                     "connection_type": state.connection_type,
                     "connection_phase": state.connection_phase,
                     "status_detail": state.status_detail,
+                    "requested_service_tier": state.requested_service_tier,
+                    "reported_service_tier": state.served_service_tier,
+                    "service_tier_report_status": state.service_tier_report_status(),
+                    // Retained for compatibility; this is provider-reported
+                    // metadata, not independently verified serving evidence.
+                    "served_service_tier": state.served_service_tier,
                 }),
             )?;
             Ok(())
@@ -3120,7 +3099,7 @@ async fn run_single_message_command_ndjson(
                 &serde_json::json!({
                     "type": "error",
                     "session_id": session_id,
-                    "provider": provider.name(),
+                    "provider": provider_name,
                     "model": provider.model(),
                     "message": format!("{err:#}"),
                 }),
@@ -3130,353 +3109,30 @@ async fn run_single_message_command_ndjson(
     }
 }
 
-fn emit_ndjson_event(
-    stdout: &mut impl Write,
-    state: &mut NdjsonRunState,
-    event: crate::protocol::ServerEvent,
-) -> Result<()> {
-    use crate::protocol::ServerEvent;
-
-    match event {
-        ServerEvent::TextDelta { text } => {
-            state.text.push_str(&text);
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "text_delta", "text": text }),
-            )
-        }
-        ServerEvent::TextReplace { text } => {
-            state.text = text.clone();
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "text_replace", "text": text }),
-            )
-        }
-        ServerEvent::ToolStart { id, name } => write_json_line(
-            stdout,
-            &serde_json::json!({ "type": "tool_start", "id": id, "name": name }),
-        ),
-        ServerEvent::ToolInput { delta } => write_json_line(
-            stdout,
-            &serde_json::json!({ "type": "tool_input", "delta": delta }),
-        ),
-        ServerEvent::ToolExec { id, name } => write_json_line(
-            stdout,
-            &serde_json::json!({ "type": "tool_exec", "id": id, "name": name }),
-        ),
-        ServerEvent::ToolDone {
-            id,
-            name,
-            output,
-            error,
-        } => write_json_line(
-            stdout,
-            &serde_json::json!({
-                "type": "tool_done",
-                "id": id,
-                "name": name,
-                "output": output,
-                "error": error,
-            }),
-        ),
-        ServerEvent::TokenUsage {
-            input,
-            output,
-            cache_read_input,
-            cache_creation_input,
-        } => {
-            state.usage = crate::agent::TokenUsage {
-                input_tokens: input,
-                output_tokens: output,
-                cache_read_input_tokens: cache_read_input,
-                cache_creation_input_tokens: cache_creation_input,
-            };
-            write_json_line(
-                stdout,
-                &serde_json::json!({
-                    "type": "tokens",
-                    "input": input,
-                    "output": output,
-                    "cache_read_input": cache_read_input,
-                    "cache_creation_input": cache_creation_input,
-                }),
-            )
-        }
-        ServerEvent::ConnectionType { connection } => {
-            state.connection_type = Some(connection.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "connection_type", "connection": connection }),
-            )
-        }
-        ServerEvent::ConnectionPhase { phase } => {
-            state.connection_phase = Some(phase.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "connection_phase", "phase": phase }),
-            )
-        }
-        ServerEvent::StatusDetail { detail } => {
-            state.status_detail = Some(detail.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "status_detail", "detail": detail }),
-            )
-        }
-        ServerEvent::MessageEnd { stop_reason } => write_json_line(
-            stdout,
-            &serde_json::json!({ "type": "message_end", "stop_reason": stop_reason }),
-        ),
-        ServerEvent::UpstreamProvider { provider } => {
-            state.upstream_provider = Some(provider.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "upstream_provider", "provider": provider }),
-            )
-        }
-        ServerEvent::SessionId { session_id } => {
-            state.session_id = Some(session_id.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "session", "session_id": session_id }),
-            )
-        }
-        ServerEvent::Compaction {
-            trigger,
-            pre_tokens,
-            messages_dropped,
-            post_tokens,
-            tokens_saved,
-            duration_ms,
-            messages_compacted,
-            summary_chars,
-            active_messages,
-        } => write_json_line(
-            stdout,
-            &serde_json::json!({
-                "type": "compaction",
-                "trigger": trigger,
-                "pre_tokens": pre_tokens,
-                "messages_dropped": messages_dropped,
-                "post_tokens": post_tokens,
-                "tokens_saved": tokens_saved,
-                "duration_ms": duration_ms,
-                "messages_compacted": messages_compacted,
-                "summary_chars": summary_chars,
-                "active_messages": active_messages,
-            }),
-        ),
-        ServerEvent::MemoryInjected {
-            count,
-            prompt_chars,
-            computed_age_ms,
-            ..
-        } => write_json_line(
-            stdout,
-            &serde_json::json!({
-                "type": "memory_injected",
-                "count": count,
-                "prompt_chars": prompt_chars,
-                "computed_age_ms": computed_age_ms,
-            }),
-        ),
-        ServerEvent::Interrupted => {
-            write_json_line(stdout, &serde_json::json!({ "type": "interrupted" }))
-        }
-        ServerEvent::SoftInterruptInjected {
-            content,
-            display_role,
-            point,
-            tools_skipped,
-        } => write_json_line(
-            stdout,
-            &serde_json::json!({
-                "type": "soft_interrupt_injected",
-                "content": content,
-                "display_role": display_role,
-                "point": point,
-                "tools_skipped": tools_skipped,
-            }),
-        ),
-        ServerEvent::BatchProgress { progress } => write_json_line(
-            stdout,
-            &serde_json::json!({ "type": "batch_progress", "progress": progress }),
-        ),
-        ServerEvent::Error {
-            message,
-            retry_after_secs,
-            ..
-        } => write_json_line(
-            stdout,
-            &serde_json::json!({
-                "type": "error",
-                "message": message,
-                "retry_after_secs": retry_after_secs,
-            }),
-        ),
-        ServerEvent::Ack { .. } | ServerEvent::Done { .. } | ServerEvent::Pong { .. } => Ok(()),
-        _ => Ok(()),
+/// Legacy CLI adapters consume the payload even when an identity-aware peer
+/// sends an explicit envelope. Unwrap iteratively to tolerate nested envelopes.
+pub(super) fn unwrap_turn_event(
+    mut event: crate::protocol::ServerEvent,
+) -> crate::protocol::ServerEvent {
+    while let crate::protocol::ServerEvent::TurnEvent { event: inner, .. } = event {
+        event = *inner;
     }
+    event
 }
 
-fn write_json_line(stdout: &mut impl Write, value: &impl Serialize) -> Result<()> {
-    serde_json::to_writer(&mut *stdout, value)?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()?;
-    Ok(())
-}
+#[path = "commands_json_output.rs"]
+mod json_output;
+use json_output::*;
+#[path = "commands/model_listing.rs"]
+mod model_listing;
 
-pub async fn run_model_command(
-    choice: &super::provider_init::ProviderChoice,
-    model: Option<&str>,
-    emit_json: bool,
-    verbose: bool,
-) -> Result<()> {
-    let provider = super::provider_init::init_provider_quiet(choice, model).await?;
+#[cfg(test)]
+mod turn_envelope_tests;
+pub use model_listing::run_model_command;
 
-    if let Err(err) = provider.prefetch_models().await
-        && !super::output::quiet_enabled()
-    {
-        eprintln!("Warning: failed to refresh dynamic model list: {}", err);
-    }
+mod model_routes;
+use model_routes::*;
 
-    let routes = provider.model_routes();
-    let filtered_routes = filter_cli_model_routes_for_choice(choice, &routes);
-    let models = if filtered_routes.len() == routes.len() {
-        collect_cli_model_names(&routes, provider.available_models_display())
-    } else {
-        collect_cli_model_names(&filtered_routes, Vec::new())
-    };
-
-    if models.is_empty() {
-        anyhow::bail!(
-            "No models found for provider '{}'. Check credentials or try a different --provider.",
-            provider.name()
-        );
-    }
-
-    if emit_json {
-        let provider_label = super::provider_init::login_provider_for_choice(choice)
-            .map(|provider| provider.display_name.to_string())
-            .unwrap_or_else(|| {
-                crate::provider_catalog::runtime_provider_display_name(provider.name())
-            });
-        let report = ModelListReport {
-            provider: provider_label,
-            selected_model: provider.model(),
-            models,
-            routes: filtered_routes
-                .iter()
-                .map(|route| ModelListRouteReport {
-                    provider: cli_route_provider_display(&route.provider, &route.api_method),
-                    model: route.model.clone(),
-                    method: cli_api_method_display(&route.api_method),
-                    available: route.available,
-                })
-                .collect(),
-        };
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        if verbose {
-            println!(
-                "Provider: {}",
-                crate::provider_catalog::runtime_provider_display_name(provider.name())
-            );
-            println!("Selected model: {}", provider.model());
-            println!("Available models: {}", models.len());
-            println!();
-        }
-        for model in models {
-            println!("{}", model);
-        }
-    }
-
-    Ok(())
-}
-
-fn cli_api_method_display(raw: &str) -> String {
-    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
-}
-
-fn cli_route_provider_display(provider: &str, api_method: &str) -> String {
-    if crate::provider::ModelRouteApiMethod::parse(api_method).is_openrouter()
-        && provider != "auto"
-        && !provider.contains("OpenRouter")
-    {
-        format!("OpenRouter/{}", provider)
-    } else {
-        provider.to_string()
-    }
-}
-
-fn collect_cli_model_names(
-    routes: &[crate::provider::ModelRoute],
-    display_models: Vec<String>,
-) -> Vec<String> {
-    let mut deduped = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    fn push_model(deduped: &mut Vec<String>, seen: &mut BTreeSet<String>, model: &str) {
-        let trimmed = model.trim();
-        if !crate::provider::is_listable_model_name(trimmed) {
-            return;
-        }
-        if seen.insert(trimmed.to_string()) {
-            deduped.push(trimmed.to_string());
-        }
-    }
-
-    for route in routes.iter().filter(|route| route.available) {
-        push_model(&mut deduped, &mut seen, &route.model);
-    }
-
-    if deduped.is_empty() {
-        for route in routes {
-            push_model(&mut deduped, &mut seen, &route.model);
-        }
-    }
-
-    for model in display_models {
-        push_model(&mut deduped, &mut seen, &model);
-    }
-
-    deduped
-}
-
-#[allow(deprecated)]
-fn filter_cli_model_routes_for_choice(
-    choice: &super::provider_init::ProviderChoice,
-    routes: &[crate::provider::ModelRoute],
-) -> Vec<crate::provider::ModelRoute> {
-    use super::provider_init::ProviderChoice;
-
-    let keep = |route: &&crate::provider::ModelRoute| match choice {
-        ProviderChoice::Claude | ProviderChoice::ClaudeSubprocess => {
-            route.api_method_kind().is_anthropic_credential_route()
-        }
-        ProviderChoice::Openai => {
-            let method = route.api_method_kind();
-            matches!(method, crate::provider::ModelRouteApiMethod::OpenAIOAuth)
-                || matches!(method, crate::provider::ModelRouteApiMethod::Other(ref value) if value == "chatgpt-web")
-        }
-        ProviderChoice::OpenaiApi => matches!(
-            route.api_method_kind(),
-            crate::provider::ModelRouteApiMethod::OpenAIApiKey
-        ),
-        ProviderChoice::Openrouter | ProviderChoice::Azure => {
-            route.api_method_kind().is_openrouter()
-        }
-        ProviderChoice::Copilot => route.api_method_kind().is_copilot(),
-        _ => true,
-    };
-
-    let filtered: Vec<_> = routes.iter().filter(keep).cloned().collect();
-    if filtered.is_empty() {
-        routes.to_vec()
-    } else {
-        filtered
-    }
-}
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod tests;

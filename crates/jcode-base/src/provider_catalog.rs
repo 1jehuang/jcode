@@ -1,7 +1,7 @@
 pub use jcode_provider_env::{
     load_api_key_from_env_or_config, load_env_value_from_config_file,
     load_env_value_from_env_or_config, register_api_key_fallback_resolver,
-    save_env_value_to_env_file,
+    save_env_value_to_env_file, save_named_api_key,
 };
 pub use jcode_provider_metadata::*;
 use std::collections::{HashMap, HashSet};
@@ -10,18 +10,29 @@ pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENA
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";
 
+mod profile_credentials;
+pub use profile_credentials::{
+    load_openai_compatible_profile_api_key, load_runtime_api_key,
+    openai_compatible_profile_is_configured,
+};
+
 pub fn api_base_uses_localhost(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
         return false;
     };
 
-    matches!(
-        parsed
-            .host_str()
-            .map(|host| host.to_ascii_lowercase())
-            .as_deref(),
-        Some("localhost") | Some("127.0.0.1") | Some("::1")
-    )
+    let Some(host) = parsed.host_str().map(|host| host.to_ascii_lowercase()) else {
+        return false;
+    };
+
+    if host == "localhost" || host.ends_with(".local") {
+        return true;
+    }
+
+    // A bare IP names one machine, like loopback: a self-hosted inference
+    // server reached by address needs no key by default, whether that address
+    // is private or public.
+    ip_addr_from_host(&host).is_some()
 }
 
 pub fn resolve_openai_compatible_profile(
@@ -31,6 +42,30 @@ pub fn resolve_openai_compatible_profile(
 }
 
 pub fn resolve_openai_compatible_profile_with_api_key_hint(
+    profile: OpenAiCompatibleProfile,
+    api_key_hint: Option<&str>,
+) -> ResolvedOpenAiCompatibleProfile {
+    let mut resolved = resolve_openai_compatible_profile_endpoint(profile, api_key_hint);
+    // Never silently promote a native subscription login into a Contributor
+    // model, which has different content-use implications.
+    if profile.id != OPENAI_COMPAT_PROFILE.id
+        && profile.id != "muse-subscription"
+        && let Some(newest_model) =
+            newest_released_model_for_resolved_openai_compatible_profile(profile.id, &resolved)
+    {
+        resolved.default_model = Some(newest_model);
+    }
+    resolved
+}
+
+/// Resolve a profile's endpoint and credential bindings (api base, key env,
+/// env file, `requires_api_key`) without picking a default model.
+///
+/// Choosing the default model reads the profile's cached model catalog from
+/// disk and ranks it, which costs milliseconds per profile. Credential checks
+/// (auth status, which runs on the TUI's first frame across every profile)
+/// never look at the model, so they use this cheaper path.
+fn resolve_openai_compatible_profile_endpoint(
     profile: OpenAiCompatibleProfile,
     api_key_hint: Option<&str>,
 ) -> ResolvedOpenAiCompatibleProfile {
@@ -58,11 +93,6 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
     apply_profile_key_based_endpoint_overrides(profile, &mut resolved, api_key_hint);
 
     if profile.id != OPENAI_COMPAT_PROFILE.id {
-        if let Some(newest_model) =
-            newest_released_model_for_resolved_openai_compatible_profile(profile.id, &resolved)
-        {
-            resolved.default_model = Some(newest_model);
-        }
         return resolved;
     }
 
@@ -71,7 +101,7 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
             resolved.api_base = normalized;
         } else {
             eprintln!(
-                "Warning: ignoring invalid JCODE_OPENAI_COMPAT_API_BASE '{}'. Use https://... (or http://localhost).",
+                "Warning: ignoring invalid JCODE_OPENAI_COMPAT_API_BASE '{}'. Use https://..., or http:// with a localhost/.local name or a bare IP address.",
                 base
             );
         }
@@ -126,99 +156,51 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
 ) -> Option<String> {
     openai_compatible_profile_by_id(profile_id)?;
     let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
-
-    let source_matches = cache
-        .source_api_base
-        .as_deref()
-        .and_then(normalize_api_base)
-        == normalize_api_base(&resolved.api_base);
-    if !source_matches {
-        return None;
+    // Ranking is a pure function of the profile, its API base, and the cached
+    // catalog, but costs ~8ms for OpenRouter's catalog. Every provider fork
+    // (each client reconnect) resolves it, so remember the answer for this
+    // exact catalog content. The key hashes the ranked inputs (ids and release
+    // times), so two different catalogs never share an entry even if written
+    // within the same second; the hash is ~100x cheaper than the ranking.
+    type Key = (String, String, Option<String>, u64);
+    static MEMO: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let content_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for model in &cache.models {
+            model.id.hash(&mut hasher);
+            model.created.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let key: Key = (
+        profile_id.to_string(),
+        resolved.api_base.clone(),
+        cache.source_api_base.clone(),
+        content_hash,
+    );
+    if let Some(hit) = MEMO
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return hit.clone();
     }
-
-    cache
-        .models
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, model)| {
-            let id = model.id.trim().to_string();
-            let created = model.created?;
-            // Never auto-select an obviously non-chat model (TTS/speech/embeddings/
-            // rerankers/image/etc.) as a profile's default. Catalogs like Groq,
-            // NVIDIA NIM, and Chutes expose their entire model list, and the
-            // newest-released entry is frequently a non-chat model (e.g. Groq's
-            // `canopylabs/orpheus-*` TTS), which must not become the chat default.
-            if id.is_empty() || !crate::provider::is_listable_model_name(&id) {
-                return None;
-            }
-            let tier = openai_compatible_model_quality_tier(&id);
-            Some((tier, created, std::cmp::Reverse(index), id))
-        })
-        // Pick the strongest tier first, then the newest within that tier, then
-        // catalog order. Ranking by quality *before* recency stops a brand-new
-        // cheap/small model (e.g. a freshly released `*-flash`/`*-mini`) from
-        // becoming the default of a heterogeneous proxy catalog (OpenCode Zen,
-        // Groq, ...) when a stronger sibling is available.
-        .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
-        .map(|(_, _, _, id)| id)
+    let ranked = rank_newest_released_model(profile_id, resolved, cache);
+    let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if memo.len() > 64 {
+        memo.clear();
+    }
+    memo.insert(key, ranked.clone());
+    ranked
 }
 
-/// Cheap/small/fast tier markers. A model id whose tokens include one of these
-/// is a cheaper or smaller variant that must not become a profile's default
-/// while a stronger sibling exists. Matched on whole tokens (split on
-/// non-alphanumeric) so brand names like `minimax` are not mistaken for
-/// `mini`/`max`.
-const OPENAI_COMPAT_CHEAP_TIER_MARKERS: &[&str] = &[
-    "mini",
-    "nano",
-    "lite",
-    "small",
-    "tiny",
-    "flash",
-    "instant",
-    "air",
-    "micro",
-    "lightning",
-    "haiku",
-    "scout",
-    "edge",
-    "lowcost",
-];
-
-/// Flagship/strong tier markers. A model id whose tokens include one of these
-/// advertises itself as a provider's top-tier or specialized-strong model.
-const OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS: &[&str] = &[
-    "opus", "max", "ultra", "pro", "plus", "large", "coder", "code", "reasoner", "405b", "480b",
-    "235b", "671b", "256b",
-];
-
-/// Coarse cross-vendor quality tier for an openai-compatible catalog model id
-/// (higher is stronger): `2` = flagship-marked, `0` = cheap/small-marked, `1`
-/// otherwise (a bare frontier id like `gpt-5.5` or `minimax-m2.7`).
-///
-/// This relies on the near-universal naming convention that cheaper variants
-/// carry a size/speed marker (`mini`, `flash`, `air`, ...) and flagship variants
-/// carry a top-tier marker (`max`, `pro`, `opus`, `coder`, ...). It is a coarse
-/// heuristic only used to break the "newest model" tie sensibly; the user can
-/// always override the selected model.
-fn openai_compatible_model_quality_tier(model_id: &str) -> u8 {
-    let lower = model_id.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let has = |markers: &[&str]| markers.iter().any(|marker| tokens.contains(marker));
-    // Flagship markers win when both are present (e.g. `qwen3-coder-30b`): a
-    // strong-specialization signal outweighs a size token.
-    if has(OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS) {
-        return 2;
-    }
-    if has(OPENAI_COMPAT_CHEAP_TIER_MARKERS) {
-        return 0;
-    }
-    1
-}
-
+#[path = "provider_catalog/model_ranking.rs"]
+mod model_ranking;
+#[cfg(test)]
+use model_ranking::openai_compatible_model_quality_tier;
+use model_ranking::rank_newest_released_model;
 fn apply_profile_key_based_endpoint_overrides(
     profile: OpenAiCompatibleProfile,
     resolved: &mut ResolvedOpenAiCompatibleProfile,
@@ -253,14 +235,14 @@ pub fn resolve_openai_compatible_profile_selection(input: &str) -> Option<OpenAi
 }
 
 pub fn active_openai_compatible_display_name() -> Option<String> {
-    if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+    if let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") {
         let trimmed = profile_name.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
 
-    if let Ok(namespace) = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
+    if let Ok(namespace) = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
         let trimmed = namespace.trim();
         if let Some(profile) = openai_compatible_profiles()
             .iter()
@@ -271,7 +253,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
         }
     }
 
-    let api_base = std::env::var("JCODE_OPENROUTER_API_BASE")
+    let api_base = jcode_env::var("JCODE_OPENROUTER_API_BASE")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -294,7 +276,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
 
 pub fn runtime_provider_display_name(provider_name: &str) -> String {
     if provider_name.eq_ignore_ascii_case("openrouter") {
-        if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER")
+        if let Ok(runtime_provider) = jcode_env::var("JCODE_RUNTIME_PROVIDER")
             && runtime_provider.trim().eq_ignore_ascii_case("azure-openai")
         {
             return "Azure OpenAI".to_string();
@@ -470,7 +452,10 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("inkling");
             push("inkling-small");
             push("nemotron-3-ultra");
-            push("nemotron-3-ultra-together");
+            // `nemotron-3-ultra-together` is absent from Conifer's public
+            // catalog (2026-09-16). Do not advertise an unverified route or
+            // borrow DeepInfra's limit. Explicit selection and live discovery
+            // remain supported. See docs/CONIFER_PROVIDER.md and issue #1274.
             push("nemotron-3-super-120b");
             push("nemotron-3.5-lightning");
             push("mistral-large-latest");
@@ -592,6 +577,13 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("gpt-oss-120b");
             push("zai-glm-4.7");
         }
+        // Keep coding models selectable while Novita's live catalog refreshes.
+        "novita" => {
+            push("zai-org/glm-5.3");
+            push("zai-org/glm-5.3-flash");
+            push("moonshotai/kimi-k3");
+            push("deepseek/deepseek-v4-pro-0813");
+        }
         // Belvedir's router accepts `auto`, but does not expose `/models` at
         // its OpenAI-compatible inference base.
         "belvedir" => push("auto"),
@@ -668,6 +660,9 @@ pub fn openai_compatible_profile_context_limit(profile_id: &str, model: &str) ->
     let model = model.trim().to_ascii_lowercase();
 
     match profile_id.as_str() {
+        "muse-subscription" if model == "muse-wonder-1.0" => Some(1_048_576),
+        "conifer" => conifer_context_limit(&model)
+            .or_else(|| jcode_provider_core::models::open_weight_family_context_limit(&model)),
         // The selected upstream model may vary. Use Jcode's conservative
         // compatible-provider context budget for the Belvedir auto router.
         "belvedir" if model == "auto" => Some(128_000),
@@ -682,6 +677,29 @@ pub fn openai_compatible_profile_context_limit(profile_id: &str, model: &str) ->
         // explicit user `context_window` override) is available.
         _ => jcode_provider_core::models::open_weight_family_context_limit(&model),
     }
+}
+
+/// Exact route-specific observations from https://api.conifer.build/v1/catalog
+/// on 2026-09-16. These fill gaps in the shared family classifier, not global
+/// model guarantees. Live/disk catalog metadata takes precedence at runtime,
+/// including for mutable `*-latest` aliases. See docs/CONIFER_PROVIDER.md.
+fn conifer_context_limit(model: &str) -> Option<usize> {
+    Some(match model {
+        "grok-4.6" | "grok-4.5" => 500_000,
+        "grok-4.3" => 1_000_000,
+        "seed-2.0-pro" | "seed-2.0-code" | "seed-2.0-mini" => 256_000,
+        "step-3.7-flash" | "step-3.7-flash-novita" => 262_144,
+        "hy3" | "hy3-tencent" | "hy3-novita" => 262_144,
+        "ling-3.0-flash" => 131_072,
+        "inkling" | "inkling-small" => 524_288,
+        "nemotron-3-ultra" | "nemotron-3-super-120b" | "nemotron-3.5-lightning" => 262_144,
+        "mistral-large-latest" | "mistral-medium-latest" | "mistral-small-latest" => 256_000,
+        "command-a-cohere" => 256_000,
+        "llama-4-maverick" => 1_048_576,
+        "llama-4-scout" => 327_680,
+        "gemma-4-31b" => 128_000,
+        _ => return None,
+    })
 }
 
 pub fn apply_openai_compatible_profile_env(profile: Option<OpenAiCompatibleProfile>) {
@@ -721,7 +739,7 @@ fn apply_openai_compatible_profile_env_impl(
     profile: Option<OpenAiCompatibleProfile>,
     respect_named_profile_lock: bool,
 ) {
-    if respect_named_profile_lock && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
+    if respect_named_profile_lock && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
         return;
     }
 
@@ -820,7 +838,7 @@ pub fn apply_named_provider_profile_env_from_config(
 
     let api_base = normalize_api_base(&profile.base_url).ok_or_else(|| {
         anyhow::anyhow!(
-            "Provider profile '{}' has invalid base_url '{}'. Use https://... or http://localhost.",
+            "Provider profile '{}' has invalid base_url '{}'. Use https://..., or http:// with a localhost/.local name or a bare IP address.",
             profile_name,
             profile.base_url
         )
@@ -1107,34 +1125,6 @@ fn parse_bool_like(value: &str) -> bool {
     )
 }
 
-pub fn openai_compatible_profile_is_configured(profile: OpenAiCompatibleProfile) -> bool {
-    // When a named config profile (`[providers.<name>]`, selected via
-    // `--provider-profile`) is active, its credentials live under the runtime
-    // env vars set by `apply_named_provider_profile_env`, not the built-in
-    // `openai-compatible.env`. Honor those first so auth-test does not report a
-    // false `not_configured` for a correctly-configured named profile (#402).
-    if let Some(configured) = active_named_provider_profile_is_configured() {
-        return configured;
-    }
-
-    let resolved = resolve_openai_compatible_profile(profile);
-    if load_api_key_from_env_or_config(&resolved.api_key_env, &resolved.env_file).is_some() {
-        return true;
-    }
-
-    if resolved.requires_api_key {
-        return false;
-    }
-
-    if profile.id == OPENAI_COMPAT_PROFILE.id && api_base_uses_localhost(&resolved.api_base) {
-        return true;
-    }
-
-    load_env_value_from_env_or_config(OPENAI_COMPAT_LOCAL_ENABLED_ENV, &resolved.env_file)
-        .map(|value| parse_bool_like(&value))
-        .unwrap_or(false)
-}
-
 /// Resolve the active named provider profile's credential env var + env file,
 /// as set by [`apply_named_provider_profile_env`], if one is active.
 ///
@@ -1142,17 +1132,17 @@ pub fn openai_compatible_profile_is_configured(profile: OpenAiCompatibleProfile)
 pub fn active_named_provider_profile_credential_source() -> Option<(String, String)> {
     // Presence of this var marks an active named profile (set by
     // `apply_named_provider_profile_env`).
-    let _profile_name = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    let _profile_name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
 
-    let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+    let key_env = jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "OPENROUTER_API_KEY".to_string());
-    let env_file = std::env::var("JCODE_OPENROUTER_ENV_FILE")
+    let env_file = jcode_env::var("JCODE_OPENROUTER_ENV_FILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1169,7 +1159,7 @@ fn active_named_provider_profile_is_configured() -> Option<bool> {
     let (key_env, env_file) = active_named_provider_profile_credential_source()?;
 
     // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+    if jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
         .map(|v| parse_bool_like(&v))
         .unwrap_or(false)
     {
@@ -1185,16 +1175,16 @@ pub fn configured_api_key_source(
     default_key: &str,
     default_file: &str,
 ) -> Option<(String, String)> {
-    if std::env::var_os(key_var).is_none() && std::env::var_os(file_var).is_none() {
+    if jcode_env::var_os(key_var).is_none() && jcode_env::var_os(file_var).is_none() {
         return None;
     }
 
-    let env_key = std::env::var(key_var)
+    let env_key = jcode_env::var(key_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_key.to_string());
-    let file_name = std::env::var(file_var)
+    let file_name = jcode_env::var(file_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1219,7 +1209,7 @@ pub fn configured_api_key_source(
 }
 
 fn env_override(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1240,3 +1230,7 @@ fn dedup_sources(sources: Vec<(String, String)>) -> Vec<(String, String)> {
 #[cfg(test)]
 #[path = "provider_catalog_tests.rs"]
 mod provider_catalog_tests;
+
+#[cfg(test)]
+#[path = "provider_catalog_muse_tests.rs"]
+mod provider_catalog_muse_tests;

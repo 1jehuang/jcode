@@ -1,26 +1,26 @@
 use super::*;
 use jcode_base::message::{ContentBlock, Message, Role};
 
-struct EnvVarGuard {
+pub(super) struct EnvVarGuard {
     key: &'static str,
     previous: Option<std::ffi::OsString>,
 }
 
 impl EnvVarGuard {
-    fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+    pub(super) fn set_path(key: &'static str, value: &std::path::Path) -> Self {
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
-    fn set_value(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+    pub(super) fn set_value(key: &'static str, value: &str) -> Self {
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
-    fn unset(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+    pub(super) fn unset(key: &'static str) -> Self {
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -34,127 +34,6 @@ impl Drop for EnvVarGuard {
             jcode_base::env::remove_var(self.key);
         }
     }
-}
-
-#[test]
-fn available_models_include_gemini_defaults() {
-    let provider = GeminiProvider::new();
-    let models = provider.available_models();
-    assert!(models.contains(&"gemini-3-pro-preview"));
-    assert!(models.contains(&"gemini-3.1-pro-preview"));
-    assert!(models.contains(&"gemini-2.5-pro"));
-    assert!(models.contains(&"gemini-2.5-flash"));
-}
-
-#[test]
-fn set_model_accepts_gemini_models() {
-    let provider = GeminiProvider::new();
-    provider.set_model("gemini-2.5-flash").unwrap();
-    assert_eq!(provider.model(), "gemini-2.5-flash");
-}
-
-#[test]
-fn detects_model_not_found_errors() {
-    let err = anyhow::anyhow!(
-        "Gemini request generateContent failed (HTTP 404 Not Found): {{\"error\":{{\"status\":\"NOT_FOUND\",\"message\":\"Requested entity was not found.\"}}}}"
-    );
-    assert!(is_gemini_model_not_found_error(&err));
-}
-
-#[test]
-fn fallback_models_skip_current_model() {
-    assert_eq!(
-        gemini_fallback_models("gemini-2.5-flash"),
-        vec![
-            "gemini-3.1-pro-preview",
-            "gemini-3-pro-preview",
-            "gemini-2.5-pro",
-            "gemini-3-flash-preview",
-            "gemini-2.0-flash",
-        ]
-    );
-}
-
-#[test]
-fn extract_gemini_model_ids_discovers_nested_models() {
-    let response = json!({
-        "routing": {
-            "manual": {
-                "models": [
-                    {"id": "gemini-3-pro-preview"},
-                    {"name": "gemini-3.1-pro-preview"}
-                ]
-            },
-            "auto": ["gemini-3-flash-preview", "not-a-model"]
-        }
-    });
-
-    assert_eq!(
-        extract_gemini_model_ids(&response),
-        vec![
-            "gemini-3.1-pro-preview".to_string(),
-            "gemini-3-pro-preview".to_string(),
-            "gemini-3-flash-preview".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn available_models_display_prefers_discovered_models_and_current_model() {
-    let provider = GeminiProvider::new();
-    provider.set_model("gemini-4-pro-preview").unwrap();
-    *provider.fetched_models.write().unwrap() = vec![
-        "gemini-3-flash-preview".to_string(),
-        "gemini-3-pro-preview".to_string(),
-    ];
-
-    assert_eq!(
-        provider.available_models_display(),
-        vec![
-            "gemini-3-pro-preview".to_string(),
-            "gemini-3-flash-preview".to_string(),
-            "gemini-4-pro-preview".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn available_models_display_without_discovery_uses_current_model_only() {
-    let _guard = jcode_base::storage::lock_test_env();
-    let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-
-    let provider = GeminiProvider::new();
-    provider.set_model("gemini-4-pro-preview").unwrap();
-
-    assert_eq!(
-        provider.available_models_display(),
-        vec!["gemini-4-pro-preview".to_string()]
-    );
-}
-
-#[test]
-fn available_models_display_seeds_from_persisted_catalog() {
-    let _guard = jcode_base::storage::lock_test_env();
-    let temp = tempfile::TempDir::new().expect("tempdir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-
-    let path = GeminiProvider::persisted_catalog_path().expect("catalog path");
-    jcode_base::storage::write_json(
-        &path,
-        &PersistedCatalog {
-            models: vec!["gemini-3-pro-preview".to_string()],
-            fetched_at_rfc3339: chrono::Utc::now().to_rfc3339(),
-        },
-    )
-    .expect("write persisted catalog");
-
-    let provider = GeminiProvider::new();
-    assert!(
-        provider
-            .available_models_display()
-            .contains(&"gemini-3-pro-preview".to_string())
-    );
 }
 
 #[test]
@@ -172,7 +51,8 @@ fn build_contents_replays_thought_signature_on_function_call() {
                 name: "read".to_string(),
                 input: json!({"path":"README.md"}),
                 thought_signature: Some("SIGNATURE_ABC".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -183,7 +63,8 @@ fn build_contents_replays_thought_signature_on_function_call() {
                 name: "bash".to_string(),
                 input: json!({"command":"ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -221,7 +102,8 @@ fn build_contents_replays_every_signature_across_multi_tool_history() {
                 name: "bash".to_string(),
                 input: json!({ "command": format!("echo {idx}") }),
                 thought_signature: Some(sig.to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -231,7 +113,8 @@ fn build_contents_replays_every_signature_across_multi_tool_history() {
                 tool_use_id: format!("call_{idx}"),
                 content: format!("out {idx}"),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -281,7 +164,8 @@ fn build_contents_carries_first_signature_onto_unsigned_same_turn_siblings() {
                 input: json!({ "path": "a.txt", "content": "hi" }),
                 thought_signature: None,
             },
-        ],
+        ]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -317,7 +201,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 name: "read".to_string(),
                 input: json!({ "path": "README.md" }),
                 thought_signature: Some("SIG_TURN_1".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -327,7 +212,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 tool_use_id: "turn1".to_string(),
                 content: "ok".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -338,7 +224,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 name: "bash".to_string(),
                 input: json!({ "command": "ls" }),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -368,7 +255,8 @@ fn build_contents_leaves_unsigned_calls_unsigned_when_no_prior_signature_exists(
             name: "bash".to_string(),
             input: json!({ "command": "ls" }),
             thought_signature: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -390,7 +278,8 @@ fn build_contents_preserves_tool_calls_and_results() {
                 name: "read".to_string(),
                 input: json!({"path":"README.md"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -400,7 +289,8 @@ fn build_contents_preserves_tool_calls_and_results() {
                 tool_use_id: "call_1".to_string(),
                 content: "ok".to_string(),
                 is_error: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -433,7 +323,8 @@ fn build_contents_normalizes_non_object_tool_call_args_for_gemini_struct() {
             name: "read".to_string(),
             input: json!(20),
             thought_signature: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -451,6 +342,7 @@ fn build_tools_uses_function_declarations() {
         name: "read".to_string(),
         description: "Read a file".to_string(),
         input_schema: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).unwrap();
@@ -493,6 +385,7 @@ fn build_tools_rewrites_const_for_gemini_schema_compatibility() {
                 }
             }
         }),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).expect("gemini tools");
@@ -531,6 +424,7 @@ fn build_tools_strips_additional_properties_for_gemini_schema_compatibility() {
             "required": ["file_path"],
             "additionalProperties": false
         }),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).expect("gemini tools");
@@ -601,6 +495,7 @@ fn auth_mode_prefers_api_key_when_present() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
+    jcode_base::config::Config::invalidate_cache();
 
     match GeminiProvider::auth_mode() {
         GeminiAuthMode::ApiKey(key) => assert_eq!(key, "test-developer-key"),
@@ -616,6 +511,7 @@ fn auth_mode_force_oauth_overrides_api_key() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "1");
+    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -628,6 +524,7 @@ fn auth_mode_defaults_to_oauth_without_api_key() {
     let _key = EnvVarGuard::unset("GEMINI_API_KEY");
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
+    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -812,7 +709,8 @@ fn unsigned_tool_history() -> Vec<Message> {
                 name: "bash".to_string(),
                 input: json!({ "command": "ls" }),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -822,7 +720,8 @@ fn unsigned_tool_history() -> Vec<Message> {
                 tool_use_id: "call1".to_string(),
                 content: "total 0".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -855,19 +754,23 @@ fn build_tools_prunes_required_names_not_defined_in_the_same_object() {
                 }
             ]
         }),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).expect("gemini tools");
     let parameters = &built[0].function_declarations[0].parameters;
 
-    assert_eq!(
-        parameters["anyOf"][0]["required"],
-        json!(["action"]),
-        "the undefined `label` requirement must be pruned from the branch"
+    // Code Assist rejects a root `anyOf` beside `type`/`properties`
+    // ("specified other fields alongside any_of"), so the GEMINI dialect now
+    // flattens root combiners into the union object. The branch-only `label`
+    // requirement must not leak into the root `required`.
+    assert!(
+        parameters.get("anyOf").is_none(),
+        "root anyOf must be flattened for Code Assist"
     );
-    // Requirements that are actually defined are preserved.
     assert_eq!(parameters["required"], json!(["action"]));
     assert_eq!(parameters["properties"]["label"]["type"], json!("string"));
+    assert_eq!(parameters["properties"]["action"]["type"], json!("string"));
 }
 
 #[test]
@@ -880,6 +783,7 @@ fn build_tools_drops_a_required_array_left_empty_after_pruning() {
             "properties": { "a": { "type": "string" } },
             "required": ["missing"]
         }),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).expect("gemini tools");
@@ -891,9 +795,11 @@ fn build_tools_drops_a_required_array_left_empty_after_pruning() {
 }
 
 #[test]
-fn build_tools_keeps_required_when_the_object_declares_no_properties() {
-    // Without a local `properties` map there is nothing to validate against, and
-    // Gemini does not reject it, so leave such schemas untouched.
+fn build_tools_prunes_required_when_the_object_declares_no_properties() {
+    // The shared Gemini dialect prunes dangling requirements even without a
+    // local `properties` map, including nested array items. Keep this runtime
+    // integration assertion aligned with that policy. Valid requirements are
+    // preserved by build_tools_prunes_required_names_not_defined_in_the_same_object.
     let defs = vec![ToolDefinition {
         name: "passthrough".to_string(),
         description: "passthrough".to_string(),
@@ -901,9 +807,276 @@ fn build_tools_keeps_required_when_the_object_declares_no_properties() {
             "type": "object",
             "required": ["anything"]
         }),
+        defer_loading: false,
     }];
 
     let built = build_tools(&defs).expect("gemini tools");
     let parameters = &built[0].function_declarations[0].parameters;
-    assert_eq!(parameters["required"], json!(["anything"]));
+    assert!(
+        parameters.get("required").is_none(),
+        "requirements without declared properties must be pruned: {parameters}"
+    );
+    assert_eq!(parameters["type"], json!("object"));
+}
+
+#[test]
+fn gemini_uses_jcode_compaction_so_long_sessions_have_a_safety_net() {
+    // Regression guard: `supports_compaction()` gates the ENTIRE compaction
+    // block in `Agent::messages_for_provider`, including the emergency
+    // hard-compact and payload truncation at the 95% critical threshold.
+    // Gemini has no native server-side compaction, so returning `false` here
+    // left long sessions to grow until the provider rejected the prompt.
+    let provider = GeminiProvider::new();
+    assert!(
+        provider.supports_compaction(),
+        "Gemini must opt into jcode compaction; it has no native fallback"
+    );
+    assert!(
+        provider.uses_jcode_compaction(),
+        "uses_jcode_compaction() inherits supports_compaction(); both must be true \
+         or the proactive/semantic modes and emergency recovery never run"
+    );
+}
+
+#[test]
+fn http_retry_policy_honors_server_delay_and_stops_at_the_attempt_limit() {
+    use reqwest::StatusCode;
+    assert_eq!(
+        gemini_http_retry_delay(
+            "generateContent",
+            StatusCode::TOO_MANY_REQUESTS,
+            "quota will reset after 0s",
+            0,
+            Some(Duration::from_secs(60)),
+        ),
+        Some(Duration::from_secs(60))
+    );
+    assert!(
+        gemini_http_retry_delay(
+            "generateContent",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No capacity available",
+            MAX_HTTP_RETRIES,
+            None,
+        )
+        .is_none()
+    );
+    for code in [400, 401, 403, 404, 501, 505] {
+        assert!(
+            gemini_http_retry_delay(
+                "generateContent",
+                StatusCode::from_u16(code).unwrap(),
+                "",
+                0,
+                None,
+            )
+            .is_none()
+        );
+    }
+    for code in [429, 500, 502, 503, 504] {
+        assert!(
+            gemini_http_retry_delay(
+                "generateContent",
+                StatusCode::from_u16(code).unwrap(),
+                "temporary failure",
+                0,
+                None,
+            )
+            .is_some()
+        );
+    }
+}
+
+#[test]
+fn http_retry_policy_does_not_replay_onboarding_or_persistent_quota_errors() {
+    use reqwest::StatusCode;
+    for body in [
+        "daily quota exceeded",
+        "GenerateRequestsPerDay",
+        "billing disabled",
+        "INSUFFICIENT_QUOTA",
+        "QUOTA_EXHAUSTED",
+    ] {
+        assert!(
+            gemini_http_retry_delay(
+                "generateContent",
+                StatusCode::TOO_MANY_REQUESTS,
+                body,
+                0,
+                Some(Duration::ZERO),
+            )
+            .is_none(),
+            "must not retry {body}"
+        );
+    }
+    assert!(
+        gemini_http_retry_delay(
+            "onboardUser",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "backend unavailable",
+            0,
+            None,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn runtime_state_key_changes_when_configured_project_or_auth_route_changes() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let _project = EnvVarGuard::unset("GOOGLE_CLOUD_PROJECT");
+    let _alias = EnvVarGuard::unset("GOOGLE_CLOUD_PROJECT_ID");
+    let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
+    let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
+    let mut cfg = jcode_base::config::Config::default();
+    cfg.provider.gemini_force_oauth = true;
+    cfg.provider.gemini_project = Some("project-a".into());
+    cfg.save().unwrap();
+    let before = GeminiProvider::state_key();
+    assert!(!before.api_key);
+    assert_eq!(before.project.as_deref(), Some("project-a"));
+    cfg.provider.gemini_project = Some("project-b".into());
+    cfg.save().unwrap();
+    assert_ne!(before, GeminiProvider::state_key());
+    cfg.provider.gemini_force_oauth = false;
+    cfg.save().unwrap();
+    let after = GeminiProvider::state_key();
+    assert!(after.api_key);
+    assert_eq!(after.project, None);
+}
+
+#[test]
+fn post_json_retries_transient_http_responses_against_local_server() {
+    use std::io::{BufRead, Read, Write};
+    let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let _endpoint = EnvVarGuard::set_value("CODE_ASSIST_ENDPOINT", &endpoint);
+    gemini_auth::save_tokens(&gemini_auth::GeminiTokens {
+        access_token: "synthetic-local-test-token".into(),
+        refresh_token: "synthetic-local-test-refresh".into(),
+        expires_at: chrono::Utc::now().timestamp_millis() + 3_600_000,
+        email: None,
+    })
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut requests = 0;
+        for status in ["429 Too Many Requests", "503 Service Unavailable", "200 OK"] {
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "local request timed out"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("accept: {err}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"probe": true})
+            );
+            requests += 1;
+            let body = if requests == 3 {
+                r#"{"ok":true}"#
+            } else {
+                r#"{"error":{"message":"temporary failure"}}"#
+            };
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+        requests
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut provider = GeminiProvider::new();
+        provider.client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let response: Value = provider
+            .post_json("generateContent", &json!({"probe": true}))
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"ok": true}));
+    });
+    assert_eq!(server.join().unwrap(), 3);
+}
+
+#[test]
+fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
+    let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "false");
+    jcode_base::config::Config::invalidate_cache();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let provider = GeminiProvider::new();
+        *provider.state.lock().await = Some(CachedGeminiState {
+            key: GeminiStateKey {
+                api_key: false,
+                project: Some("old-project".into()),
+            },
+            state: GeminiRuntimeState {
+                project_id: "old-project".into(),
+                session_id: "old-session".into(),
+            },
+        });
+        let state = provider.ensure_state().await.unwrap();
+        assert!(state.project_id.is_empty());
+        assert_ne!(state.session_id, "old-session");
+        assert_eq!(
+            provider.ensure_state().await.unwrap().session_id,
+            state.session_id
+        );
+    });
+}
+
+#[test]
+fn http_retry_policy_retries_interactions_high_demand_503() {
+    let body = "gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary.";
+    assert!(
+        gemini_http_retry_delay(
+            "interactions",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            body,
+            0,
+            None,
+        )
+        .is_some()
+    );
 }

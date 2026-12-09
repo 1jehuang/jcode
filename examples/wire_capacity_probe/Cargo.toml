@@ -1,0 +1,19 @@
+[package]
+name = "wire-capacity-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone benchmark so optimized runs do not rebuild the application.
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.149"
+libc = "0.2"
+jcode-alloc-counter = { path = "../../crates/jcode-alloc-counter", optional = true }
+
+[features]
+allocation-meter = ["dep:jcode-alloc-counter"]
+
+[dev-dependencies]
+serde = "1"

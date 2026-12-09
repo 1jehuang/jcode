@@ -19,8 +19,10 @@ pub(crate) fn initial_title(args: &Args) -> String {
         Some(Command::Run { .. }) => "jcode run".to_string(),
         Some(Command::Login { .. }) => "jcode login".to_string(),
         Some(Command::Account { .. }) => "jcode account".to_string(),
+        Some(Command::Mobile { .. }) => "jcode mobile".to_string(),
+        Some(Command::Mcp { .. }) => "jcode mcp".to_string(),
         Some(Command::Repl) => "jcode repl".to_string(),
-        Some(Command::Update) => "jcode update".to_string(),
+        Some(Command::Update { .. }) => "jcode update".to_string(),
         Some(Command::Version { .. }) => "jcode version".to_string(),
         Some(Command::Usage { .. }) => "jcode usage".to_string(),
         Some(Command::Telemetry(_)) => "jcode telemetry".to_string(),
@@ -38,6 +40,7 @@ pub(crate) fn initial_title(args: &Args) -> String {
         Some(Command::Pair { .. }) => "jcode pair".to_string(),
         Some(Command::Permissions) => "jcode permissions".to_string(),
         Some(Command::Transcript { .. }) => "jcode transcript".to_string(),
+        Some(Command::Companion { .. }) => "jcode companion".to_string(),
         Some(Command::Dictate { .. }) => "jcode dictate".to_string(),
         Some(Command::SetupHotkey {
             listen_macos_hotkey,
@@ -95,7 +98,7 @@ mod tests {
 
     fn with_selfdev_env_removed<T>(f: impl FnOnce() -> T) -> T {
         let _guard = lock_test_env();
-        let previous = std::env::var_os(SELFDEV_ENV);
+        let previous = jcode_env::var_os(SELFDEV_ENV);
         crate::env::remove_var(SELFDEV_ENV);
         let result = f();
         if let Some(value) = previous {

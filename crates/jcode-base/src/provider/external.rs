@@ -30,16 +30,13 @@ pub const ANTIGRAVITY_RUNTIME: &str = "antigravity";
 /// Registry key for the GitHub Copilot provider runtime.
 pub const COPILOT_RUNTIME: &str = "copilot";
 
-/// Registry key for the deprecated Claude CLI provider runtime.
-pub const CLAUDE_CLI_RUNTIME: &str = "claude-cli";
-
 /// Registry key for the direct Anthropic API provider runtime.
 pub const ANTHROPIC_RUNTIME: &str = "anthropic";
 
 /// Registry key for the OpenAI (Codex) provider runtime.
 pub const OPENAI_RUNTIME: &str = "openai";
 
-/// Registry key for Grok Build's Grok CLI ACP runtime.
+/// Registry key for the Grok Build (Grok CLI subscription) HTTP runtime.
 pub const GROK_BUILD_RUNTIME: &str = "grok-build";
 
 /// Construction spec for the OpenRouter / OpenAI-compatible runtime family.
@@ -246,4 +243,69 @@ pub(crate) fn instantiate_expected_external_provider(key: &str) -> Option<Arc<dy
         ));
     }
     provider
+}
+
+/// Explicit, request-owner supplied credentials for a native cloud transport.
+/// Never resolved from the process environment or local account stores.
+#[derive(Clone)]
+pub struct TenantNativeProviderSpec {
+    pub model: String,
+    pub access_token: String,
+    pub oauth: bool,
+    pub account_id: Option<String>,
+    /// Complete endpoint URL, for explicitly configured gateways and tests.
+    pub endpoint: Option<String>,
+}
+
+impl TenantNativeProviderSpec {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.model.trim().is_empty(), "tenant model is empty");
+        anyhow::ensure!(
+            !self.access_token.trim().is_empty(),
+            "tenant credential is empty"
+        );
+        if let Some(endpoint) = &self.endpoint {
+            let url = url::Url::parse(endpoint)?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+                "invalid tenant native endpoint"
+            );
+        }
+        Ok(())
+    }
+}
+
+type TenantNativeFactory =
+    Arc<dyn Fn(TenantNativeProviderSpec) -> anyhow::Result<Arc<dyn Provider>> + Send + Sync>;
+fn tenant_native_registry() -> &'static RwLock<HashMap<&'static str, TenantNativeFactory>> {
+    static REGISTRY: OnceLock<RwLock<HashMap<&'static str, TenantNativeFactory>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Register native tenant transport construction at the composition root.
+pub fn register_tenant_native_factory<F>(key: &'static str, factory: F)
+where
+    F: Fn(TenantNativeProviderSpec) -> anyhow::Result<Arc<dyn Provider>> + Send + Sync + 'static,
+{
+    tenant_native_registry()
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, Arc::new(factory));
+}
+
+/// Construct an isolated native runtime, without falling back to local credentials.
+pub fn instantiate_tenant_native_provider(
+    key: &str,
+    spec: TenantNativeProviderSpec,
+) -> anyhow::Result<Arc<dyn Provider>> {
+    spec.validate()?;
+    let factory = tenant_native_registry()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(key)
+        .cloned();
+    match factory {
+        Some(factory) => factory(spec),
+        None => anyhow::bail!("no tenant native runtime factory registered for {key}"),
+    }
 }

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Platform setup hints shown on startup.
 //!
 //! - Windows: suggest native Alt launch hotkeys plus Copilot-key setup and terminal setup.
@@ -49,15 +50,16 @@ use macos_launcher::{install_macos_app_launcher, should_refresh_macos_app_launch
 use macos_terminal::launch_script_for_macos_terminal;
 #[cfg(target_os = "macos")]
 use macos_terminal::load_preferred_macos_terminal;
+#[cfg(test)]
+use macos_terminal::paused_jcode_shell_command;
+#[cfg(target_os = "macos")]
+use macos_terminal::save_preferred_macos_terminal;
 #[cfg(any(test, target_os = "macos"))]
-use macos_terminal::{
-    MacTerminalKind, effective_macos_terminal, escape_applescript_text, escape_shell_single_quotes,
-    launch_command_for_macos_terminal, paused_jcode_shell_command, save_preferred_macos_terminal,
-};
+use macos_terminal::{MacTerminalKind, effective_macos_terminal};
 #[cfg(windows)]
 use windows_setup::{
-    create_windows_desktop_shortcut, maybe_show_windows_setup_hints, run_setup_hotkey_windows,
-    run_windows_hotkey_listener, uninstall_windows_hotkey_listener,
+    create_windows_desktop_shortcut, run_setup_hotkey_windows, run_windows_hotkey_listener,
+    uninstall_windows_hotkey_listener,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +121,11 @@ pub struct SetupHintsState {
     /// small number of spaced repetitions.
     #[serde(default)]
     pub cli_launch_hint_shown_count: HashMap<String, u64>,
+    /// Set once the first-run onboarding start choice ("Find bugs in my most
+    /// active repo" / "Start a new session") has been shown. Onboarding never
+    /// auto-starts again after this.
+    #[serde(default)]
+    pub onboarding_start_choice_shown: bool,
 }
 
 /// Serde default helper: fields documented as "true by default".
@@ -148,6 +155,7 @@ impl Default for SetupHintsState {
             launch_hotkey_usage: HashMap::new(),
             cli_launch_hint_last_shown: HashMap::new(),
             cli_launch_hint_shown_count: HashMap::new(),
+            onboarding_start_choice_shown: false,
         }
     }
 }
@@ -188,8 +196,6 @@ const LAUNCH_HOTKEY_TRACKING_VERSION: u32 = 1;
 /// asking, even if the user never explicitly picked "Don't ask again".
 pub const MAX_TERMINAL_NUDGES: u64 = 5;
 const LAUNCH_HOTKEY_LEARNED_USES: u64 = 3;
-#[cfg(any(test, target_os = "macos", target_os = "linux", windows))]
-const LAUNCH_HOTKEY_NOTICE_MIN_LAUNCHES_TO_STOP: u64 = 10;
 
 #[derive(Debug, Clone, Default)]
 pub struct StartupHints {
@@ -218,6 +224,23 @@ impl StartupHints {
             display_message: Some((title.into(), display_message)),
         }
     }
+}
+
+/// Leave stdin exclusively to onboarding. Optional Windows setup is discoverable
+/// after the first launches without running installers or interrupting login.
+#[cfg(any(test, windows))]
+fn windows_optional_setup_notice(state: &SetupHintsState) -> Option<StartupHints> {
+    (state.launch_count == 3
+        && !state.hotkey_configured
+        && !state.hotkey_dismissed
+        && state.nudge_budget_remaining())
+    .then(|| {
+        StartupHints::with_status_and_display(
+            "Optional: jcode setup-hotkey".into(),
+            "Launch hotkeys",
+            "To set up a global launch shortcut, run `jcode setup-hotkey`.".into(),
+        )
+    })
 }
 
 impl SetupHintsState {
@@ -321,12 +344,39 @@ fn load_launch_hotkeys_config() -> jcode_config_types::LaunchHotkeysConfig {
         return Default::default();
     };
     let path = dir.join("config.toml");
+    // Startup calls this several times (hotkey notice, resolve, install
+    // checks), each a full TOML parse of config.toml. Memoize on the file's
+    // path, mtime and length so edits are still picked up immediately.
+    type Key = (
+        std::path::PathBuf,
+        Option<std::time::SystemTime>,
+        Option<u64>,
+    );
+    static MEMO: std::sync::Mutex<Option<(Key, jcode_config_types::LaunchHotkeysConfig)>> =
+        std::sync::Mutex::new(None);
+    let metadata = std::fs::metadata(&path).ok();
+    let key: Key = (
+        path.clone(),
+        metadata.as_ref().and_then(|meta| meta.modified().ok()),
+        metadata.as_ref().map(std::fs::Metadata::len),
+    );
+    if !cfg!(test)
+        && let Ok(guard) = MEMO.lock()
+        && let Some((cached_key, config)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return config.clone();
+    }
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Default::default();
     };
-    toml::from_str::<Wrapper>(&text)
+    let config = toml::from_str::<Wrapper>(&text)
         .map(|w| w.launch_hotkeys)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Ok(mut guard) = MEMO.lock() {
+        *guard = Some((key, config.clone()));
+    }
+    config
 }
 
 /// Record the directories the global launch hotkeys should reopen.
@@ -360,7 +410,7 @@ fn record_launch_dirs_inner(
     let support_dir = mac_hotkey_support_dir()?;
     std::fs::create_dir_all(&support_dir)?;
 
-    if should_record_last_dir(dir, dirs::home_dir().as_deref()) {
+    if should_record_last_dir(dir, jcode_env::home_dir().as_deref()) {
         std::fs::write(mac_hotkey_last_dir_file()?, format!("{}\n", dir.display()))?;
     }
 
@@ -384,7 +434,7 @@ fn should_record_last_dir(dir: &std::path::Path, home: Option<&std::path::Path>)
 
 #[cfg(target_os = "macos")]
 fn mac_hotkey_launch_agent_path() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("Could not find home directory")?;
+    let home = jcode_env::home_dir().context("Could not find home directory")?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")
@@ -473,7 +523,7 @@ pub fn launch_jcode_in_macos_terminal(extra_args: &[String]) -> Result<()> {
         }
     };
 
-    let status = std::process::Command::new("sh")
+    let status = jcode_env::command("sh")
         .arg("-c")
         .arg(&command)
         .status()
@@ -567,10 +617,10 @@ fn install_macos_hotkey_listener(
 
     save_preferred_macos_terminal(terminal)?;
 
-    let _ = std::process::Command::new("launchctl")
+    let _ = jcode_env::command("launchctl")
         .args(["unload", plist_path.to_string_lossy().as_ref()])
         .status();
-    let status = std::process::Command::new("launchctl")
+    let status = jcode_env::command("launchctl")
         .args(["load", "-w", plist_path.to_string_lossy().as_ref()])
         .status()
         .context("failed to load jcode LaunchAgent")?;
@@ -704,7 +754,7 @@ pub fn run_setup_hotkey(
                     "    \x1b[1mCmd+Shift+'\x1b[0m new jcode self-dev session (last jcode repo)"
                 );
                 install_cli_launch_hints_notice();
-                return Ok(());
+                Ok(())
             }
             Err(e) => {
                 eprintln!("  \x1b[31m✗\x1b[0m Failed: {}", e);
@@ -901,37 +951,6 @@ pub fn run_macos_hotkey_listener_main_thread() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 mod macos_run_loop {
-    // Minimal Carbon/ApplicationServices bindings to (a) make this faceless
-    // launchd process eligible to receive global hotkeys and (b) run the Carbon
-    // application event loop that dispatches `RegisterEventHotKey` events.
-    //
-    // We deliberately avoid pulling in a heavier `core-foundation`/`cocoa`
-    // dependency just for these few calls.
-
-    #[repr(C)]
-    struct ProcessSerialNumber {
-        high: u32,
-        low: u32,
-    }
-
-    // `kCurrentProcess` from MacTypes / Process Manager.
-    const K_CURRENT_PROCESS: u32 = 2;
-    // `kProcessTransformToUIElementApplication` from ApplicationServices.
-    // Promotes a background (faceless) process to a UIElement app so it has a
-    // connection to the window server and can receive Carbon hotkey events,
-    // without showing a Dock icon or menu bar.
-    const K_PROCESS_TRANSFORM_TO_UI_ELEMENT_APPLICATION: u32 = 4;
-
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn TransformProcessType(psn: *const ProcessSerialNumber, transform_state: u32) -> i32;
-    }
-
-    #[link(name = "Carbon", kind = "framework")]
-    unsafe extern "C" {
-        fn RunApplicationEventLoop();
-    }
-
     /// Promote this process to a UIElement application.
     ///
     /// A LaunchAgent started without an app bundle runs as a faceless background
@@ -941,27 +960,15 @@ mod macos_run_loop {
     ///
     /// Returns the raw OSStatus (0 == `noErr`).
     pub fn promote_to_ui_element() -> i32 {
-        let psn = ProcessSerialNumber {
-            high: 0,
-            low: K_CURRENT_PROCESS,
-        };
-        // SAFETY: `psn` points at a valid ProcessSerialNumber for the lifetime of
-        // the call; the transform constant is a documented Process Manager value.
-        unsafe { TransformProcessType(&psn, K_PROCESS_TRANSFORM_TO_UI_ELEMENT_APPLICATION) }
+        jcode_sys::macos_frameworks::promote_to_ui_element()
     }
 
     /// Block forever on the Carbon application event loop, dispatching hotkey
-    /// (and other Carbon) events as they arrive.
-    ///
-    /// This must run on the real main thread that created the hotkey manager.
-    /// `RunApplicationEventLoop` installs the standard application event handlers
-    /// and pumps the main run loop; unlike a bare `CFRunLoopRun()` it guarantees
-    /// the Carbon event target that `RegisterEventHotKey` dispatches through is
-    /// actually serviced, and it does not return spuriously when no Core
-    /// Foundation input source happens to be installed yet.
+    /// (and other Carbon) events as they arrive. Must run on the main thread
+    /// that created the hotkey manager. Unlike a bare `CFRunLoopRun()` it
+    /// services the Carbon event target `RegisterEventHotKey` dispatches through.
     pub fn run_forever() {
-        // SAFETY: takes no arguments; runs the calling (main) thread's event loop.
-        unsafe { RunApplicationEventLoop() };
+        jcode_sys::macos_frameworks::run_application_event_loop();
     }
 }
 
@@ -1207,7 +1214,7 @@ fn mac_hotkey_action_for_state(
 /// Called early in startup, before the TUI is initialized.
 /// Returns optional structured startup hints for the TUI.
 ///
-/// - Windows: On every 3rd launch, can show hotkey + Alacritty nudges.
+/// - Windows: Optional hotkey setup is a passive notice, never a startup prompt.
 /// - macOS: On every 3rd launch, can suggest Ghostty and optionally hand off
 ///   to AI-guided setup by returning a prebuilt prompt.
 pub fn maybe_show_setup_hints() -> Option<StartupHints> {
@@ -1332,7 +1339,7 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
 
     #[cfg(target_os = "macos")]
     {
-        if state.launch_count % 3 != 0 {
+        if !state.launch_count.is_multiple_of(3) {
             return startup_hints;
         }
 
@@ -1351,14 +1358,14 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
             return nudge_macos_ghostty(&mut state);
         }
 
-        return startup_hints;
+        startup_hints
     }
 
     #[cfg(windows)]
     {
         let startup_hints =
             startup_hints.or_else(|| windows_setup::windows_launch_hotkeys_notice(&state));
-        return maybe_show_windows_setup_hints(&mut state, startup_hints);
+        return startup_hints.or_else(|| windows_optional_setup_notice(&state));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1399,7 +1406,6 @@ fn macos_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
     let rows: Vec<LaunchHotkeyRow> = entries
         .into_iter()
         .map(|entry| {
-            let cwd = launch_hotkeys::resolve_target_dir(&entry.dir, &last_dir, &last_repo);
             let display = keymap::KeyChord::parse(&entry.chord)
                 .map(|c| c.display_symbols())
                 .unwrap_or_else(|| entry.chord.clone());
@@ -1407,7 +1413,6 @@ fn macos_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
                 chord: entry.chord,
                 display,
                 label: entry.label,
-                cwd_display: cwd.display().to_string(),
                 self_dev: entry.args.iter().any(|arg| arg == "self-dev"),
             }
         })
@@ -1418,7 +1423,7 @@ fn macos_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
     Some(StartupHints::with_status_and_display(
         "Launch hotkeys available".to_string(),
         "Launch hotkeys",
-        format!("Configured Jcode launch hotkeys:\n{}", lines.join("\n")),
+        compact_launch_hotkey_notice(&lines),
     ))
 }
 
@@ -1433,21 +1438,23 @@ fn macos_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
 /// Detect the running compositor/window manager from the session environment.
 #[cfg(target_os = "linux")]
 fn detect_linux_compositor() -> Option<linux_env::LinuxCompositor> {
-    linux_env::detect_compositor_from(&|key| std::env::var(key).ok())
+    linux_env::detect_compositor_from(&|key| jcode_env::var(key).ok())
 }
 
 /// Path to the niri config file, honoring `$XDG_CONFIG_HOME`.
 #[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn niri_config_path() -> Option<PathBuf> {
     Some(xdg_config_home()?.join("niri").join("config.kdl"))
 }
 
 /// `$XDG_CONFIG_HOME`, defaulting to `~/.config`.
 #[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn xdg_config_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
+    jcode_env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        .or_else(|| jcode_env::home_dir().map(|h| h.join(".config")))
 }
 
 /// Config file jcode manages for a flat (`#`-commented) compositor config.
@@ -1467,7 +1474,7 @@ fn flat_compositor_config_path(comp: linux_env::LinuxCompositor) -> Option<PathB
             if xdg.exists() {
                 return Some(xdg);
             }
-            let legacy = dirs::home_dir()?.join(".i3").join("config");
+            let legacy = jcode_env::home_dir()?.join(".i3").join("config");
             if legacy.exists() {
                 Some(legacy)
             } else {
@@ -1491,9 +1498,9 @@ fn kde_globalshortcutsrc_path() -> Option<PathBuf> {
 /// Directory for jcode's hidden KDE launcher desktop files.
 #[cfg(target_os = "linux")]
 fn kde_applications_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
+    let base = jcode_env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".local").join("share")))?;
+        .or_else(|| jcode_env::home_dir().map(|h| h.join(".local").join("share")))?;
     Some(base.join("applications"))
 }
 
@@ -1504,25 +1511,6 @@ fn linux_hotkey_config_path(comp: linux_env::LinuxCompositor) -> Option<PathBuf>
         linux_env::LinuxCompositor::Niri => niri_config_path(),
         linux_env::LinuxCompositor::Kde => kde_globalshortcutsrc_path(),
         other => flat_compositor_config_path(other),
-    }
-}
-
-/// Human description of where the binds land, for the startup notice footer.
-#[cfg(target_os = "linux")]
-fn linux_hotkey_target_description(comp: linux_env::LinuxCompositor) -> String {
-    use linux_env::LinuxCompositor;
-    match comp {
-        LinuxCompositor::Gnome => "GNOME custom shortcuts (via dconf)".to_string(),
-        LinuxCompositor::Kde => "KDE global shortcuts (kglobalshortcutsrc)".to_string(),
-        LinuxCompositor::Cinnamon => "Cinnamon custom shortcuts (via dconf)".to_string(),
-        LinuxCompositor::Mate => "MATE custom shortcuts (via dconf)".to_string(),
-        LinuxCompositor::Xfce => "XFCE keyboard shortcuts (via xfconf)".to_string(),
-        other => {
-            let path = linux_hotkey_config_path(other)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "its config".to_string());
-            format!("your {} config ({})", other.name(), path)
-        }
     }
 }
 
@@ -1587,8 +1575,9 @@ fn linux_hotkey_setup_action(
 /// Pick a terminal emulator to launch jcode in on Linux. Honors `$TERMINAL`,
 /// otherwise probes common emulators on `PATH`, falling back to `kitty`.
 #[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_launch_terminal() -> String {
-    if let Ok(t) = std::env::var("TERMINAL")
+    if let Ok(t) = jcode_env::var("TERMINAL")
         && !t.trim().is_empty()
     {
         return t;
@@ -1611,8 +1600,9 @@ fn linux_launch_terminal() -> String {
 
 /// Whether `name` resolves to an executable on `$PATH`.
 #[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn binary_on_path(name: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else {
+    let Some(paths) = jcode_env::var_os("PATH") else {
         return false;
     };
     std::env::split_paths(&paths).any(|dir| {
@@ -1624,6 +1614,7 @@ fn binary_on_path(name: &str) -> bool {
 /// Resolve the configured launch hotkeys into concrete Linux hotkeys, with each
 /// directory sentinel expanded to a real path.
 #[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn resolve_linux_hotkeys() -> Vec<linux_niri::NiriHotkey> {
     let config = load_launch_hotkeys_config();
     let exe_path = std::env::current_exe()
@@ -1799,7 +1790,7 @@ fn install_flat_launch_hotkeys(comp: linux_env::LinuxCompositor) -> Result<bool>
 /// dconf, unset key, etc.).
 #[cfg(target_os = "linux")]
 fn dconf_read(path: &str) -> String {
-    std::process::Command::new("dconf")
+    jcode_env::command("dconf")
         .args(["read", path])
         .output()
         .ok()
@@ -1811,7 +1802,7 @@ fn dconf_read(path: &str) -> String {
 /// List a dconf directory's children. Empty string on failure.
 #[cfg(target_os = "linux")]
 fn dconf_list(dir: &str) -> String {
-    std::process::Command::new("dconf")
+    jcode_env::command("dconf")
         .args(["list", dir])
         .output()
         .ok()
@@ -1832,7 +1823,7 @@ fn gnome_keybinding_list() -> String {
 /// environment, and the desktops' media-keys plugins read dconf directly.
 #[cfg(target_os = "linux")]
 fn dconf_write(path: &str, value: &str) -> Result<()> {
-    let status = std::process::Command::new("dconf")
+    let status = jcode_env::command("dconf")
         .args(["write", path, value])
         .status()
         .context("failed to run dconf (is this a GNOME-family session?)")?;
@@ -1968,7 +1959,7 @@ fn install_mate_launch_hotkeys() -> Result<bool> {
 /// on failure (missing xfconf-query, not XFCE).
 #[cfg(target_os = "linux")]
 fn xfce_shortcut_commands_text() -> String {
-    std::process::Command::new("xfconf-query")
+    jcode_env::command("xfconf-query")
         .args(["-c", "xfce4-keyboard-shortcuts", "-l", "-v"])
         .output()
         .ok()
@@ -2003,7 +1994,7 @@ fn install_xfce_launch_hotkeys() -> Result<bool> {
             continue;
         };
         if value.trim().contains("/launch_jcode_") && !wanted.iter().any(|(p, _)| p == prop) {
-            let _ = std::process::Command::new("xfconf-query")
+            let _ = jcode_env::command("xfconf-query")
                 .args(["-c", "xfce4-keyboard-shortcuts", "-p", prop, "-r"])
                 .status();
             changed = true;
@@ -2018,7 +2009,7 @@ fn install_xfce_launch_hotkeys() -> Result<bool> {
         if already {
             continue;
         }
-        let status = std::process::Command::new("xfconf-query")
+        let status = jcode_env::command("xfconf-query")
             .args([
                 "-c",
                 "xfce4-keyboard-shortcuts",
@@ -2079,7 +2070,7 @@ fn install_kde_launch_hotkeys() -> Result<bool> {
 
     // Nudge kglobalaccel to re-read its config. Best-effort: the shortcuts
     // still land after the next login if the daemon isn't reachable.
-    let _ = std::process::Command::new("kquitapp6")
+    let _ = jcode_env::command("kquitapp6")
         .arg("kglobalaccel")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2173,7 +2164,7 @@ fn reload_compositor_config(comp: linux_env::LinuxCompositor) {
         linux_env::LinuxCompositor::Bspwm => &["pkill", "-USR1", "-x", "sxhkd"],
         _ => return,
     };
-    match std::process::Command::new(cmd[0])
+    match jcode_env::command(cmd[0])
         .args(&cmd[1..])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2212,7 +2203,6 @@ fn linux_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
             chord: hk.chord.canonical(),
             display: hk.chord.display_super(),
             label: hk.label.clone(),
-            cwd_display: hk.dir.clone(),
             self_dev: hk.self_dev,
         })
         .collect();
@@ -2225,20 +2215,10 @@ fn linux_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
     if !linux_hotkeys_installed(comp) {
         return None;
     }
-    let footer = format!(
-        "Bound via {} and available system-wide.",
-        linux_hotkey_target_description(comp)
-    );
-
     Some(StartupHints::with_status_and_display(
         "Launch hotkeys available".to_string(),
         "Launch hotkeys",
-        format!(
-            "Configured Jcode launch hotkeys ({}): {} {}",
-            comp.name(),
-            lines.join("; "),
-            footer
-        ),
+        compact_launch_hotkey_notice(&lines),
     ))
 }
 
@@ -2250,20 +2230,23 @@ pub(crate) struct LaunchHotkeyRow {
     /// Pretty, user-facing chord rendering (e.g. `⌘;` or `Super+;`).
     pub display: String,
     pub label: String,
-    pub cwd_display: String,
     pub self_dev: bool,
 }
 
-/// Decide which launch-hotkey lines to surface, given how often each chord has
-/// been used. Pure so the adaptive "stop nagging once learned" policy is
-/// unit-tested without touching config or the filesystem.
+/// Keep startup reminders focused on the shortcuts, not installation details.
+#[cfg(any(test, target_os = "macos", target_os = "linux", windows))]
+pub(crate) fn compact_launch_hotkey_notice(lines: &[String]) -> String {
+    format!("Hotkeys: {}", lines.join(" · "))
+}
+
+/// Decide which launch-hotkey lines to surface on the first launch. Pure so
+/// the one-time onboarding policy is tested without config or filesystem I/O.
 ///
 /// Policy:
 /// - Hide a per-repo binding once it has been used `LAUNCH_HOTKEY_LEARNED_USES`
 ///   times (the user has clearly internalized it).
-/// - Once the user has learned at least one binding and has launched jcode at
-///   least `LAUNCH_HOTKEY_NOTICE_MIN_LAUNCHES_TO_STOP` times, drop the whole
-///   notice so it never lingers for an experienced user.
+/// - Never repeat the notice after the first launch, even if no binding has
+///   been used. Choosing not to use global hotkeys should not cause nagging.
 /// - Returns `None` when nothing should be shown.
 #[cfg(any(test, target_os = "macos", target_os = "linux", windows))]
 pub(crate) fn launch_hotkey_notice_lines(
@@ -2271,27 +2254,18 @@ pub(crate) fn launch_hotkey_notice_lines(
     usage: &HashMap<String, u64>,
     launch_count: u64,
 ) -> Option<Vec<String>> {
-    if rows.is_empty() {
+    if rows.is_empty() || launch_count != 1 {
         return None;
     }
 
     let uses_for = |chord: &str| usage.get(chord).copied().unwrap_or(0);
-    let learned_any = rows
-        .iter()
-        .any(|row| uses_for(&row.chord) >= LAUNCH_HOTKEY_LEARNED_USES);
-    if learned_any && launch_count >= LAUNCH_HOTKEY_NOTICE_MIN_LAUNCHES_TO_STOP {
-        return None;
-    }
 
     let lines: Vec<String> = rows
         .iter()
         .filter(|row| uses_for(&row.chord) < LAUNCH_HOTKEY_LEARNED_USES)
         .map(|row| {
             let suffix = if row.self_dev { " [self-dev]" } else { "" };
-            format!(
-                "{} → {} ({}){}",
-                row.display, row.label, row.cwd_display, suffix
-            )
+            format!("{} → {}{}", row.display, row.label, suffix)
         })
         .collect();
 
@@ -2389,7 +2363,7 @@ pub(crate) fn keymap_conflict_hint_for(
 /// disclosure fires exactly when the behavior is active. Overridable with
 /// `JCODE_GLYPH_SAFE_MODE=on|off`.
 fn glyph_safe_mode_active() -> bool {
-    if let Ok(raw) = std::env::var("JCODE_GLYPH_SAFE_MODE") {
+    if let Ok(raw) = jcode_env::var("JCODE_GLYPH_SAFE_MODE") {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
             "0" | "false" | "no" | "off" => return false,
@@ -2399,7 +2373,7 @@ fn glyph_safe_mode_active() -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    match std::env::var("TERM_PROGRAM") {
+    match jcode_env::var("TERM_PROGRAM") {
         Ok(tp) => {
             let tp = tp.to_ascii_lowercase();
             tp == "vscode" || tp == "apple_terminal"
@@ -2458,21 +2432,26 @@ pub fn run_setup_launcher() -> Result<()> {
         eprintln!("\x1b[1mjcode setup-launcher\x1b[0m");
         eprintln!();
 
+        let removed = macos_launcher::remove_legacy_macos_bundles();
         match install_macos_app_launcher() {
-            Ok((app_dir, terminal)) => {
+            Ok(broker_dir) => {
                 state.desktop_shortcut_created = true;
                 let _ = state.save();
+                for path in removed.unwrap_or_default() {
+                    eprintln!(
+                        "  \x1b[32m✓\x1b[0m Removed legacy launcher: {}",
+                        path.display()
+                    );
+                }
                 eprintln!(
-                    "  \x1b[32m✓\x1b[0m Installed launcher: {}",
-                    app_dir.display()
-                );
-                eprintln!(
-                    "  \x1b[32m✓\x1b[0m Spotlight/Launchpad/Dock will launch jcode in {}",
-                    terminal.label()
+                    "  \x1b[32m✓\x1b[0m Installed turn-notification helper: {}",
+                    broker_dir.display()
                 );
                 eprintln!();
-                eprintln!("  Tip: pin Jcode.app to your Dock or launch it with Cmd+Space.");
-                return Ok(());
+                eprintln!(
+                    "  Launch Jcode from the Jcode Desktop app, a terminal, or the Cmd+; hotkey."
+                );
+                Ok(())
             }
             Err(e) => {
                 eprintln!("  \x1b[31m✗\x1b[0m Failed: {}", e);
@@ -2507,7 +2486,8 @@ pub fn run_setup_launcher() -> Result<()> {
 
 /// Create a desktop shortcut/launcher for jcode.
 ///
-/// - macOS: creates a jcode.app bundle in ~/Applications/
+/// - macOS: installs the hidden notification helper and removes the legacy
+///   CLI launcher bundles. Jcode Desktop is the only macOS app launcher.
 /// - Windows uses [`windows_setup::create_windows_desktop_shortcut`] via
 ///   `jcode setup-launcher` instead (PowerShell/COM is too slow for the
 ///   startup path).
@@ -2515,12 +2495,15 @@ pub fn run_setup_launcher() -> Result<()> {
 fn create_desktop_shortcut(state: &mut SetupHintsState) -> Result<()> {
     #[cfg(any(test, target_os = "macos"))]
     {
-        let (app_dir, _terminal) = install_macos_app_launcher()?;
+        let broker_dir = install_macos_app_launcher()?;
 
         state.desktop_shortcut_created = true;
         let _ = state.save();
 
-        jcode_logging::info(&format!("Created macOS app bundle: {}", app_dir.display()));
+        jcode_logging::info(&format!(
+            "Installed macOS notification helper: {}",
+            broker_dir.display()
+        ));
     }
 
     #[cfg(not(any(test, target_os = "macos")))]
@@ -2541,7 +2524,7 @@ fn uninstall_macos_hotkey_listener() -> Result<()> {
     if !plist_path.exists() {
         return Ok(());
     }
-    let _ = std::process::Command::new("launchctl")
+    let _ = jcode_env::command("launchctl")
         .args(["unload", plist_path.to_string_lossy().as_ref()])
         .status();
     std::fs::remove_file(&plist_path).context("failed to remove jcode hotkey LaunchAgent plist")?;

@@ -15,6 +15,8 @@ name = "jcode_app_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 # NOTE: the jemalloc allocator stats live in `jcode-base` (process_memory) and
 # local embeddings live in `jcode-base` (embedding); this crate forwards those
 # features to jcode-base rather than depending on the backing crates directly.
@@ -22,6 +24,9 @@ path = "src/lib.rs"
 # Async runtime
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+socket2 = "0.6"
 futures = "0.3"
 async-trait = "0.1"
 
@@ -31,24 +36,26 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+toml = "0.8"
 
 # CLI
 
 # File operations
-glob = "0.3"
 similar = "2"            # diffing for edits
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 urlencoding = "2"        # URL encoding for web search
 uuid = { version = "1", features = ["v4", "v5"] }
+jcode-applet-types = { path = "../jcode-applet-types" }
 
 # Embeddings (local inference) live in jcode-base; this crate forwards the
 # `embeddings` feature to jcode-base rather than depending on jcode-embedding.
+jcode-harness-api = { path = "../jcode-harness-api" }
+jcode-productivity-core = { path = "../jcode-productivity-core" }
 jcode-import-core = { path = "../jcode-import-core" }
 
 # OAuth
@@ -56,7 +63,6 @@ base64 = "0.22"
 sha2 = "0.10"
 rand = "0.9.3"
 url = "2"
-open = "5"               # Open URLs in browser
 jcode-agent-runtime = { path = "../jcode-agent-runtime" }
 jcode-ambient-types = { path = "../jcode-ambient-types" }
 jcode-notify-email = { path = "../jcode-notify-email" }
@@ -66,17 +72,12 @@ jcode-schema-dialect = { path = "../jcode-schema-dialect" }
 # unused dead dependency edges here (the TUI declares them itself). Removing
 # them stops a jcode-tui-* edit from cascading a recompile through app-core.
 jcode-update-core = { path = "../jcode-update-core" }
-jcode-terminal-image = { path = "../jcode-terminal-image" }
 
 # Streaming
 tokio-stream = "0.1"
 
-# TUI
-ratatui = "0.30"
-crossterm = { version = "0.29", features = ["event-stream"] }
-
-# Markdown & syntax highlighting
-unicode-width = "0.2"   # Unicode character display width
+# NOTE: no ratatui/crossterm here. Terminal rendering and prompts belong to the
+# CLI and jcode-tui, so the shared runtime never touches a terminal.
 
 # PDF parsing (behind feature flag)
 jcode-pdf = { path = "../jcode-pdf", optional = true }
@@ -98,16 +99,18 @@ jcode-session-types = { path = "../jcode-session-types" }
 jcode-setup-hints = { path = "../jcode-setup-hints" }
 jcode-task-types = { path = "../jcode-task-types" }
 jcode-tool-core = { path = "../jcode-tool-core" }
+jcode-codemode = { path = "../jcode-codemode" }
 jcode-tool-types = { path = "../jcode-tool-types" }
 
 # Archive extraction (for auto-update)
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
-agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", tag = "v0.1.6" }
+jcode-serverless = { path = "../jcode-serverless" }
+agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", rev = "ff7ba82913f4c3a1d69062767d7661de7de80e4b" }
 
 [features]
-default = ["pdf", "embeddings", "bedrock"]
+default = ["pdf", "bedrock"]
 # jemalloc allocator stats live in jcode-base (process_memory); forward there.
 jemalloc = ["jcode-base/jemalloc"]
 jemalloc-prof = ["jcode-base/jemalloc-prof"]
@@ -126,6 +129,15 @@ pdf = ["dep:jcode-pdf"]
 test-support = ["jcode-base/test-support"]
 
 [dev-dependencies]
+jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime" }
+jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+# The application consumes a corpus registered by the executable. Only its
+# own documentation tests need to embed the real corpus directly.
+jcode-docs-data = { path = "../jcode-docs-data" }
+# Paused-time browser tests must compile when this package is tested alone,
+# without inheriting test-util from another workspace package's dev-dependencies.
+tokio = { version = "1", features = ["test-util"] }
 # Used by async streaming tests (ambient/runner_tests, server/client_actions_tests).
 async-stream = "0.3"
 # Enables jcode-base's test-support helpers (storage::lock_test_env,
@@ -143,3 +155,6 @@ global-hotkey = "0.7"
 # events, cursor positioning, display bounds). `highsierra` enables the
 # CGEventCreateScrollWheelEvent2 binding used for scroll.
 core-graphics = { version = "0.23", features = ["highsierra"] }
+
+[lints]
+workspace = true

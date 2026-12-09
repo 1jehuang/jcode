@@ -11,147 +11,46 @@ use std::sync::Arc;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+fn run_delivery_goal(group: &str) -> crate::todo::TodoGoal {
+    crate::todo::TodoGoal {
+        group: Some(group.into()),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+        ..Default::default()
+    }
+}
+
+#[path = "commands/tests/delivery_followup.rs"]
+mod delivery_followup;
+
 #[test]
-fn memory_cli_project_import_uses_explicit_directory_and_persists() {
-    let _guard = crate::storage::lock_test_env();
-    let _saved = SavedEnv::capture(&["JCODE_HOME"]);
-    let temp = tempfile::tempdir().expect("temp dir");
-    crate::env::set_var("JCODE_HOME", temp.path().join("home"));
-    let project = temp.path().join("project");
-    std::fs::create_dir_all(&project).expect("create project");
-
-    let entry = crate::memory::MemoryEntry::new(
-        crate::memory::MemoryCategory::Fact,
-        "persisted project memory".to_string(),
-    );
-    let input = temp.path().join("memories.json");
-    std::fs::write(
-        &input,
-        serde_json::to_vec(&vec![entry.clone()]).expect("serialize memory"),
-    )
-    .expect("write import");
-
-    run_memory_command_for_dir(
-        MemorySubcommand::Import {
-            input: input.display().to_string(),
-            scope: "project".to_string(),
-            overwrite: false,
-        },
-        Some(project.clone()),
-    )
-    .expect("import project memory");
-
-    let reloaded = crate::memory::MemoryManager::new()
-        .with_project_dir(project)
-        .load_project_graph()
-        .expect("reload project graph");
+fn run_report_names_local_profile_instead_of_openrouter_slot() {
+    // Ollama/LM Studio share the OpenRouter transport slot (#804).
     assert_eq!(
-        reloaded
-            .get_memory(&entry.id)
-            .map(|memory| memory.content.as_str()),
-        Some("persisted project memory")
+        run_report_provider_name(&OpenRouterSlotProvider, Some("ollama")),
+        "ollama"
     );
-}
-
-#[test]
-fn memory_cli_project_import_fails_without_durable_project_store() {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let input = temp.path().join("memories.json");
-    std::fs::write(&input, "[]").expect("write import");
-
-    let error = run_memory_command_for_dir(
-        MemorySubcommand::Import {
-            input: input.display().to_string(),
-            scope: "project".to_string(),
-            overwrite: false,
-        },
-        None,
-    )
-    .expect_err("project import must require a durable store");
-
-    assert!(error.to_string().contains("without a project directory"));
-}
-
-struct SavedEnv {
-    vars: Vec<(String, Option<String>)>,
-}
-
-impl SavedEnv {
-    fn capture(keys: &[&str]) -> Self {
-        Self {
-            vars: keys
-                .iter()
-                .map(|key| (key.to_string(), std::env::var(key).ok()))
-                .collect(),
-        }
-    }
-}
-
-impl Drop for SavedEnv {
-    fn drop(&mut self) {
-        for (key, value) in &self.vars {
-            if let Some(value) = value {
-                crate::env::set_var(key, value);
-            } else {
-                crate::env::remove_var(key);
-            }
-        }
-    }
-}
-
-struct TestProvider;
-
-#[async_trait]
-impl Provider for TestProvider {
-    async fn complete(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolDefinition],
-        _system: &str,
-        _resume_session_id: Option<&str>,
-    ) -> Result<EventStream> {
-        let (tx, rx) = tokio_mpsc::channel::<Result<StreamEvent>>(4);
-        tokio::spawn(async move {
-            let _ = tx.send(Ok(StreamEvent::TextDelta("ok".to_string()))).await;
-            let _ = tx
-                .send(Ok(StreamEvent::MessageEnd {
-                    stop_reason: Some("end_turn".to_string()),
-                }))
-                .await;
-        });
-        Ok(Box::pin(ReceiverStream::new(rx)))
-    }
-
-    fn name(&self) -> &str {
+    assert_eq!(
+        run_report_provider_name(&OpenRouterSlotProvider, Some("lmstudio")),
+        "lmstudio"
+    );
+    // Public OpenRouter and unknown identities keep the slot id.
+    assert_eq!(
+        run_report_provider_name(&OpenRouterSlotProvider, Some("openrouter")),
+        "openrouter"
+    );
+    assert_eq!(
+        run_report_provider_name(&OpenRouterSlotProvider, None),
+        "openrouter"
+    );
+    assert_eq!(
+        run_report_provider_name(&OpenRouterSlotProvider, Some("  ")),
+        "openrouter"
+    );
+    // Other providers keep their established name.
+    assert_eq!(
+        run_report_provider_name(&TestProvider, Some("openai-api")),
         "test"
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self)
-    }
-}
-
-struct FailingTestProvider;
-
-#[async_trait]
-impl Provider for FailingTestProvider {
-    async fn complete(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolDefinition],
-        _system: &str,
-        _resume_session_id: Option<&str>,
-    ) -> Result<EventStream> {
-        Err(anyhow::anyhow!("one-shot sentinel failure"))
-    }
-
-    fn name(&self) -> &str {
-        "failing-test"
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self)
-    }
+    );
 }
 
 fn spawn_single_response_http_server(status: u16, body: &str) -> String {
@@ -215,7 +114,7 @@ fn configured_auth_test_targets_only_include_configured_supported_providers() {
     // from `OPENROUTER_API_KEY` (or `openrouter.env`). Setting it here is what
     // makes the expectation below independent of whoever runs the test having
     // a key exported.
-    let saved_openrouter_key = std::env::var("OPENROUTER_API_KEY").ok();
+    let saved_openrouter_key = jcode_env::var("OPENROUTER_API_KEY").ok();
     crate::env::set_var("OPENROUTER_API_KEY", "test-key");
 
     let status = AuthStatus {
@@ -291,6 +190,7 @@ fn collect_cli_model_names_prefers_available_routes_and_dedupes() {
             available: true,
             detail: String::new(),
             cheapness: None,
+            usage: None,
         },
         ModelRoute {
             model: "gpt-5.4".to_string(),
@@ -299,6 +199,7 @@ fn collect_cli_model_names_prefers_available_routes_and_dedupes() {
             available: true,
             detail: String::new(),
             cheapness: None,
+            usage: None,
         },
         ModelRoute {
             model: "openrouter models".to_string(),
@@ -307,6 +208,7 @@ fn collect_cli_model_names_prefers_available_routes_and_dedupes() {
             available: false,
             detail: "OPENROUTER_API_KEY not set".to_string(),
             cheapness: None,
+            usage: None,
         },
     ];
 
@@ -326,6 +228,7 @@ fn test_route(model: &str, provider: &str, api_method: &str) -> ModelRoute {
         available: true,
         detail: String::new(),
         cheapness: None,
+        usage: None,
     }
 }
 
@@ -362,6 +265,349 @@ fn test_todo(
     }
 }
 
+fn dependency_todo(id: &str, dependencies: &[&str]) -> crate::todo::TodoItem {
+    let mut todo = test_todo(id, "pending", "high", None, None);
+    todo.waiting_on = dependencies.iter().map(|id| (*id).to_string()).collect();
+    todo
+}
+
+#[tokio::test]
+async fn user_auth_cli_pauses_only_that_todo_and_keeps_peers_actionable() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+    let mut blocked = dependency_todo("blocked", &[]);
+    blocked.requires_user_auth = Some(crate::todo::TodoUserAuth {
+        reason: "Required source data no longer exists".into(),
+    });
+    let (actionable, resumed) =
+        prepare_run_todo_follow_up(&manager, "owner", &[blocked.clone()], true).await;
+    assert!(actionable.is_empty());
+    assert!(resumed.is_none());
+    let notice = run_blocked_notice(&[blocked.clone()], &[]).unwrap();
+    assert_eq!(
+        notice,
+        "✋ Needs your login.\nblocked: Required source data no longer exists"
+    );
+
+    let independent = dependency_todo("independent", &[]);
+    let all = vec![blocked.clone(), independent];
+    let (actionable, _) = prepare_run_todo_follow_up(&manager, "owner", &all, true).await;
+    assert_eq!(actionable.len(), 1);
+    assert_eq!(actionable[0].id, "independent");
+    let poke = run_actionable_poke_message("original".into(), &all, &actionable);
+    assert!(poke.contains("independent"));
+    assert!(!poke.contains("Required source data"));
+
+    blocked.requires_user_auth = None;
+    let (actionable, _) =
+        prepare_run_todo_follow_up(&manager, "owner", &[blocked.clone()], true).await;
+    assert_eq!(actionable.len(), 1);
+    assert_eq!(actionable[0].status, "pending");
+    assert!(run_user_auth_notice(&[blocked]).is_none());
+}
+
+#[test]
+fn cli_notice_reports_user_auth_and_goal_that_cannot_complete() {
+    let mut blocked = dependency_todo("blocked", &[]);
+    blocked.requires_user_auth = Some(crate::todo::TodoUserAuth {
+        reason: "Log in to the deploy dashboard".into(),
+    });
+    let mut abandoned = dependency_todo("service", &[]);
+    abandoned.group = Some("migration".into());
+    let goals = vec![crate::todo::TodoGoal {
+        group: Some("migration".into()),
+        cannot_complete: Some("Source data was deleted upstream".into()),
+        ..Default::default()
+    }];
+    // The declared goal covers only its own group's todos.
+    assert!(run_cannot_complete_notice(&[blocked.clone()], &goals).is_none());
+    let notice = run_blocked_notice(&[blocked.clone(), abandoned.clone()], &goals).unwrap();
+    assert!(notice.contains("Needs your login."));
+    assert!(notice.contains("Goal cannot be completed."));
+    assert!(notice.contains("Source data was deleted upstream"));
+    for status in ["completed", "cancelled"] {
+        blocked.status = status.into();
+        abandoned.status = status.into();
+        assert!(run_blocked_notice(&[blocked.clone(), abandoned.clone()], &goals).is_none());
+        assert_eq!(
+            run_actionable_todos(&[blocked.clone()], &[], "owner").len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_await_dependency_waits_without_poking_and_resumes_on_terminal_or_timeout() {
+    let _guard = crate::storage::lock_test_env();
+    for timed_out in [false, true] {
+        let key = format!("cli-await-{}", uuid::Uuid::new_v4());
+        let id = crate::todo::await_dependency::dependency_id(&key, 1);
+        let path = crate::storage::runtime_dir()
+            .join(crate::todo::await_dependency::STATE_DIR)
+            .join(format!("{key}.json"));
+        let mut state = serde_json::json!({
+            "key": key, "session_id": "cli-await", "swarm_id": "swarm",
+            "target_status": ["completed"], "requested_ids": ["worker"],
+            "created_at_unix_ms": 1, "deadline_unix_ms": u64::MAX,
+            "background": true, "notify": true, "wake": true, "final_response": null
+        });
+        crate::storage::write_json_fast(&path, &state).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+        let todos = vec![dependency_todo("waiting", &[&id])];
+        let mut mixed = todos.clone();
+        mixed.push(dependency_todo("independent", &[]));
+        let (actionable, _) = prepare_run_todo_follow_up(&manager, "cli-await", &mixed, true).await;
+        assert_eq!(actionable.len(), 1);
+        assert_eq!(actionable[0].id, "independent");
+        assert_eq!(run_actionable_todos(&todos, &[], "foreign").len(), 1);
+        let mut followup = std::pin::pin!(prepare_run_todo_follow_up(
+            &manager,
+            "cli-await",
+            &todos,
+            true
+        ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), &mut followup)
+                .await
+                .is_err()
+        );
+        let saved: serde_json::Value = crate::storage::read_json(&path).unwrap();
+        assert_eq!(
+            saved["wake"], false,
+            "CLI owns the continuation, not a second daemon turn"
+        );
+        if timed_out {
+            state["deadline_unix_ms"] = 0.into();
+        } else {
+            state["final_response"] =
+                serde_json::json!({"completed":true,"summary":"worker finished"});
+        }
+        crate::storage::write_json_fast(&path, &state).unwrap();
+        let (actionable, resumed) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), &mut followup)
+                .await
+                .unwrap();
+        assert_eq!(actionable.len(), 1);
+        assert!(resumed.unwrap().contains(&id));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn run_dependency_mixed_work_stays_actionable_and_scoped() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    let task = manager
+        .spawn("test", "cli-owned", |_| async move {
+            let _ = wait.await;
+            Ok(crate::background::TaskResult::completed(Some(0)))
+        })
+        .await;
+    let todos = vec![
+        dependency_todo("waiting", &[&task.task_id]),
+        dependency_todo("independent", &[]),
+    ];
+    let (actionable, resumed) =
+        prepare_run_todo_follow_up(&manager, "cli-owned", &todos, true).await;
+    assert!(resumed.is_none());
+    assert_eq!(actionable.len(), 1);
+    assert_eq!(actionable[0].id, "independent");
+    let followup = build_run_auto_poke_follow_up_from_todos(true, &actionable, false, None);
+    let Some(RunAutoPokeFollowUp::Incomplete { count, message }) = followup else {
+        panic!("independent work must remain actionable");
+    };
+    assert_eq!(count, 1);
+    let message = run_actionable_poke_message(message, &todos, &actionable);
+    assert!(message.contains("Actionable todos:\n- \"todo independent\""));
+    assert!(
+        !message.contains("\"todo waiting\""),
+        "blocked work is not actionable"
+    );
+    assert!(crate::todo::is_auto_poke_message(&message));
+    let mut completed = dependency_todo("completed", &[&task.task_id]);
+    completed.status = "completed".to_string();
+    let (finished, _) = prepare_run_todo_follow_up(&manager, "cli-owned", &[completed], true).await;
+    assert_eq!(
+        finished.len(),
+        1,
+        "finished todos must retain completion validation"
+    );
+    let (foreign, resumed) =
+        prepare_run_todo_follow_up(&manager, "other-session", &todos, true).await;
+    assert_eq!(
+        foreign.len(),
+        2,
+        "another session's task cannot block this run"
+    );
+    assert!(resumed.is_none());
+    finish.send(()).unwrap();
+    manager
+        .wait(&task.task_id, std::time::Duration::from_secs(2), false)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn run_dependency_all_waits_resume_with_terminal_status_and_output() {
+    for failed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let task = manager
+            .spawn_with_notify(
+                "test",
+                None,
+                "cli-owned",
+                true,
+                true,
+                move |path| async move {
+                    let _ = wait.await;
+                    tokio::fs::write(path, "dependency output sentinel").await?;
+                    Ok(if failed {
+                        crate::background::TaskResult::failed(
+                            Some(17),
+                            "dependency failure sentinel",
+                        )
+                    } else {
+                        crate::background::TaskResult::completed(Some(0))
+                    })
+                },
+            )
+            .await;
+        let todos = vec![dependency_todo("waiting", &[&task.task_id])];
+        let mut followup = std::pin::pin!(prepare_run_todo_follow_up(
+            &manager,
+            "cli-owned",
+            &todos,
+            true
+        ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), &mut followup)
+                .await
+                .is_err(),
+            "all-wait work must not poke the model or enter completion gates"
+        );
+        assert!(!manager.status(&task.task_id).await.unwrap().wake);
+        finish.send(()).unwrap();
+        let (actionable, resumed) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), &mut followup)
+                .await
+                .unwrap();
+        assert_eq!(actionable.len(), 1);
+        let message = resumed.expect("completion resumes the model");
+        assert!(message.contains("dependency output sentinel"));
+        assert!(message.contains(if failed { "Failed" } else { "Completed" }));
+        if failed {
+            assert!(message.contains("dependency failure sentinel"));
+        }
+        assert!(message.contains("Do not retry failed tasks automatically"));
+    }
+}
+
+#[tokio::test]
+async fn run_dependency_waits_any_but_does_not_resume_still_blocked_todo() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+    let (finish_a, wait_a) = tokio::sync::oneshot::channel();
+    let a = manager
+        .spawn("test", "cli", |_| async move {
+            let _ = wait_a.await;
+            Ok(crate::background::TaskResult::completed(Some(0)))
+        })
+        .await;
+    let (finish_b, wait_b) = tokio::sync::oneshot::channel();
+    let b = manager
+        .spawn("test", "cli", |_| async move {
+            let _ = wait_b.await;
+            Ok(crate::background::TaskResult::completed(Some(0)))
+        })
+        .await;
+    let todos = vec![dependency_todo("both", &[&a.task_id, &b.task_id])];
+    let mut followup = std::pin::pin!(prepare_run_todo_follow_up(&manager, "cli", &todos, true));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut followup)
+            .await
+            .is_err()
+    );
+    finish_b.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut followup)
+            .await
+            .is_err(),
+        "one finished dependency does not unblock a todo with another running dependency"
+    );
+    finish_a.send(()).unwrap();
+    let (_, resumed) = tokio::time::timeout(std::time::Duration::from_secs(3), &mut followup)
+        .await
+        .unwrap();
+    let message = resumed.unwrap();
+    assert!(message.contains(&a.task_id));
+    assert!(message.contains(&b.task_id));
+}
+
+#[tokio::test]
+async fn run_dependency_unknown_stale_and_cancelled_do_not_wait_forever() {
+    let temp = tempfile::tempdir().unwrap();
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(temp.path().into());
+    let task = manager
+        .spawn("test", "cli", |_| async move {
+            std::future::pending::<()>().await;
+            Ok(crate::background::TaskResult::completed(Some(0)))
+        })
+        .await;
+    let mut stale = manager.status(&task.task_id).await.unwrap();
+    stale.task_id = "legacy-task".to_string();
+    stale.owner_pid = None;
+    stale.owner_instance = None;
+    tokio::fs::write(
+        manager.status_path_for(&stale.task_id),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut orphan = stale.clone();
+    orphan.task_id = "orphan-task".to_string();
+    orphan.owner_pid = Some(999_999_999);
+    orphan.owner_instance = Some("dead-owner".to_string());
+    tokio::fs::write(
+        manager.status_path_for(&orphan.task_id),
+        serde_json::to_vec(&orphan).unwrap(),
+    )
+    .await
+    .unwrap();
+    let todos = vec![
+        dependency_todo("unknown", &["missing"]),
+        dependency_todo("stale", &["legacy-task"]),
+        dependency_todo("orphan", &["orphan-task"]),
+    ];
+    let (actionable, resumed) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        prepare_run_todo_follow_up(&manager, "cli", &todos, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(actionable.len(), 3);
+    assert!(resumed.is_none());
+    assert_eq!(
+        manager.status("orphan-task").await.unwrap().status,
+        crate::bus::BackgroundTaskStatus::Failed
+    );
+    let todos = vec![dependency_todo("cancelled", &[&task.task_id])];
+    let mut followup = std::pin::pin!(prepare_run_todo_follow_up(&manager, "cli", &todos, true));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut followup)
+            .await
+            .is_err()
+    );
+    manager.cancel(&task.task_id).await.unwrap();
+    let (_, resumed) = tokio::time::timeout(std::time::Duration::from_secs(3), &mut followup)
+        .await
+        .unwrap();
+    assert!(resumed.unwrap().to_lowercase().contains("cancel"));
+}
+
 #[test]
 fn run_auto_poke_followup_targets_below_threshold_todos() {
     let todos = vec![
@@ -381,7 +627,7 @@ fn run_auto_poke_followup_targets_below_threshold_todos() {
         ),
     ];
 
-    let followup = build_run_auto_poke_follow_up_from_todos(&todos, false, None);
+    let followup = build_run_auto_poke_follow_up_from_todos(true, &todos, false, None);
 
     match followup {
         Some(RunAutoPokeFollowUp::ConfidenceSummary {
@@ -391,7 +637,9 @@ fn run_auto_poke_followup_targets_below_threshold_todos() {
         }) => {
             assert_eq!(total_todos, 2);
             assert!(message.starts_with(crate::todo::TODO_COMPLETION_CONTINUATION_MESSAGE));
-            assert!(message.contains("completion confidence"));
+            assert!(message.contains("Validate further:"));
+            assert!(message.contains("\"todo a\""));
+            assert!(message.contains("\"todo b\""));
             assert!(!message.to_ascii_lowercase().contains("threshold"));
         }
         _ => panic!("expected confidence-summary follow-up"),
@@ -410,7 +658,7 @@ fn run_auto_poke_followup_challenges_abrupt_confidence_once() {
     todo.confidence_history = vec![ConfidenceState::Speculative, ConfidenceState::Verified];
 
     let todos = [todo];
-    match build_run_auto_poke_follow_up_from_todos(&todos, false, None) {
+    match build_run_auto_poke_follow_up_from_todos(true, &todos, false, None) {
         Some(RunAutoPokeFollowUp::ConfidenceSummary {
             message,
             confidence_spike_challenge,
@@ -421,7 +669,7 @@ fn run_auto_poke_followup_challenges_abrupt_confidence_once() {
         }
         _ => panic!("expected confidence-spike challenge"),
     }
-    assert!(build_run_auto_poke_follow_up_from_todos(&todos, true, None).is_none());
+    assert!(build_run_auto_poke_follow_up_from_todos(true, &todos, true, None).is_none());
 }
 
 #[test]
@@ -453,7 +701,7 @@ fn run_auto_poke_followup_silent_when_confident_and_earned() {
             Some(ConfidenceState::Validated),
         ),
     ];
-    assert!(build_run_auto_poke_follow_up_from_todos(&todos, false, None).is_none());
+    assert!(build_run_auto_poke_follow_up_from_todos(true, &todos, false, None).is_none());
 }
 
 #[test]
@@ -475,7 +723,7 @@ fn run_auto_poke_followup_prioritizes_incomplete_todos() {
         ),
     ];
 
-    let followup = build_run_auto_poke_follow_up_from_todos(&todos, false, None);
+    let followup = build_run_auto_poke_follow_up_from_todos(true, &todos, false, None);
 
     match followup {
         Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
@@ -500,7 +748,7 @@ fn run_auto_poke_treats_completion_synonyms_and_case_as_finished() {
             Some(ConfidenceState::Verified),
         )];
         assert!(
-            build_run_auto_poke_follow_up_from_todos(&todos, false, None).is_none(),
+            build_run_auto_poke_follow_up_from_todos(true, &todos, false, None).is_none(),
             "status {status:?} should not trigger an incomplete-todo poke"
         );
     }
@@ -511,7 +759,7 @@ fn run_auto_poke_treats_cancelled_spelling_variants_as_finished() {
     for status in ["cancelled", "canceled", "Cancelled"] {
         let todos = vec![test_todo("a", status, "high", None, None)];
         assert!(
-            build_run_auto_poke_follow_up_from_todos(&todos, false, None).is_none(),
+            build_run_auto_poke_follow_up_from_todos(true, &todos, false, None).is_none(),
             "status {status:?} should not trigger an incomplete-todo poke"
         );
     }
@@ -530,12 +778,13 @@ fn run_auto_poke_delivers_the_deferred_gate_digest_before_confidence() {
     )];
     // Without a digest, the confidence gate is what fires.
     assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(&todos, false, None),
+        build_run_auto_poke_follow_up_from_todos(true, &todos, false, None),
         Some(RunAutoPokeFollowUp::ConfidenceSummary { .. })
     ));
     // With one, the weak points are reviewed first, since that work can change
     // the very assessments the confidence gate judges.
     match build_run_auto_poke_follow_up_from_todos(
+        true,
         &todos,
         false,
         Some("review these points".to_string()),
@@ -560,6 +809,7 @@ fn run_auto_poke_prefers_incomplete_todos_over_the_gate_digest() {
     )];
     assert!(matches!(
         build_run_auto_poke_follow_up_from_todos(
+            true,
             &todos,
             false,
             Some("review these points".to_string())
@@ -575,7 +825,7 @@ fn run_auto_poke_prefers_incomplete_todos_over_the_gate_digest() {
 #[test]
 fn open_todos_do_not_consume_the_pending_gate_digest() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest-open-todos";
@@ -599,9 +849,10 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
     )];
     assert!(matches!(
         build_run_auto_poke_follow_up_from_todos(
+            true,
             &open,
             false,
-            take_run_gate_digest_if_turn_ended(session, false, &open),
+            take_run_gate_digest_if_turn_ended(session, false, &open, true),
         ),
         Some(RunAutoPokeFollowUp::Incomplete { .. })
     ));
@@ -621,9 +872,10 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
         Some(ConfidenceState::Verified),
     )];
     match build_run_auto_poke_follow_up_from_todos(
+        true,
         &done,
         false,
-        take_run_gate_digest_if_turn_ended(session, false, &done),
+        take_run_gate_digest_if_turn_ended(session, false, &done, true),
     ) {
         Some(RunAutoPokeFollowUp::GateDigest { message }) => {
             assert!(message.starts_with(crate::todo::TODO_GATE_DIGEST_PREFIX));
@@ -648,7 +900,7 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
 #[test]
 fn take_run_gate_digest_consumes_the_log_and_respects_delivery() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest";
@@ -677,6 +929,22 @@ fn take_run_gate_digest_consumes_the_log_and_respects_delivery() {
     );
     assert!(take_run_gate_digest(session, false).is_none());
 
+    crate::todo::append_gate_observations(
+        session,
+        &[crate::todo::GateObservation {
+            kind: crate::todo::GateObservationKind::IntentUnderstanding,
+            group: None,
+            state: Some("partial".into()),
+        }],
+    )
+    .unwrap();
+    assert!(take_run_gate_digest_if_turn_ended(session, false, &[], false).is_none());
+    assert!(
+        crate::todo::load_gate_observations(session)
+            .unwrap()
+            .is_empty()
+    );
+
     match previous_home {
         Some(value) => crate::env::set_var("JCODE_HOME", value),
         None => crate::env::remove_var("JCODE_HOME"),
@@ -693,11 +961,11 @@ fn run_auto_poke_followup_rechecks_completion_confidence_until_it_passes() {
         Some(ConfidenceState::Plausible),
     )];
     assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(&needs_validation, false, None),
+        build_run_auto_poke_follow_up_from_todos(true, &needs_validation, false, None),
         Some(RunAutoPokeFollowUp::ConfidenceSummary { .. })
     ));
     assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(&needs_validation, false, None),
+        build_run_auto_poke_follow_up_from_todos(true, &needs_validation, false, None),
         Some(RunAutoPokeFollowUp::ConfidenceSummary { .. })
     ));
 
@@ -708,14 +976,9 @@ fn run_auto_poke_followup_rechecks_completion_confidence_until_it_passes() {
         Some(ConfidenceState::Plausible),
         Some(ConfidenceState::Verified),
     )];
-    assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(&validated, false, None),
-        Some(RunAutoPokeFollowUp::ConfidenceSummary {
-            confidence_spike_challenge: true,
-            ..
-        })
-    ));
-    assert!(build_run_auto_poke_follow_up_from_todos(&validated, true, None).is_none());
+    // A normal validation gain is not a reason to spend another model turn.
+    assert!(build_run_auto_poke_follow_up_from_todos(true, &validated, false, None).is_none());
+    assert!(build_run_auto_poke_follow_up_from_todos(true, &validated, true, None).is_none());
 }
 
 #[test]
@@ -759,385 +1022,23 @@ fn cli_provider_choice_filter_uses_typed_api_methods() {
 }
 
 #[test]
-fn cloud_sessions_args_match_jade_helper_contract() {
-    let args = build_jade_sessions_args(CloudSessionsSubcommand::UploadLatest {
-        sessions_dir: "/tmp/sessions".to_string(),
-        raw: true,
-        user_id: "jeremy".to_string(),
-        profile: Some("test-profile".to_string()),
-        region: Some("us-east-1".to_string()),
-        helper: None,
-    });
-
-    assert_eq!(
-        args,
-        vec![
-            "upload-latest",
-            "--user-id",
-            "jeremy",
-            "--profile",
-            "test-profile",
-            "--region",
-            "us-east-1",
-            "--sessions-dir",
-            "/tmp/sessions",
-            "--raw",
-        ]
-    );
-
-    let args = build_jade_sessions_args(CloudSessionsSubcommand::View {
-        session_id: "session_123".to_string(),
-        format: "html".to_string(),
-        output: Some("/tmp/session.html".to_string()),
-        open: true,
-        user_id: "dev".to_string(),
-        profile: Some("profile".to_string()),
-        region: Some("region".to_string()),
-        helper: None,
-    });
-
-    assert_eq!(
-        args,
-        vec![
-            "view",
-            "--user-id",
-            "dev",
-            "--profile",
-            "profile",
-            "--region",
-            "region",
-            "--format",
-            "html",
-            "--output",
-            "/tmp/session.html",
-            "--open",
-            "session_123",
-        ]
-    );
-}
-
-#[test]
-fn cloud_sessions_config_persists_secret_and_feeds_helper_env_without_args() {
-    let _guard = crate::storage::lock_test_env();
-    let _saved = SavedEnv::capture(&["JCODE_HOME", "JADE_TOKEN_FOR_TEST"]);
-    let temp = tempfile::tempdir().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", temp.path());
-    crate::env::set_var("JADE_TOKEN_FOR_TEST", "secret-token-value");
-
-    run_cloud_sessions_configure(
-        Some("https://jade.example".to_string()),
-        None,
-        Some("JADE_TOKEN_FOR_TEST".to_string()),
-        Some("dev-admin".to_string()),
-        Some("alice".to_string()),
-        Some("/tmp/jade_sessions.py".to_string()),
-        false,
-    )
-    .expect("configure");
-
-    let path = cloud_sessions_config_path().expect("config path");
-    assert!(path.exists());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    }
-
-    let config = load_cloud_sessions_config()
-        .expect("load config")
-        .expect("config exists");
-    assert_eq!(config.api_base.as_deref(), Some("https://jade.example"));
-    assert_eq!(config.api_token.as_deref(), Some("secret-token-value"));
-    assert_eq!(config.api_token_id.as_deref(), Some("dev-admin"));
-    assert_eq!(config.user_id.as_deref(), Some("alice"));
-    assert_eq!(config.helper.as_deref(), Some("/tmp/jade_sessions.py"));
-
-    let env = cloud_sessions_helper_env(&config);
-    assert!(env.contains(&("JADE_API_BASE", "https://jade.example".to_string())));
-    assert!(env.contains(&("JADE_API_TOKEN", "secret-token-value".to_string())));
-    assert!(env.contains(&("JADE_API_TOKEN_ID", "dev-admin".to_string())));
-
-    let args = build_jade_sessions_args_with_config(
-        CloudSessionsSubcommand::List {
-            limit: 2,
-            json: true,
-            user_id: "dev".to_string(),
-            profile: None,
-            region: None,
-            helper: None,
-        },
-        &config,
-    );
-    assert_eq!(
-        args,
-        vec!["list", "--user-id", "alice", "--limit", "2", "--json"]
-    );
-    assert!(!args.iter().any(|arg| arg.contains("secret-token-value")));
-
-    run_cloud_sessions_configure(None, None, None, None, None, None, true).expect("clear");
-    assert!(!path.exists());
-}
-
-#[test]
-fn is_syncable_session_stem_filters_non_session_files() {
-    assert!(is_syncable_session_stem("session_abc_123"));
-    assert!(is_syncable_session_stem("imported_codex_456"));
-    assert!(!is_syncable_session_stem("req"));
-    assert!(!is_syncable_session_stem("test_selfdev_session"));
-    assert!(!is_syncable_session_stem("session_abc.journal"));
-}
-
-#[test]
-fn collect_sync_candidates_picks_only_session_json() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let dir = temp.path();
-    std::fs::write(dir.join("session_one.json"), b"{\"id\":\"one\"}").unwrap();
-    std::fs::write(dir.join("imported_codex_two.json"), b"{\"id\":\"two\"}").unwrap();
-    std::fs::write(dir.join("req.json"), b"{}").unwrap();
-    std::fs::write(dir.join("session_three.journal.json"), b"{}").unwrap();
-    std::fs::write(dir.join("session_four.bak"), b"{}").unwrap();
-
-    let mut ids: Vec<String> = collect_sync_candidates(dir)
-        .expect("collect")
-        .into_iter()
-        .map(|candidate| candidate.session_id)
-        .collect();
-    ids.sort();
-    assert_eq!(ids, vec!["imported_codex_two", "session_one"]);
-}
-
-#[test]
-fn cloud_sessions_sync_dry_run_reports_without_uploading_or_writing_state() {
-    let _guard = crate::storage::lock_test_env();
-    let _saved = SavedEnv::capture(&["JCODE_HOME", "JCODE_JADE_SESSIONS_HELPER"]);
-    let temp = tempfile::tempdir().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", temp.path());
-
-    // A dummy helper that should never run during a dry run.
-    let helper = temp.path().join("never_runs.sh");
-    std::fs::write(&helper, b"#!/bin/sh\nexit 7\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    crate::env::set_var("JCODE_JADE_SESSIONS_HELPER", &helper);
-
-    let sessions_dir = temp.path().join("sessions");
-    std::fs::create_dir_all(&sessions_dir).unwrap();
-    std::fs::write(sessions_dir.join("session_alpha.json"), b"{\"id\":\"a\"}").unwrap();
-    std::fs::write(sessions_dir.join("session_beta.json"), b"{\"id\":\"b\"}").unwrap();
-
-    run_cloud_sessions_sync(CloudSessionsSyncRequest {
-        sessions_dir: Some(sessions_dir.display().to_string()),
-        since_days: None,
-        all: true,
-        max: 50,
-        min_interval_mins: None,
-        raw: false,
-        dry_run: true,
-        force: false,
-        json: true,
-        user_id: "dev".to_string(),
-        profile: None,
-        region: None,
-        helper: None,
-    })
-    .expect("dry run sync");
-
-    // Dry run must not persist any sync state.
-    assert!(!cloud_sessions_sync_state_path().unwrap().exists());
-}
-
-#[test]
-fn cloud_sessions_sync_respects_min_interval_throttle() {
-    let _guard = crate::storage::lock_test_env();
-    let _saved = SavedEnv::capture(&["JCODE_HOME", "JCODE_JADE_SESSIONS_HELPER"]);
-    let temp = tempfile::tempdir().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", temp.path());
-
-    // Helper that would fail loudly if it ever ran during a throttled run.
-    let helper = temp.path().join("must_not_run.sh");
-    std::fs::write(&helper, b"#!/bin/sh\nexit 13\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    crate::env::set_var("JCODE_JADE_SESSIONS_HELPER", &helper);
-
-    let sessions_dir = temp.path().join("sessions");
-    std::fs::create_dir_all(&sessions_dir).unwrap();
-    std::fs::write(sessions_dir.join("session_gamma.json"), b"{\"id\":\"g\"}").unwrap();
-
-    // Seed sync state with a very recent last_sync_at so throttle should trigger.
-    let state = CloudSessionsSyncState {
-        last_sync_at: Some(chrono::Utc::now().to_rfc3339()),
-        ..Default::default()
-    };
-    save_cloud_sessions_sync_state(&state).expect("seed state");
-
-    // Should be skipped (not error) because last sync was just now.
-    run_cloud_sessions_sync(CloudSessionsSyncRequest {
-        sessions_dir: Some(sessions_dir.display().to_string()),
-        since_days: None,
-        all: true,
-        max: 50,
-        min_interval_mins: Some(60),
-        raw: false,
-        dry_run: false,
-        force: false,
-        json: true,
-        user_id: "dev".to_string(),
-        profile: None,
-        region: None,
-        helper: None,
-    })
-    .expect("throttled sync returns ok without running helper");
-
-    // The session should NOT be recorded as uploaded.
-    let reloaded = load_cloud_sessions_sync_state().expect("reload state");
-    assert!(!reloaded.sessions.contains_key("session_gamma"));
-}
-
-#[test]
-fn render_cloud_sessions_dashboard_html_escapes_and_lists_rows() {
-    let items: Vec<CloudSessionListItem> = serde_json::from_str(
-        r#"[
-          {"session_id":"session_x","title":"Hello <b> & \"world\"","message_count":12,"uploaded_at":"2026-05-29T00:00:00Z"},
-          {"session_id":"session_y","short_name":"shorty","message_count":"3","uploaded_at":"2026-05-28T00:00:00Z"}
-        ]"#,
-    )
-    .expect("parse items");
-
-    let html =
-        render_cloud_sessions_dashboard_html("alice", &items, &std::collections::BTreeMap::new());
-    assert!(html.contains("Jade Cloud Sessions"));
-    assert!(html.contains("user: alice"));
-    assert!(html.contains("2 session(s)"));
-    assert!(html.contains("session_x"));
-    assert!(html.contains("shorty"));
-    // Raw title must be escaped (no live markup, quotes escaped).
-    assert!(!html.contains("Hello <b>"));
-    assert!(html.contains("Hello &lt;b&gt; &amp; &quot;world&quot;"));
-    // Numeric and string message counts both render.
-    assert!(html.contains(">12<"));
-    assert!(html.contains(">3<"));
-}
-
-#[test]
-fn render_cloud_sessions_dashboard_html_handles_empty() {
-    let html = render_cloud_sessions_dashboard_html("dev", &[], &std::collections::BTreeMap::new());
-    assert!(html.contains("0 session(s)"));
-    assert!(html.contains("No uploaded sessions found."));
-}
-
-#[test]
-fn render_cloud_sessions_dashboard_html_links_rows_with_view_files() {
-    let items: Vec<CloudSessionListItem> = serde_json::from_str(
-        r#"[
-          {"session_id":"session_x","title":"X","message_count":1,"uploaded_at":"2026-05-29T00:00:00Z"},
-          {"session_id":"session_y","title":"Y","message_count":2,"uploaded_at":"2026-05-28T00:00:00Z"}
-        ]"#,
-    )
-    .expect("parse items");
-    let mut links = std::collections::BTreeMap::new();
-    links.insert(
-        "session_x".to_string(),
-        "dash-views/session_x.html".to_string(),
-    );
-
-    let html = render_cloud_sessions_dashboard_html("alice", &items, &links);
-    // Linked session gets an anchor to its relative viewer file.
-    assert!(html.contains("<a href='dash-views/session_x.html'>session_x</a>"));
-    // Session without a generated viewer stays plain text (no anchor).
-    assert!(html.contains("<td class='id'>session_y</td>"));
-}
-
-#[test]
-fn sanitize_filename_keeps_safe_chars_and_replaces_others() {
-    assert_eq!(
-        sanitize_filename("session_abc-123.json"),
-        "session_abc-123.json"
-    );
-    assert_eq!(sanitize_filename("a/b c:d"), "a_b_c_d");
-}
-
-#[test]
-fn dashboard_views_dir_is_sibling_of_dashboard() {
-    let dir = dashboard_views_dir(std::path::Path::new("/tmp/out/dash.html"));
-    assert_eq!(dir, std::path::PathBuf::from("/tmp/out/dash-views"));
-}
-
-#[test]
-fn relative_link_is_relative_to_dashboard_parent() {
-    let link = relative_link(
-        std::path::Path::new("/tmp/out/dash.html"),
-        std::path::Path::new("/tmp/out/dash-views/session_x.html"),
-    );
-    assert_eq!(link.as_deref(), Some("dash-views/session_x.html"));
-}
-
-#[test]
-fn parse_cloud_session_list_json_accepts_array_and_object_wrappers() {
-    // Real helper shape: a top-level array.
-    let array = parse_cloud_session_list_json(
-        r#"[{"session_id":"session_a","message_count":2,"uploaded_at":"2026-05-29T00:00:00Z"}]"#,
-    )
-    .expect("parse array");
-    assert_eq!(array.len(), 1);
-    assert_eq!(array[0].session_id.as_deref(), Some("session_a"));
-
-    // Tolerated object wrappers.
-    let items = parse_cloud_session_list_json(r#"{"items":[{"session_id":"session_b"}]}"#)
-        .expect("parse items wrapper");
-    assert_eq!(items[0].session_id.as_deref(), Some("session_b"));
-
-    let sessions = parse_cloud_session_list_json(r#"{"sessions":[{"session_id":"session_c"}]}"#)
-        .expect("parse sessions wrapper");
-    assert_eq!(sessions[0].session_id.as_deref(), Some("session_c"));
-
-    // Empty array stays empty.
-    assert!(
-        parse_cloud_session_list_json("[]")
-            .expect("parse empty")
-            .is_empty()
-    );
-}
-
-#[test]
-fn parse_cloud_session_list_json_rejects_unexpected_shapes() {
-    // A bare object without a recognized array key is an error.
-    let err = parse_cloud_session_list_json(r#"{"unexpected":true}"#)
-        .expect_err("object without items/sessions");
-    assert!(err.to_string().contains("items"));
-
-    // A scalar is also rejected with a descriptive message.
-    let err = parse_cloud_session_list_json("42").expect_err("scalar");
-    assert!(err.to_string().contains("a number"));
-}
-
-#[test]
-fn resolve_jade_sessions_helper_prefers_explicit_and_env_paths() {
-    let _saved = SavedEnv::capture(&["JCODE_JADE_SESSIONS_HELPER"]);
-    crate::env::set_var("JCODE_JADE_SESSIONS_HELPER", "/tmp/from-env.py");
-
-    assert_eq!(
-        resolve_jade_sessions_helper(Some("/tmp/explicit.py")).unwrap(),
-        std::path::PathBuf::from("/tmp/explicit.py")
-    );
-    assert_eq!(
-        resolve_jade_sessions_helper(None).unwrap(),
-        std::path::PathBuf::from("/tmp/from-env.py")
-    );
-}
-
-#[test]
 fn auth_test_retryable_error_detection_handles_rate_limits() {
     let err = anyhow::anyhow!(
         "Gemini request generateContent failed (HTTP 429 Too Many Requests): RESOURCE_EXHAUSTED"
     );
     assert!(auth_test_error_is_retryable(&err));
+}
+
+#[test]
+fn auth_test_retryable_error_detection_rejects_hard_usage_limit_exhaustion() {
+    // Regression for #1148: the text contains "rate limit" but the quota
+    // resets in weeks, so retrying is pointless.
+    let err = anyhow::anyhow!(
+        "Rate limited: The usage limit has been reached. Plan: free. Resets in 28d 19h 47m (2026-09-30 18:44 UTC)."
+    );
+    assert!(!auth_test_error_is_retryable(&err));
+    let err = anyhow::anyhow!("OpenAI request failed (HTTP 429): insufficient_quota");
+    assert!(!auth_test_error_is_retryable(&err));
 }
 
 #[test]
@@ -1228,9 +1129,9 @@ async fn auth_test_choice_plan_discovers_model_for_hosted_custom_compat_endpoint
         "NO_PROXY",
         "no_proxy",
     ]);
-    // 0.0.0.0 is accepted as an insecure HTTP test host but is not treated as
-    // localhost by resolve_openai_compatible_profile, so this exercises the
-    // hosted/API-key code path while still serving the response locally.
+    // Since #2018 a bare IP host is treated like loopback, so the profile
+    // needs no API key by default. A configured key must still be sent, so
+    // this checks model discovery with a key against a bare-IP endpoint.
     let api_base = spawn_single_response_http_server_on_host(
         "0.0.0.0",
         200,
@@ -1247,7 +1148,7 @@ async fn auth_test_choice_plan_discovers_model_for_hosted_custom_compat_endpoint
     let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
         crate::provider_catalog::OPENAI_COMPAT_PROFILE,
     );
-    assert!(resolved.requires_api_key);
+    assert!(!resolved.requires_api_key);
 
     let plan = auth_test_choice_plan(
         &super::super::provider_init::ProviderChoice::OpenaiCompatible,
@@ -1309,6 +1210,7 @@ fn collect_cli_model_names_falls_back_when_no_routes_are_available() {
         available: false,
         detail: "no credentials".to_string(),
         cheapness: None,
+        usage: None,
     }];
 
     let models = collect_cli_model_names(&routes, vec!["gpt-5.4".to_string()]);
@@ -1395,6 +1297,171 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
         .expect("restore session");
 
     assert_eq!(resumed.session_id(), original_session_id);
+}
+
+#[tokio::test]
+async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+    check_followup_dispatch_all_modes(false).await;
+}
+
+#[tokio::test]
+async fn run_delivery_pokes_once_for_goal_without_items_in_all_output_modes() {
+    check_followup_dispatch_all_modes(true).await;
+}
+
+async fn check_followup_dispatch_all_modes(goal_only: bool) {
+    let _guard = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&[
+        "JCODE_HOME",
+        "JCODE_RUN_AUTO_POKE",
+        "JCODE_RUN_AUTO_POKE_MAX_TURNS",
+    ]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    // A generous global cap must not override the per-state cap.
+    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "10");
+    for enabled in [true, false] {
+        crate::env::set_var("JCODE_RUN_AUTO_POKE", if enabled { "1" } else { "0" });
+        for mode in ["plain", "capture", "ndjson"] {
+            let provider: Arc<dyn Provider> = Arc::new(TestProvider);
+            let registry = Registry::new(provider.clone()).await;
+            let mut agent = crate::agent::Agent::new(provider.clone(), registry);
+            if goal_only {
+                crate::todo::save_goals(agent.session_id(), &[run_delivery_goal("ship")]).unwrap();
+            } else {
+                crate::todo::save_todos(
+                    agent.session_id(),
+                    &[test_todo("open", "pending", "high", None, None)],
+                )
+                .unwrap();
+            }
+            // Exercise the actual CLI output dispatcher, not only the local
+            // loop helpers. Daemon-owned continuation must not accidentally
+            // disable this standalone Agent's follow-ups in any output mode.
+            run_single_message_with_agent(
+                &mut agent,
+                provider,
+                "go",
+                mode == "capture",
+                mode == "ndjson",
+            )
+            .await
+            .unwrap();
+            let session = crate::session::Session::load(agent.session_id()).unwrap();
+            let followups = session
+                .messages
+                .iter()
+                .filter(|message| {
+                    message.role == crate::message::Role::User
+                        && message.content.iter().any(|block| {
+                            matches!(block,
+                                crate::message::ContentBlock::Text { text, .. }
+                                    if crate::todo::is_auto_poke_message(text)
+                            )
+                        })
+                })
+                .count();
+            assert_eq!(
+                followups,
+                match (enabled, goal_only) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => 3,
+                },
+                "{mode}, enabled={enabled}, goal_only={goal_only}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn run_dependency_resumes_same_session_in_all_output_modes() {
+    let _guard = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&[
+        "JCODE_HOME",
+        "JCODE_RUN_AUTO_POKE",
+        "JCODE_RUN_AUTO_POKE_MAX_TURNS",
+    ]);
+    let temp = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_RUN_AUTO_POKE", "1");
+    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "2");
+    for (mode, json, ndjson) in [
+        ("plain", false, false),
+        ("capture", true, false),
+        ("ndjson", false, true),
+    ] {
+        let provider: Arc<dyn Provider> = Arc::new(TestProvider);
+        let registry = Registry::new(provider.clone()).await;
+        let mut agent = crate::agent::Agent::new(provider.clone(), registry);
+        let session_id = agent.session_id().to_string();
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let task = crate::background::global()
+            .spawn_with_notify("test", None, &session_id, true, true, |path| async move {
+                let _ = wait.await;
+                tokio::fs::write(path, "CLI completion output sentinel").await?;
+                Ok(crate::background::TaskResult::completed(Some(0)))
+            })
+            .await;
+        crate::todo::save_todos(&session_id, &[dependency_todo("waiting", &[&task.task_id])])
+            .unwrap();
+        {
+            let mut run = std::pin::pin!(run_single_message_with_agent(
+                &mut agent, provider, "go", json, ndjson
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    tokio::select! {
+                        result = &mut run => panic!("{mode} finished before dependency completion: {result:?}"),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+                    }
+                    if !crate::background::global()
+                        .status(&task.task_id)
+                        .await
+                        .unwrap()
+                        .wake
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("CLI must take continuation ownership while dependency is running");
+            finish.send(()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), &mut run)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let session = crate::session::Session::load(&session_id).unwrap();
+        let inputs: Vec<_> = session
+            .messages
+            .iter()
+            .filter(|message| message.role == crate::message::Role::User)
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                crate::message::ContentBlock::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        // Session/runtime context may also be persisted as user-role content.
+        // Count our continuations, not those unrelated injected reminders.
+        let completions: Vec<_> = inputs
+            .iter()
+            .filter(|text| text.contains("[auto] Background dependency"))
+            .collect();
+        assert_eq!(completions.len(), 1, "{mode} must resume exactly once");
+        assert!(
+            completions[0].contains("CLI completion output sentinel"),
+            "{mode}"
+        );
+        assert!(
+            !inputs
+                .iter()
+                .any(|text| crate::todo::is_auto_poke_message(text)),
+            "{mode} must not spend an incomplete retry or completion gate on the wait"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1553,3 +1620,118 @@ async fn one_shot_cleanup_preserves_the_original_command_error() {
         ));
     }
 }
+
+#[path = "commands/tests/cloud_sessions_tests.rs"]
+mod cloud_sessions;
+#[path = "commands/tests/ndjson_metadata_tests.rs"]
+mod ndjson_metadata;
+
+struct SavedEnv {
+    vars: Vec<(String, Option<String>)>,
+}
+
+impl SavedEnv {
+    fn capture(keys: &[&str]) -> Self {
+        Self {
+            vars: keys
+                .iter()
+                .map(|key| (key.to_string(), jcode_env::var(key).ok()))
+                .collect(),
+        }
+    }
+}
+
+impl Drop for SavedEnv {
+    fn drop(&mut self) {
+        for (key, value) in &self.vars {
+            if let Some(value) = value {
+                crate::env::set_var(key, value);
+            } else {
+                crate::env::remove_var(key);
+            }
+        }
+    }
+}
+
+struct TestProvider;
+
+#[async_trait]
+impl Provider for TestProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let (tx, rx) = tokio_mpsc::channel::<Result<StreamEvent>>(4);
+        tokio::spawn(async move {
+            let _ = tx.send(Ok(StreamEvent::TextDelta("ok".to_string()))).await;
+            let _ = tx
+                .send(Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".to_string()),
+                }))
+                .await;
+        });
+        Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+
+    fn name(&self) -> &str {
+        "test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+struct FailingTestProvider;
+
+#[async_trait]
+impl Provider for FailingTestProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Err(anyhow::anyhow!("one-shot sentinel failure"))
+    }
+
+    fn name(&self) -> &str {
+        "failing-test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+struct OpenRouterSlotProvider;
+
+#[async_trait]
+impl Provider for OpenRouterSlotProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Err(anyhow::anyhow!(
+            "the provider label test never sends a request"
+        ))
+    }
+
+    fn name(&self) -> &str {
+        "openrouter"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+#[path = "commands/tests/memory_tests.rs"]
+mod memory;

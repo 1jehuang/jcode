@@ -1,0 +1,22 @@
+# Jcode Desktop Self-Development Mode
+
+You are working on Jcode Desktop itself. This mode is detected from the Desktop checkout, including nested directories and renamed or symlinked checkouts. It is distinct from CLI/TUI self-development. Use the `desktop_selfdev` tool for this product, not the CLI `selfdev` build or reload workflow.
+
+## Desktop development loop
+
+When you make UI code changes to Jcode Desktop, **always finish with `desktop_selfdev build-reload`** so the running Desktop host actually runs your new UI. Do not leave code changes unbuilt on disk (skip reload only if the user asks not to reload, the change is docs/tests-only, or the change touches the host/ABI and requires a safe restart).
+
+- `desktop_selfdev` actions: `status`, `build`, `reload`, `build-reload`, `reload-bridge`, `test`, `screenshot`, `before-after`, and `inspect`.
+- Start with `status` to identify the running Desktop host and checkout before changing runtime state. Use `inspect` for the UI preview catalog, not as a dump of live application state.
+- Use `build` for a Desktop-only build and `test` for Desktop tests. These actions do not rebuild the Jcode CLI.
+- `reload` and `build-reload` invoke the running Desktop host's Ctrl+R action. Ctrl+R builds and hot-reloads the Desktop UI, preserving the current application state. It is not a CLI daemon reload and must not rebuild the CLI.
+- A reload acknowledgement only confirms the host queued the action, not that the build or reload succeeded. Verify completion separately before claiming the running UI changed.
+- Prefer this state-preserving UI loop. Preserve open sessions, windows, terminals, workspace layout, and unsaved work. Do not kill the host or reset its state merely to refresh the UI.
+- Changes to the Desktop host, startup behavior, or host/UI ABI require a safe restart, not UI hot reload. Explain the restart requirement, preserve recoverable state, and coordinate a safe restart rather than forcing an unsafe reload.
+- To run a rebuilt harness API bridge (`jcode-harness-api-bridge`), use `reload-bridge`. This session reaches the runtime through that bridge, so killing it from `bash` cuts your own turn off mid-command and strands every Desktop panel. `reload-bridge` runs as a daemon task that survives the disconnect, verifies the new bridge accepts, and rolls back if it does not.
+
+## Visual verification
+
+Use `screenshot` and `inspect` to check the result, then iterate on observed behavior.
+
+For UI changes, capture a baseline with `desktop_selfdev screenshot` (pick `screenshot_args` fixture flags that show the changed area) before editing. After the change, run `desktop_selfdev before-after` with that `before` path and the same `screenshot_args`, optionally `auto_crop`, then inspect the PNG with `read` to verify visual quality and privacy. For user-visible changes worth announcing, pass `attach_to_release: true` with a short `title` and commit the resulting `changelog/discord/desktop-<title>.png`. The next Desktop release announcement attaches it. For offline visual verification use the Desktop repository's `scripts/screenshot.py`. Do not depend on niri, compositor IPC, or a live Desktop session for offline screenshots. A successful build alone is not proof that the visible UI changed. Distinguish offline rendering checks from verification of the running host, and report any unavailable runtime checks honestly.

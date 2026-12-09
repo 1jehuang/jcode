@@ -1,4 +1,9 @@
+mod catalog_discovery;
 use super::*;
+mod catalog_memo;
+mod saved_account_selection;
+mod session_binding;
+mod startup_pool;
 use crate::provider::models::{ensure_model_allowed_for_subscription, filtered_display_models};
 
 fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
@@ -9,10 +14,11 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     // and per-test overrides can re-register a different stub.
     register_test_external_runtimes();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let prev_subscription =
-        std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
+        jcode_env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     let mut profile_env_keys = vec![
+        "JCODE_ANTIGRAVITY_CLI",
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
         "KIMI_API_KEY",
@@ -34,10 +40,12 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         "OPENAI_COMPAT_API_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
         "JCODE_OPENAI_MODEL",
+        "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
         "JCODE_PROVIDER_PROFILE_NAME",
@@ -49,12 +57,13 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     }
     let saved_profile_env = profile_env_keys
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
     crate::env::set_var("JCODE_HOME", temp.path());
     for (key, _) in &saved_profile_env {
         crate::env::remove_var(key);
     }
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", temp.path().join("missing-agy"));
     crate::subscription_catalog::clear_runtime_env();
     crate::auth::claude::set_active_account_override(None);
     crate::auth::codex::set_active_account_override(None);
@@ -120,7 +129,7 @@ fn openai_compatible_profile_catalog_cache_is_stale_at_soft_refresh_boundary() {
 }
 
 fn with_env_var<T>(key: &str, value: &str, f: impl FnOnce() -> T) -> T {
-    let prev = std::env::var_os(key);
+    let prev = jcode_env::var_os(key);
     crate::env::set_var(key, value);
     let result = f();
     if let Some(prev) = prev {
@@ -154,7 +163,7 @@ fn save_test_openai_compatible_login_config(default_model: &str) {
 }
 
 fn save_test_openrouter_model_cache(namespace: &str, source_api_base: &str, model_ids: &[&str]) {
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
     let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
     std::fs::create_dir_all(&cache_dir).expect("create model cache dir");
     let cache = jcode_provider_openrouter::DiskCache {
@@ -168,6 +177,7 @@ fn save_test_openrouter_model_cache(namespace: &str, source_api_base: &str, mode
                 context_length: None,
                 pricing: jcode_provider_openrouter::ModelPricing::default(),
                 created: None,
+                ..Default::default()
             })
             .collect(),
     };
@@ -208,7 +218,6 @@ fn test_multi_provider_with_openai() -> MultiProvider {
     save_test_openai_oauth_credentials();
     crate::env::set_var("OPENAI_API_KEY", "sk-test-openai-api-key");
     MultiProvider {
-        claude: RwLock::new(None),
         anthropic: RwLock::new(None),
         openai: RwLock::new(Some(test_openai_runtime() as Arc<dyn Provider>)),
         copilot_api: RwLock::new(None),
@@ -219,13 +228,75 @@ fn test_multi_provider_with_openai() -> MultiProvider {
         openrouter: RwLock::new(None),
         openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
         active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
         active: RwLock::new(ActiveProvider::OpenAI),
-        use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
         initial_provider: None,
+        catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     }
+}
+
+#[test]
+fn model_capabilities_refresh_forwards_only_active_present_openai() {
+    struct RefreshMock(std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl Provider for RefreshMock {
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("refresh checks must not start a completion")
+        }
+
+        fn name(&self) -> &str {
+            "openai-refresh-mock"
+        }
+
+        fn model(&self) -> String {
+            "gpt-5.4".to_string()
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self(std::sync::atomic::AtomicBool::new(
+                self.model_capabilities_need_refresh(),
+            )))
+        }
+
+        fn model_capabilities_need_refresh(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = test_multi_provider_with_openai();
+        let underlying = Arc::new(RefreshMock(std::sync::atomic::AtomicBool::new(true)));
+        *provider.openai.write().unwrap() = Some(underlying.clone());
+
+        assert!(Provider::model_capabilities_need_refresh(&provider));
+
+        underlying
+            .0
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!Provider::model_capabilities_need_refresh(&provider));
+        underlying
+            .0
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        *provider.active.write().unwrap() = ActiveProvider::Claude;
+        assert!(!Provider::model_capabilities_need_refresh(&provider));
+
+        *provider.active.write().unwrap() = ActiveProvider::OpenAI;
+        *provider.openai.write().unwrap() = None;
+        assert!(!Provider::model_capabilities_need_refresh(&provider));
+    });
 }
 
 #[test]
@@ -436,8 +507,15 @@ fn openai_model_routes_cover_oauth_api_and_no_auth_state_space() {
             .filter(|route| route.provider == "OpenAI" && route.model == model)
             .map(|route| (route.api_method.as_str(), route.available))
             .collect::<Vec<_>>();
+        let account_label =
+            crate::auth::codex::active_account_label().expect("saved OpenAI account");
         assert!(
-            methods.contains(&("openai-oauth", true)),
+            methods.iter().any(|(method, available)| {
+                ModelRouteApiMethod::parse(method) == ModelRouteApiMethod::OpenAIOAuth
+                    && jcode_provider_core::oauth_account_label(method)
+                        == Some(account_label.as_str())
+                    && *available
+            }),
             "routes: {methods:?}"
         );
         assert!(
@@ -460,7 +538,15 @@ fn openai_model_routes_cover_oauth_api_and_no_auth_state_space() {
             .filter(|route| route.provider == "OpenAI" && route.model == model)
             .map(|route| route.api_method.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(oauth_only_methods, vec!["openai-oauth"]);
+        assert_eq!(oauth_only_methods.len(), 1);
+        assert_eq!(
+            ModelRouteApiMethod::parse(oauth_only_methods[0]),
+            ModelRouteApiMethod::OpenAIOAuth
+        );
+        assert_eq!(
+            jcode_provider_core::oauth_account_label(oauth_only_methods[0]),
+            Some(account_label.as_str())
+        );
 
         crate::env::set_var("OPENAI_API_KEY", "sk-test-openai-api-key");
         std::fs::remove_file(
@@ -477,104 +563,6 @@ fn openai_model_routes_cover_oauth_api_and_no_auth_state_space() {
             .map(|route| route.api_method.as_str())
             .collect::<Vec<_>>();
         assert_eq!(api_only_methods, vec!["openai-api-key"]);
-    });
-}
-
-/// The route-catalog memo must serve repeated `model_routes()` calls without
-/// rebuilding (a shared server fans one ModelsUpdated event out to every
-/// connection, each of which snapshots the catalog), while auth invalidation
-/// and model switches must bypass it immediately.
-#[test]
-fn model_routes_memo_serves_repeats_and_invalidates_on_auth_and_model_changes() {
-    with_clean_provider_test_env(|| {
-        let rt = enter_test_runtime();
-        let _runtime_guard = rt.enter();
-        let provider = test_multi_provider_with_openai();
-
-        let first = provider.model_routes();
-        let second = provider.model_routes();
-        assert_eq!(
-            first, second,
-            "memoized catalog must be identical across back-to-back reads"
-        );
-        assert!(
-            provider
-                .routes_memo
-                .lock()
-                .expect("routes memo lock")
-                .is_some(),
-            "memo should be populated after a build"
-        );
-
-        // Auth invalidation bumps the pricing generation, which must make the
-        // memo stale even within the TTL window (verified behaviorally by the
-        // oauth/api state-space test above; here we check the memo mechanism).
-        let generation_before = crate::provider::pricing::auth_pricing_generation();
-        crate::auth::AuthStatus::invalidate_cache();
-        assert!(
-            crate::provider::pricing::auth_pricing_generation() > generation_before,
-            "auth invalidation must advance the pricing generation"
-        );
-
-        // A model switch drops the memo outright.
-        let model = known_openai_model_ids()
-            .first()
-            .expect("at least one OpenAI model")
-            .clone();
-        provider.model_routes();
-        let _ = provider.set_model(&format!("openai-api:{model}"));
-        assert!(
-            provider
-                .routes_memo
-                .lock()
-                .expect("routes memo lock")
-                .is_none(),
-            "set_model must invalidate the routes memo"
-        );
-
-        // A second instance with identical catalog-relevant state must reuse
-        // the shared process-wide memo (this is what collapses shared-server
-        // connect bursts down to one build), and instances with different
-        // state must not share a key.
-        let first_instance = test_multi_provider_with_openai();
-        let second_instance = test_multi_provider_with_openai();
-        assert_eq!(
-            first_instance.routes_memo_key(),
-            second_instance.routes_memo_key(),
-            "identical forks must share a memo key"
-        );
-        let baseline = first_instance.model_routes();
-        assert!(
-            second_instance
-                .routes_memo
-                .lock()
-                .expect("routes memo lock")
-                .is_none(),
-            "second instance has not built anything yet"
-        );
-        let shared = second_instance.model_routes();
-        assert_eq!(baseline, shared, "shared memo must serve identical routes");
-        assert!(
-            second_instance
-                .routes_memo
-                .lock()
-                .expect("routes memo lock")
-                .is_some(),
-            "shared hit should hydrate the instance memo"
-        );
-        let _ = second_instance.set_model(&format!("openai-oauth:{model}"));
-        // Credential-mode switches don't change catalog content (routes come
-        // from global auth status), so the key may legitimately stay equal.
-        // A different *model* must change it: the active model gets special
-        // treatment (endpoint refresh priority) during the build.
-        if let Some(alternate) = known_openai_model_ids().get(1) {
-            let _ = second_instance.set_model(&format!("openai-oauth:{alternate}"));
-            assert_ne!(
-                first_instance.routes_memo_key(),
-                second_instance.routes_memo_key(),
-                "a different active model must change the memo key"
-            );
-        }
     });
 }
 
@@ -799,6 +787,7 @@ struct StubExternalRuntime {
     models: &'static [&'static str],
     model: std::sync::RwLock<String>,
     credential_mode: std::sync::RwLock<jcode_provider_core::CredentialMode>,
+    oauth_account: std::sync::RwLock<Option<String>>,
 }
 
 impl StubExternalRuntime {
@@ -815,6 +804,7 @@ impl StubExternalRuntime {
             models,
             model: std::sync::RwLock::new(models[0].to_string()),
             credential_mode: std::sync::RwLock::new(jcode_provider_core::CredentialMode::Auto),
+            oauth_account: std::sync::RwLock::new(None),
         }
     }
 
@@ -914,6 +904,7 @@ impl Provider for StubExternalRuntime {
                 api_method: self.api_method.to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             })
             .collect()
@@ -938,6 +929,15 @@ impl Provider for StubExternalRuntime {
             self.api_method,
             self.models,
         ))
+    }
+
+    fn set_oauth_account(&self, label: Option<&str>) -> anyhow::Result<()> {
+        *self.oauth_account.write().unwrap() = label.map(str::to_owned);
+        Ok(())
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.oauth_account.read().unwrap().clone()
     }
 }
 
@@ -1010,7 +1010,6 @@ fn test_openrouter_runtime() -> anyhow::Result<Arc<dyn Provider>> {
 
 fn test_multi_provider_with_cursor() -> MultiProvider {
     MultiProvider {
-        claude: RwLock::new(None),
         anthropic: RwLock::new(None),
         openai: RwLock::new(None),
         copilot_api: RwLock::new(None),
@@ -1021,13 +1020,152 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
         openrouter: RwLock::new(None),
         openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
         active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
         active: RwLock::new(ActiveProvider::Cursor),
-        use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
         initial_provider: None,
+        catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     }
+}
+
+struct NativeBridgeProvider {
+    tx: NativeToolResultSender,
+}
+
+#[async_trait::async_trait]
+impl Provider for NativeBridgeProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        anyhow::bail!("native bridge provider must not complete")
+    }
+
+    fn name(&self) -> &'static str {
+        "cursor"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            tx: self.tx.clone(),
+        })
+    }
+
+    fn native_result_sender(&self) -> Option<NativeToolResultSender> {
+        Some(self.tx.clone())
+    }
+}
+
+/// Regression: Cursor's AgentService only resumes a turn after the MCP tool
+/// result is written back onto its stream. The agent loop reaches the runtime
+/// through `MultiProvider`, so a `None` here silently dropped every result and
+/// hung Cursor turns right after the local tool finished.
+#[test]
+fn cursor_native_result_sender_reaches_the_active_cursor_runtime() {
+    let runtime = enter_test_runtime();
+    runtime.block_on(async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let provider = test_multi_provider_with_cursor();
+        *provider
+            .cursor
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(Arc::new(NativeBridgeProvider { tx }));
+
+        let sender = provider
+            .native_result_sender()
+            .expect("Cursor must expose its native tool result bridge");
+        sender
+            .send(NativeToolResult::success(
+                "stream:1:exec".to_string(),
+                "ok".to_string(),
+            ))
+            .await
+            .expect("send native result");
+        let received = rx.recv().await.expect("runtime receives the result");
+        assert_eq!(received.request_id, "stream:1:exec");
+    });
+}
+
+struct PrewarmRecordingProvider {
+    name: &'static str,
+    prewarms: Arc<std::sync::atomic::AtomicUsize>,
+    completions: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Provider for PrewarmRecordingProvider {
+    async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {
+        self.prewarms
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        self.completions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        anyhow::bail!("recording provider must not complete")
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            name: self.name,
+            prewarms: Arc::clone(&self.prewarms),
+            completions: Arc::clone(&self.completions),
+        })
+    }
+}
+
+#[test]
+fn prewarm_delegates_only_to_active_provider_without_completing() {
+    let runtime = enter_test_runtime();
+    runtime.block_on(async {
+        let active_prewarms = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inactive_prewarms = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = test_multi_provider_with_cursor();
+        *provider
+            .cursor
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(Arc::new(PrewarmRecordingProvider {
+                name: "active",
+                prewarms: Arc::clone(&active_prewarms),
+                completions: Arc::clone(&completions),
+            }));
+        *provider
+            .openai
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(Arc::new(PrewarmRecordingProvider {
+                name: "inactive",
+                prewarms: Arc::clone(&inactive_prewarms),
+                completions: Arc::clone(&completions),
+            }));
+
+        provider.prewarm(&[], "static instructions").await;
+
+        assert_eq!(active_prewarms.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            inactive_prewarms.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(completions.load(std::sync::atomic::Ordering::SeqCst), 0);
+    });
 }
 
 #[test]
@@ -1067,64 +1205,7 @@ include!("tests/auth_refresh.rs");
 include!("tests/model_resolution.rs");
 include!("tests/issue_534_profile_preservation.rs");
 include!("tests/fallback_failover.rs");
+include!("tests/account_failover.rs");
 include!("tests/catalog_subscription.rs");
 
-/// Rendering the route catalog must never schedule network work.
-///
-/// Regression guard for the "spawning a session refetches every provider
-/// catalog" bug: route building used to schedule a background `/models` fetch
-/// for each stale or missing profile cache, so every session attach and picker
-/// open fanned out dozens of HTTP requests. Refresh cadence now belongs solely
-/// to the background catalog scheduler.
-#[test]
-fn building_direct_profile_routes_does_not_schedule_catalog_refreshes() {
-    with_clean_provider_test_env(|| {
-        let runtime = enter_test_runtime();
-        runtime.block_on(async {
-            crate::provider_catalog::save_env_value_to_env_file(
-                "OPENROUTER_API_KEY",
-                "openrouter.env",
-                Some("sk-test-openrouter"),
-            )
-            .expect("save openrouter key");
-
-            // Deliberately leave every profile cache missing/stale: under the
-            // old behavior this was the worst case that scheduled a refresh
-            // for each configured profile.
-            jcode_provider_openrouter_runtime::reset_profile_catalog_refresh_tracker_for_tests();
-
-            for profile in crate::provider_catalog::openai_compatible_profiles()
-                .iter()
-                .copied()
-            {
-                let _ = super::direct_openai_compatible_profile_routes(profile);
-            }
-
-            // If route building had scheduled refreshes, the profile tracker
-            // would have recorded attempts, and this direct call for the
-            // standard OpenRouter namespace would be throttled/in-flight.
-            assert!(
-                openrouter::maybe_schedule_standard_openrouter_catalog_refresh(
-                    "unit test post-render scheduling"
-                ),
-                "route building must leave the refresh tracker untouched"
-            );
-        });
-    });
-}
-
-/// The scheduler's staleness predicate must treat a missing or mismatched
-/// cache as needing a refresh, so the sweeper actually populates cold caches.
-#[test]
-fn profile_catalog_cache_needs_refresh_for_missing_cache() {
-    with_clean_provider_test_env(|| {
-        let profile = crate::provider_catalog::openai_compatible_profiles()
-            .first()
-            .copied()
-            .expect("at least one OpenAI-compatible profile is defined");
-        assert!(
-            super::catalog_scheduler::profile_catalog_cache_needs_refresh(profile),
-            "a missing catalog cache must be reported as needing a refresh"
-        );
-    });
-}
+mod route_identity;

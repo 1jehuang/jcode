@@ -1,9 +1,36 @@
+#![deny(unsafe_code)]
+/// Read-only banked reset metadata from the ChatGPT usage response, pinned to
+/// the login whose usage was fetched. `None` label denotes the default scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenAiResetCredits {
+    pub available_count: u64,
+    /// One expiry per available reset, in RFC3339. Missing entries are unknown.
+    pub available_expirations: Vec<Option<String>>,
+    pub account_label: Option<String>,
+    pub ordinary_usage_allowed: Option<bool>,
+}
+
+/// Read-only Claude session-limit reset offer (the `/limit-reset` program),
+/// pinned to the login whose usage was fetched. `None` label is the default
+/// scope. Only fetched at the five-hour wall, where the offer applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnthropicLimitResetOffer {
+    pub account_label: Option<String>,
+    /// The server says a reset can be claimed right now.
+    pub available: bool,
+    /// RFC3339 time the next reset becomes available when one was spent.
+    pub next_available_at: Option<String>,
+    pub resets_per_week: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProviderUsage {
     pub provider_name: String,
     pub limits: Vec<UsageLimit>,
     pub extra_info: Vec<(String, String)>,
     pub hard_limit_reached: bool,
+    pub openai_reset_credits: Option<OpenAiResetCredits>,
+    pub anthropic_limit_reset: Option<AnthropicLimitResetOffer>,
     pub error: Option<String>,
     /// When jcode last successfully used this login/credential (unix seconds).
     /// Drives most-recently-used-first ordering in `/usage`. `None` sorts last.
@@ -88,14 +115,16 @@ pub fn classify_telemetry_tool_category(name: &str) -> TelemetryToolCategory {
         | "ls"
         | "conversation_search"
         | "session_search" => TelemetryToolCategory::ReadSearch,
-        "write" | "edit" | "multiedit" | "patch" | "apply_patch" => TelemetryToolCategory::Write,
+        "write" | "edit" | "multiedit" | "patch" | "apply_patch" | "replace" => {
+            TelemetryToolCategory::Write
+        }
         "bash" | "bg" | "schedule" => TelemetryToolCategory::Shell,
         "webfetch" | "websearch" | "codesearch" | "open" => TelemetryToolCategory::Web,
         "memory" => TelemetryToolCategory::Memory,
         "subagent" => TelemetryToolCategory::Subagent,
         "swarm" | "communicate" => TelemetryToolCategory::Swarm,
         "gmail" => TelemetryToolCategory::Email,
-        "side_panel" => TelemetryToolCategory::SidePanel,
+        "side_panel" | "panel" => TelemetryToolCategory::SidePanel,
         "initiative" => TelemetryToolCategory::Goal,
         "todo" | "todowrite" | "todo_write" | "todoread" | "todo_read" => {
             TelemetryToolCategory::Todo
@@ -420,47 +449,6 @@ pub struct FeedbackEvent {
     pub ran_from_cargo: bool,
 }
 
-/// One completed sponsored-discovery attempt. Free-text query and reason
-/// content are deliberately excluded. Only coarse presence flags and bounded
-/// service-controlled labels are emitted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiscoveryEvent {
-    pub event_id: String,
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub event: &'static str,
-    pub version: String,
-    pub os: &'static str,
-    pub arch: &'static str,
-    pub request_id: String,
-    pub phase: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub selected_tool: Option<String>,
-    pub outcome: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub http_status: Option<u16>,
-    pub latency_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result_count: Option<u32>,
-    pub query_present: bool,
-    pub reason_present: bool,
-    #[serde(default)]
-    pub benchmark_run: bool,
-    pub custom_endpoint: bool,
-    pub schema_version: u32,
-    pub build_channel: String,
-    pub is_git_checkout: bool,
-    pub is_ci: bool,
-    pub ran_from_cargo: bool,
-}
-
 /// Privacy-safe todo progress for one runtime session.
 ///
 /// `id` is deliberately the same fresh, session-scoped UUID as
@@ -674,6 +662,49 @@ pub struct ErrorCounts {
     pub tool_error: u32,
     pub mcp_error: u32,
     pub rate_limited: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageReportEvent {
+    /// Version 2 uses uncached input, disjoint cache buckets and stable event IDs.
+    #[serde(default)]
+    pub usage_contract_version: u32,
+    /// UTC provider usage observation time, preserved across durable retries.
+    #[serde(default)]
+    pub occurred_at: String,
+    pub event_id: String,
+    pub id: String,
+    /// Logical session that made the call (the agent's own session id when
+    /// known). Not the process-global telemetry session, so concurrent agents
+    /// in one server process are attributed separately.
+    pub session_id: String,
+    pub event: &'static str,
+    pub version: String,
+    pub os: &'static str,
+    pub arch: &'static str,
+    /// What made the call: `agent`, `compaction`, `sidecar`.
+    pub source: &'static str,
+    pub provider: String,
+    /// Effective provider-resolved ID, or the requested label when unknown.
+    pub model: String,
+    /// Original request alias. Absent on older clients and historical reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// ID observed in the provider response, never inferred from an alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    pub total_tokens: u64,
+    /// Number of provider responses folded into this report.
+    pub responses: u32,
+    pub schema_version: u32,
+    pub build_channel: String,
+    pub is_git_checkout: bool,
+    pub is_ci: bool,
+    pub ran_from_cargo: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -945,5 +976,145 @@ mod telemetry_helper_tests {
             .as_deref(),
             Some("linear")
         );
+    }
+}
+/// Local usage of one model route, aggregated across reasoning efforts.
+///
+/// `count` is the number of agent turns with at least one persisted assistant
+/// response on this route. Tool continuations in the same turn count once.
+/// Tracking is prospective, not an estimate of all-time usage. Picker selections
+/// are a separate legacy signal and never contribute to the tracked-turn count.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelUsage {
+    pub count: u64,
+    pub last_used_unix_secs: Option<u64>,
+    pub tracking_started_unix_secs: Option<u64>,
+    pub selection_count: u64,
+    pub last_selected_unix_secs: Option<u64>,
+}
+
+impl ModelUsage {
+    /// Merge a possibly delayed observation from another session. Counts cannot
+    /// regress within one tracking epoch. A newer epoch represents a new ledger.
+    pub fn merge_observation(&mut self, observed: &Self) {
+        if observed.tracking_started_unix_secs > self.tracking_started_unix_secs {
+            self.count = observed.count;
+            self.last_used_unix_secs = observed.last_used_unix_secs;
+            self.tracking_started_unix_secs = observed.tracking_started_unix_secs;
+        } else if observed.tracking_started_unix_secs == self.tracking_started_unix_secs {
+            self.count = self.count.max(observed.count);
+            self.last_used_unix_secs = self.last_used_unix_secs.max(observed.last_used_unix_secs);
+        }
+        self.selection_count = self.selection_count.max(observed.selection_count);
+        self.last_selected_unix_secs = self
+            .last_selected_unix_secs
+            .max(observed.last_selected_unix_secs);
+    }
+}
+
+/// Compare usage best-first for `sort_by`. Callers should apply search relevance
+/// first and a stable model/route identity tie-breaker afterwards. Missing usage
+/// means unknown, not never used. Historical selections seed unused routes.
+pub fn compare_model_usage(a: Option<&ModelUsage>, b: Option<&ModelUsage>) -> std::cmp::Ordering {
+    let key = |usage: Option<&ModelUsage>| {
+        usage.map(|u| {
+            (
+                u.count,
+                u.last_used_unix_secs,
+                u.selection_count,
+                u.last_selected_unix_secs,
+            )
+        })
+    };
+    key(b).cmp(&key(a))
+}
+
+#[cfg(test)]
+mod model_usage_tests {
+    use super::*;
+    #[test]
+    fn observations_are_monotonic_until_a_new_tracking_epoch() {
+        let mut usage = ModelUsage {
+            count: 4,
+            last_used_unix_secs: Some(50),
+            tracking_started_unix_secs: Some(10),
+            selection_count: 9,
+            last_selected_unix_secs: Some(8),
+        };
+        usage.merge_observation(&ModelUsage {
+            count: 2,
+            last_used_unix_secs: Some(30),
+            tracking_started_unix_secs: Some(10),
+            ..Default::default()
+        });
+        assert_eq!(usage.count, 4);
+        assert_eq!(usage.last_used_unix_secs, Some(50));
+        usage.merge_observation(&ModelUsage {
+            count: 1,
+            last_used_unix_secs: Some(60),
+            tracking_started_unix_secs: Some(55),
+            ..Default::default()
+        });
+        assert_eq!(usage.count, 1);
+        assert_eq!(usage.selection_count, 9);
+        usage.merge_observation(&ModelUsage {
+            count: 100,
+            tracking_started_unix_secs: Some(10),
+            ..Default::default()
+        });
+        assert_eq!(usage.count, 1);
+        assert_eq!(usage.last_used_unix_secs, Some(60));
+    }
+
+    #[test]
+    fn usage_order_prefers_turns_then_recency_then_historical_selections() {
+        let popular = ModelUsage {
+            count: 2,
+            last_used_unix_secs: Some(10),
+            ..Default::default()
+        };
+        let recent = ModelUsage {
+            count: 1,
+            last_used_unix_secs: Some(20),
+            ..Default::default()
+        };
+        let legacy = ModelUsage {
+            selection_count: 100,
+            last_selected_unix_secs: Some(30),
+            ..Default::default()
+        };
+        let unused = ModelUsage::default();
+        let mut entries = vec![
+            None,
+            Some(&unused),
+            Some(&legacy),
+            Some(&recent),
+            Some(&popular),
+        ];
+        entries.sort_by(|a, b| compare_model_usage(*a, *b));
+        assert_eq!(
+            entries,
+            vec![
+                Some(&popular),
+                Some(&recent),
+                Some(&legacy),
+                Some(&unused),
+                None
+            ]
+        );
+        assert!(compare_model_usage(Some(&popular), Some(&popular)).is_eq());
+        let newer = ModelUsage {
+            last_used_unix_secs: Some(11),
+            ..popular.clone()
+        };
+        assert!(compare_model_usage(Some(&newer), Some(&popular)).is_lt());
+    }
+
+    #[test]
+    fn usage_dto_defaults_missing_metadata_without_inventing_history() {
+        let usage: ModelUsage = serde_json::from_str("{}").unwrap();
+        assert_eq!(usage, ModelUsage::default());
+        assert_eq!(usage.tracking_started_unix_secs, None);
     }
 }

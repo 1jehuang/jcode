@@ -1,4 +1,8 @@
 use super::*;
+#[path = "ui_frame_metrics_flicker_events.rs"]
+mod flicker_events;
+use flicker_events::maybe_record_flicker_event;
+
 use serde::Serialize;
 use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
@@ -73,7 +77,6 @@ pub(crate) struct FramePerfStats {
     pub chat_scrollbar_visible: bool,
     pub use_packed_layout: bool,
     pub has_side_panel_content: bool,
-    pub has_pinned_content: bool,
     pub has_file_diff_edits: bool,
 }
 
@@ -266,7 +269,18 @@ fn percentile(sorted: &[f64], pct: f64) -> f64 {
 /// streaming render cost (issue #392): how long the render-into-buffer pass
 /// takes, how much of the terminal actually changed per frame, and the
 /// effective draw rate.
+static CHANGED_CELLS_WANTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether per-frame changed-cell counting is wanted. Counting compares the
+/// whole screen every frame (a few % of release CPU), and only the
+/// `draw-stats` debug command reads it, so it turns on at first request.
+pub(crate) fn changed_cells_wanted() -> bool {
+    CHANGED_CELLS_WANTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn debug_draw_call_history(limit: usize) -> serde_json::Value {
+    CHANGED_CELLS_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let history = draw_call_history()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -438,14 +452,13 @@ fn frame_resource_start() -> &'static Mutex<Option<FrameResourceStart>> {
 pub(crate) fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn slow_frame_threshold_ms() -> f64 {
     static THRESHOLD_MS: OnceLock<f64> = OnceLock::new();
     *THRESHOLD_MS.get_or_init(|| {
-        std::env::var("JCODE_TUI_SLOW_FRAME_MS")
+        jcode_env::var("JCODE_TUI_SLOW_FRAME_MS")
             .ok()
             .and_then(|raw| raw.trim().parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
@@ -463,7 +476,7 @@ fn flicker_detection_enabled() -> bool {
     {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
-            std::env::var("JCODE_TUI_FLICKER_DETECTION")
+            jcode_env::var("JCODE_TUI_FLICKER_DETECTION")
                 .ok()
                 .map(|raw| {
                     matches!(
@@ -497,7 +510,7 @@ pub(super) fn begin_frame_resource_sample() {
     });
 }
 
-fn frame_perf_stats_snapshot() -> FramePerfStats {
+pub(super) fn frame_perf_stats_snapshot() -> FramePerfStats {
     frame_perf_stats()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -531,14 +544,18 @@ pub(super) fn note_prep_overflow(elapsed: Duration) {
     with_frame_perf_stats_mut(|stats| stats.prep_overflow_ms += duration_ms(elapsed));
 }
 
-pub(super) fn note_full_prep_cache_hit(kind: CacheEntryKind, prepared: &PreparedChatFrame) {
+pub(super) fn note_full_prep_cache_hit(
+    kind: CacheEntryKind,
+    prepared: &PreparedChatFrame,
+    prepared_bytes: usize,
+) {
     with_frame_perf_stats_mut(|stats| {
         stats.full_prep_hits += 1;
         if matches!(kind, CacheEntryKind::Oversized) {
             stats.full_prep_oversized_hits += 1;
         }
         stats.full_prep_last_path = format!("cache_hit_{}", cache_kind_label(kind));
-        stats.full_prep_last_prepared_bytes = estimate_prepared_chat_frame_bytes(prepared);
+        stats.full_prep_last_prepared_bytes = prepared_bytes;
         stats.full_prep_last_total_wrapped_lines = prepared.total_wrapped_lines();
         stats.full_prep_last_section_count = prepared.sections.len();
     });
@@ -551,11 +568,15 @@ pub(super) fn note_full_prep_cache_miss() {
     });
 }
 
-pub(super) fn note_full_prep_built(prepared: &PreparedChatFrame, elapsed: Duration) {
+pub(super) fn note_full_prep_built(
+    prepared: &PreparedChatFrame,
+    prepared_bytes: usize,
+    elapsed: Duration,
+) {
     with_frame_perf_stats_mut(|stats| {
         stats.full_prep_build_ms += duration_ms(elapsed);
         stats.full_prep_last_path = "built".to_string();
-        stats.full_prep_last_prepared_bytes = estimate_prepared_chat_frame_bytes(prepared);
+        stats.full_prep_last_prepared_bytes = prepared_bytes;
         stats.full_prep_last_total_wrapped_lines = prepared.total_wrapped_lines();
         stats.full_prep_last_section_count = prepared.sections.len();
     });
@@ -579,14 +600,18 @@ pub(super) fn note_body_cache_lookup(elapsed: Duration) {
     with_frame_perf_stats_mut(|stats| stats.body_cache_lookup_ms += duration_ms(elapsed));
 }
 
-pub(super) fn note_body_cache_hit(kind: CacheEntryKind, prepared: &PreparedMessages) {
+pub(super) fn note_body_cache_hit(
+    kind: CacheEntryKind,
+    prepared: &PreparedMessages,
+    prepared_bytes: usize,
+) {
     with_frame_perf_stats_mut(|stats| {
         stats.body_hits += 1;
         if matches!(kind, CacheEntryKind::Oversized) {
             stats.body_oversized_hits += 1;
         }
         stats.body_last_path = format!("cache_hit_{}", cache_kind_label(kind));
-        stats.body_last_prepared_bytes = estimate_prepared_messages_bytes(prepared);
+        stats.body_last_prepared_bytes = prepared_bytes;
         stats.body_last_wrapped_lines = prepared.wrapped_lines.len();
         stats.body_last_copy_targets = prepared.copy_targets.len();
         stats.body_last_image_regions = prepared.image_regions.len();
@@ -601,6 +626,7 @@ pub(super) fn note_body_cache_miss() {
 }
 
 pub(super) fn note_body_incremental_reuse(base_messages: usize) {
+    note_test_body_last(None, Some(base_messages));
     with_frame_perf_stats_mut(|stats| {
         stats.body_incremental_reuses += 1;
         stats.body_last_incremental_base_messages = Some(base_messages);
@@ -609,9 +635,11 @@ pub(super) fn note_body_incremental_reuse(base_messages: usize) {
 
 pub(super) fn note_body_built(
     prepared: &PreparedMessages,
+    prepared_bytes: usize,
     elapsed: Duration,
     build_path: &'static str,
 ) {
+    note_test_body_last(Some(build_path), None);
     with_frame_perf_stats_mut(|stats| {
         let elapsed_ms = duration_ms(elapsed);
         stats.body_build_ms += elapsed_ms;
@@ -619,7 +647,7 @@ pub(super) fn note_body_built(
             stats.body_incremental_build_ms += elapsed_ms;
         }
         stats.body_last_path = build_path.to_string();
-        stats.body_last_prepared_bytes = estimate_prepared_messages_bytes(prepared);
+        stats.body_last_prepared_bytes = prepared_bytes;
         stats.body_last_wrapped_lines = prepared.wrapped_lines.len();
         stats.body_last_copy_targets = prepared.copy_targets.len();
         stats.body_last_image_regions = prepared.image_regions.len();
@@ -634,7 +662,6 @@ pub(super) struct ChatLayoutMetrics {
     pub chat_scrollbar_visible: bool,
     pub use_packed_layout: bool,
     pub has_side_panel_content: bool,
-    pub has_pinned_content: bool,
     pub has_file_diff_edits: bool,
 }
 
@@ -647,7 +674,6 @@ pub(super) fn note_chat_layout(metrics: ChatLayoutMetrics) {
         chat_scrollbar_visible,
         use_packed_layout,
         has_side_panel_content,
-        has_pinned_content,
         has_file_diff_edits,
     } = metrics;
     with_frame_perf_stats_mut(|stats| {
@@ -660,7 +686,6 @@ pub(super) fn note_chat_layout(metrics: ChatLayoutMetrics) {
         stats.chat_scrollbar_visible = chat_scrollbar_visible;
         stats.use_packed_layout = use_packed_layout;
         stats.has_side_panel_content = has_side_panel_content;
-        stats.has_pinned_content = has_pinned_content;
         stats.has_file_diff_edits = has_file_diff_edits;
     });
 }
@@ -950,124 +975,29 @@ fn process_rss_mb() -> Option<u64> {
     None
 }
 
-#[cfg(target_os = "linux")]
+/// Process CPU time (user + system) in microseconds. One `getrusage` syscall
+/// per call instead of opening and parsing `/proc/self/stat` every frame.
+#[cfg(unix)]
 fn process_cpu_ticks() -> Option<u64> {
-    let contents = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let after_comm = contents.rsplit_once(") ")?.1;
-    let fields: Vec<&str> = after_comm.split_whitespace().collect();
-    let user_ticks: u64 = fields.get(11)?.parse().ok()?;
-    let system_ticks: u64 = fields.get(12)?.parse().ok()?;
-    Some(user_ticks.saturating_add(system_ticks))
+    jcode_sys::process_cpu_time()
+        .ok()
+        .map(|cpu| cpu.as_micros().min(u64::MAX as u128) as u64)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn process_cpu_ticks() -> Option<u64> {
     None
 }
 
 #[cfg(unix)]
 fn clock_ticks_per_second() -> Option<f64> {
-    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if ticks > 0 { Some(ticks as f64) } else { None }
+    // `process_cpu_ticks` reports microseconds.
+    Some(1_000_000.0)
 }
 
 #[cfg(not(unix))]
 fn clock_ticks_per_second() -> Option<f64> {
     None
-}
-
-fn maybe_record_flicker_event(history: &mut FlickerFrameHistory, current: &FlickerFrameSample) {
-    let Some(previous) = history.samples.back().cloned() else {
-        return;
-    };
-
-    let len = history.samples.len();
-    if len >= 2 {
-        let earlier = history.samples.get(len - 2).cloned();
-        if let Some(earlier) = earlier
-            && same_flicker_state_key(&earlier, current)
-            && same_flicker_state_key(&earlier, &previous)
-            && earlier.visible_hash == current.visible_hash
-            && earlier.chat_scrollbar_visible == current.chat_scrollbar_visible
-            && earlier.content_width == current.content_width
-            && (earlier.chat_scrollbar_visible != previous.chat_scrollbar_visible
-                || earlier.content_width != previous.content_width)
-        {
-            push_flicker_event(
-                history,
-                FlickerEvent {
-                    timestamp_ms: current.timestamp_ms,
-                    kind: "layout_oscillation".to_string(),
-                    session_id: current.session_id.clone(),
-                    session_name: current.session_name.clone(),
-                    previous,
-                    current: current.clone(),
-                },
-            );
-            return;
-        }
-    }
-
-    if len >= 2 {
-        let earlier = history.samples.get(len - 2).cloned();
-        if let Some(earlier) = earlier
-            && same_flicker_context_key(&earlier, current)
-            && same_flicker_context_key(&earlier, &previous)
-            && !current.auto_scroll_paused
-            && earlier.visible_hash == current.visible_hash
-            && earlier.content_width == current.content_width
-            && earlier.chat_scrollbar_visible == current.chat_scrollbar_visible
-            && (previous.visible_hash != current.visible_hash
-                || previous.content_width != current.content_width
-                || previous.chat_scrollbar_visible != current.chat_scrollbar_visible)
-        {
-            push_flicker_event(
-                history,
-                FlickerEvent {
-                    timestamp_ms: current.timestamp_ms,
-                    kind: "layout_feedback_oscillation".to_string(),
-                    session_id: current.session_id.clone(),
-                    session_name: current.session_name.clone(),
-                    previous,
-                    current: current.clone(),
-                },
-            );
-            return;
-        }
-    }
-
-    if same_flicker_state_key(&previous, current) {
-        if previous.chat_scrollbar_visible != current.chat_scrollbar_visible
-            || previous.content_width != current.content_width
-        {
-            push_flicker_event(
-                history,
-                FlickerEvent {
-                    timestamp_ms: current.timestamp_ms,
-                    kind: "layout_toggle_same_state".to_string(),
-                    session_id: current.session_id.clone(),
-                    session_name: current.session_name.clone(),
-                    previous: previous.clone(),
-                    current: current.clone(),
-                },
-            );
-        } else if previous.visible_hash != current.visible_hash
-            && !sample_has_visible_transient_content(&previous)
-            && !sample_has_visible_transient_content(current)
-        {
-            push_flicker_event(
-                history,
-                FlickerEvent {
-                    timestamp_ms: current.timestamp_ms,
-                    kind: "visible_hash_changed_same_state".to_string(),
-                    session_id: current.session_id.clone(),
-                    session_name: current.session_name.clone(),
-                    previous,
-                    current: current.clone(),
-                },
-            );
-        }
-    }
 }
 
 pub(crate) fn record_flicker_frame_sample(sample: FlickerFrameSample) {
@@ -1092,6 +1022,9 @@ pub(super) fn finalize_frame_metrics(
     draw_elapsed: Duration,
     messages_ms: Option<f64>,
 ) {
+    if super::secondary_render_active() {
+        return;
+    }
     if profile_enabled() {
         record_profile(prep_elapsed, draw_elapsed, total_start.elapsed());
     }
@@ -1211,7 +1144,7 @@ fn flicker_event_label(kind: &str) -> &str {
 
 fn abbreviate_flicker_log_path(path: &std::path::Path) -> String {
     let rendered = path.display().to_string();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let home = home.display().to_string();
         if rendered == home {
             return "~".to_string();
@@ -1436,3 +1369,33 @@ mod draw_call_tests {
         assert_ne!(a, c);
     }
 }
+
+#[cfg(test)]
+#[cfg(test)]
+thread_local! {
+    // Per-thread copy of the last body path, so assertions are not clobbered by
+    // tests drawing on other threads into the process-global stats.
+    static TEST_BODY_LAST: std::cell::RefCell<(String, Option<usize>)> =
+        const { std::cell::RefCell::new((String::new(), None)) };
+}
+
+#[cfg(test)]
+pub(crate) fn body_last_path_for_tests() -> (String, Option<usize>) {
+    TEST_BODY_LAST.with(|last| last.borrow().clone())
+}
+
+#[cfg(test)]
+fn note_test_body_last(path: Option<&str>, base: Option<usize>) {
+    TEST_BODY_LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some(path) = path {
+            last.0 = path.to_string();
+        }
+        if base.is_some() {
+            last.1 = base;
+        }
+    });
+}
+
+#[cfg(not(test))]
+fn note_test_body_last(_path: Option<&str>, _base: Option<usize>) {}

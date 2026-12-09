@@ -9,12 +9,16 @@ use crate::provider_catalog::{
     OpenAiCompatibleProfile, resolve_openai_compatible_profile,
 };
 
-use super::provider_init::{ProviderChoice, login_provider_for_choice, save_named_api_key};
+use super::provider_init::{ProviderChoice, login_provider_for_choice};
+use crate::provider_catalog::save_named_api_key;
 
+mod device_login;
 mod existing_key_notice;
+mod google;
 mod jcode_device;
 mod next_step;
 mod scriptable;
+use google::*;
 use scriptable::*;
 
 #[derive(Debug, Clone, Default)]
@@ -25,15 +29,45 @@ pub struct LoginOptions {
     pub auth_code: Option<String>,
     pub json: bool,
     pub complete: bool,
+    pub flow_id: Option<String>,
+    pub cancel: bool,
     pub no_validate: bool,
+    /// Use the OpenAI device-code flow (enter a short code at
+    /// auth.openai.com/codex/device) instead of a localhost callback.
+    pub device_code: bool,
     pub google_access_tier: Option<auth::google::GmailAccessTier>,
+    pub google_services: Option<Vec<auth::google::GoogleService>>,
+    /// Run the guided Google Cloud OAuth client setup even when a client is saved.
+    pub google_setup: bool,
+    /// OAuth client JSON path (or `auto`) to import before Google login.
+    pub google_client_json: Option<String>,
     pub openai_compatible_api_base: Option<String>,
     pub openai_compatible_api_key: Option<String>,
     pub openai_compatible_api_key_env: Option<String>,
     pub openai_compatible_default_model: Option<String>,
+    /// Bedrock region for non-interactive setup.
+    pub region: Option<String>,
 }
 
 impl LoginOptions {
+    fn validate(&self) -> Result<()> {
+        if let Some(flow_id) = &self.flow_id {
+            parse_login_flow_id(flow_id).map_err(anyhow::Error::msg)?;
+        }
+        if self.cancel {
+            anyhow::ensure!(self.flow_id.is_some(), "--cancel requires --flow-id.");
+            anyhow::ensure!(
+                !self.print_auth_url && !self.complete && !self.has_provided_input(),
+                "--cancel cannot be combined with login begin or completion flags."
+            );
+        }
+        Ok(())
+    }
+
+    fn supplies_api_key(&self) -> bool {
+        self.openai_compatible_api_key.is_some() || self.openai_compatible_api_key_env.is_some()
+    }
+
     fn has_provided_input(&self) -> bool {
         self.callback_url.is_some() || self.auth_code.is_some()
     }
@@ -54,8 +88,27 @@ impl LoginOptions {
     }
 
     fn uses_scriptable_flow(&self) -> Result<bool> {
-        Ok(self.print_auth_url || self.complete || self.has_provided_input())
+        Ok(self.print_auth_url
+            || self.complete
+            || self.has_provided_input()
+            || self.flow_id.is_some()
+            || self.cancel
+            || self.device_code)
     }
+}
+
+pub(crate) fn parse_login_flow_id(value: &str) -> std::result::Result<String, String> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(
+            "--flow-id must contain 1-64 ASCII letters, digits, underscores or hyphens.".into(),
+        );
+    }
+    Ok(value.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +137,11 @@ enum PendingScriptableLogin {
         state: String,
         redirect_uri: String,
     },
+    /// Device-code login (`--device-code`): no callback URL, resume with `--complete`.
+    OpenaiDevice {
+        account_label: String,
+        device: auth::oauth::OpenAiDeviceCode,
+    },
     Gemini {
         verifier: String,
         redirect_uri: String,
@@ -98,8 +156,18 @@ enum PendingScriptableLogin {
         state: String,
         redirect_uri: String,
         tier: auth::google::GmailAccessTier,
+        /// Missing in pending files written by older builds, which only
+        /// requested Gmail.
+        #[serde(default = "default_pending_google_services")]
+        services: Vec<auth::google::GoogleService>,
     },
     Copilot {
+        device_code: String,
+        user_code: String,
+        verification_uri: String,
+        interval: u64,
+    },
+    MuseSubscription {
         device_code: String,
         user_code: String,
         verification_uri: String,
@@ -118,15 +186,17 @@ impl PendingScriptableLogin {
         match self {
             Self::Claude { .. } => "claude",
             Self::Openai { .. } => "openai",
+            Self::OpenaiDevice { .. } => "openai",
             Self::Gemini { .. } => "gemini",
             Self::Antigravity { .. } => "antigravity",
             Self::Google { .. } => "google",
             Self::Copilot { .. } => "copilot",
+            Self::MuseSubscription { .. } => "muse-subscription",
         }
     }
 
-    fn pending_path(&self) -> Result<PathBuf> {
-        pending_login_path(self.key())
+    fn pending_path(&self, flow_id: Option<&str>) -> Result<PathBuf> {
+        pending_login_path(self.key(), flow_id)
     }
 
     fn default_expires_at_ms(&self) -> i64 {
@@ -161,12 +231,8 @@ pub async fn run_login(
     account_label: Option<&str>,
     options: LoginOptions,
 ) -> Result<()> {
+    options.validate()?;
     if let Some(provider) = login_provider_for_choice(choice) {
-        if matches!(choice, ProviderChoice::ClaudeSubprocess) {
-            eprintln!(
-                "Warning: Claude subprocess transport is deprecated and will be removed. Direct Anthropic API is already the default for `--provider claude`."
-            );
-        }
         return run_login_provider(provider, account_label, options).await;
     }
 
@@ -176,6 +242,9 @@ pub async fn run_login(
                 anyhow::bail!(
                     "Scriptable login flags require an explicit provider. Use `jcode login --provider <provider> ...`."
                 );
+            }
+            if options.supplies_api_key() {
+                return login_auto_api_key_flow(&options).await;
             }
             crate::telemetry::record_setup_step_once("login_picker_opened");
             let providers = crate::provider_catalog::cli_login_providers();
@@ -210,10 +279,39 @@ pub async fn run_login_provider(
     account_label: Option<&str>,
     options: LoginOptions,
 ) -> Result<()> {
+    options.validate()?;
+    if options.cancel {
+        return cancel_scriptable_login(provider, &options);
+    }
+    if provider.target == LoginProviderTarget::Google
+        && let Some(source) = options.google_client_json.as_deref()
+    {
+        import_google_client_json(source, options.json)?;
+    }
     crate::telemetry::record_provider_selected(provider.id);
     crate::telemetry::record_auth_started(provider.id, provider.auth_kind.label());
+    if options.supplies_api_key() {
+        match provider.target {
+            LoginProviderTarget::Gemini => {
+                let result = login_gemini_api_key_flow(&options);
+                return finish_direct_key_login(provider, &options, result).await;
+            }
+            target if !target_accepts_api_key(target) => anyhow::bail!(
+                "{} uses OAuth/device login and does not accept --api-key. Use --print-auth-url --json for agent-driven login.",
+                provider.display_name
+            ),
+            _ => {}
+        }
+    }
     let explicit_scriptable_flow = options.uses_scriptable_flow()?;
-    let auto_scriptable_reason = if explicit_scriptable_flow {
+    // Google setup is an interactive wizard. On a terminal it must run even
+    // with --no-browser (it prints each URL), otherwise a first-time user
+    // with no OAuth client is sent to a flow that can only fail.
+    let google_wizard = provider.target == LoginProviderTarget::Google
+        && !explicit_scriptable_flow
+        && io::stdin().is_terminal()
+        && (options.google_setup || auth::google::load_credentials().is_err());
+    let auto_scriptable_reason = if explicit_scriptable_flow || google_wizard {
         None
     } else {
         auto_scriptable_flow_reason(provider, &options, io::stdin().is_terminal())
@@ -287,43 +385,55 @@ pub async fn run_login_provider(
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
             LoginProviderTarget::ClaudeApiKey => {
-                login_anthropic_api_key_flow().map(|_| LoginFlowOutcome::Completed)
+                login_anthropic_api_key_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
             LoginProviderTarget::OpenAi => login_openai_flow(account_label, options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
             LoginProviderTarget::OpenAiApiKey => {
-                login_openai_api_key_flow().map(|_| LoginFlowOutcome::Completed)
+                login_openai_api_key_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
-            LoginProviderTarget::GrokBuild => login_grok_build_flow()
+            LoginProviderTarget::GrokBuild => login_grok_build_flow(options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
             LoginProviderTarget::OpenRouter => {
-                login_openrouter_flow().map(|_| LoginFlowOutcome::Completed)
+                login_openrouter_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
             LoginProviderTarget::Bedrock => {
-                login_bedrock_flow().map(|_| LoginFlowOutcome::Completed)
+                login_bedrock_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
-            LoginProviderTarget::Azure => login_azure_flow().map(|_| LoginFlowOutcome::Completed),
+            LoginProviderTarget::Azure => {
+                login_azure_flow(&options).map(|_| LoginFlowOutcome::Completed)
+            }
+            LoginProviderTarget::OpenAiCompatible(profile)
+                if profile.id == crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id =>
+            {
+                device_login::login_muse_subscription_flow(options.no_browser)
+                    .await
+                    .map(|_| LoginFlowOutcome::Completed)
+            }
             LoginProviderTarget::OpenAiCompatible(profile) => {
                 login_openai_compatible_flow(&profile, &options)
                     .map(|_| LoginFlowOutcome::Completed)
             }
-            LoginProviderTarget::Cursor => login_cursor_flow().map(|_| LoginFlowOutcome::Completed),
-            LoginProviderTarget::Copilot => {
-                login_copilot_flow(options.no_browser).map(|_| LoginFlowOutcome::Completed)
+            LoginProviderTarget::Cursor => {
+                login_cursor_flow(&options).map(|_| LoginFlowOutcome::Completed)
             }
+            LoginProviderTarget::Copilot => device_login::login_copilot_flow(options.no_browser),
             LoginProviderTarget::Gemini => login_gemini_flow(options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
             LoginProviderTarget::Antigravity => login_antigravity_flow(options.no_browser)
                 .await
                 .map(|_| LoginFlowOutcome::Completed),
-            LoginProviderTarget::Google => {
-                login_google_flow(options.no_browser, options.google_access_tier)
-                    .await
-                    .map(|_| LoginFlowOutcome::Completed)
-            }
+            LoginProviderTarget::Google => login_google_flow(
+                options.no_browser,
+                options.google_access_tier,
+                options.google_services.clone(),
+                options.google_setup,
+            )
+            .await
+            .map(|_| LoginFlowOutcome::Completed),
         }
     };
     let outcome = match login_result {
@@ -372,7 +482,14 @@ pub async fn run_login_provider(
         notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
         return Ok(());
     }
-    if let Err(err) = super::commands::run_post_login_validation(provider).await {
+    // Scriptable callers require exactly one JSON object on stdout. The human
+    // validation report belongs only to interactive login, including failures.
+    let validation = if options.json {
+        super::auth_test::run_post_login_validation_quiet(provider).await
+    } else {
+        super::commands::run_post_login_validation(provider).await
+    };
+    if let Err(err) = validation {
         let error_message = err.to_string();
         let reason = crate::auth::login_diagnostics::classify_auth_failure_message(&error_message);
         crate::telemetry::record_auth_failed_reason(
@@ -406,25 +523,59 @@ pub async fn run_login_provider(
     Ok(())
 }
 
-async fn login_grok_build_flow() -> Result<()> {
-    eprintln!("Preparing the Jcode-managed Grok Build backend...");
-    let cli = crate::auth::grok_build::ensure_cli().await?;
-    let status = tokio::process::Command::new(&cli)
-        .arg("login")
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .status()
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to launch Jcode's managed Grok Build backend at '{}'",
-                cli.display()
-            )
-        })?;
-    if !status.success() {
-        anyhow::bail!("`{} login` exited with status {status}", cli.display());
+fn target_accepts_api_key(target: LoginProviderTarget) -> bool {
+    match target {
+        LoginProviderTarget::ClaudeApiKey
+        | LoginProviderTarget::OpenAiApiKey
+        | LoginProviderTarget::OpenRouter
+        | LoginProviderTarget::Bedrock
+        | LoginProviderTarget::Azure
+        | LoginProviderTarget::Cursor
+        | LoginProviderTarget::Gemini => true,
+        LoginProviderTarget::OpenAiCompatible(profile) => {
+            profile.id != crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id
+        }
+        _ => false,
     }
+}
+
+/// Validate and announce a key login that bypassed the provider-target match.
+async fn finish_direct_key_login(
+    provider: LoginProviderDescriptor,
+    options: &LoginOptions,
+    result: Result<()>,
+) -> Result<()> {
+    result?;
+    auth::AuthStatus::invalidate_cache();
+    if !options.no_validate {
+        if options.json {
+            super::auth_test::run_post_login_validation_quiet(provider).await?;
+        } else {
+            super::commands::run_post_login_validation(provider).await?;
+        }
+    }
+    maybe_persist_default_provider_after_login(provider, options);
+    notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
+    Ok(())
+}
+
+/// Native xAI OAuth device flow with the Grok CLI client id. Tokens are stored
+/// in the Grok CLI credential store (`$GROK_HOME/auth.json`), so an existing
+/// `grok login` is reused and this login is visible to the Grok CLI too.
+async fn login_grok_build_flow(no_browser: bool) -> Result<()> {
+    let client = crate::provider::shared_http_client();
+    let authorization = crate::auth::grok_build::initiate_device_login(&client).await?;
+    let url = authorization
+        .verification_uri_complete
+        .as_deref()
+        .unwrap_or(&authorization.verification_uri);
+    eprintln!("\nGrok Build login (xAI)");
+    eprintln!("  Open: {url}");
+    eprintln!("  Code: {}\n", authorization.user_code);
+    maybe_open_browser(url, no_browser);
+    eprintln!("Waiting for authorization...");
+    crate::auth::grok_build::complete_device_login(&client, &authorization).await?;
+    eprintln!("Grok Build login complete.");
     Ok(())
 }
 
@@ -502,33 +653,9 @@ pub(crate) async fn run_jcode_account_login(no_browser: bool) -> Result<()> {
     login_jcode_flow(no_browser).await
 }
 
-fn login_openai_api_key_flow() -> Result<()> {
-    eprintln!("Setting up OpenAI API key...");
-    eprintln!("Get your API key from: https://platform.openai.com/api-keys\n");
-    eprint!("Paste your OpenAI API key: ");
-    io::stdout().flush()?;
-
-    let key = read_secret_line()?;
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
-    if !key.starts_with("sk-") {
-        eprintln!("Warning: OpenAI API keys usually start with 'sk-'. Saving anyway.");
-    }
-
-    save_named_api_key("openai.env", "OPENAI_API_KEY", &key)?;
-    eprintln!("\nSuccessfully saved OpenAI API key!");
-    eprintln!(
-        "Stored at {}",
-        crate::storage::app_config_dir()?
-            .join("openai.env")
-            .display()
-    );
-    eprintln!("Provider: openai-api (native OpenAI Responses API)");
-    crate::telemetry::record_auth_success("openai-api", "api_key");
-    Ok(())
-}
-
+#[path = "login_key_flows.rs"]
+mod key_flows;
+use key_flows::*;
 async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let label = auth::claude::login_target_label(requested_label)?;
     eprintln!("Logging in to Claude (account: {})...", label);
@@ -558,35 +685,6 @@ async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> R
     Ok(())
 }
 
-fn login_anthropic_api_key_flow() -> Result<()> {
-    eprintln!("Setting up Anthropic API...");
-    eprintln!("Get your API key from: https://console.anthropic.com/settings/keys\n");
-    eprint!("Paste your Anthropic API key: ");
-    io::stdout().flush()?;
-
-    let key = read_secret_line()?;
-
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
-
-    if !key.starts_with("sk-ant-") {
-        eprintln!("Warning: Anthropic API keys typically start with 'sk-ant-'. Saving anyway.");
-    }
-
-    save_named_api_key("anthropic.env", "ANTHROPIC_API_KEY", &key)?;
-    eprintln!("\nSuccessfully saved Anthropic API key!");
-    eprintln!(
-        "Stored at {}",
-        crate::storage::app_config_dir()?
-            .join("anthropic.env")
-            .display()
-    );
-    eprintln!("Provider: claude (native Anthropic Messages API)");
-    crate::telemetry::record_auth_success("anthropic-api", "api_key");
-    Ok(())
-}
-
 async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let label = auth::codex::login_target_label(requested_label)?;
     eprintln!("Logging in to OpenAI/Codex (account: {})...", label);
@@ -603,80 +701,7 @@ async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> R
     Ok(())
 }
 
-fn login_openrouter_flow() -> Result<()> {
-    eprintln!("Setting up OpenRouter...");
-    eprintln!("Get your API key from: https://openrouter.ai/keys\n");
-    eprint!("Paste your OpenRouter API key: ");
-    io::stdout().flush()?;
-
-    let key = read_secret_line()?;
-
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
-
-    if !key.starts_with("sk-or-") {
-        eprintln!("Warning: OpenRouter API keys typically start with 'sk-or-'. Saving anyway.");
-    }
-
-    save_named_api_key("openrouter.env", "OPENROUTER_API_KEY", &key)?;
-    eprintln!("\nSuccessfully saved OpenRouter API key!");
-    eprintln!(
-        "Stored at {}",
-        crate::storage::app_config_dir()?
-            .join("openrouter.env")
-            .display()
-    );
-    crate::telemetry::record_auth_success("openrouter", "api_key");
-    Ok(())
-}
-
-fn login_bedrock_flow() -> Result<()> {
-    eprintln!("Setting up AWS Bedrock...");
-    eprintln!(
-        "Generate a Bedrock API key in the AWS Bedrock console: https://console.aws.amazon.com/bedrock/home#/api-keys"
-    );
-    eprintln!("Short-term keys are recommended for onboarding/testing.\n");
-
-    let region = read_line_trimmed("AWS region [us-east-2]: ")?;
-    let region = if region.trim().is_empty() {
-        "us-east-2".to_string()
-    } else {
-        region.trim().to_string()
-    };
-
-    eprint!("Paste your Bedrock API key: ");
-    io::stdout().flush()?;
-    let key = read_secret_line()?;
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
-
-    save_named_api_key(
-        crate::provider::bedrock::ENV_FILE,
-        crate::provider::bedrock::API_KEY_ENV,
-        &key,
-    )?;
-    crate::provider_catalog::save_env_value_to_env_file(
-        crate::provider::bedrock::REGION_ENV,
-        crate::provider::bedrock::ENV_FILE,
-        Some(&region),
-    )?;
-
-    eprintln!("\nSuccessfully saved AWS Bedrock API key!");
-    eprintln!(
-        "Stored at {}",
-        crate::storage::app_config_dir()?
-            .join(crate::provider::bedrock::ENV_FILE)
-            .display()
-    );
-    eprintln!("Region: {}", region);
-    eprintln!("Provider: bedrock (native AWS Bedrock Converse API)");
-    crate::telemetry::record_auth_success("bedrock", "api_key");
-    Ok(())
-}
-
-fn login_azure_flow() -> Result<()> {
+fn login_azure_flow(options: &LoginOptions) -> Result<()> {
     use crate::auth::azure;
 
     eprintln!("Setting up Azure OpenAI...");
@@ -684,25 +709,45 @@ fn login_azure_flow() -> Result<()> {
         "Reference: OpenCode supports Azure OpenAI with Entra credentials. jcode uses Azure OpenAI's newer `/openai/v1` API with either Microsoft Entra ID or an API key.\n"
     );
 
-    let endpoint_raw = read_line_trimmed(
-        "Azure OpenAI endpoint (for example `https://your-resource.openai.azure.com`): ",
-    )?;
+    let has_key_input = options.openai_compatible_api_key.is_some()
+        || options.openai_compatible_api_key_env.is_some();
+    let scripted = options.openai_compatible_api_base.is_some() || !io::stdin().is_terminal();
+    let endpoint_raw = match options.openai_compatible_api_base.as_deref() {
+        Some(value) => value.trim().to_string(),
+        None if scripted => anyhow::bail!(
+            "Non-interactive Azure login requires --api-base <endpoint> and --model <deployment>, plus --api-key/--api-key-env (omit for Entra ID)."
+        ),
+        None => read_line_trimmed(
+            "Azure OpenAI endpoint (for example `https://your-resource.openai.azure.com`): ",
+        )?,
+    };
     let endpoint = azure::normalize_endpoint(&endpoint_raw).ok_or_else(|| {
         anyhow::anyhow!(
             "Invalid Azure OpenAI endpoint. Use https://<resource>.openai.azure.com (or the full /openai/v1 URL)."
         )
     })?;
 
-    let model =
-        read_line_trimmed("Azure deployment/model name (required, for example `gpt-4.1-nano`): ")?;
+    let model = match options.openai_compatible_default_model.as_deref() {
+        Some(value) => value.trim().to_string(),
+        None if scripted => String::new(),
+        None => read_line_trimmed(
+            "Azure deployment/model name (required, for example `gpt-4.1-nano`): ",
+        )?,
+    };
     if model.is_empty() {
         anyhow::bail!("No deployment/model name provided.");
     }
 
-    eprintln!("\nAuthentication method:");
-    eprintln!("  1. Microsoft Entra ID (recommended)");
-    eprintln!("  2. API key");
-    let auth_choice = read_line_trimmed("Enter 1-2 [1]: ")?;
+    let auth_choice = if has_key_input {
+        "2".to_string()
+    } else if scripted {
+        "1".to_string()
+    } else {
+        eprintln!("\nAuthentication method:");
+        eprintln!("  1. Microsoft Entra ID (recommended)");
+        eprintln!("  2. API key");
+        read_line_trimmed("Enter 1-2 [1]: ")?
+    };
     let use_entra = match auth_choice.trim() {
         "" | "1" => true,
         "2" => false,
@@ -729,12 +774,7 @@ fn login_azure_flow() -> Result<()> {
             "That means jcode can authenticate via `az login`, managed identity, or Azure environment credentials."
         );
     } else {
-        eprint!("Paste your Azure OpenAI API key: ");
-        io::stdout().flush()?;
-        let key = read_secret_line()?;
-        if key.is_empty() {
-            anyhow::bail!("No API key provided.");
-        }
+        let key = obtain_api_key(options, "Azure OpenAI")?;
         assignments.push((azure::API_KEY_ENV, key));
     }
 
@@ -758,7 +798,7 @@ fn login_azure_flow() -> Result<()> {
         );
     }
     crate::telemetry::record_auth_success("azure", if use_entra { "entra_id" } else { "api_key" });
-    Ok(())
+    emit_key_login_success(options, "azure", azure::ENV_FILE)
 }
 
 fn login_openai_compatible_flow(
@@ -852,7 +892,7 @@ fn login_openai_compatible_flow(
             existing_key_notice::announce_existing_api_key(&resolved);
         }
         let key = match options.openai_compatible_api_key.as_deref() {
-            Some(value) => value.trim().to_string(),
+            Some(value) => resolve_auth_input(value.trim())?.trim().to_string(),
             None => {
                 eprint!("Paste your {} API key: ", resolved.display_name);
                 io::stdout().flush()?;
@@ -889,7 +929,7 @@ fn login_openai_compatible_flow(
             "An API key is optional here. Press Enter to skip if your local server does not require one.\n"
         );
         let key = match options.openai_compatible_api_key.as_deref() {
-            Some(value) => value.trim().to_string(),
+            Some(value) => resolve_auth_input(value.trim())?.trim().to_string(),
             None => {
                 eprint!("Optional {} API key: ", resolved.display_name);
                 io::stdout().flush()?;
@@ -910,10 +950,10 @@ fn login_openai_compatible_flow(
             eprintln!("\nSaved {} local endpoint setup.", resolved.display_name);
             "local_endpoint"
         } else {
-            crate::provider_catalog::save_env_value_to_env_file(
-                &resolved.api_key_env,
+            crate::provider_catalog::save_named_api_key(
                 &resolved.env_file,
-                Some(key.trim()),
+                &resolved.api_key_env,
+                key.trim(),
             )?;
             eprintln!(
                 "\nSaved {} local endpoint setup and optional API key.",
@@ -940,16 +980,11 @@ fn login_openai_compatible_flow(
     Ok(())
 }
 
-pub use crate::secret_input::read_secret_line;
+pub use jcode_terminal_prompt::read_secret_line;
 
-fn read_line_trimmed(prompt: &str) -> Result<String> {
-    print!("{}", prompt);
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    Ok(input.trim().to_string())
-}
+mod presenter;
+pub use presenter::install_terminal_login_presenter;
+use presenter::read_line_trimmed;
 
 fn save_named_env_vars(env_file: &str, vars: &[(&str, String)]) -> Result<()> {
     if !crate::provider_catalog::is_safe_env_file_name(env_file) {
@@ -974,25 +1009,18 @@ fn save_named_env_vars(env_file: &str, vars: &[(&str, String)]) -> Result<()> {
     std::fs::write(&file_path, &content)?;
     crate::platform::set_permissions_owner_only(&file_path)?;
 
-    for (key, value) in vars {
-        crate::env::set_var(key, value);
-    }
-
+    // File only: these assignments can include secrets (the Azure API key),
+    // and a process env copy would shadow later file edits and leak into
+    // child processes (#1386). Readers fall back to the env file.
     Ok(())
 }
 
-fn login_cursor_flow() -> Result<()> {
+fn login_cursor_flow(options: &LoginOptions) -> Result<()> {
     eprintln!("Starting Cursor API key setup...");
 
     eprintln!("Get your API key from: https://cursor.com/settings");
     eprintln!("(Dashboard > Integrations > User API Keys)\n");
-    eprint!("Paste your Cursor API key: ");
-    io::stdout().flush()?;
-
-    let key = read_secret_line()?;
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
+    let key = obtain_api_key(options, "Cursor")?;
 
     save_named_api_key("cursor.env", "CURSOR_API_KEY", &key)?;
     crate::auth::AuthStatus::invalidate_cache();
@@ -1005,85 +1033,13 @@ fn login_cursor_flow() -> Result<()> {
     );
     eprintln!("jcode will use the native Cursor HTTPS transport.");
     crate::telemetry::record_auth_success("cursor", "api_key");
-    Ok(())
-}
-
-fn login_copilot_flow(no_browser: bool) -> Result<()> {
-    eprintln!("Starting GitHub Copilot login...");
-
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(login_copilot_device_flow(no_browser))
-    })
-}
-
-async fn login_copilot_device_flow(no_browser: bool) -> Result<()> {
-    let client = crate::provider::shared_http_client();
-
-    let device_resp = crate::auth::copilot::initiate_device_flow(&client).await?;
-
-    eprintln!();
-    eprintln!("  Open this URL in your browser:");
-    eprintln!("    {}", device_resp.verification_uri);
-    eprintln!();
-    if let Some(qr) = crate::login_qr::indented_section(
-        &device_resp.verification_uri,
-        "  Or scan this QR on another device to open the verification page:",
-        "    ",
-    ) {
-        eprintln!("{qr}");
-        eprintln!();
-    }
-    eprintln!("  Enter code: {}", device_resp.user_code);
-    eprintln!();
-    eprintln!("  Waiting for authorization...");
-
-    maybe_open_browser(&device_resp.verification_uri, no_browser);
-
-    let token = crate::auth::copilot::poll_for_access_token(
-        &client,
-        &device_resp.device_code,
-        device_resp.interval,
-    )
-    .await?;
-
-    let username = crate::auth::copilot::fetch_github_username(&client, &token)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
-
-    crate::auth::copilot::save_github_token(&token, &username)?;
-
-    eprintln!("  ✓ Authenticated as {} via GitHub Copilot", username);
-    crate::telemetry::record_auth_success("copilot", "oauth_device_code");
-    Ok(())
+    emit_key_login_success(options, "cursor", "cursor.env")
 }
 
 async fn login_antigravity_flow(no_browser: bool) -> Result<()> {
-    eprintln!("Starting native Antigravity login...");
-    eprintln!(
-        "jcode will authenticate directly with Google Antigravity; the Antigravity desktop app is not required."
-    );
-    eprintln!(
-        "If browser launch fails, or you pass `--no-browser`, jcode will prompt for the callback URL instead."
-    );
-    eprintln!(
-        "If the browser later shows a loopback/callback error page, copy the full URL from the address bar and re-run with `--no-browser`."
-    );
-    eprintln!();
-
-    let tokens = crate::auth::antigravity::login(no_browser).await?;
-
-    eprintln!("Successfully logged in to Antigravity!");
-    eprintln!(
-        "Tokens saved to {}",
-        crate::auth::antigravity::tokens_path()?.display()
-    );
-    if let Some(email) = tokens.email.as_deref() {
-        eprintln!("Google account: {}", email);
-    }
-    if let Some(project_id) = tokens.project_id.as_deref() {
-        eprintln!("Resolved Antigravity project: {}", project_id);
-    }
-    crate::telemetry::record_auth_success("antigravity", "oauth");
+    eprintln!("Starting official Antigravity CLI login...");
+    crate::auth::antigravity::login_official_cli(no_browser).await?;
+    crate::telemetry::record_auth_success("antigravity", "official_cli");
     Ok(())
 }
 
@@ -1092,18 +1048,34 @@ async fn login_gemini_flow(no_browser: bool) -> Result<()> {
     // / piped invocations preserve the historical OAuth-only behavior.
     if io::stdin().is_terminal() {
         eprintln!("Gemini login. Choose an authentication method:");
-        eprintln!("  [1] Google account OAuth (free Code Assist tier, default)");
+        eprintln!(
+            "  [1] Personal Google account / Google AI Pro or Ultra (via Antigravity, default)"
+        );
         eprintln!(
             "  [2] Gemini Developer API key (Google AI Studio, generativelanguage.googleapis.com)"
         );
+        eprintln!(
+            "  [3] Paid Gemini Code Assist (Standard/Enterprise, needs GOOGLE_CLOUD_PROJECT)"
+        );
         eprintln!();
-        let choice = read_line_trimmed("Enter 1-2 [1]: ")?;
-        if choice == "2" {
-            return login_gemini_api_key_flow();
+        let choice = read_line_trimmed("Enter 1-3 [1]: ")?;
+        match choice.as_str() {
+            "2" => return login_gemini_api_key_flow(&LoginOptions::default()),
+            "3" => {}
+            _ => {
+                eprintln!(
+                    "Google retired Code Assist for individuals in third-party clients; using Antigravity."
+                );
+                eprintln!();
+                return login_antigravity_flow(no_browser).await;
+            }
         }
     }
 
-    eprintln!("Starting native Gemini login...");
+    eprintln!("Starting native Gemini Code Assist login...");
+    eprintln!(
+        "Note: Code Assist for individuals is retired. Personal accounts should use `jcode login --provider antigravity`."
+    );
     eprintln!(
         "If your student/education plan is attached to your Google account, use that account in the browser flow."
     );
@@ -1129,16 +1101,10 @@ async fn login_gemini_flow(no_browser: bool) -> Result<()> {
     Ok(())
 }
 
-fn login_gemini_api_key_flow() -> Result<()> {
+fn login_gemini_api_key_flow(options: &LoginOptions) -> Result<()> {
     eprintln!("Setting up Gemini Developer API key...");
     eprintln!("Get your API key from: https://aistudio.google.com/apikey\n");
-    eprint!("Paste your Gemini API key: ");
-    io::stdout().flush()?;
-
-    let key = read_secret_line()?;
-    if key.is_empty() {
-        anyhow::bail!("No API key provided.");
-    }
+    let key = obtain_api_key(options, "Gemini")?;
 
     crate::auth::gemini::save_api_key(&key)?;
     eprintln!("\nSuccessfully saved Gemini Developer API key!");
@@ -1152,254 +1118,11 @@ fn login_gemini_api_key_flow() -> Result<()> {
         "Provider: gemini (official Gemini Developer API, generativelanguage.googleapis.com)"
     );
     crate::telemetry::record_auth_success("gemini", "api_key");
-    Ok(())
-}
-
-async fn login_google_flow(
-    no_browser: bool,
-    access_tier: Option<auth::google::GmailAccessTier>,
-) -> Result<()> {
-    use auth::google::{GmailAccessTier, GoogleCredentials};
-
-    eprintln!("╔══════════════════════════════════════════╗");
-    eprintln!("║       Gmail Integration Setup            ║");
-    eprintln!("╚══════════════════════════════════════════╝\n");
-
-    let _creds = match auth::google::load_credentials() {
-        Ok(creds) => {
-            eprintln!(
-                "✓ Google credentials found (client_id: {}...)\n",
-                &creds.client_id[..20.min(creds.client_id.len())]
-            );
-            creds
-        }
-        Err(_) => {
-            eprintln!("No Google credentials found. Let's set them up.\n");
-            eprintln!("You need OAuth credentials from Google Cloud Console.");
-            eprintln!("How would you like to provide them?\n");
-            eprintln!("  [1] Paste client ID and secret directly (easiest)");
-            eprintln!("  [2] Provide path to downloaded JSON credentials file");
-            eprintln!("  [3] I need help creating credentials (opens setup guide)\n");
-            eprint!("Choose [1/2/3]: ");
-            io::stdout().flush()?;
-
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-
-            match input.trim() {
-                "1" => {
-                    eprintln!("\nPaste your Google OAuth Client ID:");
-                    eprintln!("  (looks like: 123456789-abc.apps.googleusercontent.com)\n");
-                    eprint!("> ");
-                    io::stdout().flush()?;
-                    let mut client_id = String::new();
-                    io::stdin().read_line(&mut client_id)?;
-                    let client_id = client_id.trim().to_string();
-
-                    if client_id.is_empty() {
-                        anyhow::bail!("No client ID provided.");
-                    }
-
-                    eprintln!("\nPaste your Google OAuth Client Secret:");
-                    eprintln!("  (looks like: GOCSPX-...)\n");
-                    eprint!("> ");
-                    io::stdout().flush()?;
-                    let mut client_secret = String::new();
-                    io::stdin().read_line(&mut client_secret)?;
-                    let client_secret = client_secret.trim().to_string();
-
-                    if client_secret.is_empty() {
-                        anyhow::bail!("No client secret provided.");
-                    }
-
-                    let creds = GoogleCredentials {
-                        client_id,
-                        client_secret,
-                    };
-                    auth::google::save_credentials(&creds)?;
-                    eprintln!(
-                        "\n✓ Credentials saved to {}\n",
-                        auth::google::credentials_path()?.display()
-                    );
-                    creds
-                }
-                "2" => {
-                    eprintln!("\nPaste the path to your downloaded JSON file:\n");
-                    eprint!("> ");
-                    io::stdout().flush()?;
-                    let mut path_input = String::new();
-                    io::stdin().read_line(&mut path_input)?;
-                    let path_str = path_input.trim();
-
-                    let path_str = if let Some(stripped) = path_str.strip_prefix("~/") {
-                        if let Some(home) = dirs::home_dir() {
-                            home.join(stripped).to_string_lossy().to_string()
-                        } else {
-                            path_str.to_string()
-                        }
-                    } else {
-                        path_str.to_string()
-                    };
-
-                    let data = std::fs::read_to_string(&path_str)
-                        .with_context(|| format!("Could not read file: {}", path_str))?;
-
-                    let dest = auth::google::credentials_path()?;
-                    if let Some(parent) = dest.parent() {
-                        std::fs::create_dir_all(parent)?;
-                        crate::platform::set_directory_permissions_owner_only(parent)?;
-                    }
-                    std::fs::write(&dest, &data)?;
-                    crate::platform::set_permissions_owner_only(&dest)?;
-
-                    let creds = auth::google::load_credentials()
-                        .context("Could not parse the credentials file. Make sure it's the OAuth client JSON from Google Cloud Console.")?;
-
-                    eprintln!("\n✓ Credentials imported to {}\n", dest.display());
-                    creds
-                }
-                "3" => {
-                    eprintln!("\n── Step-by-step Google Cloud setup ──\n");
-
-                    eprintln!("1. Open Google Cloud Console and create a project:");
-                    eprintln!("   Opening: https://console.cloud.google.com/projectcreate\n");
-                    maybe_open_browser(
-                        "https://console.cloud.google.com/projectcreate",
-                        no_browser,
-                    );
-                    eprint!("   Press Enter when your project is created...");
-                    io::stdout().flush()?;
-                    let mut wait = String::new();
-                    io::stdin().read_line(&mut wait)?;
-
-                    eprintln!("\n2. Enable the Gmail API:");
-                    eprintln!("   Opening: Gmail API library page\n");
-                    maybe_open_browser(
-                        "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
-                        no_browser,
-                    );
-                    eprintln!("   Click the blue 'Enable' button.");
-                    eprint!("   Press Enter when done...");
-                    io::stdout().flush()?;
-                    io::stdin().read_line(&mut wait)?;
-
-                    eprintln!("\n3. Configure OAuth consent screen:");
-                    eprintln!("   Opening: OAuth consent screen\n");
-                    maybe_open_browser(
-                        "https://console.cloud.google.com/apis/credentials/consent",
-                        no_browser,
-                    );
-                    eprintln!("   - Choose 'External' user type");
-                    eprintln!("   - Fill in app name (e.g. 'jcode') and your email");
-                    eprintln!("   - Skip scopes (we'll request them during login)");
-                    eprintln!("   - Add your email as a test user");
-                    eprintln!("   - Save and continue through all steps");
-                    eprint!("   Press Enter when done...");
-                    io::stdout().flush()?;
-                    io::stdin().read_line(&mut wait)?;
-
-                    eprintln!("\n4. Create OAuth credentials:");
-                    eprintln!("   Opening: Credentials page\n");
-                    maybe_open_browser(
-                        "https://console.cloud.google.com/apis/credentials",
-                        no_browser,
-                    );
-                    eprintln!("   - Click '+ Create Credentials' > 'OAuth client ID'");
-                    eprintln!("   - Application type: 'Desktop app'");
-                    eprintln!("   - Name: 'jcode'");
-                    eprintln!("   - Click 'Create'\n");
-                    eprintln!("   A dialog will show your Client ID and Client Secret.\n");
-
-                    eprintln!("Paste your Client ID:");
-                    eprint!("> ");
-                    io::stdout().flush()?;
-                    let mut client_id = String::new();
-                    io::stdin().read_line(&mut client_id)?;
-                    let client_id = client_id.trim().to_string();
-
-                    if client_id.is_empty() {
-                        anyhow::bail!("No client ID provided.");
-                    }
-
-                    eprintln!("\nPaste your Client Secret:");
-                    eprint!("> ");
-                    io::stdout().flush()?;
-                    let mut client_secret = String::new();
-                    io::stdin().read_line(&mut client_secret)?;
-                    let client_secret = client_secret.trim().to_string();
-
-                    if client_secret.is_empty() {
-                        anyhow::bail!("No client secret provided.");
-                    }
-
-                    let creds = GoogleCredentials {
-                        client_id,
-                        client_secret,
-                    };
-                    auth::google::save_credentials(&creds)?;
-                    eprintln!("\n✓ Credentials saved!\n");
-                    creds
-                }
-                _ => {
-                    eprintln!("\nInvalid choice. Please enter 1, 2, or 3.\n");
-                    std::process::exit(1);
-                }
-            }
-        }
-    };
-
-    let tier = if let Some(tier) = access_tier {
-        tier
-    } else {
-        eprintln!("── Gmail Access Level ──\n");
-        eprintln!("  [1] Full Access (recommended)");
-        eprintln!("      Search, read, draft, send, and manage emails.");
-        eprintln!("      Send and delete always require your confirmation.\n");
-        eprintln!("  [2] Read & Draft Only");
-        eprintln!("      Search, read emails, create drafts. Cannot send or delete.");
-        eprintln!("      API-level restriction - impossible even if the AI tries.\n");
-        eprint!("Choose [1/2] (default: 1): ");
-        io::stdout().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        match input.trim() {
-            "" | "1" => GmailAccessTier::Full,
-            "2" => GmailAccessTier::ReadOnly,
-            _ => {
-                eprintln!("Invalid choice, defaulting to Full Access.");
-                GmailAccessTier::Full
-            }
-        }
-    };
-
-    eprintln!("\nAccess level: {}", tier.label());
-
-    eprintln!("\n── Logging in ──\n");
-
-    let tokens = auth::google::login(tier, no_browser).await?;
-
-    eprintln!("\n╔══════════════════════════════════════════╗");
-    eprintln!("║  ✓ Gmail setup complete!                 ║");
-    eprintln!("╚══════════════════════════════════════════╝\n");
-    if let Some(email) = &tokens.email {
-        eprintln!("  Account:      {}", email);
-    }
-    eprintln!("  Access tier:  {}", tokens.tier.label());
-    eprintln!(
-        "  Credentials:  {}",
-        auth::google::credentials_path()?.display()
-    );
-    eprintln!(
-        "  Tokens:       {}\n",
-        auth::google::tokens_path()?.display()
-    );
-    eprintln!("The 'gmail' tool is enabled by default in the full tool profile.");
-    eprintln!("To hide it, add `disabled = [\"gmail\"]` to [tools] in config.toml.");
-    eprintln!("Then try asking: \"check my recent emails\" or \"search emails from ...\"");
-
-    crate::telemetry::record_auth_success("google", "oauth");
-    Ok(())
+    emit_key_login_success(
+        options,
+        "gemini",
+        crate::auth::gemini::GEMINI_API_KEY_ENV_FILE,
+    )
 }
 
 fn maybe_open_browser(target: &str, no_browser: bool) -> bool {

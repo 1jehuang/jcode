@@ -1,11 +1,14 @@
 use super::{Tool, ToolContext, ToolOutput};
-use crate::config::WebSearchEngine;
+use crate::config::{CustomWebSearchConfig, CustomWebSearchMethod, WebSearchEngine};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Web search using DuckDuckGo or Bing (HTML scraping, with optional Bing API)
+#[path = "websearch_kagi.rs"]
+mod kagi;
+
+/// Web search using configured local HTTP backends.
 pub struct WebSearchTool {
     client: reqwest::Client,
 }
@@ -23,10 +26,6 @@ struct WebSearchInput {
     query: String,
     #[serde(default)]
     num_results: Option<usize>,
-    #[serde(default)]
-    engine: Option<WebSearchEngine>,
-    #[serde(default)]
-    bing_market: Option<String>,
 }
 
 #[derive(Debug)]
@@ -43,6 +42,11 @@ struct BingSearchOptions<'a> {
     api_key_env: &'a str,
 }
 
+struct BackendClients<'a> {
+    custom: &'a reqwest::Client,
+    kagi: &'a reqwest::Client,
+}
+
 #[async_trait]
 impl Tool for WebSearchTool {
     fn name(&self) -> &str {
@@ -50,7 +54,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web."
+        jcode_message_types::provider_native::LOCAL_WEBSEARCH_DESCRIPTION
     }
 
     fn parameters_schema(&self) -> Value {
@@ -66,40 +70,50 @@ impl Tool for WebSearchTool {
                 "num_results": {
                     "type": "integer",
                     "description": "Max results."
-                },
-                "engine": {
-                    "type": "string",
-                    "enum": ["duckduckgo", "bing", "searxng"],
-                    "description": "Engine. Defaults to duckduckgo; bing uses JCODE_BING_API_KEY, searxng uses JCODE_SEARXNG_URL."
-                },
-                "bing_market": {
-                    "type": "string",
-                    "description": "Optional Bing market, e.g. en-US or zh-CN. Defaults to JCODE_BING_MARKET or en-US."
                 }
             }
         })
     }
 
-    async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        use super::session_http::{self, Profile};
         let params: WebSearchInput = serde_json::from_value(input)?;
         let num_results = params.num_results.unwrap_or(8).min(20);
 
         let config = crate::config::config();
-        let mut engines = Vec::new();
-        engines.push(params.engine.unwrap_or(config.websearch.engine));
-        engines.extend(config.websearch.fallback_engines.iter().copied());
-        engines.dedup();
+        let engines =
+            local_engine_order(config.websearch.engine, &config.websearch.fallback_engines);
 
-        let market = params
-            .bing_market
-            .as_deref()
-            .unwrap_or(&config.websearch.bing_market);
+        let mut profiles = vec![Profile::Shared];
+        if engines.contains(&WebSearchEngine::Custom) {
+            profiles.push(Profile::Custom);
+        }
+        if engines.contains(&WebSearchEngine::Kagi) {
+            profiles.push(Profile::Kagi);
+        }
+        let clients = session_http::clients(&ctx.session_id, &profiles)?;
+        let tool = Self {
+            client: clients[0].clone(),
+        };
+        let custom_client = &clients[profiles
+            .iter()
+            .position(|p| *p == Profile::Custom)
+            .unwrap_or(0)];
+        let kagi_client = &clients[profiles
+            .iter()
+            .position(|p| *p == Profile::Kagi)
+            .unwrap_or(0)];
+        let market = &config.websearch.bing_market;
         let mut last_error = None;
         let mut results = Vec::new();
         for (index, engine) in engines.into_iter().enumerate() {
             let allow_bing_api = index == 0;
-            match self
+            match tool
                 .search_with_engine(
+                    BackendClients {
+                        custom: custom_client,
+                        kagi: kagi_client,
+                    },
                     engine,
                     &params.query,
                     num_results,
@@ -130,13 +144,7 @@ impl Tool for WebSearchTool {
 
         if results.is_empty() {
             return Ok(ToolOutput::new(format!(
-                "No results found for: {}\n\n\
-                 If results are consistently empty on this machine, the default \
-                 DuckDuckGo/Bing engines may be blocked here by TLS fingerprinting \
-                 or IP reputation (common on Linux/servers). Workarounds:\n\
-                 - Point at a SearXNG instance: set `websearch.searxng_url` (or \
-                 JCODE_SEARXNG_URL) and use engine \"searxng\".\n\
-                 - Or provide a Bing Search API key via JCODE_BING_API_KEY.",
+                "No results found for: {}",
                 params.query
             )));
         }
@@ -160,6 +168,7 @@ impl Tool for WebSearchTool {
 impl WebSearchTool {
     async fn search_with_engine(
         &self,
+        clients: BackendClients<'_>,
         engine: WebSearchEngine,
         query: &str,
         num_results: usize,
@@ -173,6 +182,26 @@ impl WebSearchTool {
                     .await
             }
             WebSearchEngine::Searxng => self.search_searxng(query, num_results).await,
+            WebSearchEngine::Kagi => {
+                let config = crate::config::config();
+                kagi::search(
+                    clients.kagi,
+                    query,
+                    num_results,
+                    &config.websearch.kagi_api_key_env,
+                )
+                .await
+            }
+            WebSearchEngine::Custom => {
+                let config = crate::config::config();
+                let custom = config.websearch.custom.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("Custom search requires [websearch.custom] configuration")
+                })?;
+                search_custom_with_client(clients.custom, custom, query, num_results).await
+            }
+            // Provider-native search never reaches the local tool: engine order
+            // filters it out. Kept for exhaustiveness.
+            WebSearchEngine::Native => Ok(Vec::new()),
         }
     }
 
@@ -200,7 +229,8 @@ impl WebSearchTool {
             )
             .form(&[("q", query), ("kl", "us-en")])
             .send()
-            .await?;
+            .await
+            .map_err(super::session_http::transport_error)?;
 
         if !response.status().is_success() {
             return Err(anyhow::anyhow!(
@@ -209,7 +239,10 @@ impl WebSearchTool {
             ));
         }
 
-        let body = response.text().await?;
+        let body = response
+            .text()
+            .await
+            .map_err(super::session_http::transport_error)?;
         let results = parse_ddg_results(&body, num_results);
         if results.is_empty()
             && let Some(reason) = detect_anti_bot_page(&body)
@@ -240,7 +273,7 @@ impl WebSearchTool {
                     .search_bing_api(query, num_results, options.market, api_key)
                     .await;
             }
-            if let Ok(api_key) = std::env::var(options.api_key_env)
+            if let Ok(api_key) = jcode_env::var(options.api_key_env)
                 && !api_key.trim().is_empty()
             {
                 return self
@@ -270,7 +303,8 @@ impl WebSearchTool {
             ])
             .header("Ocp-Apim-Subscription-Key", api_key)
             .send()
-            .await?;
+            .await
+            .map_err(super::session_http::transport_error)?;
 
         if !response.status().is_success() {
             return Err(anyhow::anyhow!(
@@ -279,7 +313,13 @@ impl WebSearchTool {
             ));
         }
 
-        Ok(parse_bing_api_results(response.json().await?, num_results))
+        Ok(parse_bing_api_results(
+            response
+                .json()
+                .await
+                .map_err(super::session_http::transport_error)?,
+            num_results,
+        ))
     }
 
     async fn search_bing_html(
@@ -302,7 +342,8 @@ impl WebSearchTool {
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
             )
             .send()
-            .await?;
+            .await
+            .map_err(super::session_http::transport_error)?;
 
         if !response.status().is_success() {
             return Err(anyhow::anyhow!(
@@ -311,7 +352,10 @@ impl WebSearchTool {
             ));
         }
 
-        let body = response.text().await?;
+        let body = response
+            .text()
+            .await
+            .map_err(super::session_http::transport_error)?;
         let results = parse_bing_html_results(&body, num_results);
         if results.is_empty()
             && let Some(reason) = detect_anti_bot_page(&body)
@@ -338,9 +382,17 @@ impl WebSearchTool {
             .filter(|u| !u.trim().is_empty())
             .map(|u| u.to_string())
             .or_else(|| {
-                std::env::var(&config.websearch.searxng_url_env)
-                    .ok()
-                    .filter(|u| !u.trim().is_empty())
+                match jcode_env::var(&config.websearch.searxng_url_env) {
+                    Ok(url) => Some(url).filter(|u| !u.trim().is_empty()),
+                    Err(std::env::VarError::NotPresent) => None,
+                    Err(std::env::VarError::NotUnicode(_)) => {
+                        // Report the configuration problem, not its potentially secret bytes.
+                        crate::logging::warn(
+                            "SearXNG URL environment variable is not valid Unicode",
+                        );
+                        None
+                    }
+                }
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -362,7 +414,8 @@ impl WebSearchTool {
             )
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
-            .await?;
+            .await
+            .map_err(super::session_http::transport_error)?;
 
         if !response.status().is_success() {
             return Err(anyhow::anyhow!(
@@ -372,15 +425,229 @@ impl WebSearchTool {
             ));
         }
 
-        let parsed: SearxngResponse = response.json().await.map_err(|err| {
+        let parsed: SearxngResponse = response.json().await.map_err(|_| {
             anyhow::anyhow!(
-                "SearXNG returned a non-JSON response ({err}). The instance may have \
+                "SearXNG returned a non-JSON response. The instance may have \
                  the JSON format disabled; enable `formats: [html, json]` in its settings."
             )
         })?;
 
         Ok(parse_searxng_results(parsed, num_results))
     }
+}
+
+fn validate_custom(config: &CustomWebSearchConfig) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(&config.endpoint)
+        .map_err(|_| anyhow::anyhow!("Custom search endpoint must be an absolute HTTP(S) URL"))?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+        "Custom search endpoint must be an absolute HTTP(S) URL"
+    );
+    anyhow::ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "Custom search endpoint must not contain userinfo; use headers or header_env"
+    );
+    anyhow::ensure!(
+        url.fragment().is_none(),
+        "Custom search endpoint must not contain a fragment"
+    );
+    anyhow::ensure!(
+        !config.query_param.trim().is_empty(),
+        "Custom search query_param must not be empty"
+    );
+    if let Some(count) = &config.count_param {
+        anyhow::ensure!(
+            !count.trim().is_empty() && count != &config.query_param,
+            "Custom search count_param must be nonempty and different from query_param"
+        );
+    }
+    anyhow::ensure!(
+        config.body.is_object(),
+        "Custom search body must be a JSON object"
+    );
+    for (name, pointer) in [
+        ("results_pointer", &config.results_pointer),
+        ("title_pointer", &config.title_pointer),
+        ("url_pointer", &config.url_pointer),
+        ("snippet_pointer", &config.snippet_pointer),
+    ] {
+        let mut chars = pointer.chars();
+        let mut valid = pointer.is_empty() || pointer.starts_with('/');
+        while let Some(c) = chars.next() {
+            if c == '~' && !matches!(chars.next(), Some('0' | '1')) {
+                valid = false;
+            }
+        }
+        anyhow::ensure!(valid, "Custom search {name} must be a valid JSON pointer");
+    }
+    Ok(url)
+}
+
+fn custom_request(
+    client: &reqwest::Client,
+    config: &CustomWebSearchConfig,
+    query: &str,
+    count: usize,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<reqwest::Request> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    let mut url = validate_custom(config)?;
+    let mut params = config.params.clone();
+    let mut body = config.body.clone();
+    match config.method {
+        CustomWebSearchMethod::Get => {
+            params.insert(config.query_param.clone(), query.into());
+            if let Some(name) = &config.count_param {
+                params.insert(name.clone(), count.to_string());
+            }
+        }
+        CustomWebSearchMethod::Post => {
+            body[&config.query_param] = json!(query);
+            if let Some(name) = &config.count_param {
+                body[name] = json!(count);
+            }
+        }
+    }
+    // Configured parameters replace endpoint query keys, rather than producing
+    // ambiguous duplicate keys. Preserve other endpoint parameters.
+    let existing: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| !params.contains_key(k.as_ref()))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    url.set_query(None);
+    if !existing.is_empty() || !params.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(existing)
+            .extend_pairs(params);
+    }
+    let mut headers = HeaderMap::new();
+    for (name, value) in &config.headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            anyhow::anyhow!("Custom search headers contains an invalid header name")
+        })?;
+        let mut value = HeaderValue::from_str(value).map_err(|_| {
+            anyhow::anyhow!("Custom search headers contains an invalid header value")
+        })?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    for (name, variable) in &config.header_env {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            anyhow::anyhow!("Custom search header_env contains an invalid header name")
+        })?;
+        anyhow::ensure!(
+            !variable.is_empty() && !variable.contains(['=', '\0']),
+            "Custom search header_env contains an invalid environment variable name"
+        );
+        let value = env(variable)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Custom search header_env variable {variable} is missing or empty")
+            })?;
+        let mut value = HeaderValue::from_str(&value).map_err(|_| {
+            anyhow::anyhow!("Custom search header_env contains an invalid header value")
+        })?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    let builder = match config.method {
+        CustomWebSearchMethod::Get => client.get(url),
+        CustomWebSearchMethod::Post => client.post(url).json(&body),
+    };
+    builder
+        .headers(headers)
+        .build()
+        .map_err(|e| anyhow::anyhow!("Custom search request failed: {}", e.without_url()))
+}
+
+#[cfg(test)]
+async fn search_custom(
+    config: &CustomWebSearchConfig,
+    query: &str,
+    count: usize,
+) -> Result<Vec<SearchResult>> {
+    let client = super::session_http::client("", super::session_http::Profile::Custom)?;
+    search_custom_with_client(&client, config, query, count).await
+}
+
+async fn search_custom_with_client(
+    client: &reqwest::Client,
+    config: &CustomWebSearchConfig,
+    query: &str,
+    count: usize,
+) -> Result<Vec<SearchResult>> {
+    // The selected profile preserves the no-redirect policy and 30s timeout.
+    let request = custom_request(client, config, query, count, |name| {
+        match jcode_env::var(name) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                // The request builder returns the missing-credential error to the
+                // caller. Record why resolution failed without exposing credentials.
+                let reason = match error {
+                    std::env::VarError::NotPresent => "not set",
+                    std::env::VarError::NotUnicode(_) => "not valid Unicode",
+                };
+                crate::logging::warn(&format!(
+                    "Custom search credential variable {name} is {reason}"
+                ));
+                None
+            }
+        }
+    })?;
+    let response = client
+        .execute(request)
+        .await
+        .map_err(super::session_http::transport_error)?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Custom search failed with HTTP status {}",
+        response.status()
+    );
+    let body: Value = response.json().await.map_err(|e| {
+        anyhow::anyhow!(
+            "Custom search response is not valid JSON: {}",
+            e.without_url()
+        )
+    })?;
+    parse_custom_results(&body, config, count)
+}
+
+fn parse_custom_results(
+    body: &Value,
+    config: &CustomWebSearchConfig,
+    count: usize,
+) -> Result<Vec<SearchResult>> {
+    let items = body
+        .pointer(&config.results_pointer)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            anyhow::anyhow!("Custom search results_pointer must resolve to a JSON array")
+        })?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let url = item.pointer(&config.url_pointer)?.as_str()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let title = item
+                .pointer(&config.title_pointer)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(url);
+            let snippet = item
+                .pointer(&config.snippet_pointer)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some(SearchResult {
+                title: title.into(),
+                url: url.into(),
+                snippet: snippet.into(),
+            })
+        })
+        .take(count)
+        .collect())
 }
 
 /// Map a parsed SearXNG JSON response to `SearchResult`s, dropping entries with
@@ -643,195 +910,25 @@ fn html_decode(s: &str) -> String {
         .to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_bing_html_results() {
-        let html = r#"
-            <li class="b_algo">
-              <h2><a href="https://example.com/rust">Rust &amp; Cargo</a></h2>
-              <div class="b_caption"><p>A <strong>systems</strong> language.</p></div>
-            </li>
-            <li class="b_algo"><h2><a href="https://www.bing.com/aclk">ad</a></h2></li>
-            <li class="b_algo">
-              <h2><a href="https://example.org/jcode">Jcode</a></h2>
-              <div class="b_caption"><p>Agentic coding.</p></div>
-            </li>
-        "#;
-
-        let results = parse_bing_html_results(html, 10);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].title, "Rust & Cargo");
-        assert_eq!(results[0].url, "https://example.com/rust");
-        assert_eq!(results[0].snippet, "A systems language.");
-        assert_eq!(results[1].title, "Jcode");
+/// Engines the local tool tries, in order. `native` is provider-side and never
+/// runs locally: when it is preferred (e.g. the active provider has no server
+/// search), the local fallbacks run, defaulting to DuckDuckGo then Bing.
+fn local_engine_order(
+    preferred: WebSearchEngine,
+    fallbacks: &[WebSearchEngine],
+) -> Vec<WebSearchEngine> {
+    let mut engines: Vec<WebSearchEngine> = std::iter::once(preferred)
+        .chain(fallbacks.iter().copied())
+        .filter(|engine| engine.is_local())
+        .collect();
+    if engines.is_empty() {
+        engines = vec![WebSearchEngine::Duckduckgo, WebSearchEngine::Bing];
     }
-
-    #[test]
-    fn parses_bing_api_results() {
-        let response: BingApiResponse = serde_json::from_value(json!({
-            "webPages": {
-                "value": [
-                    {"name": "One", "url": "https://one.test", "snippet": "first"},
-                    {"name": "Two", "url": "https://two.test", "snippet": "second"}
-                ]
-            }
-        }))
-        .unwrap();
-
-        let results = parse_bing_api_results(response, 1);
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].title, "One");
-        assert_eq!(results[0].url, "https://one.test");
-    }
-
-    #[test]
-    fn parses_ddg_html_results() {
-        // Mirrors the markup html.duckduckgo.com returns for the POST form,
-        // where titles and snippets contain inline <b> highlight tags.
-        let html = r#"
-            <div class="result results_links results_links_deep web-result">
-              <a class="result__a" href="https://rust-lang.org/"><b>Rust</b> Language</a>
-              <a class="result__snippet" href="https://rust-lang.org/">A <b>systems</b> programming language.</a>
-            </div>
-            <div class="result results_links results_links_deep web-result">
-              <a class="result__a" href="https://en.wikipedia.org/wiki/Rust">Rust on Wikipedia</a>
-              <a class="result__snippet" href="https://en.wikipedia.org/wiki/Rust">Encyclopedia <b>entry</b>.</a>
-            </div>
-        "#;
-
-        let results = parse_ddg_results(html, 10);
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].title, "Rust Language");
-        assert_eq!(results[0].url, "https://rust-lang.org/");
-        assert_eq!(results[0].snippet, "A systems programming language.");
-        assert_eq!(results[1].url, "https://en.wikipedia.org/wiki/Rust");
-        assert_eq!(results[1].snippet, "Encyclopedia entry.");
-    }
-
-    #[test]
-    fn websearch_engine_accepts_aliases() {
-        assert_eq!(
-            WebSearchEngine::parse("ddg"),
-            Some(WebSearchEngine::Duckduckgo)
-        );
-        assert_eq!(WebSearchEngine::parse("bing"), Some(WebSearchEngine::Bing));
-        assert_eq!(WebSearchEngine::parse("google"), None);
-    }
-
-    #[test]
-    fn detects_ddg_anomaly_challenge_page() {
-        // Shape of the anti-bot challenge DDG serves (HTTP 200) instead of
-        // results when a request is flagged (e.g. TLS fingerprint on Linux).
-        let html = r#"<!DOCTYPE html><html><head>
-            <script src="/dist/anomaly.js"></script></head>
-            <body><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>
-            </body></html>"#;
-        assert_eq!(detect_anti_bot_page(html), Some("anomaly challenge"));
-        // And it should parse to zero real results.
-        assert!(parse_ddg_results(html, 10).is_empty());
-    }
-
-    #[test]
-    fn detects_generic_captcha_page() {
-        let html = r#"<html><body><div class="g-recaptcha"></div>
-            Please verify you are human.</body></html>"#;
-        assert!(detect_anti_bot_page(html).is_some());
-    }
-
-    #[test]
-    fn real_results_are_not_flagged_as_anti_bot() {
-        let html = r#"
-            <div class="result results_links web-result">
-              <a class="result__a" href="https://rust-lang.org/">Rust</a>
-              <a class="result__snippet" href="https://rust-lang.org/">A language.</a>
-            </div>
-        "#;
-        assert_eq!(detect_anti_bot_page(html), None);
-        assert_eq!(parse_ddg_results(html, 10).len(), 1);
-    }
-
-    // Captured from a live DuckDuckGo request that was flagged on Linux (GH #270):
-    // the HTML endpoint returns HTTP 202 with an "anomaly" challenge page and no
-    // results. These fixtures pin the real-world shapes so the fix stays honest.
-    #[test]
-    fn real_captured_ddg_anomaly_fixture_is_detected() {
-        let html = include_str!("testdata/ddg_anomaly.html");
-        // The bug: this page parses to zero real results...
-        assert!(
-            parse_ddg_results(html, 10).is_empty(),
-            "anomaly page should yield no results"
-        );
-        // ...but the fix now recognizes it as a challenge instead of a silent
-        // "no results found".
-        assert_eq!(detect_anti_bot_page(html), Some("anomaly challenge"));
-    }
-
-    #[test]
-    fn real_captured_ddg_results_fixture_parses() {
-        let html = include_str!("testdata/ddg_results.html");
-        assert_eq!(detect_anti_bot_page(html), None);
-        assert!(
-            !parse_ddg_results(html, 10).is_empty(),
-            "real results page should yield results"
-        );
-    }
-
-    #[test]
-    fn parses_searxng_json_results() {
-        // Shape of a real SearXNG /search?format=json response (#270).
-        let body = serde_json::json!({
-            "query": "rust",
-            "results": [
-                {
-                    "url": "https://www.rust-lang.org/",
-                    "title": "Rust Programming Language",
-                    "content": "A language empowering everyone."
-                },
-                {
-                    "url": "https://doc.rust-lang.org/book/",
-                    "title": "The Rust Book",
-                    "content": "Learn Rust."
-                },
-                // Entry with empty url is dropped; missing content tolerated.
-                { "url": "", "title": "junk" },
-                { "url": "https://crates.io", "title": "" }
-            ]
-        });
-        let parsed: SearxngResponse = serde_json::from_value(body).unwrap();
-        let results = parse_searxng_results(parsed, 10);
-        assert_eq!(results.len(), 3, "empty-url entry should be dropped");
-        assert_eq!(results[0].url, "https://www.rust-lang.org/");
-        assert_eq!(results[0].title, "Rust Programming Language");
-        assert_eq!(results[0].snippet, "A language empowering everyone.");
-        // Missing title falls back to the URL.
-        assert_eq!(results[2].title, "https://crates.io");
-        assert_eq!(results[2].snippet, "");
-    }
-
-    #[test]
-    fn searxng_results_respect_limit() {
-        let body = serde_json::json!({
-            "results": (0..10)
-                .map(|i| serde_json::json!({"url": format!("https://x/{i}"), "title": "t"}))
-                .collect::<Vec<_>>()
-        });
-        let parsed: SearxngResponse = serde_json::from_value(body).unwrap();
-        assert_eq!(parse_searxng_results(parsed, 3).len(), 3);
-    }
-
-    #[test]
-    fn websearch_engine_parses_searxng_aliases() {
-        assert_eq!(
-            WebSearchEngine::parse("searxng"),
-            Some(WebSearchEngine::Searxng)
-        );
-        assert_eq!(
-            WebSearchEngine::parse("searx"),
-            Some(WebSearchEngine::Searxng)
-        );
-        assert_eq!(WebSearchEngine::Searxng.as_str(), "searxng");
-    }
+    let mut seen = std::collections::HashSet::new();
+    engines.retain(|engine| seen.insert(*engine));
+    engines
 }
+
+#[cfg(test)]
+#[path = "websearch_tests.rs"]
+mod tests;

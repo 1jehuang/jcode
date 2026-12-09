@@ -59,7 +59,7 @@ fn configure_system_allocator() {
 /// to `default` when unset, unparsable, or non-positive.
 #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 fn parse_alloc_tuning_env(var: &str, default: i32) -> i32 {
-    parse_alloc_tuning(std::env::var(var).ok().as_deref(), default)
+    parse_alloc_tuning(jcode_env::var(var).ok().as_deref(), default)
 }
 
 /// Pure parsing core of [`parse_alloc_tuning_env`], separated for unit tests.
@@ -131,6 +131,15 @@ fn run_main() -> Result<()> {
     if jcode::cli::macos_notification_broker::is_invocation() {
         return jcode::cli::macos_notification_broker::run();
     }
+
+    // Exit-mode hibernation waiter: stay tiny until a key press, then resume.
+    if jcode::cli::hibernate_wait::is_invocation() {
+        return jcode::cli::hibernate_wait::run();
+    }
+
+    // Clients exec-reload too: reap git probes and other children a previous
+    // image left running, before this image spawns anything of its own.
+    jcode::inherited_children::start();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

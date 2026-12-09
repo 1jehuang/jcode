@@ -1,10 +1,10 @@
 use super::*;
 use crate::tui::info_widget::InfoWidgetData;
 
-/// Build widget data that yields a stable overview widget (model + queue line etc).
+/// Build widget data that yields a stable overview widget (upstream provider + queue mode).
 fn sample_data() -> InfoWidgetData {
     InfoWidgetData {
-        model: Some("gpt-test".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     }
@@ -16,34 +16,8 @@ fn sample_data() -> InfoWidgetData {
 fn rich_data() -> InfoWidgetData {
     use crate::tui::info_widget::{BackgroundInfo, UsageInfo, UsageProvider};
     InfoWidgetData {
-        model: Some("gpt-test".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
-        todos: vec![
-            crate::todo::TodoItem {
-                group: None,
-                content: "first task".to_string(),
-                status: "in_progress".to_string(),
-                priority: "high".to_string(),
-                id: "t1".to_string(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-                confidence: None,
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-            },
-            crate::todo::TodoItem {
-                group: None,
-                content: "second task".to_string(),
-                status: "pending".to_string(),
-                priority: "medium".to_string(),
-                id: "t2".to_string(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-                confidence: None,
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-            },
-        ],
         background_info: Some(BackgroundInfo {
             running_count: 2,
             running_tasks: vec!["bash".to_string(), "task".to_string()],
@@ -70,6 +44,13 @@ fn flat_content_is_perfectly_stable() {
     let content: Vec<u16> = vec![20; 200];
     let report = measure_scroll(&content, 100, 20, &sample_data());
     assert!(report.frames > 10, "expected many scroll frames");
+    assert!(
+        report
+            .widgets
+            .iter()
+            .any(|widget| widget.frames_present > 0),
+        "fixture must place a widget: {report:#?}"
+    );
     assert_eq!(
         report.total_content_travel, 0,
         "uniform content should produce zero content-relative travel, got {:#?}",

@@ -107,10 +107,65 @@ impl App {
         );
     }
 
+    pub(super) fn parse_update_command_channel(
+        trimmed: &str,
+    ) -> Option<Result<Option<crate::config::UpdateChannel>, &'static str>> {
+        let rest = if trimmed == "/update" {
+            ""
+        } else {
+            let rest = trimmed.strip_prefix("/update ")?;
+            rest.trim()
+        };
+        if rest.is_empty() {
+            return Some(Ok(None));
+        }
+        match rest.to_ascii_lowercase().as_str() {
+            "prerelease" | "pre-release" | "preview" | "--prerelease" | "--preview" => {
+                Some(Ok(Some(crate::config::UpdateChannel::Preview)))
+            }
+            "stable" | "--stable" => Some(Ok(Some(crate::config::UpdateChannel::Stable))),
+            _ => Some(Err("Usage: /update [prerelease|preview|stable]")),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn start_background_client_update(&mut self, session_id: String) {
-        self.start_background_client_maintenance(
+        self.start_background_client_update_with_channel(session_id, None);
+    }
+
+    pub(super) fn start_background_client_update_with_channel(
+        &mut self,
+        session_id: String,
+        explicit_channel: Option<crate::config::UpdateChannel>,
+    ) {
+        if crate::tui::is_ssh_remote() {
+            self.set_status_notice("Update the client and SSH server separately, then reconnect");
+            return;
+        }
+        if let Some(channel) = explicit_channel {
+            if let Err(err) = crate::config::Config::set_update_channel(channel) {
+                let message = format!("Failed to save update channel '{channel}': {err}");
+                self.set_status_notice(&message);
+                self.push_display_message(DisplayMessage::error(message));
+                return;
+            }
+            let notice = match channel {
+                crate::config::UpdateChannel::Preview => {
+                    "Update channel set to preview. Checking for prereleases..."
+                }
+                crate::config::UpdateChannel::Stable => {
+                    "Update channel set to stable. Checking for stable release..."
+                }
+                crate::config::UpdateChannel::Main => {
+                    "Update channel set to main. Checking for updates..."
+                }
+            };
+            self.set_status_notice(notice);
+        }
+        self.start_background_client_maintenance_with_channel(
             crate::bus::ClientMaintenanceAction::Update,
             session_id,
+            explicit_channel,
         );
     }
 
@@ -119,6 +174,19 @@ impl App {
         action: crate::bus::ClientMaintenanceAction,
         session_id: String,
     ) {
+        self.start_background_client_maintenance_with_channel(action, session_id, None);
+    }
+
+    fn start_background_client_maintenance_with_channel(
+        &mut self,
+        action: crate::bus::ClientMaintenanceAction,
+        session_id: String,
+        explicit_channel: Option<crate::config::UpdateChannel>,
+    ) {
+        if crate::tui::is_ssh_remote() {
+            self.set_status_notice("Update the client and SSH server separately, then reconnect");
+            return;
+        }
         if let Some(current) = self.background_client_action {
             let message = Self::client_maintenance_busy_message(current, action);
             self.set_status_notice(&message);
@@ -134,7 +202,10 @@ impl App {
 
         match action {
             crate::bus::ClientMaintenanceAction::Update => {
-                crate::update::spawn_background_session_update(session_id);
+                crate::update::spawn_background_session_update_with_channel(
+                    session_id,
+                    explicit_channel,
+                );
             }
             crate::bus::ClientMaintenanceAction::Rebuild => {
                 self.set_status_notice("Starting background rebuild...");
@@ -205,7 +276,7 @@ impl App {
                     ),
                 );
             }
-            UpdateStatus::UpToDate => {
+            UpdateStatus::UpToDate | UpdateStatus::Skipped { .. } => {
                 if self.background_client_action == Some(action) {
                     self.background_client_action = None;
                 }
@@ -239,6 +310,9 @@ impl App {
     }
 
     pub(super) fn maybe_finish_background_client_reload(&mut self) -> bool {
+        if crate::tui::is_ssh_remote() {
+            return false;
+        }
         if self.is_processing {
             return false;
         }
@@ -527,7 +601,43 @@ Do not force-push or discard local commits without confirming they are already u
             .filter(|path| path.is_dir())
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         super::spawn_in_new_terminal(&exe, session_id, &cwd, socket.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod update_command_tests {
+    use super::*;
+    use crate::config::UpdateChannel;
+
+    #[test]
+    fn parse_update_command_channel_handles_default_prerelease_and_stable() {
+        assert_eq!(App::parse_update_command_channel("/update"), Some(Ok(None)));
+        assert_eq!(
+            App::parse_update_command_channel("/update prerelease"),
+            Some(Ok(Some(UpdateChannel::Preview)))
+        );
+        assert_eq!(
+            App::parse_update_command_channel("/update preview"),
+            Some(Ok(Some(UpdateChannel::Preview)))
+        );
+        assert_eq!(
+            App::parse_update_command_channel("/update --prerelease"),
+            Some(Ok(Some(UpdateChannel::Preview)))
+        );
+        assert_eq!(
+            App::parse_update_command_channel("/update stable"),
+            Some(Ok(Some(UpdateChannel::Stable)))
+        );
+        assert_eq!(
+            App::parse_update_command_channel("/update --stable"),
+            Some(Ok(Some(UpdateChannel::Stable)))
+        );
+        assert!(matches!(
+            App::parse_update_command_channel("/update nightly"),
+            Some(Err(_))
+        ));
+        assert_eq!(App::parse_update_command_channel("/update-sim"), None);
     }
 }

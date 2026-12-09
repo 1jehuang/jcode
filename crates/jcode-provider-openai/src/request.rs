@@ -50,25 +50,93 @@ pub fn is_openai_encrypted_content_too_large_error(error: &str) -> bool {
 pub fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
     tools
         .iter()
-        .map(|t| {
-            let compatible_schema = openai_compatible_schema(&t.input_schema);
-            let supports_strict = schema_supports_strict(&compatible_schema);
-            let parameters = if supports_strict {
-                strict_normalize_schema(&compatible_schema)
-            } else {
-                compatible_schema
-            };
-            serde_json::json!({
-                "type": "function",
-                "name": t.name,
-                // Prompt-visible. Approximate token cost for this field:
-                // t.description_token_estimate().
-                "description": t.description,
-                "strict": supports_strict,
-                "parameters": parameters,
-            })
-        })
+        .filter(|t| !t.defer_loading)
+        .map(build_tool)
         .collect()
+}
+
+/// Build the Responses API function definition for one tool.
+pub fn build_tool(t: &ToolDefinition) -> Value {
+    let compatible_schema = openai_compatible_schema(&t.input_schema);
+    let supports_strict = schema_supports_strict(&compatible_schema);
+    let parameters = if supports_strict {
+        strict_normalize_schema(&compatible_schema)
+    } else {
+        compatible_schema
+    };
+    serde_json::json!({
+        "type": "function",
+        "name": t.name,
+        // Prompt-visible. Approximate token cost for this field:
+        // t.description_token_estimate().
+        "description": t.description,
+        "strict": supports_strict,
+        "parameters": parameters,
+    })
+}
+
+/// Insert Responses `additional_tools` items for `ContentBlock::ToolReference`
+/// blocks.
+///
+/// Deferred definitions are omitted from the top-level `tools` array (which
+/// is part of the cached prefix). Each referenced deferred tool is instead
+/// loaded at the point in the conversation where it was referenced, right
+/// after the matching `function_call_output`, so earlier input items and the
+/// cached prefix are unchanged. References to tools not in `tools` (for
+/// example a server that has since disconnected) are dropped.
+pub fn insert_additional_tools(
+    input: &mut Vec<Value>,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+) {
+    let deferred: HashMap<&str, &ToolDefinition> = tools
+        .iter()
+        .filter(|t| t.defer_loading)
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    if deferred.is_empty() {
+        return;
+    }
+    let mut by_call: Vec<(String, Vec<&ToolDefinition>)> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for msg in messages {
+        for block in &msg.content {
+            let ContentBlock::ToolReference {
+                tool_use_id,
+                tool_name,
+            } = block
+            else {
+                continue;
+            };
+            let Some(def) = deferred.get(tool_name.as_str()) else {
+                continue;
+            };
+            if !seen.insert(def.name.as_str()) {
+                continue;
+            }
+            let call_id = sanitize_tool_id(tool_use_id);
+            match by_call.iter_mut().find(|(id, _)| *id == call_id) {
+                Some((_, defs)) => defs.push(def),
+                None => by_call.push((call_id, vec![def])),
+            }
+        }
+    }
+    for (call_id, defs) in by_call {
+        let Some(pos) = input.iter().position(|item| {
+            item.get("type").and_then(|v| v.as_str()) == Some("function_call_output")
+                && item.get("call_id").and_then(|v| v.as_str()) == Some(call_id.as_str())
+        }) else {
+            continue;
+        };
+        input.insert(
+            pos + 1,
+            serde_json::json!({
+                "type": "additional_tools",
+                "role": "developer",
+                "tools": defs.into_iter().map(build_tool).collect::<Vec<_>>(),
+            }),
+        );
+    }
 }
 
 fn orphan_tool_output_to_user_message(item: &Value, missing_output: &str) -> Option<Value> {
@@ -99,6 +167,29 @@ fn orphan_tool_output_to_user_message(item: &Value, missing_output: &str) -> Opt
 
 pub fn build_responses_input(messages: &[ChatMessage]) -> Vec<Value> {
     build_responses_input_with_logger(messages, |_, _| {})
+}
+
+/// Replace stored hosted-search `web_search_call` items with their labelled
+/// text summary. Used when the request does not declare the hosted
+/// `web_search` tool (native search off, Codex model, custom gateway, Copilot,
+/// compaction), so the request never carries hosted-tool history it does not
+/// declare.
+pub fn downgrade_web_search_calls(input: &mut [Value]) {
+    use jcode_message_types::provider_native::{
+        PROVIDER_NATIVE_OPENAI, provider_native_text_fallback,
+    };
+    for item in input.iter_mut() {
+        if item.get("type").and_then(Value::as_str) != Some("web_search_call") {
+            continue;
+        }
+        let text = provider_native_text_fallback(PROVIDER_NATIVE_OPENAI, item, None)
+            .unwrap_or_else(|| "[web_search] (earlier provider-side search)".to_string());
+        *item = serde_json::json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": text }]
+        });
+    }
 }
 
 pub fn build_responses_input_with_logger(
@@ -226,6 +317,24 @@ pub fn build_responses_input_with_logger(
             Role::Assistant => {
                 for block in &msg.content {
                     match block {
+                        ContentBlock::ProviderNative { provider, item } => {
+                            use jcode_message_types::provider_native;
+                            let is_web_search_call = provider
+                                == provider_native::PROVIDER_NATIVE_OPENAI
+                                && item.get("type").and_then(Value::as_str)
+                                    == Some("web_search_call");
+                            if is_web_search_call {
+                                items.push(item.clone());
+                            } else if let Some(text) =
+                                provider_native::provider_native_text_fallback(provider, item, None)
+                            {
+                                items.push(serde_json::json!({
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "content": [{ "type": "output_text", "text": text }]
+                                }));
+                            }
+                        }
                         ContentBlock::Text { text, .. } => {
                             items.push(serde_json::json!({
                                 "type": "message",
@@ -289,7 +398,7 @@ pub fn build_responses_input_with_logger(
                                     items.push(serde_json::json!({
                                         "type": "function_call_output",
                                         "call_id": sanitize_tool_id(id),
-                                        "output": missing_output.clone()
+                                        "output": missing_output
                                     }));
                                     used_outputs.insert(id.clone());
                                 }
@@ -317,7 +426,7 @@ pub fn build_responses_input_with_logger(
             items.push(serde_json::json!({
                 "type": "function_call_output",
                 "call_id": sanitize_tool_id(&call_id),
-                "output": missing_output.clone()
+                "output": missing_output
             }));
         }
     }
@@ -417,7 +526,7 @@ pub fn build_responses_input_with_logger(
             normalized.push(serde_json::json!({
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": missing_output.clone()
+                "output": missing_output
             }));
         }
     }
@@ -432,8 +541,16 @@ pub fn build_responses_input_with_logger(
         );
     }
 
-    let mut output_map: HashMap<String, Value> = HashMap::new();
-    for item in &normalized {
+    reorder_outputs(normalized, &missing_output, logger)
+}
+
+fn reorder_outputs<F: FnMut(OpenAiRequestLogLevel, &str)>(
+    normalized: Vec<Value>,
+    missing_output: &str,
+    mut logger: F,
+) -> Vec<Value> {
+    let mut output_map: HashMap<String, usize> = HashMap::new();
+    for (index, item) in normalized.iter().enumerate() {
         if item.get("type").and_then(|v| v.as_str()) == Some("function_call_output")
             && let Some(call_id) = item.get("call_id").and_then(|v| v.as_str())
         {
@@ -444,30 +561,31 @@ pub fn build_responses_input_with_logger(
                 .unwrap_or(false);
             match output_map.get(call_id) {
                 Some(existing) => {
-                    let existing_missing = existing
+                    let existing_missing = normalized[*existing]
                         .get("output")
                         .and_then(|v| v.as_str())
                         .map(|v| v == missing_output)
                         .unwrap_or(false);
                     if existing_missing && !is_missing {
-                        output_map.insert(call_id.to_string(), item.clone());
+                        output_map.insert(call_id.to_string(), index);
                     }
                 }
                 None => {
-                    output_map.insert(call_id.to_string(), item.clone());
+                    output_map.insert(call_id.to_string(), index);
                 }
             }
         }
     }
 
-    let mut ordered: Vec<Value> = Vec::with_capacity(normalized.len());
+    let mut ordered: Vec<Result<usize, Value>> = Vec::with_capacity(normalized.len());
     let mut used_outputs: HashSet<String> = HashSet::new();
+    let mut relocated_outputs: HashSet<String> = HashSet::new();
     let mut injected_ordered = 0usize;
     let mut dropped_duplicate_outputs = 0usize;
     let mut rewritten_orphans = 0usize;
     let mut skipped_empty_orphans = 0usize;
 
-    for item in normalized {
+    for (index, item) in normalized.iter().enumerate() {
         let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let is_call = matches!(kind, "function_call" | "custom_tool_call");
         if is_call {
@@ -475,18 +593,20 @@ pub fn build_responses_input_with_logger(
                 .get("call_id")
                 .and_then(|v| v.as_str())
                 .map(|v| v.to_string());
-            ordered.push(item);
+            ordered.push(Ok(index));
             if let Some(call_id) = call_id {
                 if let Some(output_item) = output_map.get(&call_id) {
-                    ordered.push(output_item.clone());
-                    used_outputs.insert(call_id);
+                    ordered.push(Ok(*output_item));
+                    if used_outputs.insert(call_id.clone()) {
+                        relocated_outputs.insert(call_id);
+                    }
                 } else {
                     injected_ordered += 1;
-                    ordered.push(serde_json::json!({
+                    ordered.push(Err(serde_json::json!({
                         "type": "function_call_output",
                         "call_id": call_id,
-                        "output": missing_output.clone()
-                    }));
+                        "output": missing_output
+                    })));
                     used_outputs.insert(call_id);
                 }
             }
@@ -497,11 +617,15 @@ pub fn build_responses_input_with_logger(
             if let Some(call_id) = item.get("call_id").and_then(|v| v.as_str())
                 && used_outputs.contains(call_id)
             {
-                dropped_duplicate_outputs += 1;
+                // The first original was already emitted next to its call.
+                // Only additional originals are actual duplicate outputs.
+                if !relocated_outputs.remove(call_id) {
+                    dropped_duplicate_outputs += 1;
+                }
                 continue;
             }
-            if let Some(message_item) = orphan_tool_output_to_user_message(&item, &missing_output) {
-                ordered.push(message_item);
+            if let Some(message_item) = orphan_tool_output_to_user_message(item, missing_output) {
+                ordered.push(Err(message_item));
                 rewritten_orphans += 1;
             } else {
                 skipped_empty_orphans += 1;
@@ -509,7 +633,7 @@ pub fn build_responses_input_with_logger(
             continue;
         }
 
-        ordered.push(item);
+        ordered.push(Ok(index));
     }
 
     if injected_ordered > 0 {
@@ -552,7 +676,27 @@ pub fn build_responses_input_with_logger(
         );
     }
 
+    // Count actual wire emissions first. Only repeated calls sharing a selected
+    // output require a clone. The final emission moves its entire Value subtree.
+    let mut remaining = vec![0usize; normalized.len()];
+    for index in ordered.iter().flatten() {
+        remaining[*index] += 1;
+    }
+    let mut normalized = normalized;
     ordered
+        .into_iter()
+        .map(|entry| match entry {
+            Err(item) => item,
+            Ok(index) => {
+                remaining[index] -= 1;
+                if remaining[index] == 0 {
+                    normalized[index].take()
+                } else {
+                    normalized[index].clone()
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -560,6 +704,84 @@ mod tests {
     use super::*;
     use jcode_message_types::ToolDefinition;
     use serde_json::json;
+
+    fn tool_call(id: &str) -> ChatMessage {
+        ChatMessage {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: id.into(),
+                name: "read".into(),
+                input: json!({}),
+                thought_signature: None,
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn relocated_outputs_are_not_logged_as_duplicates() {
+        for messages in [
+            vec![tool_call("a"), ChatMessage::tool_result("a", "real", false)],
+            vec![tool_call("a")],
+            vec![ChatMessage::tool_result("a", "real", false), tool_call("a")],
+            vec![
+                tool_call("a"),
+                tool_call("b"),
+                ChatMessage::tool_result("b", "second", false),
+                ChatMessage::tool_result("a", "first", false),
+            ],
+        ] {
+            let mut logs = Vec::new();
+            let items = build_responses_input_with_logger(&messages, |_, message| {
+                logs.push(message.to_string());
+            });
+            assert!(
+                !logs.iter().any(|log| log.contains("duplicate tool output")),
+                "{logs:?}"
+            );
+            let calls = messages
+                .iter()
+                .filter(|msg| msg.role == Role::Assistant)
+                .count();
+            assert_eq!(items.len(), calls * 2);
+            for pair in items.chunks_exact(2) {
+                assert_eq!(pair[0]["type"], "function_call");
+                assert_eq!(pair[1]["type"], "function_call_output");
+                assert_eq!(pair[0]["call_id"], pair[1]["call_id"]);
+            }
+        }
+    }
+
+    #[test]
+    fn actual_duplicate_outputs_still_log_and_preserve_selected_output() {
+        // Distinct persisted IDs can collide after OpenAI ID sanitization.
+        let messages = vec![
+            tool_call("a.b"),
+            ChatMessage::tool_result("a.b", "first", false),
+            tool_call("a_b"),
+            ChatMessage::tool_result("a_b", "second", false),
+        ];
+        let mut logs = Vec::new();
+        let items = build_responses_input_with_logger(&messages, |_, message| {
+            logs.push(message.to_string());
+        });
+        assert!(
+            logs.iter()
+                .any(|log| log == "[openai] Dropped 1 duplicate tool output(s) during re-ordering"),
+            "{logs:?}"
+        );
+        assert_eq!(
+            items,
+            vec![
+                json!({"type":"function_call", "name":"read", "arguments":"{}", "call_id":"a_b"}),
+                json!({"type":"function_call_output", "call_id":"a_b", "output":"first"}),
+                json!({"type":"function_call", "name":"read", "arguments":"{}", "call_id":"a_b"}),
+                json!({"type":"function_call_output", "call_id":"a_b", "output":"first"}),
+            ]
+        );
+    }
 
     #[test]
     fn build_tools_flattens_allof_schema_for_openai() {
@@ -583,6 +805,7 @@ mod tests {
                     }
                 ]
             }),
+            defer_loading: false,
         }];
 
         let api_tools = build_tools(&defs);
@@ -607,7 +830,8 @@ mod tests {
             role: Role::User,
             content: vec![ContentBlock::OpenAICompaction {
                 encrypted_content: oversized,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -636,7 +860,8 @@ mod tests {
                 summary: vec!["Checked constraints.".to_string()],
                 encrypted_content: Some("enc_reasoning".to_string()),
                 status: Some("completed".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -652,6 +877,40 @@ mod tests {
             items[0]["summary"],
             json!([{ "type": "summary_text", "text": "Checked constraints." }])
         );
+    }
+
+    #[test]
+    fn build_responses_input_replays_web_search_calls_and_downgrades_foreign_items() {
+        let web_search_call = json!({
+            "type": "web_search_call", "id": "ws_1", "status": "completed",
+            "action": {"type": "search", "query": "jcode"}
+        });
+        let messages = vec![ChatMessage {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ProviderNative {
+                    provider: "openai".to_string(),
+                    item: web_search_call.clone(),
+                },
+                ContentBlock::ProviderNative {
+                    provider: "anthropic".to_string(),
+                    item: json!({"type": "web_search_tool_result", "tool_use_id": "s", "content": [
+                        {"type": "web_search_result", "url": "https://a.example", "title": "A", "encrypted_content": "ENC"}
+                    ]}),
+                },
+            ].into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        }];
+
+        let items = build_responses_input(&messages);
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0], web_search_call);
+        assert_eq!(items[1]["type"], json!("message"));
+        let text = items[1]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("https://a.example"), "{text}");
+        assert!(!text.contains("ENC"));
     }
 
     /// Integration-level regression test for issue #687: the payload actually
@@ -681,6 +940,7 @@ mod tests {
                 },
                 "required": ["ids"]
             }),
+            defer_loading: false,
         }];
 
         let api_tools = build_tools(&defs);
@@ -708,4 +968,108 @@ mod tests {
             "ids must stay required"
         );
     }
+
+    fn deferred_def(name: &str) -> ToolDefinition {
+        ToolDefinition::new(name, "d", json!({"type":"object","properties":{}})).deferred()
+    }
+
+    fn msg(role: Role, content: Vec<ContentBlock>) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn build_tools_omits_deferred_definitions() {
+        let defs = vec![
+            ToolDefinition::new("bash", "b", json!({"type":"object","properties":{}})),
+            deferred_def("mcp__weather__forecast"),
+        ];
+        let tools = build_tools(&defs);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], json!("bash"));
+    }
+
+    #[test]
+    fn tool_reference_inserts_additional_tools_after_its_output() {
+        let messages = vec![
+            msg(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "mcp_search".into(),
+                    input: json!({"query": "weather"}),
+                    thought_signature: None,
+                }],
+            ),
+            msg(
+                Role::User,
+                vec![
+                    ContentBlock::ToolResult {
+                        tool_use_id: "call_1".into(),
+                        content: "found".into(),
+                        is_error: None,
+                    },
+                    ContentBlock::ToolReference {
+                        tool_use_id: "call_1".into(),
+                        tool_name: "mcp__weather__forecast".into(),
+                    },
+                    ContentBlock::ToolReference {
+                        tool_use_id: "call_1".into(),
+                        tool_name: "mcp__gone__tool".into(),
+                    },
+                ],
+            ),
+            msg(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text: "go".into(),
+                    cache_control: None,
+                }],
+            ),
+        ];
+        let tools = vec![deferred_def("mcp__weather__forecast")];
+        let mut input = build_responses_input(&messages);
+        let before = input.clone();
+        insert_additional_tools(&mut input, &messages, &tools);
+
+        assert_eq!(input.len(), before.len() + 1);
+        let pos = input
+            .iter()
+            .position(|item| item["type"] == json!("additional_tools"))
+            .expect("additional_tools item");
+        assert_eq!(input[pos - 1]["type"], json!("function_call_output"));
+        assert_eq!(input[pos]["role"], json!("developer"));
+        let loaded: Vec<&str> = input[pos]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(loaded, vec!["mcp__weather__forecast"]);
+        // Everything before the insertion point is unchanged (cache prefix).
+        assert_eq!(&input[..pos], &before[..pos]);
+    }
+
+    #[test]
+    fn tool_reference_without_deferred_definition_is_ignored() {
+        let messages = vec![msg(
+            Role::User,
+            vec![ContentBlock::ToolReference {
+                tool_use_id: "call_1".into(),
+                tool_name: "mcp__weather__forecast".into(),
+            }],
+        )];
+        let mut input = build_responses_input(&messages);
+        let before = input.clone();
+        insert_additional_tools(&mut input, &messages, &[]);
+        assert_eq!(input, before);
+    }
 }
+
+#[cfg(test)]
+#[path = "request_normalization_tests.rs"]
+mod normalization_tests;

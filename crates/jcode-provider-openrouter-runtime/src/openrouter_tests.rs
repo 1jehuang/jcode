@@ -2,6 +2,7 @@ use super::*;
 use bytes::Bytes;
 use futures::StreamExt;
 use jcode_provider_openrouter::stream::OpenRouterStream;
+
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -34,13 +35,13 @@ pub(crate) struct EnvVarGuard {
 
 impl EnvVarGuard {
     pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     pub(crate) fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -113,193 +114,8 @@ fn isolate_openrouter_autodetect_env() -> Vec<EnvVarGuard> {
     guards
 }
 
-#[test]
-fn test_has_credentials() {
-    let _has_creds = OpenRouterProvider::has_credentials();
-}
-
-#[test]
-fn openai_compatible_models_endpoint_allows_minimal_model_objects() {
-    let parsed = parse_openai_compatible_models_response(
-        r#"{
-            "object": "list",
-            "data": [
-                {"id": "glm-51-nvfp4", "object": "model", "created": null, "owned_by": null},
-                {"id": "gte-qwen2-7b", "object": "model"}
-            ]
-        }"#,
-    )
-    .expect("minimal OpenAI-compatible /models response should parse");
-
-    assert_eq!(parsed.len(), 2);
-    assert_eq!(parsed[0].id, "glm-51-nvfp4");
-    assert_eq!(parsed[0].name, "");
-}
-
-#[test]
-fn openai_compatible_models_endpoint_allows_chutes_numeric_pricing() {
-    let parsed = parse_openai_compatible_models_response(
-        r#"{
-            "object": "list",
-            "data": [{
-                "id": "Qwen/Qwen3-32B-TEE",
-                "root": "Qwen/Qwen3-32B-FP8",
-                "price": {
-                    "input": {"tao": 0.0002439746644509701, "usd": 0.08},
-                    "output": {"tao": 0.0007319239933529102, "usd": 0.24}
-                },
-                "object": "model",
-                "parent": null,
-                "created": 1778439139,
-                "pricing": {
-                    "prompt": 0.08,
-                    "completion": 0.24,
-                    "input_cache_read": 0.04
-                },
-                "owned_by": "sglang",
-                "context_length": 40960,
-                "supported_features": ["json_mode", "tools"]
-            }]
-        }"#,
-    )
-    .expect("Chutes /models response with numeric pricing should parse");
-
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].id, "Qwen/Qwen3-32B-TEE");
-    assert_eq!(parsed[0].pricing.prompt.as_deref(), Some("0.08"));
-    assert_eq!(parsed[0].pricing.completion.as_deref(), Some("0.24"));
-    assert_eq!(parsed[0].pricing.input_cache_read.as_deref(), Some("0.04"));
-}
-
-#[test]
-fn openai_compatible_models_endpoint_allows_together_top_level_array() {
-    let parsed = parse_openai_compatible_models_response(
-        r#"[
-            {
-                "id": "Austism/chronos-hermes-13b",
-                "object": "model",
-                "created": 1692896905,
-                "type": "chat",
-                "display_name": "Chronos Hermes (13B)",
-                "context_length": 2048,
-                "pricing": {
-                    "input": 0.3,
-                    "output": 0.3,
-                    "cached_input": 0.2
-                }
-            }
-        ]"#,
-    )
-    .expect("Together /models top-level array should parse");
-
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].id, "Austism/chronos-hermes-13b");
-    assert_eq!(parsed[0].name, "Chronos Hermes (13B)");
-    assert_eq!(parsed[0].context_length, Some(2048));
-    assert_eq!(parsed[0].pricing.prompt.as_deref(), Some("0.3"));
-    assert_eq!(parsed[0].pricing.completion.as_deref(), Some("0.3"));
-    assert_eq!(parsed[0].pricing.input_cache_read.as_deref(), Some("0.2"));
-}
-
-#[test]
-fn openai_compatible_models_endpoint_allows_models_array_with_name_ids() {
-    let parsed = parse_openai_compatible_models_response(
-        r#"{
-            "models": [{
-                "name": "accounts/fireworks/models/example",
-                "displayName": "Example Fireworks Model",
-                "contextLength": 8192
-            }]
-        }"#,
-    )
-    .expect("models array with name-based identifiers should parse");
-
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].id, "accounts/fireworks/models/example");
-    assert_eq!(parsed[0].name, "accounts/fireworks/models/example");
-    assert_eq!(parsed[0].context_length, Some(8192));
-}
-
-#[test]
-fn openai_compatible_models_endpoint_reads_llamacpp_meta_n_ctx() {
-    // llama.cpp's /v1/models only exposes the context window inside `meta`
-    // (issue #447). The `data` entry mirrors llama.cpp's response shape.
-    let parsed = parse_openai_compatible_models_response(
-        r#"{
-            "object": "list",
-            "data": [{
-                "id": "unsloth/gemma-4-31B-it-UD-Q8_K_XL",
-                "object": "model",
-                "created": 1783253170,
-                "owned_by": "llamacpp",
-                "meta": {
-                    "vocab_type": 2,
-                    "n_vocab": 262144,
-                    "n_ctx": 262144,
-                    "n_ctx_train": 262144,
-                    "n_embd": 5376
-                }
-            }]
-        }"#,
-    )
-    .expect("llama.cpp /v1/models response should parse");
-
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].id, "unsloth/gemma-4-31B-it-UD-Q8_K_XL");
-    assert_eq!(parsed[0].context_length, Some(262144));
-}
-
-#[test]
-fn named_openai_compatible_provider_sets_catalog_cache_namespace() {
-    let _lock = ENV_LOCK.lock();
-    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
-    let _key = EnvVarGuard::set("TEST_NAMED_COMPAT_KEY", "test-key");
-
-    let profile = jcode_base::config::NamedProviderConfig {
-        base_url: "https://llm.example.com/v1".to_string(),
-        api_key_env: Some("TEST_NAMED_COMPAT_KEY".to_string()),
-        model_catalog: true,
-        default_model: Some("example-model".to_string()),
-        ..Default::default()
-    };
-
-    let _provider = OpenRouterProvider::new_named_openai_compatible("example-compat", &profile)
-        .expect("named profile should initialize");
-
-    assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
-        Ok("example-compat")
-    );
-}
-
-#[test]
-fn named_openai_compatible_provider_exposes_static_models_as_routes() {
-    let _lock = ENV_LOCK.lock();
-    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
-    let _key = EnvVarGuard::set("TEST_NAMED_COMPAT_KEY", "test-key");
-
-    let profile = jcode_base::config::NamedProviderConfig {
-        base_url: "https://llm.example.com/v1".to_string(),
-        api_key_env: Some("TEST_NAMED_COMPAT_KEY".to_string()),
-        model_catalog: true,
-        default_model: Some("glm-51-nvfp4".to_string()),
-        models: vec![jcode_base::config::NamedProviderModelConfig {
-            id: "glm-51-nvfp4".to_string(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-
-    let provider = OpenRouterProvider::new_named_openai_compatible("comtegra-test", &profile)
-        .expect("named profile should initialize");
-    let routes = provider.model_routes();
-
-    assert!(routes.iter().any(|route| {
-        route.model == "glm-51-nvfp4"
-            && route.api_method == "openai-compatible:comtegra-test"
-            && route.available
-    }));
-}
+#[path = "openrouter_tests/catalog_shape_tests.rs"]
+mod catalog_shape_tests;
 
 #[test]
 fn direct_openai_compatible_provider_advertises_image_input_support() {
@@ -404,7 +220,7 @@ fn named_openai_compatible_model_with_empty_input_preserves_image_support() {
 }
 
 #[test]
-fn direct_deepseek_profile_does_not_advertise_image_input_support() {
+fn direct_deepseek_profile_unknown_model_does_not_advertise_image_input_support() {
     let provider = OpenRouterProvider {
         profile_id: Some("deepseek".to_string()),
         supports_provider_features: false,
@@ -412,6 +228,160 @@ fn direct_deepseek_profile_does_not_advertise_image_input_support() {
     };
 
     assert!(!provider.supports_image_input());
+}
+
+#[test]
+fn deepseek_image_input_capability_matrix() {
+    for (profile, model, provider_features, expected) in [
+        ("deepseek", "deepseek-flash", false, true),
+        ("deepseek", "deepseek-v4-flash", false, true),
+        ("deepseek", "deepseek-v4-flash-vision-exp", false, true),
+        ("DeepSeek", "DEEPSEEK-FLASH", false, true),
+        ("deepseek", "deepseek:deepseek-flash", false, true),
+        ("deepseek", "deepseek-v4-pro", false, false),
+        ("deepseek", "deepseek-pro", false, false),
+        ("deepseek", "deepseek-chat", false, false),
+        ("deepseek", "deepseek-reasoner", false, false),
+        ("deepseek", "unknown", false, false),
+        ("deepseek", "deepseek-v4-flash-free", false, false),
+        ("deepseek", "deepseek-flash-future", false, false),
+        ("deepseek", "deepseek/deepseek-flash", false, false),
+        ("zai", "deepseek-flash", false, false),
+        ("zai", "glm-5", false, false),
+        ("openrouter", "deepseek-flash", true, false),
+        ("custom", "unknown", false, true),
+    ] {
+        let provider = OpenRouterProvider {
+            profile_id: Some(profile.to_string()),
+            model: Arc::new(RwLock::new(model.to_string())),
+            supports_provider_features: provider_features,
+            ..make_custom_compatible_provider()
+        };
+        assert_eq!(
+            provider.supports_image_input(),
+            expected,
+            "profile={profile}, model={model}"
+        );
+    }
+}
+
+#[test]
+fn deepseek_image_input_explicit_model_inputs_take_precedence() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    for profile_id in ["deepseek", "zai"] {
+        let profile = jcode_base::config::NamedProviderConfig {
+            base_url: "http://localhost:1234/v1".to_string(),
+            auth: jcode_base::config::NamedProviderAuth::None,
+            default_model: Some("deepseek-flash".to_string()),
+            models: vec![
+                jcode_base::config::NamedProviderModelConfig {
+                    id: "deepseek-flash".to_string(),
+                    input: vec!["text".to_string()],
+                    ..Default::default()
+                },
+                jcode_base::config::NamedProviderModelConfig {
+                    id: "deepseek-v4-pro".to_string(),
+                    input: vec!["text".to_string(), "image".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let provider = OpenRouterProvider::new_named_openai_compatible(profile_id, &profile)
+            .expect("named profile should initialize without auth");
+        assert!(
+            !provider.supports_image_input(),
+            "{profile_id}: explicit text-only Flash"
+        );
+        provider.set_model("deepseek-v4-pro").unwrap();
+        assert!(
+            provider.supports_image_input(),
+            "{profile_id}: explicit image-capable Pro"
+        );
+    }
+}
+
+#[test]
+fn deepseek_image_input_captured_requests_preserve_only_allowed_pixels() {
+    let _lock = ENV_LOCK.lock();
+    // A real 1x1 PNG, retained byte-for-byte in the outbound data URL.
+    let pixels = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=";
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "describe this".to_string(),
+                cache_control: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".to_string(),
+                data: pixels.to_string(),
+            },
+        ]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    for (profile, model, override_support, expected) in [
+        ("deepseek", "deepseek-flash", None, true),
+        ("deepseek", "deepseek-v4-flash", None, true),
+        ("deepseek", "deepseek-v4-flash-vision-exp", None, true),
+        ("deepseek", "deepseek-v4-pro", None, false),
+        ("deepseek", "unknown", None, false),
+        ("zai", "deepseek-flash", None, false),
+        ("deepseek", "deepseek-flash", Some(false), false),
+        ("deepseek", "deepseek-v4-pro", Some(true), true),
+    ] {
+        let (api_base, request_rx) = spawn_single_response_chat_server();
+        let provider = OpenRouterProvider {
+            api_base,
+            model: Arc::new(RwLock::new(model.to_string())),
+            profile_id: Some(profile.to_string()),
+            supports_provider_features: false,
+            supports_model_catalog: false,
+            static_image_input_support: override_support
+                .map(|value| HashMap::from([(model.to_string(), value)]))
+                .unwrap_or_default(),
+            ..make_custom_compatible_provider()
+        };
+        rt.block_on(async {
+            let mut stream = provider.complete(&messages, &[], "", None).await.unwrap();
+            while let Some(event) = stream.next().await {
+                event.expect("local fixture stream should succeed");
+            }
+        });
+        let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let body = parse_captured_request_body(&request);
+        assert_eq!(body["model"], model);
+        let parts = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|part| part["type"] == "image_url")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parts.len(),
+            usize::from(expected),
+            "{profile}/{model}: {body}"
+        );
+        if expected {
+            assert_eq!(
+                parts[0]["image_url"]["url"],
+                format!("data:image/png;base64,{pixels}")
+            );
+            assert!(!request.contains("Image omitted"), "{body}");
+        } else {
+            assert!(request.contains("Image omitted"), "{body}");
+            assert!(!request.contains(pixels), "{body}");
+        }
+    }
 }
 
 #[test]
@@ -447,7 +417,8 @@ fn direct_deepseek_profile_omits_image_url_parts() {
                 media_type: "image/png".to_string(),
                 data: "aW1hZ2U=".to_string(),
             },
-        ],
+        ]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -516,7 +487,8 @@ fn interrupted_reasoning_only_assistant_message_is_not_sent_empty() {
             content: vec![ContentBlock::Text {
                 text: "do a thing".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -526,7 +498,8 @@ fn interrupted_reasoning_only_assistant_message_is_not_sent_empty() {
             role: Role::Assistant,
             content: vec![ContentBlock::Reasoning {
                 text: "thinking about the request".to_string(),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -535,7 +508,8 @@ fn interrupted_reasoning_only_assistant_message_is_not_sent_empty() {
             content: vec![ContentBlock::Text {
                 text: "actually do this instead".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -609,7 +583,8 @@ fn interrupted_reasoning_only_assistant_message_keeps_reasoning_with_content() {
             content: vec![ContentBlock::Text {
                 text: "do a thing".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -617,7 +592,8 @@ fn interrupted_reasoning_only_assistant_message_keeps_reasoning_with_content() {
             role: Role::Assistant,
             content: vec![ContentBlock::Reasoning {
                 text: "thinking about the request".to_string(),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -626,7 +602,8 @@ fn interrupted_reasoning_only_assistant_message_keeps_reasoning_with_content() {
             content: vec![ContentBlock::Text {
                 text: "actually do this instead".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -703,7 +680,8 @@ fn kimi_for_coding_tool_call_message_includes_reasoning_content() {
             content: vec![ContentBlock::Text {
                 text: "list the files".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -716,7 +694,8 @@ fn kimi_for_coding_tool_call_message_includes_reasoning_content() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -726,7 +705,8 @@ fn kimi_for_coding_tool_call_message_includes_reasoning_content() {
                 tool_use_id: "call_1".to_string(),
                 content: "a.txt\nb.txt".to_string(),
                 is_error: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -797,7 +777,8 @@ fn direct_compatible_deepseek_tool_call_replays_reasoning_content() {
             content: vec![ContentBlock::Text {
                 text: "list the files".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -813,7 +794,8 @@ fn direct_compatible_deepseek_tool_call_replays_reasoning_content() {
                     input: serde_json::json!({"command": "ls"}),
                     thought_signature: None,
                 },
-            ],
+            ]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -823,7 +805,8 @@ fn direct_compatible_deepseek_tool_call_replays_reasoning_content() {
                 tool_use_id: "call_1".to_string(),
                 content: "a.txt\nb.txt".to_string(),
                 is_error: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -998,7 +981,7 @@ fn max_tokens_env_overrides_profile_default() {
 #[test]
 fn test_configured_api_base_accepts_https() {
     let _lock = ENV_LOCK.lock();
-    let prev = std::env::var("JCODE_OPENROUTER_API_BASE").ok();
+    let prev = jcode_env::var("JCODE_OPENROUTER_API_BASE").ok();
     jcode_base::env::set_var(
         "JCODE_OPENROUTER_API_BASE",
         "https://api.groq.com/openai/v1/",
@@ -1014,7 +997,7 @@ fn test_configured_api_base_accepts_https() {
 #[test]
 fn test_configured_api_base_rejects_insecure_http_remote() {
     let _lock = ENV_LOCK.lock();
-    let prev = std::env::var("JCODE_OPENROUTER_API_BASE").ok();
+    let prev = jcode_env::var("JCODE_OPENROUTER_API_BASE").ok();
     jcode_base::env::set_var("JCODE_OPENROUTER_API_BASE", "http://example.com/v1");
     assert_eq!(configured_api_base(), DEFAULT_API_BASE);
     if let Some(value) = prev {
@@ -1196,7 +1179,7 @@ fn autodetected_profile_seeds_default_model_and_cache_namespace() {
     let provider = OpenRouterProvider::new().expect("provider");
     assert_eq!(provider.model.blocking_read().clone(), "glm-4.5");
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
             .ok()
             .as_deref(),
         Some("zai")
@@ -1274,13 +1257,16 @@ fn make_provider() -> OpenRouterProvider {
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
         reasoning_effort: Arc::new(RwLock::new(None)),
         api_base: DEFAULT_API_BASE.to_string(),
-        auth: ProviderAuth::AuthorizationBearer {
-            token: "test".to_string(),
-            label: DEFAULT_API_KEY_NAME.to_string(),
-        },
+        auth: Arc::new(|| {
+            Ok(ProviderAuth::AuthorizationBearer {
+                token: "test".to_string(),
+                label: DEFAULT_API_KEY_NAME.to_string(),
+            })
+        }),
         supports_provider_features: true,
         supports_model_catalog: true,
         profile_id: None,
+        builtin_azure: false,
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
@@ -1290,6 +1276,7 @@ fn make_provider() -> OpenRouterProvider {
         static_context_limits: HashMap::new(),
         static_image_input_support: HashMap::new(),
         send_openrouter_headers: true,
+        conversation_id: new_conversation_id(),
         models_cache: Arc::new(RwLock::new(ModelsCache::default())),
         model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
         endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
@@ -1305,13 +1292,16 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
         reasoning_effort: Arc::new(RwLock::new(None)),
         api_base: "https://compat.example.test/v1".to_string(),
-        auth: ProviderAuth::AuthorizationBearer {
-            token: "test".to_string(),
-            label: "OPENAI_COMPAT_API_KEY".to_string(),
-        },
+        auth: Arc::new(|| {
+            Ok(ProviderAuth::AuthorizationBearer {
+                token: "test".to_string(),
+                label: "OPENAI_COMPAT_API_KEY".to_string(),
+            })
+        }),
         supports_provider_features: false,
         supports_model_catalog: true,
         profile_id: None,
+        builtin_azure: false,
         reasoning_effort_support: None,
         disable_reasoning_heuristics: false,
         static_reasoning_config: HashMap::new(),
@@ -1321,6 +1311,7 @@ fn make_custom_compatible_provider() -> OpenRouterProvider {
         static_context_limits: HashMap::new(),
         static_image_input_support: HashMap::new(),
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         models_cache: Arc::new(RwLock::new(ModelsCache::default())),
         model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
         endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
@@ -1397,15 +1388,7 @@ fn direct_deepseek_profile_exposes_max_reasoning_effort() {
 
     assert_eq!(
         provider.available_efforts(),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "low", "medium", "high", "max", "swarm"]
     );
     provider
         .set_reasoning_effort("max")
@@ -1459,16 +1442,7 @@ fn openrouter_profile_exposes_unified_reasoning_effort() {
 
     assert_eq!(
         provider.available_efforts(),
-        vec![
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "minimal", "low", "medium", "high", "xhigh", "swarm"]
     );
     provider
         .set_reasoning_effort("minimal")
@@ -1493,16 +1467,7 @@ fn openrouter_with_openrouter_profile_id_exposes_unified_reasoning_effort() {
 
     assert_eq!(
         provider.available_efforts(),
-        vec![
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "minimal", "low", "medium", "high", "xhigh", "swarm"]
     );
     provider
         .set_reasoning_effort("high")
@@ -1542,7 +1507,8 @@ fn openrouter_chat_request_sends_unified_reasoning_effort() {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1575,8 +1541,8 @@ fn openrouter_chat_request_sends_unified_reasoning_effort() {
 }
 
 fn live_openrouter_models() -> Vec<String> {
-    std::env::var("JCODE_LIVE_OPENROUTER_MODELS")
-        .or_else(|_| std::env::var("JCODE_OPENROUTER_MODEL"))
+    jcode_env::var("JCODE_LIVE_OPENROUTER_MODELS")
+        .or_else(|_| jcode_env::var("JCODE_OPENROUTER_MODEL"))
         .unwrap_or_else(|_| "anthropic/claude-sonnet-4.6".to_string())
         .split([',', '\n'])
         .map(str::trim)
@@ -1627,19 +1593,22 @@ async fn live_openrouter_unified_reasoning_smoke() -> Result<()> {
     };
 
     let models = live_openrouter_models();
-    let effort = std::env::var("JCODE_LIVE_OPENROUTER_REASONING_EFFORT")
+    let effort = jcode_env::var("JCODE_LIVE_OPENROUTER_REASONING_EFFORT")
         .unwrap_or_else(|_| "low".to_string());
-    let max_tokens = std::env::var("JCODE_LIVE_OPENROUTER_MAX_TOKENS")
+    let max_tokens = jcode_env::var("JCODE_LIVE_OPENROUTER_MAX_TOKENS")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(1024);
 
     for model in models {
+        let token = token.clone();
         let provider = OpenRouterProvider {
-            auth: ProviderAuth::AuthorizationBearer {
-                token: token.clone(),
-                label: configured_api_key_name(),
-            },
+            auth: Arc::new(move || {
+                Ok(ProviderAuth::AuthorizationBearer {
+                    token: token.clone(),
+                    label: configured_api_key_name(),
+                })
+            }),
             model: Arc::new(RwLock::new(model.clone())),
             max_tokens: Some(max_tokens),
             ..make_provider()
@@ -1651,7 +1620,8 @@ async fn live_openrouter_unified_reasoning_smoke() -> Result<()> {
             content: vec![ContentBlock::Text {
                 text: "Live smoke test: answer exactly OK.".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -1692,6 +1662,7 @@ fn direct_deepseek_chat_request_sends_reasoning_effort() {
         supports_provider_features: false,
         supports_model_catalog: false,
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
     provider
@@ -1703,7 +1674,8 @@ fn direct_deepseek_chat_request_sends_reasoning_effort() {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1740,6 +1712,58 @@ fn direct_deepseek_chat_request_sends_reasoning_effort() {
 }
 
 #[test]
+fn sol_compatible_request_sends_low_reasoning_effort() {
+    let (api_base, request_rx) = spawn_single_response_chat_server();
+    let provider = OpenRouterProvider {
+        api_base,
+        model: Arc::new(RwLock::new("gpt-6.1-sol".to_string())),
+        supports_provider_features: false,
+        supports_model_catalog: false,
+        send_openrouter_headers: false,
+        ..make_custom_compatible_provider()
+    };
+    provider
+        .set_reasoning_effort("low")
+        .expect("Sol supports low effort");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    let messages = vec![Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "hello".to_string(),
+            cache_control: None,
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut stream = provider.complete(&messages, &[], "", None).await.unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    });
+    let request = request_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(request.contains(r#""model":"gpt-6.1-sol""#), "{request}");
+    assert!(request.contains(r#""reasoning_effort":"low""#), "{request}");
+
+    let disabled = OpenRouterProvider {
+        reasoning_effort_support: Some(false),
+        ..make_custom_compatible_provider()
+    };
+    disabled.set_model("gpt-6.1-sol").unwrap();
+    assert!(disabled.set_reasoning_effort("low").is_err());
+    for unknown in ["gpt-6", "gpt-6.1-sol-pro", "gpt-7"] {
+        assert!(!OpenRouterProvider::model_is_openai_reasoning_family(
+            unknown
+        ));
+    }
+}
+
+#[test]
 fn direct_openai_compatible_chat_request_preserves_max_reasoning_effort() {
     let (api_base, request_rx) = spawn_single_response_chat_server();
     let provider = OpenRouterProvider {
@@ -1748,6 +1772,7 @@ fn direct_openai_compatible_chat_request_preserves_max_reasoning_effort() {
         supports_provider_features: false,
         supports_model_catalog: false,
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
     provider
@@ -1759,7 +1784,8 @@ fn direct_openai_compatible_chat_request_preserves_max_reasoning_effort() {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1807,16 +1833,19 @@ fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_dis
     let provider = OpenRouterProvider {
         api_base,
         model: Arc::new(RwLock::new("live-login-flow-model".to_string())),
-        auth: ProviderAuth::AuthorizationBearer {
-            token: "sk-live-catalog".to_string(),
-            label: "OPENAI_COMPAT_API_KEY".to_string(),
-        },
+        auth: Arc::new(|| {
+            Ok(ProviderAuth::AuthorizationBearer {
+                token: "sk-live-catalog".to_string(),
+                label: "OPENAI_COMPAT_API_KEY".to_string(),
+            })
+        }),
         supports_provider_features: false,
         supports_model_catalog: true,
         profile_id: None,
         reasoning_effort_support: None,
         static_models: vec!["static-login-flow-fallback".to_string()],
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
 
@@ -1866,6 +1895,7 @@ fn openai_compatible_model_catalog_refresh_calls_models_endpoint_and_updates_dis
         profile_id: None,
         reasoning_effort_support: None,
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
     assert_eq!(fresh_provider.context_window(), 131_072);
@@ -1893,15 +1923,18 @@ fn built_in_openai_compatible_static_models_drop_out_after_live_catalog() {
     );
     let provider = OpenRouterProvider {
         api_base,
-        auth: ProviderAuth::AuthorizationBearer {
-            token: "sk-live-catalog".to_string(),
-            label: "CEREBRAS_API_KEY".to_string(),
-        },
+        auth: Arc::new(|| {
+            Ok(ProviderAuth::AuthorizationBearer {
+                token: "sk-live-catalog".to_string(),
+                label: "CEREBRAS_API_KEY".to_string(),
+            })
+        }),
         supports_provider_features: false,
         supports_model_catalog: true,
         profile_id: Some("cerebras".to_string()),
         static_models: vec!["gpt-oss-120b".to_string(), "zai-glm-4.7".to_string()],
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
 
@@ -1931,6 +1964,7 @@ fn direct_openai_compatible_static_models_are_marked_as_fallback_before_live_cat
         profile_id: Some("opencode".to_string()),
         static_models: vec!["minimax-m2.7".to_string()],
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
 
@@ -1956,6 +1990,7 @@ fn cerebras_live_catalog_models_are_selectable_on_explicit_switch() {
         profile_id: Some("cerebras".to_string()),
         static_models: vec!["gpt-oss-120b".to_string()],
         send_openrouter_headers: false,
+        conversation_id: new_conversation_id(),
         ..make_custom_compatible_provider()
     };
 
@@ -1984,9 +2019,154 @@ fn direct_deepseek_profile_uses_static_1m_context_when_catalog_is_absent() {
     assert_eq!(provider.context_window(), 1_000_000);
 }
 
+/// #1625: `--provider auto` applies the configured DeepSeek profile through
+/// env (API base, key name, cache namespace) without `JCODE_OPENROUTER_MODEL`.
+/// The explicit API base disables autodetection, so the model must come from
+/// the profile itself, not the OpenRouter `anthropic/claude-sonnet-4` default.
+#[test]
+fn env_applied_builtin_profile_uses_profile_default_model_not_openrouter_default() {
+    let _lock = ENV_LOCK.lock();
+    let _clean = isolate_openrouter_autodetect_env();
+    let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", "https://api.deepseek.com");
+    let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "DEEPSEEK_API_KEY");
+    let _env_file = EnvVarGuard::set("JCODE_OPENROUTER_ENV_FILE", "deepseek.env");
+    let _api_key = EnvVarGuard::set("DEEPSEEK_API_KEY", "test");
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "deepseek");
+    let _catalog = EnvVarGuard::set("JCODE_OPENROUTER_MODEL_CATALOG", "0");
+
+    let provider = OpenRouterProvider::new().expect("provider");
+
+    assert_eq!(provider.model(), "deepseek-v4-flash");
+    assert_eq!(provider.context_window(), 1_000_000);
+}
+
+/// DeepSeek renamed `deepseek-v4-flash` to `deepseek-flash`. Its live
+/// `/v1/models` now reports `deepseek-flash` and `deepseek-v4-pro`; both are
+/// 1M-window models. Without the renamed spelling in the static classifier the
+/// Flash id is budgeted at the generic 200K default before the catalog loads.
+#[test]
+fn direct_deepseek_profile_uses_1m_context_for_listed_models_when_catalog_is_absent() {
+    for model in ["deepseek-flash", "deepseek-v4-pro"] {
+        let _lock = ENV_LOCK.lock();
+        let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", "https://api.deepseek.com");
+        let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", "DEEPSEEK_API_KEY");
+        let _api_key = EnvVarGuard::set("DEEPSEEK_API_KEY", "test");
+        let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "deepseek");
+        let _model = EnvVarGuard::set("JCODE_OPENROUTER_MODEL", model);
+        let _catalog = EnvVarGuard::set("JCODE_OPENROUTER_MODEL_CATALOG", "0");
+
+        let provider = OpenRouterProvider::new().expect("provider");
+
+        assert_eq!(provider.context_window(), 1_000_000, "{model}");
+    }
+}
+
+#[test]
+fn conifer_context_fallback_yields_to_live_and_disk_catalog_without_remapping_aliases() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _key = EnvVarGuard::set("CONIFER_API_KEY", "test-conifer-catalog");
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "test-conifer-1274");
+    // Synthetic future catalog deliberately changes latest aliases in both
+    // directions and reintroduces the missing Together route with its own limit.
+    let (api_base, request_rx) = spawn_single_response_models_server(
+        r#"{"data":[
+            {"id":"mistral-large-latest","context_window":128000},
+            {"id":"mistral-medium-latest","context_window":512000},
+            {"id":"mistral-small-latest","context_window":64000},
+            {"id":"nemotron-3-ultra-together","context_window":131072}
+        ]}"#,
+    );
+    let make_provider = || {
+        let mut provider = OpenRouterProvider::new_openai_compatible_profile_runtime(
+            jcode_base::provider_catalog::CONIFER_PROFILE,
+        )
+        .expect("Conifer provider");
+        // Use the real constructor/metadata without sending any vendor requests.
+        provider.api_base = api_base.clone();
+        provider
+    };
+    let provider = make_provider();
+    for (model, expected) in [
+        ("seed-2.0-pro", 256_000),
+        ("gemma-4-31b", 128_000),
+        ("llama-4-scout", 327_680),
+        ("conifer:grok-4.6", 500_000),
+        ("mistral-large-latest", 256_000),
+        ("mistral-medium-latest", 256_000),
+        ("mistral-small-latest", 256_000),
+    ] {
+        provider.set_model(model).expect("select fallback model");
+        assert_eq!(provider.context_window(), expected, "{model}");
+    }
+    let alias = "nemotron-3-ultra-together";
+    assert!(!provider.static_models.iter().any(|model| model == alias));
+    provider
+        .set_model(&format!("conifer:{alias}"))
+        .expect("explicit legacy selection");
+    assert_eq!(
+        provider.model(),
+        alias,
+        "never remap to the DeepInfra route"
+    );
+    assert_eq!(
+        provider.context_window(),
+        jcode_provider_core::DEFAULT_CONTEXT_LIMIT
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let fetched = rt
+        .block_on(provider.refresh_models())
+        .expect("refresh Conifer catalog");
+    assert!(fetched.iter().any(|model| model.id == alias));
+    provider
+        .set_model("mistral-large-latest")
+        .expect("select another model before checking discovery");
+    let request = request_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("catalog request");
+    assert!(request.starts_with("GET /v1/models "));
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-conifer-catalog")
+    );
+    assert!(
+        provider
+            .available_models_display()
+            .iter()
+            .any(|model| model == alias)
+    );
+
+    let fresh = make_provider();
+    assert!(fresh.models_cache.try_read().unwrap().models.is_empty());
+    for (model, expected) in [
+        ("mistral-large-latest", 128_000),
+        ("mistral-medium-latest", 512_000),
+        ("mistral-small-latest", 64_000),
+        (alias, 131_072),
+    ] {
+        provider.set_model(model).expect("select live model");
+        fresh
+            .set_model(model)
+            .expect("restore model before in-memory hydration");
+        assert_eq!(provider.model(), model);
+        assert_eq!(provider.context_window(), expected, "live: {model}");
+        assert_eq!(fresh.context_window(), expected, "disk: {model}");
+    }
+}
+
 #[test]
 fn explicit_cached_context_window_precedes_zai_family_fallback() {
-    let model = "glm-5.3-issue-1087";
+    // GLM-5.1 keeps a 200K static guess (GLM-5.2/5.3 moved to 1M in 083df8805),
+    // so the cached 1M window conflicts with it as the regression requires.
+    let model = "glm-5.1-issue-1087";
     jcode_base::provider::populate_context_limits(HashMap::from([(model.to_string(), 1_000_000)]));
     let provider = OpenRouterProvider {
         model: Arc::new(RwLock::new(model.to_string())),
@@ -2903,10 +3083,13 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
                 label: "test".to_string(),
             },
             false,
+            new_conversation_id(),
             request,
+            false,
             tx,
             Arc::new(Mutex::new(None)),
             "test-model".to_string(),
+            false,
         )
         .await;
 
@@ -2983,15 +3166,7 @@ fn compat_profile_serving_deepseek_model_supports_reasoning_effort() {
     provider.set_model("deepseek-v4-flash").unwrap();
     assert_eq!(
         provider.available_efforts(),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "low", "medium", "high", "max", "swarm"]
     );
     provider
         .set_reasoning_effort("high")
@@ -3008,6 +3183,7 @@ fn compat_profile_serving_gpt_family_model_supports_reasoning_effort() {
 
     for model in [
         "gpt-5.3-codex-spark",
+        "gpt-6.1-sol",
         "gpt-5.5",
         "gpt-5.1-codex-mini",
         "o1",
@@ -3017,15 +3193,7 @@ fn compat_profile_serving_gpt_family_model_supports_reasoning_effort() {
         assert_eq!(
             provider.available_efforts(),
             vec![
-                "none",
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "swarm",
-                "swarm-deep"
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm"
             ],
             "{model} should expose OpenAI effort vocabulary"
         );
@@ -3072,15 +3240,7 @@ fn named_profile_supports_reasoning_effort_config_override() {
     force_on.set_model("not-a-deepseek-model").unwrap();
     assert_eq!(
         force_on.available_efforts(),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "low", "medium", "high", "max", "swarm"]
     );
     force_on
         .set_reasoning_effort("medium")
@@ -3252,7 +3412,8 @@ model_catalog = false
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -3320,3 +3481,30 @@ fn named_openai_compatible_provider_keeps_stable_name_and_profile_display_name()
     assert_eq!(provider.runtime_display_name(), "example-compat");
     assert_eq!(Provider::display_name(&provider), "example-compat");
 }
+
+#[path = "openrouter_wire_tests.rs"]
+mod wire_tests;
+
+#[test]
+fn venice_disables_venice_system_prompt_by_default_but_user_can_override() {
+    let body = OpenRouterProvider::with_profile_default_extra_body(Some("venice"), None).unwrap();
+    assert_eq!(
+        body["venice_parameters"]["include_venice_system_prompt"],
+        serde_json::json!(false)
+    );
+    let user = serde_json::json!({"venice_parameters": {"include_venice_system_prompt": true}})
+        .as_object()
+        .cloned();
+    let body = OpenRouterProvider::with_profile_default_extra_body(Some("venice"), user).unwrap();
+    assert_eq!(
+        body["venice_parameters"]["include_venice_system_prompt"],
+        serde_json::json!(true)
+    );
+    assert!(OpenRouterProvider::with_profile_default_extra_body(Some("cerebras"), None).is_none());
+}
+
+#[path = "catalog_auth_tests.rs"]
+mod catalog_auth;
+
+#[path = "openrouter_tests_additional_tests.rs"]
+mod additional_cache_breakpoint_preserves_shared_payload_when_already_marked;

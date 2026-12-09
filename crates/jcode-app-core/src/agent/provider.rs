@@ -30,7 +30,133 @@ impl Agent {
     }
 
     pub fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
-        self.provider.model_routes()
+        let mut routes = self.provider.model_routes();
+        crate::model_usage::enrich_routes(&mut routes);
+        routes
+    }
+
+    pub(super) fn begin_model_usage_turn(&mut self, message_id: &str) {
+        self.session.model_usage_turn_id = Some(format!("{}:{}", self.session.id, message_id));
+    }
+
+    pub(super) fn model_usage_turn_id(&mut self) -> String {
+        if let Some(id) = &self.session.model_usage_turn_id {
+            return id.clone();
+        }
+        // Old sessions and direct loop callers have no durable anchor yet.
+        // Internal reminders and tool-result rows do not start a logical turn.
+        let message_id = self
+            .session
+            .visible_conversation_messages()
+            .into_iter()
+            .rev()
+            .find(|message| {
+                message.role == Role::User
+                    && message.content.iter().any(|block| {
+                        matches!(block, ContentBlock::Text { text, .. }
+                    if !text.trim().is_empty() && !text.starts_with("[System reminder:"))
+                            || matches!(block, ContentBlock::Image { .. })
+                    })
+            })
+            .map(|message| message.id.clone())
+            .unwrap_or_else(|| "initial".to_string());
+        self.begin_model_usage_turn(&message_id);
+        self.session.model_usage_turn_id.clone().unwrap()
+    }
+
+    pub(super) fn sync_bound_account_route(&mut self) {
+        let Some(label) = self.provider.oauth_account_label() else {
+            return;
+        };
+        if self
+            .session
+            .route_api_method
+            .as_deref()
+            .and_then(jcode_provider_core::oauth_account_label)
+            .is_some_and(|selected| selected != label)
+        {
+            logging::warn(
+                "Refusing to replace an explicit saved-account route with a different observed account",
+            );
+            return;
+        }
+        let method = match self.provider.name().to_ascii_lowercase().as_str() {
+            "openai" => "openai-oauth",
+            "claude" | "anthropic" => "claude-oauth",
+            _ => return,
+        };
+        let route = format!("{method}@{label}");
+        if self.session.route_api_method.as_deref() == Some(route.as_str()) {
+            return;
+        }
+        self.session.route_api_method = Some(route);
+        self.session.provider_key = Some(method.to_string());
+        self.session.model = Some(self.provider_model());
+        self.persist_session_best_effort("observed saved account route");
+    }
+
+    pub(super) fn record_failed_account_route(&mut self, error: &str) {
+        self.sync_bound_account_route();
+        if !jcode_provider_core::classify_failover_error_message(error)
+            .should_mark_provider_unavailable()
+        {
+            return;
+        }
+        let provider = self.provider.name().to_ascii_lowercase();
+        let provider = match provider.as_str() {
+            "openai" => "openai",
+            "claude" | "anthropic" => "claude",
+            "antigravity" => "antigravity",
+            "copilot" => "copilot",
+            "gemini" => "gemini",
+            "cursor" => "cursor",
+            "bedrock" => "bedrock",
+            "openrouter" => "openrouter",
+            _ => return,
+        };
+        let label = self.provider.oauth_account_label();
+        let (key, label) = match (
+            provider,
+            self.provider.active_resolved_credential(),
+            label.as_deref(),
+        ) {
+            (
+                "openai" | "claude",
+                Some(jcode_provider_core::ResolvedCredential::Oauth),
+                Some(label),
+            ) => (provider, Some(label)),
+            ("openai", Some(jcode_provider_core::ResolvedCredential::ApiKey), _) => {
+                ("openai-api", None)
+            }
+            ("claude", Some(jcode_provider_core::ResolvedCredential::ApiKey), _) => {
+                ("anthropic-api", None)
+            }
+            ("openai" | "claude", _, _) => return,
+            (single, _, _) => (single, None),
+        };
+        if crate::provider::provider_unavailability_detail_for_account_label(key, label).is_none() {
+            crate::provider::record_provider_unavailable_for_account_label(key, label, error);
+        }
+    }
+
+    pub(super) fn record_model_turn_usage(&mut self, turn_id: &str) {
+        self.sync_bound_account_route();
+        if self.session.is_debug {
+            return;
+        }
+        let Some(mut route) = crate::model_usage::serving_route(
+            self.provider.as_ref(),
+            self.session.route_api_method.as_deref(),
+        ) else {
+            return;
+        };
+        match crate::model_usage::record_turn(turn_id, &route) {
+            Ok(usage) => {
+                route.usage = Some(usage);
+                Bus::global().publish(BusEvent::ModelUsageUpdated(route));
+            }
+            Err(error) => logging::warn(&format!("Could not record model turn usage: {error}")),
+        }
     }
 
     pub fn model_catalog_snapshot(&self) -> jcode_provider_core::ModelCatalogSnapshot {
@@ -57,14 +183,48 @@ impl Agent {
         Ok(())
     }
 
+    /// Resolve the current model window and live global/session ceiling.
+    pub async fn effective_context_budget(&self) -> usize {
+        let compaction = self.registry.compaction();
+        let mut manager = compaction.write().await;
+        manager.set_budget_for_provider(self.provider.context_window(), self.provider.name());
+        manager.token_budget()
+    }
+
+    /// Set this session's compaction ceiling without changing daemon config.
+    pub async fn set_context_cap(&mut self, max_context_tokens: Option<usize>) -> Result<usize> {
+        let cap = max_context_tokens.filter(|cap| *cap > 0);
+        let compaction = self.registry.compaction();
+        let mut manager = compaction.write().await;
+        let previous = self.session.context_cap;
+        self.session.context_cap = cap;
+        if let Err(error) = self.persist_session_now() {
+            self.session.context_cap = previous;
+            return Err(error);
+        }
+        manager.set_context_cap_override(cap);
+        manager.set_budget_for_provider(self.provider.context_window(), self.provider.name());
+        Ok(manager.token_budget())
+    }
+
     fn refresh_compaction_budget(&self) {
         let compaction = self.registry.compaction();
         match compaction.try_write() {
-            Ok(mut manager) => manager.set_budget(self.provider.context_window()),
+            Ok(mut manager) => manager
+                .set_budget_for_provider(self.provider.context_window(), self.provider.name()),
             Err(_) => crate::logging::warn(
                 "Could not refresh compaction token budget after provider change: compaction manager is busy",
             ),
         }
+    }
+
+    /// The context window the server resolves for the active route.
+    ///
+    /// Sent to clients on `ModelChanged` so a remote panel does not have to
+    /// derive it from its own inert provider, which carries no model catalog and
+    /// therefore always answers the generic default.
+    pub fn provider_context_window(&self) -> usize {
+        self.provider.context_window()
     }
 
     #[cfg(test)]
@@ -141,6 +301,25 @@ impl Agent {
                 self.provider.name(),
                 self.session.provider_key.as_deref(),
             );
+        if self.provider.name().eq_ignore_ascii_case("antigravity") {
+            self.session.route_api_method = Some("acp".into());
+        } else if let Some(method) = self.provider.active_route_api_method() {
+            self.session.route_api_method = Some(method);
+        } else if let Some(label) = self.provider.oauth_account_label() {
+            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
+                "openai-oauth"
+            } else {
+                "claude-oauth"
+            };
+            self.session.route_api_method = Some(format!("{method}@{label}"));
+        } else if self
+            .session
+            .route_api_method
+            .as_deref()
+            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
+        {
+            self.session.route_api_method = None;
+        }
         self.session.model = Some(self.provider_model());
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
@@ -160,6 +339,7 @@ impl Agent {
 
     pub fn restore_reasoning_effort_from_session(&mut self) {
         if let Some(effort) = self.session.reasoning_effort.clone() {
+            self.reasoning_effort_user_override = true;
             if let Err(e) = self.provider.set_reasoning_effort(&effort) {
                 crate::logging::error(&format!(
                     "Failed to restore session reasoning effort '{}': {}",
@@ -167,8 +347,10 @@ impl Agent {
                 ));
             }
         } else {
+            self.reasoning_effort_user_override = false;
             self.session.reasoning_effort = self.provider.reasoning_effort();
         }
+        self.jarvis_default_effort_applied = false;
         // Mirror the effort into the deadlock-free side-table so server handlers
         // (e.g. the swarm seed handler) can learn this session's effort without
         // taking the agent lock.
@@ -178,15 +360,65 @@ impl Agent {
         );
     }
 
+    /// Default Jarvis root sessions to `none` reasoning effort for low-latency
+    /// voice interaction, while preserving any explicit user or session override.
+    pub(crate) fn apply_jarvis_default_reasoning_effort(&mut self) -> Option<Option<String>> {
+        if self.reasoning_effort_user_override || self.jarvis_default_effort_applied {
+            return None;
+        }
+        let config = crate::tool::sdk::config(self.session_id())?;
+        if !self.is_jarvis_root(&config) {
+            return None;
+        }
+        self.jarvis_default_effort_applied = true;
+        if self.provider.reasoning_effort().as_deref() == Some("none") {
+            return None;
+        }
+        match self.provider.set_reasoning_effort("none") {
+            Ok(()) => {
+                let current = self.provider.reasoning_effort();
+                self.session.reasoning_effort = current.clone();
+                crate::session_effort::record_session_effort(&self.session.id, current.as_deref());
+                self.log_env_snapshot("jarvis_default_reasoning_effort");
+                Some(current)
+            }
+            Err(e) => {
+                crate::logging::debug(&format!(
+                    "Skipping Jarvis default reasoning effort 'none' for {}: {}",
+                    self.provider.model(),
+                    e
+                ));
+                None
+            }
+        }
+    }
+
     pub fn set_reasoning_effort(&mut self, effort: &str) -> Result<Option<String>> {
+        let prev_model = self.provider.model();
         self.provider.set_reasoning_effort(effort)?;
+        self.reasoning_effort_user_override = true;
         let current = self.provider.reasoning_effort();
         self.session.reasoning_effort = current.clone();
+        let new_model = self.provider.model();
+        if new_model != prev_model {
+            self.session.model = Some(self.provider_model());
+            let event = crate::provider::ProviderStateEvent::selected_model(
+                crate::provider::ProviderModelSelectionSource::User,
+                new_model,
+            );
+            self.provider_runtime_state.apply(event);
+            self.refresh_compaction_budget();
+        }
         // Keep the side-table in sync (see `restore_reasoning_effort_from_session`).
         crate::session_effort::record_session_effort(&self.session.id, current.as_deref());
         self.log_env_snapshot("set_reasoning_effort");
         self.session.save()?;
         Ok(current)
+    }
+
+    pub fn set_agent_model_override(&mut self, target: &str, model: Option<String>) -> Result<()> {
+        self.session.save_prepared()?;
+        self.session.set_agent_model_override(target, model)
     }
 
     pub fn subagent_model(&self) -> Option<String> {
@@ -209,6 +441,17 @@ impl Agent {
     /// swarm agents inherit this so they reconstruct the coordinator's exact
     /// auth route instead of falling back to the config default.
     pub fn session_route_api_method(&self) -> Option<String> {
+        if let Some(method) = self.provider.active_route_api_method() {
+            return Some(method);
+        }
+        if let Some(label) = self.provider.oauth_account_label() {
+            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
+                "openai-oauth"
+            } else {
+                "claude-oauth"
+            };
+            return Some(format!("{method}@{label}"));
+        }
         self.session.route_api_method.clone()
     }
 
@@ -224,11 +467,36 @@ impl Agent {
         self.session.provider_key = provider_key;
     }
 
+    /// Persist the session immediately, including a fresh one with no
+    /// messages, so other processes can load it by id.
+    pub fn persist_session_now(&mut self) -> Result<()> {
+        self.session.save_prepared()
+    }
+
+    /// Bookmark or unbookmark the session, returning the effective label.
+    pub fn set_session_saved(
+        &mut self,
+        saved: bool,
+        label: Option<String>,
+    ) -> Result<Option<String>> {
+        if saved {
+            self.session.mark_saved(label);
+        } else {
+            self.session.unmark_saved();
+        }
+        self.session.save()?;
+        Ok(self.session.save_label.clone())
+    }
+
     pub fn rename_session_title(&mut self, title: Option<String>) -> Result<String> {
         self.session.rename_title(title);
         self.log_env_snapshot("rename_session");
         self.session.save()?;
         Ok(self.session.display_title_or_name().to_string())
+    }
+
+    pub fn session_display_title_or_name(&self) -> String {
+        self.session.display_title_or_name().to_string()
     }
 
     pub fn autoreview_enabled(&self) -> Option<bool> {
@@ -257,6 +525,15 @@ impl Agent {
     pub fn set_working_dir(&mut self, dir: &str) {
         if self.session.working_dir.as_deref() == Some(dir) {
             return;
+        }
+        if self.session.original_working_dir.is_none()
+            && self
+                .session
+                .messages
+                .iter()
+                .any(|message| message.role == Role::User)
+        {
+            self.session.original_working_dir = self.session.working_dir.clone();
         }
         self.session.working_dir = Some(dir.to_string());
         self.refresh_agents_md_snapshot();

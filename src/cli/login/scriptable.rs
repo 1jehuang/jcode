@@ -17,6 +17,10 @@ pub(super) fn auto_scriptable_flow_reason(
             | LoginProviderTarget::Antigravity
             | LoginProviderTarget::Google
             | LoginProviderTarget::Copilot
+    ) || matches!(
+        provider.target,
+        LoginProviderTarget::OpenAiCompatible(profile)
+            if profile.id == crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id
     );
     if !supports_scriptable {
         return None;
@@ -36,7 +40,21 @@ pub(super) async fn run_scriptable_login_provider(
     account_label: Option<&str>,
     options: &LoginOptions,
 ) -> Result<LoginFlowOutcome> {
-    if options.print_auth_url {
+    // `--device-code` on its own: show the code, then wait for approval here.
+    if options.device_code && !options.print_auth_url && !options.complete {
+        anyhow::ensure!(
+            provider.target == LoginProviderTarget::OpenAi,
+            "--device-code is only supported for OpenAI."
+        );
+        start_scriptable_login(provider, account_label, options).await?;
+        if !options.json {
+            eprintln!("Waiting for you to approve the code...");
+        }
+        return complete_scriptable_openai_device_login(provider.id, options).await;
+    }
+    if options.print_auth_url
+        || (options.flow_id.is_some() && !options.complete && !options.has_provided_input())
+    {
         return start_scriptable_login(provider, account_label, options).await;
     }
 
@@ -60,7 +78,8 @@ pub(super) async fn run_automatic_google_login(
     let tier = options
         .google_access_tier
         .unwrap_or(auth::google::GmailAccessTier::Full);
-    let tokens = auth::google::login(tier, options.no_browser).await?;
+    let services = default_google_services(options);
+    let tokens = auth::google::login(&services, tier, options.no_browser).await?;
     let credentials_path = auth::google::credentials_path()?;
     let tokens_path = auth::google::tokens_path()?;
 
@@ -75,11 +94,14 @@ pub(super) async fn run_automatic_google_login(
         },
     )?;
     if !options.json {
-        eprintln!("\nGmail setup complete!");
+        eprintln!("\nGoogle setup complete!");
         if let Some(email) = tokens.email {
             eprintln!("Account: {}", email);
         }
-        eprintln!("Access tier: {}", tokens.tier.label());
+        eprintln!(
+            "Services: {}",
+            auth::google::describe_services(&tokens.services, tokens.tier)
+        );
         eprintln!("Tokens saved to {}", tokens_path.display());
     }
     crate::telemetry::record_auth_success(provider_id, "oauth");
@@ -112,6 +134,23 @@ pub(super) async fn start_scriptable_login(
                     redirect_uri: String::new(),
                 }
                 .default_expires_at_ms(),
+            )
+        }
+        LoginProviderTarget::OpenAi if options.device_code => {
+            let label = auth::codex::login_target_label(account_label)?;
+            let device = auth::oauth::start_openai_device_login().await?;
+            let auth_url = device.verification_url.clone();
+            let user_code = device.user_code.clone();
+            let expires_at_ms = device.expires_at_ms;
+            (
+                PendingScriptableLogin::OpenaiDevice {
+                    account_label: label,
+                    device,
+                },
+                auth_url,
+                "complete",
+                Some(user_code),
+                expires_at_ms,
             )
         }
         LoginProviderTarget::OpenAi => {
@@ -165,25 +204,8 @@ pub(super) async fn start_scriptable_login(
             )
         }
         LoginProviderTarget::Antigravity => {
-            let (verifier, challenge) = auth::oauth::generate_pkce_public();
-            let state = auth::oauth::generate_state_public();
-            let redirect_uri = auth::antigravity::redirect_uri(auth::antigravity::DEFAULT_PORT);
-            let auth_url = auth::antigravity::build_auth_url(&redirect_uri, &challenge, &state)?;
-            (
-                PendingScriptableLogin::Antigravity {
-                    verifier,
-                    state,
-                    redirect_uri,
-                },
-                auth_url,
-                "callback_url",
-                None,
-                PendingScriptableLogin::Antigravity {
-                    verifier: String::new(),
-                    state: String::new(),
-                    redirect_uri: String::new(),
-                }
-                .default_expires_at_ms(),
+            anyhow::bail!(
+                "Antigravity ACP does not support --print-auth-url or scriptable OAuth completion. Run `jcode login --provider antigravity` or `agy acp --login` interactively."
             )
         }
         LoginProviderTarget::Google => {
@@ -193,17 +215,25 @@ pub(super) async fn start_scriptable_login(
             let tier = options
                 .google_access_tier
                 .unwrap_or(auth::google::GmailAccessTier::Full);
+            let services = default_google_services(options);
             let (verifier, challenge) = auth::oauth::generate_pkce_public();
             let state = auth::oauth::generate_state_public();
             let redirect_uri = format!("http://127.0.0.1:{}", auth::google::DEFAULT_PORT);
-            let auth_url =
-                auth::google::build_auth_url(&creds, tier, &redirect_uri, &challenge, &state);
+            let auth_url = auth::google::build_auth_url(
+                &creds,
+                &services,
+                tier,
+                &redirect_uri,
+                &challenge,
+                &state,
+            );
             (
                 PendingScriptableLogin::Google {
                     verifier,
                     state,
                     redirect_uri,
                     tier,
+                    services: services.clone(),
                 },
                 auth_url,
                 "callback_url",
@@ -213,6 +243,7 @@ pub(super) async fn start_scriptable_login(
                     state: String::new(),
                     redirect_uri: String::new(),
                     tier,
+                    services,
                 }
                 .default_expires_at_ms(),
             )
@@ -233,20 +264,48 @@ pub(super) async fn start_scriptable_login(
                 current_time_ms() + (device_resp.expires_in as i64 * 1000),
             )
         }
+        LoginProviderTarget::OpenAiCompatible(profile)
+            if profile.id == crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id =>
+        {
+            crate::auth::muse::ensure_enabled()?;
+            if !options.json {
+                eprintln!("{}", crate::auth::muse::experimental_warning_message());
+            }
+            let client = crate::auth::muse::http_client()?;
+            let challenge = crate::auth::muse::begin_login(&client).await?;
+            let auth_url = challenge
+                .verification_uri_complete
+                .clone()
+                .unwrap_or_else(|| challenge.verification_uri.clone());
+            let interval = u64::try_from(challenge.interval).unwrap_or(5).max(1);
+            let expires_in_ms = i64::try_from(challenge.expires_in).unwrap_or(1800).max(60) * 1000;
+            (
+                PendingScriptableLogin::MuseSubscription {
+                    device_code: challenge.device_code.clone(),
+                    user_code: challenge.user_code.clone(),
+                    verification_uri: challenge.verification_uri.clone(),
+                    interval,
+                },
+                auth_url,
+                "complete",
+                Some(challenge.user_code),
+                current_time_ms() + expires_in_ms,
+            )
+        }
         _ => {
             anyhow::bail!(
-                "`--print-auth-url` is currently supported for: claude, openai, gemini, antigravity, google, copilot."
+                "`--print-auth-url` is currently supported for: claude, openai, gemini, google, copilot, muse-subscription."
             )
         }
     };
 
-    let pending_path = pending.pending_path()?;
+    let pending_path = pending.pending_path(options.flow_id.as_deref())?;
     cleanup_stale_pending_login_files()?;
     let record = PendingScriptableLoginRecord {
         expires_at_ms,
         login: pending,
     };
-    crate::storage::write_json_secret(&pending_path, &record)?;
+    persist_pending_login(&pending_path, &record, options.flow_id.is_some())?;
     emit_scriptable_auth_prompt(
         provider.id,
         &auth_url,
@@ -255,7 +314,21 @@ pub(super) async fn start_scriptable_login(
         user_code.as_deref(),
         expires_at_ms,
         options.json,
+        options.flow_id.as_deref(),
     )?;
+    // Browserless CLI login routes here rather than through the interactive
+    // provider functions. Keep stdout machine-readable and never add a QR to
+    // JSON output, but offer it on stderr for human-readable headless login.
+    if !options.json
+        && let Some(qr) = jcode_terminal_prompt::qr::indented_section(
+            &auth_url,
+            "Scan this QR on another device to sign in:",
+            "    ",
+            auth::browser_suppressed(options.no_browser),
+        )
+    {
+        eprintln!("{qr}");
+    }
     Ok(LoginFlowOutcome::Deferred)
 }
 
@@ -276,6 +349,9 @@ pub(super) async fn complete_scriptable_login(
             complete_scriptable_claude_login(provider.id, options, require_scriptable_input(input)?)
                 .await
         }
+        LoginProviderTarget::OpenAi if options.complete && input.is_none() => {
+            complete_scriptable_openai_device_login(provider.id, options).await
+        }
         LoginProviderTarget::OpenAi => {
             complete_scriptable_openai_login(provider.id, options, require_scriptable_input(input)?)
                 .await
@@ -285,12 +361,9 @@ pub(super) async fn complete_scriptable_login(
                 .await
         }
         LoginProviderTarget::Antigravity => {
-            complete_scriptable_antigravity_login(
-                provider.id,
-                options,
-                require_scriptable_input(input)?,
+            anyhow::bail!(
+                "Antigravity ACP does not support scriptable OAuth completion. Run `jcode login --provider antigravity` or `agy acp --login` interactively."
             )
-            .await
         }
         LoginProviderTarget::Google => {
             complete_scriptable_google_login(provider.id, options, require_scriptable_input(input)?)
@@ -307,8 +380,21 @@ pub(super) async fn complete_scriptable_login(
             }
             complete_scriptable_copilot_login(provider.id, options).await
         }
+        LoginProviderTarget::OpenAiCompatible(profile)
+            if profile.id == crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id =>
+        {
+            if input.is_some() {
+                anyhow::bail!(
+                    "Muse subscription completion uses `--complete` and does not accept --callback-url or --auth-code."
+                )
+            }
+            if !options.complete {
+                anyhow::bail!("Muse subscription completion requires `--complete`.")
+            }
+            complete_scriptable_muse_subscription_login(provider.id, options).await
+        }
         _ => anyhow::bail!(
-            "Scriptable completion is currently supported for: claude, openai, gemini, antigravity, google, copilot."
+            "Scriptable completion is currently supported for: claude, openai, gemini, google, copilot, muse-subscription."
         ),
     }
 }
@@ -318,7 +404,7 @@ pub(super) async fn complete_scriptable_claude_login(
     options: &LoginOptions,
     input: ProvidedAuthInput,
 ) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("claude")?;
+    let pending_path = pending_login_path("claude", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Claude {
         account_label,
         verifier,
@@ -366,12 +452,47 @@ pub(super) async fn complete_scriptable_claude_login(
     Ok(LoginFlowOutcome::Completed)
 }
 
+pub(super) async fn complete_scriptable_openai_device_login(
+    provider_id: &str,
+    options: &LoginOptions,
+) -> Result<LoginFlowOutcome> {
+    let pending_path = pending_login_path("openai", options.flow_id.as_deref())?;
+    let PendingScriptableLogin::OpenaiDevice {
+        account_label,
+        device,
+    } = load_pending_login(&pending_path, "openai")?
+    else {
+        anyhow::bail!(
+            "No pending OpenAI device-code login. Start one with `jcode login --provider openai --device-code --print-auth-url`, or finish a browser login with --callback-url."
+        );
+    };
+    let tokens = auth::oauth::finish_openai_device_login(&device).await?;
+    auth::oauth::save_openai_tokens_for_account(&tokens, &account_label)?;
+    clear_pending_login(&pending_path);
+    crate::telemetry::record_auth_success(provider_id, "oauth_device_code");
+    let credentials_path = crate::storage::jcode_dir()?.join("openai-auth.json");
+    emit_scriptable_auth_success(
+        options.json,
+        ScriptableAuthSuccess {
+            status: "authenticated",
+            provider: provider_id.to_string(),
+            account_label: Some(account_label.clone()),
+            credentials_path: Some(credentials_path.display().to_string()),
+            email: None,
+        },
+    )?;
+    if !options.json {
+        eprintln!("Successfully logged in to OpenAI (account '{account_label}').");
+    }
+    Ok(LoginFlowOutcome::Completed)
+}
+
 pub(super) async fn complete_scriptable_openai_login(
     provider_id: &str,
     options: &LoginOptions,
     input: ProvidedAuthInput,
 ) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("openai")?;
+    let pending_path = pending_login_path("openai", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Openai {
         account_label,
         verifier,
@@ -426,7 +547,7 @@ pub(super) async fn complete_scriptable_gemini_login(
     options: &LoginOptions,
     input: ProvidedAuthInput,
 ) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("gemini")?;
+    let pending_path = pending_login_path("gemini", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Gemini {
         verifier,
         redirect_uri,
@@ -464,73 +585,18 @@ pub(super) async fn complete_scriptable_gemini_login(
     Ok(LoginFlowOutcome::Completed)
 }
 
-pub(super) async fn complete_scriptable_antigravity_login(
-    provider_id: &str,
-    options: &LoginOptions,
-    input: ProvidedAuthInput,
-) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("antigravity")?;
-    let PendingScriptableLogin::Antigravity {
-        verifier,
-        state,
-        redirect_uri,
-    } = load_pending_login(&pending_path, "antigravity")?
-    else {
-        anyhow::bail!("Pending Antigravity login state is invalid.");
-    };
-
-    let callback_input = match input {
-        ProvidedAuthInput::CallbackUrl(value) => value,
-        ProvidedAuthInput::AuthCode(_) => {
-            anyhow::bail!("Antigravity completion requires --callback-url.")
-        }
-    };
-    let tokens = auth::antigravity::exchange_callback_input(
-        &verifier,
-        &callback_input,
-        Some(&state),
-        &redirect_uri,
-    )
-    .await?;
-    clear_pending_login(&pending_path);
-    crate::telemetry::record_auth_success(provider_id, "oauth");
-    emit_scriptable_auth_success(
-        options.json,
-        ScriptableAuthSuccess {
-            status: "authenticated",
-            provider: provider_id.to_string(),
-            account_label: None,
-            credentials_path: Some(auth::antigravity::tokens_path()?.display().to_string()),
-            email: tokens.email.clone(),
-        },
-    )?;
-    if !options.json {
-        eprintln!("Successfully logged in to Antigravity!");
-        eprintln!(
-            "Tokens saved to {}",
-            auth::antigravity::tokens_path()?.display()
-        );
-        if let Some(email) = tokens.email.as_deref() {
-            eprintln!("Google account: {}", email);
-        }
-        if let Some(project_id) = tokens.project_id.as_deref() {
-            eprintln!("Resolved Antigravity project: {}", project_id);
-        }
-    }
-    Ok(LoginFlowOutcome::Completed)
-}
-
 pub(super) async fn complete_scriptable_google_login(
     provider_id: &str,
     options: &LoginOptions,
     input: ProvidedAuthInput,
 ) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("google")?;
+    let pending_path = pending_login_path("google", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Google {
         verifier,
         state,
         redirect_uri,
         tier,
+        services,
     } = load_pending_login(&pending_path, "google")?
     else {
         anyhow::bail!("Pending Google login state is invalid.");
@@ -551,6 +617,7 @@ pub(super) async fn complete_scriptable_google_login(
         &callback_input,
         &state,
         &redirect_uri,
+        &services,
         tier,
     )
     .await?;
@@ -567,12 +634,62 @@ pub(super) async fn complete_scriptable_google_login(
         },
     )?;
     if !options.json {
-        eprintln!("Successfully logged in to Google/Gmail!");
+        eprintln!("Successfully logged in to Google!");
         if let Some(email) = tokens.email.as_deref() {
             eprintln!("Account: {}", email);
         }
-        eprintln!("Access tier: {}", tokens.tier.label());
+        eprintln!(
+            "Services: {}",
+            auth::google::describe_services(&tokens.services, tokens.tier)
+        );
         eprintln!("Tokens saved to {}", auth::google::tokens_path()?.display());
+    }
+    Ok(LoginFlowOutcome::Completed)
+}
+
+pub(super) async fn complete_scriptable_muse_subscription_login(
+    provider_id: &str,
+    options: &LoginOptions,
+) -> Result<LoginFlowOutcome> {
+    auth::muse::ensure_enabled()?;
+    let pending_path = pending_login_path("muse-subscription", options.flow_id.as_deref())?;
+    let PendingScriptableLogin::MuseSubscription {
+        device_code,
+        interval,
+        ..
+    } = load_pending_login(&pending_path, "muse-subscription")?
+    else {
+        anyhow::bail!("Pending Muse subscription login state is invalid.");
+    };
+
+    let client = crate::auth::muse::http_client()?;
+    let credentials = super::device_login::poll_muse_subscription_until_decided_by_code(
+        &client,
+        &device_code,
+        interval,
+    )
+    .await?;
+
+    let _lock = lock_pending_login(&pending_path)?;
+    confirm_live_muse_subscription_flow(&pending_path, &device_code)?;
+    auth::muse::save_credentials(&credentials)?;
+    clear_pending_login(&pending_path);
+    drop(_lock);
+
+    crate::telemetry::record_auth_success(provider_id, "oauth_device_code");
+    emit_scriptable_auth_success(
+        options.json,
+        ScriptableAuthSuccess {
+            status: "authenticated",
+            provider: provider_id.to_string(),
+            account_label: None,
+            credentials_path: Some(auth::muse::credentials_path()?.display().to_string()),
+            email: None,
+        },
+    )?;
+    if !options.json {
+        eprintln!("Muse subscription login complete.");
+        eprintln!("Saved at {}", auth::muse::credentials_path()?.display());
     }
     Ok(LoginFlowOutcome::Completed)
 }
@@ -581,7 +698,7 @@ pub(super) async fn complete_scriptable_copilot_login(
     provider_id: &str,
     options: &LoginOptions,
 ) -> Result<LoginFlowOutcome> {
-    let pending_path = pending_login_path("copilot")?;
+    let pending_path = pending_login_path("copilot", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Copilot {
         device_code,
         interval,
@@ -616,10 +733,169 @@ pub(super) async fn complete_scriptable_copilot_login(
     Ok(LoginFlowOutcome::Completed)
 }
 
-pub(super) fn pending_login_path(key: &str) -> Result<PathBuf> {
-    Ok(crate::storage::jcode_dir()?
-        .join("pending-login")
-        .join(format!("{key}.json")))
+pub(super) fn pending_login_path(key: &str, flow_id: Option<&str>) -> Result<PathBuf> {
+    pending_login_path_in(&pending_login_dir()?, key, flow_id)
+}
+
+pub(super) fn pending_login_path_in(
+    dir: &Path,
+    key: &str,
+    flow_id: Option<&str>,
+) -> Result<PathBuf> {
+    anyhow::ensure!(
+        matches!(
+            key,
+            "claude"
+                | "openai"
+                | "gemini"
+                | "antigravity"
+                | "google"
+                | "copilot"
+                | "muse-subscription"
+        ),
+        "Unsupported scriptable login provider."
+    );
+    let dir = match flow_id {
+        Some(flow_id) => {
+            parse_login_flow_id(flow_id).map_err(anyhow::Error::msg)?;
+            dir.join("flows").join(flow_id)
+        }
+        None => dir.to_path_buf(),
+    };
+    Ok(dir.join(format!("{key}.json")))
+}
+
+pub(super) fn cancel_scriptable_login(
+    provider: LoginProviderDescriptor,
+    options: &LoginOptions,
+) -> Result<()> {
+    let flow_id = options
+        .flow_id
+        .as_deref()
+        .context("--cancel requires --flow-id.")?;
+    let key = match provider.target {
+        LoginProviderTarget::Claude => "claude",
+        LoginProviderTarget::OpenAi => "openai",
+        LoginProviderTarget::Gemini => "gemini",
+        LoginProviderTarget::Antigravity => "antigravity",
+        LoginProviderTarget::Google => "google",
+        LoginProviderTarget::Copilot => "copilot",
+        LoginProviderTarget::OpenAiCompatible(profile)
+            if profile.id == crate::provider_catalog::MUSE_SUBSCRIPTION_PROFILE.id =>
+        {
+            "muse-subscription"
+        }
+        _ => anyhow::bail!("This provider does not support scriptable login cancellation."),
+    };
+    let path = pending_login_path(key, Some(flow_id))?;
+    cancel_scoped_pending_login(&path)?;
+    if options.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "status": "cancelled", "provider": provider.id, "flow_id": flow_id
+            })
+        );
+    } else {
+        eprintln!("Cancelled pending {} login flow {}.", provider.id, flow_id);
+    }
+    Ok(())
+}
+
+pub(super) fn cancel_pending_login(path: &Path) -> Result<()> {
+    // Do not sweep expired files or touch credential stores during cancellation.
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("Failed to cancel pending login flow"),
+    }
+}
+
+const CANCELLED_FLOW_TTL_MS: i64 = 30 * 60 * 1000;
+
+pub(super) fn lock_pending_login(path: &Path) -> Result<std::fs::File> {
+    let parent = path.parent().context("Pending login path has no parent")?;
+    crate::storage::ensure_dir(parent)?;
+    let lock_path = path.with_extension("lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&lock_path)
+        .context("Failed to open pending login lock")?;
+    crate::storage::harden_secret_file_permissions(&lock_path);
+    file.lock().context("Failed to lock pending login flow")?;
+    // Keep the lock inode stable. Removing it could split simultaneous waiters.
+    Ok(file)
+}
+
+pub(super) fn check_cancellation_marker(path: &Path) -> Result<()> {
+    let marker = path.with_extension("cancelled");
+    match std::fs::read_to_string(&marker) {
+        Ok(data) => {
+            let expires_at_ms: i64 =
+                serde_json::from_str(&data).context("Invalid pending login cancellation marker")?;
+            if expires_at_ms > current_time_ms() {
+                anyhow::bail!("This login flow was cancelled. Start a new login.");
+            }
+            std::fs::remove_file(&marker).context("Failed to expire login cancellation marker")?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("Failed to read login cancellation marker"),
+    }
+}
+
+pub(super) fn confirm_live_muse_subscription_flow(
+    path: &Path,
+    expected_device_code: &str,
+) -> Result<()> {
+    check_cancellation_marker(path)?;
+    if !path.exists() {
+        anyhow::bail!("This login flow was cancelled. Start a new login.");
+    }
+    let login = load_pending_login(path, "muse-subscription")
+        .map_err(|_| anyhow::anyhow!("This login flow was cancelled. Start a new login."))?;
+    match login {
+        PendingScriptableLogin::MuseSubscription { device_code, .. }
+            if device_code == expected_device_code =>
+        {
+            Ok(())
+        }
+        _ => anyhow::bail!("This login flow was cancelled. Start a new login."),
+    }
+}
+
+pub(super) fn persist_pending_login(
+    path: &Path,
+    record: &PendingScriptableLoginRecord,
+    scoped: bool,
+) -> Result<()> {
+    if !scoped {
+        return crate::storage::write_json_secret(path, record);
+    }
+    let _lock = lock_pending_login(path)?;
+    check_cancellation_marker(path)?;
+    anyhow::ensure!(
+        record.expires_at_ms > current_time_ms(),
+        "Pending login flow expired before it could be saved."
+    );
+    crate::storage::write_json_secret(path, record)
+}
+
+pub(super) fn cancel_scoped_pending_login(path: &Path) -> Result<()> {
+    let _lock = lock_pending_login(path)?;
+    // No secret data: the marker only fences late begin writers for the flow TTL.
+    // Cancellation intentionally does not roll back credentials already exchanged.
+    crate::storage::write_json_secret(
+        &path.with_extension("cancelled"),
+        &(current_time_ms() + CANCELLED_FLOW_TTL_MS),
+    )?;
+    cancel_pending_login(path)
 }
 
 pub(super) fn pending_login_dir() -> Result<PathBuf> {
@@ -632,7 +908,8 @@ pub(super) fn require_scriptable_input(
     input.ok_or_else(|| anyhow::anyhow!("No scriptable auth input was provided."))
 }
 
-pub(super) fn load_pending_login(path: &PathBuf, provider: &str) -> Result<PendingScriptableLogin> {
+pub(super) fn load_pending_login(path: &Path, provider: &str) -> Result<PendingScriptableLogin> {
+    check_cancellation_marker(path)?;
     if !path.exists() {
         anyhow::bail!(
             "No pending {} login state found. Run `jcode login --provider {} --print-auth-url` first.",
@@ -671,7 +948,7 @@ pub(super) fn load_pending_login(path: &PathBuf, provider: &str) -> Result<Pendi
     Ok(login)
 }
 
-pub(super) fn clear_pending_login(path: &PathBuf) {
+pub(super) fn clear_pending_login(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
@@ -722,6 +999,8 @@ pub(super) fn resolve_auth_input(value: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+// Single caller; the fields map 1:1 onto the emitted prompt payload.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_scriptable_auth_prompt(
     provider: &str,
     auth_url: &str,
@@ -730,8 +1009,9 @@ pub(super) fn emit_scriptable_auth_prompt(
     user_code: Option<&str>,
     expires_at_ms: i64,
     json: bool,
+    flow_id: Option<&str>,
 ) -> Result<()> {
-    let resume_command = scriptable_resume_command(provider, input_kind);
+    let resume_command = scriptable_resume_command(provider, input_kind, flow_id);
     let prompt = ScriptableAuthPrompt {
         status: "pending",
         provider: provider.to_string(),
@@ -760,7 +1040,15 @@ pub(super) fn emit_scriptable_auth_prompt(
     Ok(())
 }
 
-pub(super) fn scriptable_resume_command(provider: &str, input_kind: &str) -> String {
+pub(super) fn scriptable_resume_command(
+    provider: &str,
+    input_kind: &str,
+    flow_id: Option<&str>,
+) -> String {
+    let provider = match flow_id {
+        Some(flow_id) => format!("{provider} --flow-id {flow_id}"),
+        None => provider.to_string(),
+    };
     match input_kind {
         "callback_url" => {
             format!(

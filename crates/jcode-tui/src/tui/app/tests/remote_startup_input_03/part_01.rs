@@ -1,4 +1,20 @@
 #[test]
+fn test_build_turn_footer_prices_subscription_without_recording_spend() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+    app.streaming.streaming_output_tokens = 1_000;
+    assert!(
+        app.build_turn_footer(None)
+            .unwrap()
+            .ends_with("≈$0.0150 at API rates")
+    );
+    assert_eq!(app.cost.total_cost, 0.0);
+}
+
+#[test]
 fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
     let mut app = create_test_app();
     app.streaming.streaming_input_tokens = 210_000;
@@ -17,10 +33,7 @@ fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
         "unexpected footer: {footer}"
     );
     assert!(footer.contains(" tps"), "unexpected footer: {footer}");
-    assert!(
-        footer.ends_with("↑210k ↓440"),
-        "unexpected footer: {footer}"
-    );
+    assert!(footer.contains("↑210k ↓440"), "unexpected footer: {footer}");
 }
 
 #[test]
@@ -239,7 +252,7 @@ fn test_mixed_file_and_image_drop_keeps_file_and_attaches_image() {
     let file = dir.path().join("notes with spaces.txt");
     let image = dir.path().join("screenshot.png");
     std::fs::write(&file, b"notes").unwrap();
-    std::fs::write(&image, b"png bytes").unwrap();
+    std::fs::write(&image, crate::tui::app::input::tiny_png_bytes_for_test()).unwrap();
     let dropped = format!(
         "{} {}",
         file.display().to_string().replace(' ', "\\ "),
@@ -258,7 +271,7 @@ fn test_terminal_image_drop_attaches_image_instead_of_routing_as_a_skill() {
     let mut app = create_test_app();
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("dropped screenshot.png");
-    std::fs::write(&image, b"png bytes").unwrap();
+    std::fs::write(&image, crate::tui::app::input::tiny_png_bytes_for_test()).unwrap();
 
     app.handle_paste(image.display().to_string());
 
@@ -277,7 +290,7 @@ fn test_typed_absolute_image_path_promotes_before_slash_routing() {
     let mut app = create_test_app();
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("dropped photo.png");
-    std::fs::write(&image, b"png bytes").unwrap();
+    std::fs::write(&image, crate::tui::app::input::tiny_png_bytes_for_test()).unwrap();
     app.set_input_for_test(image.display().to_string());
 
     assert!(crate::tui::app::input::promote_dropped_images(&mut app));
@@ -291,7 +304,7 @@ fn test_incremental_terminal_drop_promotes_immediately_when_path_completes() {
     let mut app = create_test_app();
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("instant.png");
-    std::fs::write(&image, b"png bytes").unwrap();
+    std::fs::write(&image, crate::tui::app::input::tiny_png_bytes_for_test()).unwrap();
 
     for ch in image.display().to_string().chars() {
         crate::tui::app::input::handle_text_input(&mut app, &ch.to_string());
@@ -365,7 +378,7 @@ fn test_paste_again_expands_matching_placeholder_not_newer_same_sized_paste() {
     assert_eq!(app.cursor_pos, first.len());
     let visible_input = app.input().to_string();
     assert_eq!(
-        crate::tui::app::input::expand_paste_placeholders(&mut app, &visible_input),
+        crate::tui::app::input::expand_paste_placeholders(&app, &visible_input),
         format!("{first} {second}")
     );
     assert_eq!(app.pasted_contents, vec![second]);
@@ -559,17 +572,32 @@ fn test_restore_session_with_selfdev_reload_tool_result_queues_continuation() {
 }
 
 #[test]
-fn test_system_reminder_is_added_to_system_prompt_not_user_messages() {
+fn test_system_reminder_goes_to_transcript_not_system_prompt() {
     let mut app = create_test_app();
-    app.current_turn_system_reminder = Some(
+    let before = app.build_system_prompt_split(None);
+    app.append_turn_system_reminder(Some(
         "Your session was interrupted by a server reload. Continue where you left off.".to_string(),
+    ));
+
+    let after = app.build_system_prompt_split(None);
+    assert_eq!(before.static_part, after.static_part);
+    assert_eq!(before.dynamic_part, after.dynamic_part);
+    let last = app.session.messages.last().expect("reminder message");
+    assert_eq!(
+        last.display_role,
+        Some(crate::session::StoredDisplayRole::System)
     );
+    let text = match &last.content[0] {
+        ContentBlock::Text { text, .. } => text.clone(),
+        other => panic!("unexpected block {other:?}"),
+    };
+    assert!(text.starts_with("<system-reminder>"));
+    assert!(text.contains("Continue where you left off."));
 
-    let split = app.build_system_prompt_split(None);
-
-    assert!(split.dynamic_part.contains("# System Reminder"));
-    assert!(split.dynamic_part.contains("Continue where you left off."));
-    assert!(app.messages.is_empty());
+    let count = app.session.messages.len();
+    app.append_turn_system_reminder(Some("   ".to_string()));
+    app.append_turn_system_reminder(None);
+    assert_eq!(app.session.messages.len(), count);
 }
 
 #[test]
@@ -863,6 +891,23 @@ fn test_startup_update_up_to_date_removes_transient_card() {
 }
 
 #[test]
+fn test_startup_update_skipped_stays_quiet() {
+    let mut app = create_test_app();
+    app.handle_update_status(UpdateStatus::Checking);
+    app.handle_update_status(UpdateStatus::Skipped {
+        reason: "no upstream configured".to_string(),
+    });
+    assert!(
+        app.display_messages()
+            .iter()
+            .all(|message| message.title.as_deref() != Some("Update"))
+    );
+    assert!(app.status_notice().is_none());
+    assert!(app.background_client_action.is_none());
+    assert!(app.pending_background_client_reload.is_none());
+}
+
+#[test]
 fn test_startup_update_diverged_offers_merge_without_failure_card() {
     let mut app = create_test_app();
 
@@ -964,8 +1009,8 @@ fn test_startup_update_error_replaces_checking_card() {
 fn test_selfdev_command_spawns_session_in_test_mode() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_test = std::env::var_os("JCODE_TEST_SESSION");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_test = jcode_env::var_os("JCODE_TEST_SESSION");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::set_var("JCODE_TEST_SESSION", "1");
 
@@ -1087,6 +1132,7 @@ fn test_save_and_restore_reload_state_preserves_interleave_and_pending_retry() {
     ];
     app.pending_soft_interrupt_requests = vec![(17, "already sent two".to_string())];
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "retry me".to_string(),
         images: vec![("image/png".to_string(), "abc123".to_string())],
         is_system: true,
@@ -1134,6 +1180,7 @@ fn test_save_and_restore_reload_state_promotes_inflight_prompt_to_startup_submis
     let session_id = format!("test-reload-inflight-prompt-{}", std::process::id());
 
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "finish the refactor".to_string(),
         images: vec![("image/png".to_string(), "abc123".to_string())],
         is_system: false,
@@ -1208,101 +1255,4 @@ fn test_new_for_remote_restores_observe_mode_from_reload_state() {
         .expect("observe page should be focused");
     assert_eq!(page.id, "observe");
     assert!(page.content.contains("Restored after reload."));
-}
-
-#[test]
-fn test_new_for_remote_restores_split_view_from_reload_state() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let session_id = "test-remote-splitview";
-
-        app.set_split_view_enabled(true, true);
-        app.save_input_for_reload(session_id);
-
-        let restored = App::new_for_remote(Some(session_id.to_string()));
-        assert!(restored.split_view_enabled());
-        let page = restored
-            .side_panel()
-            .focused_page()
-            .expect("split view page should be focused");
-        assert_eq!(page.id, "split_view");
-        assert!(page.content.contains("Split View"));
-    });
-}
-
-#[test]
-fn test_restore_reload_state_supports_legacy_input_format() {
-    let session_id = format!("test-reload-legacy-{}", std::process::id());
-    let jcode_dir = crate::storage::jcode_dir().unwrap();
-    let path = jcode_dir.join(format!("client-input-{}", session_id));
-    std::fs::write(&path, "2\nhello").unwrap();
-
-    let restored =
-        App::restore_input_for_reload(&session_id).expect("legacy reload state should restore");
-    assert_eq!(restored.input, "hello");
-    assert_eq!(restored.cursor, 2);
-    assert!(restored.queued_messages.is_empty());
-}
-
-#[test]
-fn test_new_for_remote_requeues_restored_pending_soft_interrupts() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let session_id = "test-remote-restore";
-
-        app.interleave_message = Some("local interleave".to_string());
-        app.pending_soft_interrupts = vec!["sent one".to_string(), "sent two".to_string()];
-        app.pending_soft_interrupt_requests =
-            vec![(101, "sent one".to_string()), (102, "sent two".to_string())];
-        app.queued_messages.push("queued later".to_string());
-        app.save_input_for_reload(session_id);
-
-        let restored = App::new_for_remote(Some(session_id.to_string()));
-        assert!(restored.interleave_message.is_none());
-        assert_eq!(
-            restored.queued_messages(),
-            &["local interleave", "sent one", "sent two", "queued later"]
-        );
-    });
-}
-
-#[test]
-fn test_new_for_remote_restored_interleave_triggers_dispatch_state() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let session_id = "test-remote-interleave-dispatch";
-
-        app.interleave_message = Some("interrupt after reload".to_string());
-        app.save_input_for_reload(session_id);
-
-        let mut restored = App::new_for_remote(Some(session_id.to_string()));
-        assert!(restored.interleave_message.is_none());
-        assert_eq!(restored.queued_messages(), &["interrupt after reload"]);
-        assert!(!restored.pending_queued_dispatch);
-        assert!(!restored.is_processing);
-        assert!(matches!(restored.status, ProcessingStatus::Idle));
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut remote = crate::tui::backend::RemoteConnection::dummy();
-        rt.block_on(super::remote::process_remote_followups(
-            &mut restored,
-            &mut remote,
-        ));
-        assert_eq!(restored.queued_messages(), &["interrupt after reload"]);
-        assert!(!restored.is_processing);
-
-        remote.mark_history_loaded();
-        rt.block_on(super::remote::process_remote_followups(
-            &mut restored,
-            &mut remote,
-        ));
-
-        assert!(restored.queued_messages().is_empty());
-        assert!(restored.is_processing);
-        assert!(matches!(restored.status, ProcessingStatus::Sending));
-        assert!(restored.display_messages().iter().any(|message| {
-            message.role == "user" && message.content == "interrupt after reload"
-        }));
-    });
 }

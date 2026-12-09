@@ -1,8 +1,43 @@
 #[test]
+fn test_account_openai_compatible_settings_renders_provider_settings() {
+    let mut app = create_test_app();
+    app.input = "/account openai-compatible settings".to_string();
+    app.submit_input();
+
+    let msg = app
+        .display_messages()
+        .last()
+        .expect("missing settings output");
+    assert_eq!(msg.role, "system");
+    assert!(msg.content.contains("OpenAI-compatible"));
+    assert!(msg.content.contains("API base"));
+    assert!(msg.content.contains("default-model"));
+}
+
+#[test]
+fn test_account_default_provider_command_saves_config() {
+    let _guard = crate::storage::lock_test_env();
+    let mut app = create_test_app();
+    app.input = "/account default-provider openai".to_string();
+    app.submit_input();
+
+    let cfg = crate::config::Config::load();
+    assert_eq!(cfg.provider.default_provider.as_deref(), Some("openai"));
+}
+
+#[test]
 fn test_improve_mode_persists_in_session_file() {
     with_temp_jcode_home(|| {
         let mut session = crate::session::Session::create(None, None);
         session.improve_mode = Some(crate::session::SessionImproveMode::ImprovePlan);
+        // Untouched sessions are not persisted (783c979a0); give it a real turn.
+        session.add_message(
+            crate::message::Role::User,
+            vec![crate::message::ContentBlock::Text {
+                text: "improve this".to_string(),
+                cache_control: None,
+            }],
+        );
         let session_id = session.id.clone();
         session.save().expect("save session");
 
@@ -131,6 +166,10 @@ fn test_refactor_status_summarizes_current_todos() {
             &app.session.id,
             &[
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "one".to_string(),
                     content: "Split giant module".to_string(),
@@ -138,11 +177,18 @@ fn test_refactor_status_summarizes_current_todos() {
                     priority: "high".to_string(),
                     blocked_by: Vec::new(),
                     assigned_to: None,
-                    confidence: Some(crate::todo::ConfidenceState::from_legacy_score(76)),
+                    confidence: Some(crate::todo::ConfidenceState::Plausible),
                     completion_confidence: None,
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
                 crate::todo::TodoItem {
+                    lane_after: None,
+                    lane_owner: None,
+                    stage: None,
+                    details: None,
                     group: None,
                     id: "two".to_string(),
                     content: "Run review subagent".to_string(),
@@ -153,6 +199,9 @@ fn test_refactor_status_summarizes_current_todos() {
                     confidence: None,
                     completion_confidence: None,
                     confidence_history: Vec::new(),
+                    waiting_reason: None,
+                    requires_user_auth: None,
+                    waiting_on: Vec::new(),
                 },
             ],
         )
@@ -185,6 +234,10 @@ fn test_refactor_resume_uses_saved_mode_and_current_todos() {
         crate::todo::save_todos(
             &app.session.id,
             &[crate::todo::TodoItem {
+                lane_after: None,
+                lane_owner: None,
+                stage: None,
+                details: None,
                 group: None,
                 id: "resume1".to_string(),
                 content: "Extract review prompt builder".to_string(),
@@ -195,6 +248,9 @@ fn test_refactor_resume_uses_saved_mode_and_current_todos() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
+                waiting_reason: None,
+                requires_user_auth: None,
+                waiting_on: Vec::new(),
             }],
         )
         .expect("save todos");

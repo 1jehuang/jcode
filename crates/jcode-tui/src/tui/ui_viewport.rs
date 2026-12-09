@@ -1,4 +1,19 @@
+#[path = "ui_viewport_copy_badge_layout.rs"]
+mod copy_badge_layout;
+pub(crate) use copy_badge_layout::{
+    copy_badge_reserved_width, pick_copy_badge_line, reserve_copy_badge_margins,
+};
+
+#[path = "ui_viewport_pinned_band.rs"]
+mod pinned_band;
+pub(crate) use pinned_band::pinned_todo_band_lines;
+
 use super::*;
+#[path = "ui_viewport_todo_margins.rs"]
+mod todo_margins;
+pub(crate) use todo_margins::compute_visible_margins;
+pub(crate) use todo_margins::pinned_todo_band_lines_for_payload;
+
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
 
@@ -32,30 +47,77 @@ fn handterm_native_latex_cell_symbol(source: &str, rows: u16, cols: u16) -> Opti
     Some(symbol)
 }
 
-fn copy_badge_alt_label_from_config(configured: &str) -> String {
-    let configured = configured.trim();
-    if configured.is_empty() {
-        COPY_BADGE_ALT_LABEL.to_string()
-    } else {
-        configured.to_string()
-    }
-}
-
-pub(crate) fn copy_badge_alt_badge() -> String {
-    format!("[{}]", copy_badge_alt_label())
+pub(crate) fn shortcut_badge_spans(
+    key: char,
+    alt_style: Style,
+    shift_style: Style,
+    key_style: Style,
+) -> [Span<'static>; 5] {
+    let dim = Style::default().fg(dim_color());
+    [
+        Span::styled("[", dim),
+        Span::styled(copy_badge_alt_label(), alt_style),
+        Span::styled("⇧", shift_style),
+        Span::styled(key.to_ascii_uppercase().to_string(), key_style),
+        Span::styled("]", dim),
+    ]
 }
 
 fn copy_badge_shortcut_width(key_label: &str) -> usize {
     // Includes the single separator space rendered between the row content and
     // the first badge.
-    UnicodeWidthStr::width(format!(" {} [⇧] [{key_label}]", copy_badge_alt_badge()).as_str())
+    UnicodeWidthStr::width(format!(" [{}⇧{key_label}]", copy_badge_alt_label()).as_str())
 }
 
-/// Display width reserved for the inline expand-edit badge (`[Alt] [⇧] [E] …`).
+/// Display width reserved for the compact inline expand-edit badge (`[Alt⇧E] …`).
 /// The badge text differs between the collapsed (` expand`) and just-activated
 /// (` ✓ Expanded`) states, so callers pass the suffix that will actually render.
 pub(crate) fn expand_badge_reserved_width(badge_text: &str) -> usize {
-    UnicodeWidthStr::width(format!(" {} [⇧] [E]{badge_text}", copy_badge_alt_badge()).as_str())
+    UnicodeWidthStr::width(format!(" [{}⇧E]{badge_text}", copy_badge_alt_label()).as_str())
+}
+
+fn expand_badge_spans(
+    alt_label: &str,
+    alt_active: bool,
+    shift_active: bool,
+    key_active: bool,
+    expanded: bool,
+) -> [Span<'static>; 7] {
+    let dim = Style::default().fg(dim_color());
+    let modifier = |active| {
+        if active {
+            Style::default().fg(queued_color()).bold()
+        } else {
+            dim
+        }
+    };
+    let key_style = if key_active {
+        Style::default().fg(accent_color()).bold()
+    } else {
+        dim
+    };
+    let (label, label_style) = if expanded {
+        (" ✓ Expanded", Style::default().fg(ai_color()).bold())
+    } else {
+        (" expand", dim)
+    };
+    [
+        Span::styled(" ", dim),
+        Span::styled("[", dim),
+        Span::styled(alt_label.to_owned(), modifier(alt_active)),
+        Span::styled("⇧", modifier(shift_active)),
+        Span::styled("E", key_style),
+        Span::styled("]", dim),
+        Span::styled(label, label_style),
+    ]
+}
+
+fn expand_badge_target_line(active: &ActiveFileDiffContext, inline: bool) -> usize {
+    if inline {
+        active.end_line.saturating_sub(1).max(active.start_line)
+    } else {
+        active.start_line
+    }
 }
 
 fn lower_bound(values: &[usize], target: usize) -> usize {
@@ -115,226 +177,10 @@ fn resolve_tail_follow_scroll(max_scroll: usize, viewport_height: usize) -> usiz
 
 use super::selection_highlight::highlight_line_selection;
 
-pub(crate) fn truncate_line_in_place_to_width(line: &mut Line<'static>, max_width: usize) {
-    let mut remaining = max_width;
-    let mut kept: Vec<Span<'static>> = Vec::new();
-
-    for span in line.spans.drain(..) {
-        if remaining == 0 {
-            break;
-        }
-
-        let span_width = span.content.as_ref().width();
-        if span_width <= remaining {
-            remaining = remaining.saturating_sub(span_width);
-            kept.push(span);
-            continue;
-        }
-
-        let mut text = String::new();
-        let mut used = 0usize;
-        for ch in span.content.chars() {
-            let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if ch_width > 0 && used.saturating_add(ch_width) > remaining {
-                break;
-            }
-            text.push(ch);
-            used = used.saturating_add(ch_width);
-        }
-        if !text.is_empty() {
-            kept.push(Span::styled(text, span.style));
-        }
-        break;
-    }
-
-    line.spans = kept;
-}
-
-/// Remove trailing plain spaces from a line so an appended badge sits exactly
-/// one separator space after the content, regardless of how the source line
-/// was rendered (code block headers end with a space, blockquote lines don't).
-pub(crate) fn trim_line_trailing_spaces(line: &mut Line<'static>) {
-    while let Some(last) = line.spans.last_mut() {
-        let trimmed = last.content.trim_end_matches(' ');
-        if trimmed.len() == last.content.len() {
-            break;
-        }
-        if trimmed.is_empty() {
-            line.spans.pop();
-        } else {
-            last.content = std::borrow::Cow::Owned(trimmed.to_string());
-            break;
-        }
-    }
-}
-
-/// Prepare a line to host an inline badge within `max_content_width` cells.
-/// When the content already fits, only trailing spaces are trimmed (the badge
-/// separator space is accounted for in the reserved width). When the content
-/// must be cut, end it with a dim ellipsis so the truncation is visible
-/// instead of silently swallowing words.
-pub(crate) fn truncate_line_for_copy_badge(line: &mut Line<'static>, max_content_width: usize) {
-    if line.width() <= max_content_width {
-        trim_line_trailing_spaces(line);
-        return;
-    }
-    truncate_line_in_place_to_width(line, max_content_width.saturating_sub(1));
-    trim_line_trailing_spaces(line);
-    line.spans
-        .push(Span::styled("…", Style::default().fg(dim_color())));
-}
-
-/// Choose the wrapped line that hosts an inline copy badge for a copy target
-/// spanning `block_start..block_end`.
-///
-/// Prefers the target's natural badge line (the `┌─ lang` header for code
-/// blocks), but when that line is too wide to fit the badge without cutting
-/// content (e.g. a full-width blockquote line), falls back to the first
-/// visible line of the block with enough free width. Returns the natural line
-/// when nothing fits; the caller then truncates with a visible ellipsis.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pick_copy_badge_line(
-    preferred: usize,
-    block_start: usize,
-    block_end: usize,
-    scroll: usize,
-    visible_end: usize,
-    visible_lines: &[Line<'_>],
-    content_width: usize,
-    reserved: usize,
-) -> usize {
-    let fits = |abs_line: usize| -> bool {
-        if abs_line < scroll || abs_line >= visible_end {
-            return false;
-        }
-        visible_lines
-            .get(abs_line - scroll)
-            .is_some_and(|line| line.width().saturating_add(reserved) <= content_width)
-    };
-    if fits(preferred) {
-        return preferred;
-    }
-    (block_start.max(scroll)..block_end.min(visible_end))
-        .find(|&abs_line| abs_line != preferred && fits(abs_line))
-        .unwrap_or(preferred)
-}
-
-pub(crate) fn copy_badge_reserved_width(
-    key: char,
-    copy_badge_ui: &crate::tui::app::CopyBadgeUiState,
-    now: std::time::Instant,
-) -> usize {
-    let mut reserved = copy_badge_shortcut_width("A");
-    if copy_badge_ui.feedback_for_key(key, now).is_some() {
-        // Feedback text plus the spacer between it and the shortcut badges.
-        // The separator before the feedback is already counted in
-        // `copy_badge_shortcut_width`.
-        reserved = reserved.saturating_add(UnicodeWidthStr::width("✓ Copied! "));
-    }
-    reserved
-}
-
-pub(super) fn compute_visible_margins(
-    lines: &[Line],
-    visible_user_indices: &[usize],
-    area: Rect,
-    centered: bool,
-) -> info_widget::Margins {
-    let visible_height = area.height as usize;
-    let mut visible_user_cursor = 0usize;
-
-    let mut right_widths = Vec::with_capacity(visible_height);
-    let mut left_widths = Vec::with_capacity(visible_height);
-
-    for row in 0..visible_height {
-        while visible_user_cursor < visible_user_indices.len()
-            && visible_user_indices[visible_user_cursor] < row
-        {
-            visible_user_cursor += 1;
-        }
-        let is_user_line = visible_user_cursor < visible_user_indices.len()
-            && visible_user_indices[visible_user_cursor] == row;
-
-        if row < lines.len() {
-            let mut used = lines[row].width().min(area.width as usize) as u16;
-            if is_user_line && area.width > 0 {
-                used = used.saturating_add(1).min(area.width);
-            }
-
-            // Compute the true free space on each side from the line's *rendered*
-            // alignment. This matters even in left-aligned mode: the header lines
-            // (`server:`/`client:`/model/version, auth status, mcp list, changelog
-            // box, etc.) are always centered regardless of mode, so a centered line
-            // of width `used` leaves only ~half the slack on the right. Reporting
-            // the full `area.width - used` here would let a right-side info widget
-            // overlap the centered header text.
-            let total_margin = area.width.saturating_sub(used);
-            let default_alignment = if centered {
-                Alignment::Center
-            } else {
-                Alignment::Left
-            };
-            let effective_alignment = lines[row].alignment.unwrap_or(default_alignment);
-            let (left_margin, right_margin) = match effective_alignment {
-                Alignment::Left => (0, total_margin),
-                Alignment::Center => {
-                    let left = total_margin / 2;
-                    let right = total_margin.saturating_sub(left);
-                    (left, right)
-                }
-                Alignment::Right => (total_margin, 0),
-            };
-
-            if centered {
-                left_widths.push(left_margin);
-                right_widths.push(right_margin);
-            } else {
-                // Left-aligned mode never places left-side widgets (content is
-                // flush-left), so the left gap is reported as 0; the right gap
-                // still respects per-line alignment so widgets clear the header.
-                left_widths.push(0);
-                right_widths.push(right_margin);
-            }
-        } else if centered {
-            let half = area.width / 2;
-            left_widths.push(half);
-            right_widths.push(area.width.saturating_sub(half));
-        } else {
-            left_widths.push(0);
-            right_widths.push(area.width);
-        }
-    }
-
-    info_widget::Margins {
-        right_widths,
-        left_widths,
-        centered,
-        ..Default::default()
-    }
-}
-
-pub(crate) fn reserve_copy_badge_margins(
-    margins: &mut info_widget::Margins,
-    scroll: usize,
-    visible_end: usize,
-    badge_assignments: &[(usize, char)],
-    copy_badge_ui: &crate::tui::app::CopyBadgeUiState,
-    now: std::time::Instant,
-) {
-    for &(badge_line, key) in badge_assignments {
-        if badge_line < scroll || badge_line >= visible_end {
-            continue;
-        }
-
-        let rel_idx = badge_line - scroll;
-        if rel_idx >= margins.right_widths.len() {
-            continue;
-        }
-
-        let reserved = copy_badge_reserved_width(key, copy_badge_ui, now) as u16;
-        margins.right_widths[rel_idx] = margins.right_widths[rel_idx].saturating_sub(reserved);
-    }
-}
+#[path = "ui_viewport_text.rs"]
+mod viewport_text;
+use viewport_text::copy_badge_alt_label_from_config;
+pub(crate) use viewport_text::{truncate_line_for_copy_badge, truncate_line_in_place_to_width};
 
 pub(super) fn draw_messages(
     frame: &mut Frame,
@@ -342,7 +188,7 @@ pub(super) fn draw_messages(
     area: Rect,
     prepared: Arc<PreparedChatFrame>,
     show_native_scrollbar: bool,
-) -> info_widget::Margins {
+) -> (info_widget::Margins, Option<super::NativeScrollbar>) {
     let (render_area, scrollbar_area) =
         super::split_native_scrollbar_area(area, show_native_scrollbar);
     let left_inset = super::left_aligned_content_inset(render_area.width, app.centered_mode());
@@ -353,9 +199,15 @@ pub(super) fn draw_messages(
         height: render_area.height,
     };
     let wrapped_user_indices = &prepared.wrapped_user_indices;
-    let wrapped_user_prompt_starts = &prepared.wrapped_user_prompt_starts;
-    let wrapped_user_prompt_ends = &prepared.wrapped_user_prompt_ends;
-    let user_prompt_texts = &prepared.user_prompt_texts;
+    let clear_start = super::terminal_clear_start(app, &prepared);
+    let preview_start = clear_start.map_or(0, |start| {
+        prepared
+            .wrapped_user_prompt_starts
+            .partition_point(|line| *line < start)
+    });
+    let wrapped_user_prompt_starts = &prepared.wrapped_user_prompt_starts[preview_start..];
+    let wrapped_user_prompt_ends = &prepared.wrapped_user_prompt_ends[preview_start..];
+    let user_prompt_texts = &prepared.user_prompt_texts[preview_start..];
 
     let total_lines = prepared.total_wrapped_lines();
     let viewport_height = render_area.height as usize;
@@ -363,16 +215,17 @@ pub(super) fn draw_messages(
     // the sticky previous-prompt preview, including at the top of the transcript.
     let (pinned_todo_band, pinned_todo_more_line) =
         pinned_todo_band_lines(app, text_render_area.width, render_area.height);
+    let pinned_todo_band_rows = pinned_todo_band.len() as u16;
     let max_scroll = compute_max_scroll_with_prompt_preview(
         total_lines,
         wrapped_user_prompt_starts,
         user_prompt_texts,
         text_render_area,
         pinned_todo_band.len() as u16,
+        preview_start + app.compacted_hidden_user_prompts(),
     );
 
     super::set_last_max_scroll(max_scroll);
-    update_user_prompt_positions(wrapped_user_prompt_starts);
 
     // When older compacted history is being loaded in, the app hands us the
     // reader's distance-from-bottom instead of an absolute offset. Distance from
@@ -386,15 +239,36 @@ pub(super) fn draw_messages(
                 .saturating_sub(lines_from_bottom)
                 .min(max_scroll)
         });
+    // A resize rewrapped the transcript while the reader was parked in history.
+    // The captured position is in content coordinates, so resolving it against
+    // this frame's geometry keeps the same message under the reader instead of
+    // reinterpreting a stale line index (issue #1412, persistent half).
+    let resize_anchor_scroll = if app.auto_scroll_paused() {
+        app.pending_resize_anchor()
+            .and_then(|pos| jcode_tui_messages::resolve_content_pos(&pos, &prepared, max_scroll))
+    } else {
+        // The anchor describes a reading position; following the tail is not one.
+        None
+    };
     let user_scroll = app.scroll_offset().min(max_scroll);
-    let scroll = if let Some(anchored) = anchored_scroll {
+    let scroll = if let Some(anchored) = resize_anchor_scroll {
+        super::set_tail_catchup_active(false);
+        anchored
+    } else if let Some(anchored) = anchored_scroll {
         super::set_tail_catchup_active(false);
         anchored
     } else if app.auto_scroll_paused() {
         super::set_tail_catchup_active(false);
         user_scroll.min(max_scroll)
     } else {
-        resolve_tail_follow_scroll(max_scroll, viewport_height)
+        // A clear is an explicit viewport boundary, not a jump to animate
+        // through old history. Never show rows preceding it while tailing.
+        if let Some(start) = clear_start {
+            super::set_tail_catchup_active(false);
+            max_scroll.max(start)
+        } else {
+            resolve_tail_follow_scroll(max_scroll, viewport_height)
+        }
     };
 
     // Publish the resolved geometry so scroll handlers and the anchor-reconcile
@@ -402,6 +276,9 @@ pub(super) fn draw_messages(
     super::set_last_total_wrapped_lines(total_lines);
     super::set_last_resolved_chat_scroll(scroll);
     super::set_last_chat_viewport_height(viewport_height);
+    // Retain the frame itself: it is the geometry (per-item row ranges), and
+    // handlers outside `draw` resolve anchors against it.
+    super::set_last_chat_frame(prepared.clone());
 
     let prompt_preview_lines = if crate::config::config().display.prompt_preview && scroll > 0 {
         compute_prompt_preview_line_count(
@@ -409,11 +286,18 @@ pub(super) fn draw_messages(
             user_prompt_texts,
             scroll,
             text_render_area.width,
+            preview_start + app.compacted_hidden_user_prompts(),
         )
     } else {
         0u16
     };
     let pinned_todo_lines = pinned_todo_band.len() as u16;
+    publish_pinned_todo_scroll((pinned_todo_band_rows > 0).then(|| Rect {
+        x: text_render_area.x,
+        y: render_area.y.saturating_add(prompt_preview_lines),
+        width: text_render_area.width,
+        height: pinned_todo_band_rows,
+    }));
     set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
         Rect {
             x: text_render_area.x,
@@ -445,11 +329,10 @@ pub(super) fn draw_messages(
     } else {
         None
     };
-    let active_inline_edit_context = if app.diff_mode().is_inline() || expand_feedback_active {
-        active_file_diff_context(prepared.as_ref(), scroll, visible_height)
-    } else {
-        None
-    };
+    // The expand badge applies in every diff mode: from Off/File it opens the
+    // hidden diff in full inline, so resolve the visible edit regardless.
+    let active_inline_edit_context =
+        active_file_diff_context(prepared.as_ref(), scroll, visible_height);
 
     let visible_end = (scroll + visible_height).min(total_lines);
     let visible_user_start = lower_bound(wrapped_user_indices, scroll);
@@ -500,6 +383,9 @@ pub(super) fn draw_messages(
         // prompt preview) is synthetic (not part of the scrolled transcript), so
         // offset by it to keep the content rows aligned.
         scroll_top: scroll.saturating_sub(top_band_lines as usize),
+        content_churning: app.is_processing()
+            || !app.streaming_text().is_empty()
+            || app.has_pending_mouse_scroll_animation(),
         ..Default::default()
     };
     margins
@@ -695,6 +581,79 @@ pub(super) fn draw_messages(
         }
     }
 
+    // Refresh live relative ages (`finished Xs ago`) on visible todo completion
+    // reports in place so cached transcript frames stay current without
+    // invalidating the body cache.
+    {
+        let mut earliest_age_due_ms: Option<u64> = None;
+        if let Some(body) = prepared
+            .sections
+            .iter()
+            .find(|section| section.kind == PreparedSectionKind::Body)
+        {
+            let messages = app.display_messages();
+            let now_utc = chrono::Utc::now();
+            let content_width = area.width.saturating_sub(4).max(1) as usize;
+            let mut prev_end = 0usize;
+            for (msg_idx, boundary) in body.prepared.message_boundaries.iter().enumerate() {
+                let start = body.line_start + prev_end;
+                let end = body.line_start + boundary.wrapped_len;
+                prev_end = boundary.wrapped_len;
+                if end <= scroll || start >= visible_end {
+                    continue;
+                }
+                let Some(msg) = messages.get(msg_idx) else {
+                    continue;
+                };
+                let Some(completed_at) =
+                    crate::tui::ui::messages::todo_completion::completed_at(msg)
+                else {
+                    continue;
+                };
+                for abs_idx in start.max(scroll)..end.min(visible_end) {
+                    if let Some(line) = visible_lines.get_mut(abs_idx - scroll) {
+                        crate::tui::ui::messages::todo_completion::refresh_age_in_line(
+                            line,
+                            completed_at,
+                            now_utc,
+                            content_width,
+                        );
+                    }
+                }
+                let delay = crate::tui::ui::messages::todo_completion::next_age_change_delay(
+                    completed_at,
+                    now_utc,
+                );
+                let due_ms = now_ms.saturating_add(delay.as_millis().min(u64::MAX as u128) as u64);
+                earliest_age_due_ms =
+                    Some(earliest_age_due_ms.map_or(due_ms, |prev| prev.min(due_ms)));
+            }
+        }
+        super::todo_completion_flash::record_visible_age_deadline(earliest_age_due_ms);
+    }
+
+    // A todo completion report that just arrived pulses its text color briefly.
+    if policy.enable_decorative_animations
+        && let Some((msg_idx, t)) =
+            super::todo_completion_flash::update(app.display_messages(), now_ms)
+        && let Some(body) = prepared
+            .sections
+            .iter()
+            .find(|section| section.kind == PreparedSectionKind::Body)
+        && let Some(end) = body.prepared.message_boundaries.get(msg_idx)
+    {
+        let start = msg_idx
+            .checked_sub(1)
+            .and_then(|i| body.prepared.message_boundaries.get(i))
+            .map_or(0, |b| b.wrapped_len);
+        let (start, end) = (body.line_start + start, body.line_start + end.wrapped_len);
+        for abs_idx in start.max(scroll)..end.min(visible_end) {
+            if let Some(line) = visible_lines.get_mut(abs_idx - scroll) {
+                super::todo_completion_flash::apply(line, t);
+            }
+        }
+    }
+
     if let Some(active) = &active_file_context {
         let highlight_style = Style::default().fg(file_link_color()).bold();
         let accent_style = Style::default().fg(file_link_color());
@@ -714,54 +673,43 @@ pub(super) fn draw_messages(
         }
     }
 
-    let expand_edit_badge_visible = active_inline_edit_context.as_ref().is_some_and(|active| {
-        active.expandable
-            && (!app.diff_mode().is_full_inline() || expand_feedback_active)
-            && active.start_line >= scroll
-            && active.start_line < visible_end
-    });
-    let visible_expand_badge_line = expand_edit_badge_visible
-        .then(|| {
-            active_inline_edit_context
-                .as_ref()
-                .map(|active| active.start_line)
-        })
-        .flatten();
-    super::set_visible_expand_edit_badge(expand_edit_badge_visible, visible_expand_badge_line);
+    super::set_visible_expand_edit_badge(false, None);
     super::set_visible_expand_edit_badge_rect(None);
 
     let expand_badge_line = if expand_feedback_active {
-        copy_badge_ui.expand_feedback_line.or_else(|| {
-            active_inline_edit_context
-                .as_ref()
-                .map(|active| active.start_line)
-        })
+        active_inline_edit_context
+            .as_ref()
+            .map(|active| expand_badge_target_line(active, app.diff_mode().is_inline()))
+            .or(copy_badge_ui.expand_feedback_line)
     } else {
         active_inline_edit_context
             .as_ref()
             .filter(|active| active.expandable && !app.diff_mode().is_full_inline())
-            .map(|active| active.start_line)
+            .map(|active| expand_badge_target_line(active, app.diff_mode().is_inline()))
     };
 
-    if let Some(mut badge_line) = expand_badge_line {
+    let badge_text = if expand_feedback_active {
+        " ✓ Expanded"
+    } else {
+        " expand"
+    };
+    let reserved = expand_badge_reserved_width(badge_text);
+    // Never wrap shortcut chrome or expose an invisible click target.
+    if let Some(mut badge_line) =
+        expand_badge_line.filter(|_| reserved <= content_area.width as usize)
+    {
         if expand_feedback_active && visible_end > scroll {
             badge_line = badge_line.clamp(scroll, visible_end.saturating_sub(1));
         }
         if badge_line >= scroll && badge_line < visible_end {
             let rel_idx = badge_line - scroll;
             if let Some(line) = visible_lines.get_mut(rel_idx) {
-                let badge_text = if expand_feedback_active {
-                    " ✓ Expanded"
-                } else {
-                    " expand"
-                };
-                let reserved = expand_badge_reserved_width(badge_text);
                 let max_content_width = (content_area.width as usize).saturating_sub(reserved);
                 truncate_line_for_copy_badge(line, max_content_width);
 
                 // Reserve the badge's width in the info-widget margin profile so a
                 // floating widget (e.g. the KV cache panel) docks far enough left to
-                // clear the appended `[Alt] [⇧] [E] expand` block instead of being
+                // clear the appended `[Alt⇧E] expand` block instead of being
                 // squeezed into a too-narrow slot that wraps/collides with it. The
                 // margin row for `visible_lines[rel_idx]` is offset by the synthetic
                 // top band (pinned todos + prompt preview), matching the
@@ -771,36 +719,14 @@ pub(super) fn draw_messages(
                     *width = (*width).saturating_sub(reserved as u16);
                 }
 
-                let alt_style = if copy_badge_ui.alt_is_active(copy_badge_now) {
-                    Style::default().fg(queued_color()).bold()
-                } else {
-                    Style::default().fg(dim_color())
-                };
-                let shift_style = if copy_badge_ui.shift_is_active(copy_badge_now) {
-                    Style::default().fg(queued_color()).bold()
-                } else {
-                    Style::default().fg(dim_color())
-                };
-                let key_style = if copy_badge_ui.key_is_active('e', copy_badge_now) {
-                    Style::default().fg(accent_color()).bold()
-                } else {
-                    Style::default().fg(dim_color())
-                };
-
                 let badge_start = line.width().saturating_add(1);
-                line.spans.push(Span::raw(" "));
-                line.spans
-                    .push(Span::styled(copy_badge_alt_badge(), alt_style));
-                line.spans.push(Span::raw(" "));
-                line.spans.push(Span::styled("[⇧]", shift_style));
-                line.spans.push(Span::raw(" "));
-                line.spans.push(Span::styled("[E]", key_style));
-                let badge_text_style = if expand_feedback_active {
-                    Style::default().fg(ai_color()).bold()
-                } else {
-                    Style::default().fg(dim_color())
-                };
-                line.spans.push(Span::styled(badge_text, badge_text_style));
+                line.spans.extend(expand_badge_spans(
+                    &copy_badge_alt_label(),
+                    copy_badge_ui.alt_is_active(copy_badge_now),
+                    copy_badge_ui.shift_is_active(copy_badge_now),
+                    copy_badge_ui.key_is_active('e', copy_badge_now),
+                    expand_feedback_active,
+                ));
 
                 let final_width = line.width();
                 let aligned_x = match line.alignment.unwrap_or(Alignment::Left) {
@@ -818,6 +744,7 @@ pub(super) fn draw_messages(
                     width: final_width.saturating_sub(badge_start) as u16,
                     height: 1,
                 }));
+                super::set_visible_expand_edit_badge(true, Some(badge_line));
             }
         }
     }
@@ -870,14 +797,7 @@ pub(super) fn draw_messages(
             let shortcut_start = line.width();
 
             line.spans
-                .push(Span::styled(copy_badge_alt_badge(), alt_style));
-            line.spans.push(Span::raw(" "));
-            line.spans.push(Span::styled("[⇧]", shift_style));
-            line.spans.push(Span::raw(" "));
-            line.spans.push(Span::styled(
-                format!("[{}]", key.to_ascii_uppercase()),
-                key_style,
-            ));
+                .extend(shortcut_badge_spans(key, alt_style, shift_style, key_style));
 
             let final_width = line.width();
             let aligned_x = match line.alignment.unwrap_or(Alignment::Left) {
@@ -977,11 +897,24 @@ pub(super) fn draw_messages(
             .partition_point(|region| region.abs_line_idx < visible_end);
 
         for region in &prepared.image_regions[visible_image_start..visible_image_end] {
+            if region.height == 0 {
+                continue;
+            }
             let abs_idx = region.abs_line_idx;
             let hash = region.hash;
             let total_height = region.height;
             let image_end = region.end_line;
             let is_fit = region.render == jcode_tui_messages::ImageRegionRender::Fit;
+            // Scale fit images into the exact box layout reserved for them
+            // (`region.width` cols x `region.height` rows). Fitting into the
+            // full content width instead let the rounded-up row count upscale
+            // the picture a few cells wider than the margin carve assumed, so
+            // it drew over info widgets docked beside it.
+            let fit_cols = if region.width == 0 {
+                content_area.width
+            } else {
+                region.width.min(content_area.width)
+            };
 
             if let Some(native_latex) = crate::tui::markdown::handterm_native_latex_for_hash(hash) {
                 // Native math writes real terminal cells rather than an overlay,
@@ -1020,7 +953,7 @@ pub(super) fn draw_messages(
             // the ones actually on screen get decoded/scaled, and a cold image
             // schedules background prep instead of stalling this frame.
             let fit_ready = if is_fit && image_end > scroll && abs_idx < visible_end {
-                super::inline_image_ui::ensure_drawable(hash, content_area.width, total_height)
+                super::inline_image_ui::ensure_drawable(hash, fit_cols, total_height)
             } else {
                 true
             };
@@ -1055,7 +988,7 @@ pub(super) fn draw_messages(
                                 hash,
                                 image_area,
                                 frame.buffer_mut(),
-                                content_area.width,
+                                fit_cols,
                                 total_height,
                                 0,
                                 centered,
@@ -1112,7 +1045,7 @@ pub(super) fn draw_messages(
                                 hash,
                                 image_area,
                                 frame.buffer_mut(),
-                                content_area.width,
+                                fit_cols,
                                 total_height,
                                 skip_rows,
                                 centered,
@@ -1161,6 +1094,9 @@ pub(super) fn draw_messages(
                 .image_regions
                 .partition_point(|region| region.abs_line_idx < prefetch_end);
             for region in &prepared.image_regions[band_start..band_end] {
+                if region.height == 0 {
+                    continue;
+                }
                 // Only inline raster images use the prewarm pipeline; mermaid
                 // crops build their own state at draw time. In pinned mode the
                 // raster images still render in the flow, so always prefetch.
@@ -1173,7 +1109,12 @@ pub(super) fn draw_messages(
                 if on_screen {
                     continue;
                 }
-                super::inline_image_ui::prefetch(region.hash, content_area.width, region.height);
+                let fit_cols = if region.width == 0 {
+                    content_area.width
+                } else {
+                    region.width.min(content_area.width)
+                };
+                super::inline_image_ui::prefetch(region.hash, fit_cols, region.height);
             }
         }
     }
@@ -1221,7 +1162,42 @@ pub(super) fn draw_messages(
         frame.render_widget(Paragraph::new(pinned_todo_band), band_area);
     }
 
-    if crate::config::config().display.prompt_preview && scroll > 0 {
+    if crate::config::config().display.prompt_preview && scroll > 0 && prompt_history_expanded() {
+        let items = expanded_prompt_preview_items(
+            wrapped_user_prompt_starts,
+            user_prompt_texts,
+            scroll,
+            preview_start + app.compacted_hidden_user_prompts(),
+        );
+        if !items.is_empty() {
+            let dim_style = Style::default().dim();
+            let width = content_area.width.saturating_sub(1) as usize;
+            let lines: Vec<Line<'static>> = items
+                .into_iter()
+                .map(|(num, text)| {
+                    let mut line = Line::from(vec![
+                        Span::styled(num, dim_style.fg(dim_color()).bg(user_bg())),
+                        Span::styled("› ", dim_style.fg(user_color()).bg(user_bg())),
+                        Span::styled(text, dim_style.fg(user_text()).bg(user_bg())),
+                    ]);
+                    if line.width() > width {
+                        truncate_line_in_place_to_width(&mut line, width.saturating_sub(1));
+                        line.spans
+                            .push(Span::styled("…", dim_style.fg(dim_color()).bg(user_bg())));
+                    }
+                    line
+                })
+                .collect();
+            let preview_area = Rect {
+                x: content_area.x,
+                y: render_area.y,
+                width: content_area.width.saturating_sub(1),
+                height: lines.len() as u16,
+            };
+            clear_area(frame, preview_area);
+            frame.render_widget(Paragraph::new(lines), preview_area);
+        }
+    } else if crate::config::config().display.prompt_preview && scroll > 0 {
         let last_offscreen_prompt_idx =
             lower_bound(wrapped_user_prompt_starts, scroll).checked_sub(1);
 
@@ -1230,59 +1206,19 @@ pub(super) fn draw_messages(
         {
             let prompt_text = prompt_text.trim();
             if !prompt_text.is_empty() {
-                let prompt_num = prompt_order + 1 + app.compacted_hidden_user_prompts();
-                let num_str = format!("{}", prompt_num);
-                let prefix_len = num_str.len() + 2;
-                let content_width =
-                    render_area.width.saturating_sub(prefix_len as u16 + 2) as usize;
-                let dim_style = Style::default().dim();
+                let prompt_num =
+                    preview_start + prompt_order + 1 + app.compacted_hidden_user_prompts();
                 let align = if app.centered_mode() {
                     ratatui::layout::Alignment::Center
                 } else {
                     ratatui::layout::Alignment::Left
                 };
-
-                let text_flat = prompt_text.replace('\n', " ");
-                let text_chars: Vec<char> = text_flat.chars().collect();
-                let is_long = text_chars.len() > content_width;
-
-                let preview_lines: Vec<Line<'static>> = if !is_long {
-                    vec![
-                        Line::from(vec![
-                            Span::styled(num_str.clone(), dim_style.fg(dim_color()).bg(user_bg())),
-                            Span::styled("› ", dim_style.fg(user_color()).bg(user_bg())),
-                            Span::styled(text_flat, dim_style.fg(user_text()).bg(user_bg())),
-                        ])
-                        .alignment(align),
-                    ]
-                } else {
-                    let half = content_width.max(4);
-                    let head: String = text_chars[..half.min(text_chars.len())].iter().collect();
-                    let tail_start = text_chars.len().saturating_sub(half);
-                    let tail: String = text_chars[tail_start..].iter().collect();
-
-                    let first = Line::from(vec![
-                        Span::styled(num_str.clone(), dim_style.fg(dim_color()).bg(user_bg())),
-                        Span::styled("› ", dim_style.fg(user_color()).bg(user_bg())),
-                        Span::styled(
-                            format!("{} ...", head.trim_end()),
-                            dim_style.fg(user_text()).bg(user_bg()),
-                        ),
-                    ])
-                    .alignment(align);
-
-                    let padding: String = " ".repeat(prefix_len);
-                    let second = Line::from(vec![
-                        Span::styled(padding, dim_style.bg(user_bg())),
-                        Span::styled(
-                            format!("... {}", tail.trim_start()),
-                            dim_style.fg(user_text()).bg(user_bg()),
-                        ),
-                    ])
-                    .alignment(align);
-
-                    vec![first, second]
-                };
+                let preview_lines = self::prompt_preview_lines(
+                    prompt_num,
+                    prompt_text,
+                    text_render_area.width,
+                    align,
+                );
 
                 let line_count = preview_lines.len() as u16;
                 let preview_area = Rect {
@@ -1314,15 +1250,15 @@ pub(super) fn draw_messages(
         );
     }
 
-    if let Some(scrollbar_area) = scrollbar_area {
-        super::render_native_scrollbar(
-            frame,
-            scrollbar_area,
-            scroll,
-            total_lines,
-            visible_height,
-            false,
-        );
+    let chat_scrollbar = scrollbar_area.map(|area| super::NativeScrollbar {
+        area,
+        scroll,
+        total_lines,
+        visible_height,
+        focused: false,
+    });
+    if let Some(scrollbar) = chat_scrollbar {
+        scrollbar.render(frame);
     }
 
     // Derive the dock-gating "reliable" width profile for *new* info widgets:
@@ -1337,169 +1273,80 @@ pub(super) fn draw_messages(
     }
     info_widget::apply_settlement(&mut margins, content_area.width);
 
-    margins
+    (margins, chat_scrollbar)
 }
 
-/// Look-ahead window (in rows) used to compute the "reliable" margin profile that
-/// gates where new info widgets may dock. Small by design: it only needs to cover
-/// the distance content travels in the few frames between a widget being placed and
-/// a nearby long line scrolling into its rows.
-const INFO_WIDGET_LOOKAHEAD_ROWS: usize = 2;
+#[path = "ui_viewport_margins.rs"]
+mod viewport_margins;
+pub(super) use viewport_margins::{INFO_WIDGET_LOOKAHEAD_ROWS, windowed_min};
 
-/// Per-index minimum over `[i-window, i+window]`. Returns an empty vec for empty
-/// input (callers treat empty reliable profiles as "no look-ahead").
-fn windowed_min(widths: &[u16], window: usize) -> Vec<u16> {
-    if widths.is_empty() {
-        return Vec::new();
-    }
-    let n = widths.len();
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let lo = i.saturating_sub(window);
-        let hi = (i + window).min(n - 1);
-        out.push(widths[lo..=hi].iter().copied().min().unwrap_or(0));
-    }
-    out
+static PINNED_TODO_SCROLL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PINNED_TODO_MAX_SCROLL: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+/// Max scroll computed by the most recent band build. Only the live viewport
+/// render publishes it, since layout probes build bands at other heights.
+static PINNED_TODO_LAST_MAX: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static PINNED_TODO_BAND_AREA: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
+
+fn pinned_todo_scroll() -> usize {
+    PINNED_TODO_SCROLL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Lines for the pinned status band: optional todos followed by exactly one
-/// compact row per relevant background task. Completed tasks are shown briefly
-/// as confirmation, while running and failed tasks remain actionable.
-fn pinned_todo_band_lines(
-    app: &dyn TuiState,
-    width: u16,
-    viewport_height: u16,
-) -> (Vec<Line<'static>>, Option<usize>) {
-    if width < 16 || viewport_height < 3 {
-        return (Vec::new(), None);
+fn publish_pinned_todo_scroll(band_area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
     }
-
-    let task_lines: Vec<_> = app
-        .background_task_rows()
-        .iter()
-        .map(|task| active_background_task_line(task, width))
-        .collect();
-    let card_lines = if crate::config::config().display.pin_todos {
-        app.pinned_todos_payload()
-            .map(|payload| {
-                let msg = crate::tui::DisplayMessage::todos(payload.to_string());
-                super::messages::get_cached_message_lines(
-                    &msg,
-                    width,
-                    app.diff_mode(),
-                    super::messages::render_todos_message,
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if card_lines.is_empty() && task_lines.is_empty() {
-        return (Vec::new(), None);
+    let max = PINNED_TODO_LAST_MAX.load(std::sync::atomic::Ordering::Relaxed);
+    PINNED_TODO_MAX_SCROLL.store(max, std::sync::atomic::Ordering::Relaxed);
+    if pinned_todo_scroll() > max {
+        PINNED_TODO_SCROLL.store(max, std::sync::atomic::Ordering::Relaxed);
     }
-
-    // Band budget: about a third of the viewport.
-    let budget = ((viewport_height as usize) / 3).clamp(2, 12);
-    let content_budget = budget.saturating_sub(task_lines.len()).max(2);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let has_more = card_lines.len() > content_budget && !app.pinned_todos_expanded();
-    let mut more_line = None;
-    if has_more {
-        let shown = content_budget.saturating_sub(1);
-        let hidden = card_lines.len() - shown;
-        lines.extend(card_lines.into_iter().take(shown));
-        more_line = Some(lines.len());
-        lines.push(Line::from(Span::styled(
-            format!("  … +{} more (todo)", hidden),
-            Style::default().fg(dim_color()),
-        )));
-    } else {
-        lines.extend(card_lines);
-    }
-    lines.extend(task_lines);
-    (lines, more_line)
+    set_pinned_todo_band_area(band_area);
 }
 
-fn active_background_task_line(task: &crate::tui::BackgroundTaskRow, width: u16) -> Line<'static> {
-    const BAR_WIDTH: usize = 6;
-    let (icon, task_color, percent) = match task.status {
-        crate::tui::BackgroundTaskRowStatus::Running => (
-            "◌",
-            accent_color(),
-            task.percent.unwrap_or(0.0).clamp(0.0, 100.0),
-        ),
-        crate::tui::BackgroundTaskRowStatus::Completed => ("✓", Color::Green, 100.0),
-        crate::tui::BackgroundTaskRowStatus::Failed => (
-            "×",
-            Color::Red,
-            task.percent.unwrap_or(0.0).clamp(0.0, 100.0),
-        ),
-    };
-    let rounded_percent = percent.round() as u8;
-    let status_label = if task.status == crate::tui::BackgroundTaskRowStatus::Failed {
-        "failed".to_string()
-    } else {
-        format!("{}%", rounded_percent)
-    };
-    let filled = ((percent / 100.0) * BAR_WIDTH as f32).round() as usize;
-    let (active_bar, remaining_bar) = if task.status == crate::tui::BackgroundTaskRowStatus::Failed
-    {
-        (
-            "━".repeat(filled.min(BAR_WIDTH)),
-            "─".repeat(BAR_WIDTH.saturating_sub(filled)),
-        )
-    } else if filled >= BAR_WIDTH {
-        ("━".repeat(BAR_WIDTH), String::new())
-    } else {
-        (
-            format!("{}╺", "━".repeat(filled)),
-            "─".repeat(BAR_WIDTH.saturating_sub(filled + 1)),
-        )
-    };
-
-    let fixed_width = UnicodeWidthStr::width(
-        format!("◌ bg   {} {}{}", active_bar, remaining_bar, status_label).as_str(),
-    );
-    let max_label_width = (width as usize).saturating_sub(fixed_width).max(1);
-    let label = truncate_background_task_label(&task.label, max_label_width);
-
-    Line::from(vec![
-        Span::styled(icon, Style::default().fg(task_color)),
-        Span::styled(" bg ", Style::default().fg(dim_color())),
-        Span::raw(label),
-        Span::raw("  "),
-        Span::styled(active_bar, Style::default().fg(task_color)),
-        Span::styled(remaining_bar, Style::default().fg(dim_color())),
-        Span::styled(
-            format!(" {}", status_label),
-            Style::default().fg(dim_color()),
-        ),
-    ])
+#[cfg(test)]
+pub(crate) fn publish_pinned_todo_scroll_for_test() {
+    publish_pinned_todo_scroll(None);
 }
 
-fn truncate_background_task_label(label: &str, max_width: usize) -> String {
-    let label = label.replace(['\r', '\n'], " ");
-    if UnicodeWidthStr::width(label.as_str()) <= max_width {
-        return label;
+/// Scroll the expanded pinned todo band. Returns true when the offset changed.
+pub(crate) fn scroll_pinned_todos(delta: isize) -> bool {
+    let max = PINNED_TODO_MAX_SCROLL.load(std::sync::atomic::Ordering::Relaxed);
+    let current = pinned_todo_scroll();
+    let next = current.saturating_add_signed(delta).min(max);
+    PINNED_TODO_SCROLL.store(next, std::sync::atomic::Ordering::Relaxed);
+    next != current
+}
+
+pub(crate) fn reset_pinned_todo_scroll() {
+    PINNED_TODO_SCROLL.store(0, std::sync::atomic::Ordering::Relaxed);
+    PINNED_TODO_MAX_SCROLL.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn set_pinned_todo_band_area(area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
     }
-    if max_width <= 1 {
-        return "…".to_string();
+    if let Ok(mut current) = PINNED_TODO_BAND_AREA.lock() {
+        *current = area;
     }
-    let mut truncated = String::new();
-    for ch in label.chars() {
-        let candidate = format!("{}{}…", truncated, ch);
-        if UnicodeWidthStr::width(candidate.as_str()) > max_width {
-            break;
-        }
-        truncated.push(ch);
+}
+
+/// Screen rect of the pinned todo band, when it is scrollable (expanded with overflow).
+pub(crate) fn pinned_todo_scroll_area() -> Option<Rect> {
+    if PINNED_TODO_MAX_SCROLL.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return None;
     }
-    truncated.push('…');
-    truncated
+    PINNED_TODO_BAND_AREA.lock().ok().and_then(|area| *area)
 }
 
 static PINNED_TODO_MORE_AREA: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
 
 fn set_pinned_todo_more_area(area: Option<Rect>) {
+    if super::secondary_render_active() {
+        return;
+    }
     if let Ok(mut current) = PINNED_TODO_MORE_AREA.lock() {
         *current = area;
     }
@@ -1514,163 +1361,18 @@ pub(crate) fn pinned_todo_more_area() -> Option<Rect> {
     PINNED_TODO_MORE_AREA.lock().ok().and_then(|area| *area)
 }
 
-fn compute_prompt_preview_line_count(
-    wrapped_user_prompt_starts: &[usize],
-    user_prompt_texts: &[String],
-    scroll: usize,
-    area_width: u16,
-) -> u16 {
-    let last_offscreen = lower_bound(wrapped_user_prompt_starts, scroll).checked_sub(1);
-    let Some(prompt_order) = last_offscreen else {
-        return 0;
-    };
-    let Some(prompt_text) = user_prompt_texts.get(prompt_order) else {
-        return 0;
-    };
-    let prompt_text = prompt_text.trim();
-    if prompt_text.is_empty() {
-        return 0;
-    }
-    let num_str = format!("{}", prompt_order + 1);
-    let prefix_len = num_str.len() + 2;
-    let content_width = area_width.saturating_sub(prefix_len as u16 + 2) as usize;
-    let text_flat = prompt_text.replace('\n', " ");
-    let display_width = UnicodeWidthStr::width(text_flat.as_str());
-    if display_width > content_width { 2 } else { 1 }
-}
-
-fn compute_max_scroll_with_prompt_preview(
-    total_lines: usize,
-    wrapped_user_prompt_starts: &[usize],
-    user_prompt_texts: &[String],
-    area: Rect,
-    pinned_todo_lines: u16,
-) -> usize {
-    let mut max_scroll = total_lines.saturating_sub(area.height as usize);
-    let preview_enabled = crate::config::config().display.prompt_preview;
-    if max_scroll == 0 || (!preview_enabled && pinned_todo_lines == 0) {
-        return max_scroll;
-    }
-
-    for _ in 0..4 {
-        let prompt_preview_lines = if preview_enabled {
-            compute_prompt_preview_line_count(
-                wrapped_user_prompt_starts,
-                user_prompt_texts,
-                max_scroll,
-                area.width,
-            )
-        } else {
-            0
-        };
-        let content_height =
-            area.height
-                .saturating_sub(prompt_preview_lines + pinned_todo_lines) as usize;
-        let adjusted = total_lines.saturating_sub(content_height);
-        if adjusted == max_scroll {
-            break;
-        }
-        max_scroll = adjusted;
-    }
-
-    max_scroll
-}
+/// The same previous-prompt band for live sessions and resume previews. Work on
+/// bounded head/tail graphemes instead of allocating every character in a prompt.
+#[path = "ui_viewport/prompt_preview.rs"]
+mod prompt_preview;
+pub(crate) use prompt_preview::EXPANDED_PROMPT_PREVIEW_COUNT;
+use prompt_preview::compute_max_scroll_with_prompt_preview;
+use prompt_preview::compute_prompt_preview_line_count;
+use prompt_preview::expanded_prompt_preview_items;
+pub(crate) use prompt_preview::prompt_history_expanded;
+pub(crate) use prompt_preview::prompt_preview_lines;
+pub(crate) use prompt_preview::toggle_prompt_history_expanded;
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn handterm_native_latex_cell_symbol_moves_invokes_and_restores_cursor() {
-        assert_eq!(
-            super::handterm_native_latex_cell_symbol(r"\frac{a}{b}", 3, 2).as_deref(),
-            Some("\x1b[s\x1b[2A\x1b[1D\x1b_L;\\frac{a}{b}\x1b\\\x1b[u\x1b[1C")
-        );
-        assert_eq!(
-            super::handterm_native_latex_cell_symbol("x", 1, 1).as_deref(),
-            Some("\x1b[s\x1b_L;x\x1b\\\x1b[u\x1b[1C")
-        );
-        assert!(super::handterm_native_latex_cell_symbol("x\x1by", 1, 1).is_none());
-    }
-
-    #[test]
-    fn tail_follow_small_appends_snap_to_bottom() {
-        // Streaming-sized appends (<= min jump) snap directly; no animation.
-        crate::tui::ui::set_last_resolved_chat_scroll(100);
-        let scroll = super::resolve_tail_follow_scroll(103, 30);
-        assert_eq!(scroll, 103);
-        assert!(!crate::tui::ui::tail_catchup_active());
-    }
-
-    #[test]
-    fn tail_follow_large_append_slides_in_bounded_steps() {
-        // A 12-row jump advances by at most TAIL_CATCHUP_MAX_STEP per frame
-        // and reports an active catch-up until it reaches the bottom.
-        crate::tui::ui::set_last_resolved_chat_scroll(100);
-        let first = super::resolve_tail_follow_scroll(112, 30);
-        assert!(first < 112, "must not snap: {first}");
-        assert!(
-            first - 100 <= super::TAIL_CATCHUP_MAX_STEP,
-            "step bounded: {first}"
-        );
-        assert!(crate::tui::ui::tail_catchup_active());
-
-        // Subsequent frames converge to the bottom and clear the flag.
-        let mut scroll = first;
-        let mut guard = 0;
-        while scroll < 112 {
-            crate::tui::ui::set_last_resolved_chat_scroll(scroll);
-            scroll = super::resolve_tail_follow_scroll(112, 30);
-            guard += 1;
-            assert!(guard < 50, "catch-up must converge");
-        }
-        assert_eq!(scroll, 112);
-        assert!(!crate::tui::ui::tail_catchup_active());
-    }
-
-    #[test]
-    fn explicit_tail_follow_request_skips_content_catch_up_animation() {
-        crate::tui::ui::set_last_resolved_chat_scroll(40);
-        crate::tui::ui::request_tail_follow_snap();
-
-        let scroll = super::resolve_tail_follow_scroll(80, 30);
-
-        assert_eq!(scroll, 80);
-        assert!(!crate::tui::ui::tail_catchup_active());
-    }
-
-    #[test]
-    fn tail_follow_caps_lag_to_one_viewport() {
-        // A huge append (way beyond a screen) starts at most one viewport
-        // behind the bottom so the catch-up never replays pages of content.
-        crate::tui::ui::set_last_resolved_chat_scroll(100);
-        let scroll = super::resolve_tail_follow_scroll(400, 30);
-        assert!(scroll >= 400 - 30, "lag capped to viewport: {scroll}");
-        assert!(crate::tui::ui::tail_catchup_active());
-    }
-
-    #[test]
-    fn tail_follow_backward_motion_snaps() {
-        // Content shrank (commit collapsed reasoning): snap, don't animate.
-        crate::tui::ui::set_last_resolved_chat_scroll(100);
-        let scroll = super::resolve_tail_follow_scroll(80, 30);
-        assert_eq!(scroll, 80);
-        assert!(!crate::tui::ui::tail_catchup_active());
-    }
-
-    #[test]
-    fn default_copy_badge_alt_label_matches_platform() {
-        #[cfg(target_os = "macos")]
-        assert_eq!(super::copy_badge_alt_label_from_config(""), "⌥");
-
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(super::copy_badge_alt_label_from_config(""), "Alt");
-    }
-
-    #[test]
-    fn copy_badge_alt_label_uses_trimmed_config_override() {
-        assert_eq!(
-            super::copy_badge_alt_label_from_config(" Option "),
-            "Option"
-        );
-        assert_eq!(super::copy_badge_alt_label_from_config("⌥"), "⌥");
-    }
-}
+#[path = "ui_viewport_tests.rs"]
+mod tests;

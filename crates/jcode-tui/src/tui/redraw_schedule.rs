@@ -17,7 +17,36 @@ pub(crate) const REDRAW_IDLE: Duration = Duration::from_millis(250);
 pub(crate) const REDRAW_DEEP_IDLE: Duration = Duration::from_millis(5000);
 pub(crate) const REDRAW_REMOTE_STARTUP: Duration = Duration::from_millis(1000);
 pub(crate) const REDRAW_PASSIVE_LIVENESS: Duration = Duration::from_millis(1000);
+/// Tick cadence while a drag-held edge autoscroll runs (one line per tick).
+pub(crate) const REDRAW_COPY_AUTOSCROLL: Duration = Duration::from_millis(30);
 pub(crate) const REDRAW_DEEP_IDLE_AFTER: Duration = Duration::from_secs(30);
+/// Tick cadence while a turn is live but its streamed text is fully revealed.
+/// Matches the status spinner glyph cadence so the spinner stays smooth.
+pub(crate) const REDRAW_STATIC_STREAM: Duration = Duration::from_millis(80);
+/// Fastest tick for a client whose terminal is not focused. Nobody is looking
+/// closely at a background pane, but agent swarms keep a dozen of them
+/// streaming at once, so full-rate repaints there are pure battery cost.
+pub(crate) const REDRAW_UNFOCUSED_MIN: Duration = Duration::from_millis(100);
+/// Text batching rate for an unfocused client that is streaming a reply. Each
+/// batch is a full frame, so this is the expensive part of a mirrored working
+/// window: at 100ms it measured 10 full frames/s and about 9% of a core. The
+/// spinner does not depend on this rate, it is repainted as a single cell on
+/// its own 80ms clock (see `status_spinner_only_symbol`).
+pub(crate) const REDRAW_UNFOCUSED_STREAM: Duration = Duration::from_millis(250);
+/// Tick and text batching rate for an unfocused client whose window is known
+/// to be out of sight (see `window_visibility`). Nothing it paints is seen, so
+/// it only keeps its state current for the moment it is shown again.
+pub(crate) const REDRAW_HIDDEN: Duration = Duration::from_secs(1);
+
+/// How long an unfocused client leaves the server socket alone between text
+/// batches.
+pub(crate) fn unfocused_event_hold(focused: bool) -> Duration {
+    if crate::tui::window_visibility::hidden(focused) {
+        REDRAW_HIDDEN
+    } else {
+        REDRAW_UNFOCUSED_STREAM
+    }
+}
 
 /// Whether this session has been left alone long enough to be treated as
 /// dormant (deep idle): no stream activity *and* no user interaction for
@@ -163,13 +192,13 @@ const FULL_FRAME_REDRAW_REASONS: &[&str] = &[
     "learn_hint",
     "mouse_scroll_animation",
     "copy_autoscroll",
-    "chat_overscroll",
     "notification",
     "rate_limit_countdown",
     "remote_startup",
     "status_animation",
     "swarm_spinner",
     "session_picker_spinner",
+    "session_picker_preview",
 ];
 
 fn record_full_frame_redraw_reason(reason: &'static str) {
@@ -193,6 +222,9 @@ pub(crate) fn last_full_frame_redraw_reason() -> Option<&'static str> {
 /// against current state instead.
 pub(crate) fn current_full_frame_redraw_reason(state: &dyn TuiState) -> Option<&'static str> {
     let policy = crate::perf::tui_policy();
+    if session_picker_preview_redraw_active(state) {
+        return Some("session_picker_preview");
+    }
     if full_frame_status_animation_active_with_policy(state, &policy) {
         return Some("status_animation");
     }
@@ -229,7 +261,7 @@ fn cache_cold_countdown_redraw_active(state: &dyn TuiState) -> bool {
     }
     state
         .cache_ttl_status()
-        .map(|info| info.is_cold || info.expiring_soon())
+        .map(|info| info.expiry_notification_active())
         .unwrap_or(false)
 }
 
@@ -244,7 +276,9 @@ fn full_frame_status_animation_active_with_policy(
     // These animations are rendered as part of the full status line, not by the
     // spinner-only cell renderer in app/run_shell.rs, so they need the normal
     // active redraw loop while visible.
-    rate_limit_countdown_redraw_active(state) || crate::build::read_build_progress().is_some()
+    rate_limit_countdown_redraw_active(state)
+        || crate::build::read_build_progress().is_some()
+        || ui::todo_completion_flash::active(state.now_millis())
 }
 
 fn primary_status_spinner_fast_path_available_with_policy(
@@ -293,6 +327,10 @@ pub(crate) const REDRAW_SWARM_SPINNER: Duration =
 /// happens to arrive. Unfocused clients skip this so backgrounded windows do
 /// not burn CPU animating a glyph nobody can see; terminal statuses render
 /// fixed glyphs and need no animation frames.
+fn todo_completion_age_redraw_active(state: &dyn TuiState) -> bool {
+    state.client_focused() && ui::todo_completion_flash::age_update_due(state.now_millis())
+}
+
 fn swarm_spinner_redraw_active(state: &dyn TuiState) -> bool {
     state.client_focused()
         && state
@@ -309,8 +347,18 @@ fn session_picker_spinner_redraw_active(state: &dyn TuiState) -> bool {
         && state.session_picker_overlay().is_some_and(|picker| {
             picker
                 .try_borrow()
-                .ok()
-                .is_some_and(|picker| picker.has_visible_running_sessions())
+                .is_ok_and(|picker| picker.has_visible_running_sessions())
+        })
+}
+
+/// Preview completions are functional updates, not decorative animation. Poll
+/// only while focused, including Minimal policy and deep idle.
+fn session_picker_preview_redraw_active(state: &dyn TuiState) -> bool {
+    state.client_focused()
+        && state.session_picker_overlay().is_some_and(|picker| {
+            picker
+                .try_borrow()
+                .is_ok_and(|picker| picker.has_pending_preview_work())
         })
 }
 
@@ -393,8 +441,44 @@ pub(crate) fn redraw_interval_with_policy_and_animation(
     policy: &crate::perf::TuiPerfPolicy,
     animation_on_screen: bool,
 ) -> Duration {
+    let interval = redraw_interval_focused_policy(state, policy, animation_on_screen);
+    if state.client_focused() || state.copy_selection_edge_autoscroll_active() {
+        interval
+    } else {
+        interval.max(unfocused_redraw_min(state))
+    }
+}
+
+/// Fastest tick for an unfocused client. A scroll animation keeps
+/// [`REDRAW_UNFOCUSED_MIN`]. Text that is still being revealed is batched at
+/// [`REDRAW_UNFOCUSED_STREAM`], so a visible tiled pane still shows live output. A background turn that is only thinking or
+/// running a tool has nothing but a spinner and timer to move, so it ticks at
+/// the passive liveness rate: measured 10 full frames/s per such session before.
+fn unfocused_redraw_min(state: &dyn TuiState) -> Duration {
+    if crate::tui::window_visibility::hidden(state.client_focused()) {
+        REDRAW_HIDDEN.max(REDRAW_PASSIVE_LIVENESS)
+    } else if state.has_pending_mouse_scroll_animation() {
+        REDRAW_UNFOCUSED_MIN
+    } else if state.stream_reveal_pending() {
+        REDRAW_UNFOCUSED_STREAM
+    } else {
+        REDRAW_PASSIVE_LIVENESS
+    }
+}
+
+fn redraw_interval_focused_policy(
+    state: &dyn TuiState,
+    policy: &crate::perf::TuiPerfPolicy,
+    animation_on_screen: bool,
+) -> Duration {
     let animation_interval = fps_to_duration(policy.animation_fps);
     let fast_interval = fps_to_duration(policy.redraw_fps);
+
+    // Preview receivers have no independent event-loop notification. Poll
+    // promptly until drained, regardless of decorative-animation policy.
+    if session_picker_preview_redraw_active(state) {
+        return Duration::from_millis(16);
+    }
 
     // A retained/collapsing reasoning trace used to need animation cadence here;
     // anchored traces are static transcript messages now. The tail-follow
@@ -407,17 +491,9 @@ pub(crate) fn redraw_interval_with_policy_and_animation(
         };
     }
 
-    // The elastic overscroll line shows a live `(overscroll x.x)` countdown that
-    // depletes over ~1.5s. Without a dedicated branch it falls through to the
-    // 250ms idle cadence and ticks in coarse, steppy jumps. Drive it at the
-    // smooth animation cadence so the countdown reads as continuous. A line
-    // pinned on by config has no countdown (`remaining` is None) and must not
-    // pin the redraw loop at animation cadence forever.
-    if state.chat_overscroll_remaining().is_some() {
-        return match policy.tier {
-            crate::perf::PerformanceTier::Minimal => fast_interval,
-            _ => animation_interval,
-        };
+    // A held drag scrolls a line per tick: pace the tick, not the fps.
+    if state.copy_selection_edge_autoscroll_active() {
+        return REDRAW_COPY_AUTOSCROLL;
     }
 
     // While the terminal is backgrounded (FocusLost), an idle session has nothing
@@ -447,10 +523,18 @@ pub(crate) fn redraw_interval_with_policy_and_animation(
         && !state.remote_startup_phase_active()
         && !rate_limit_countdown_redraw_active(state)
         && !cache_cold_countdown_redraw_active(state)
+        && state.openai_reset_hint().is_none()
         && crate::build::read_build_progress().is_none()
         && !swarm_spinner_redraw_active(state)
         && !session_picker_spinner_redraw_active(state)
+        && !todo_completion_age_redraw_active(state)
     {
+        if state.client_focused()
+            && let Some(rem) = ui::todo_completion_flash::age_update_remaining(state.now_millis())
+            && rem < REDRAW_DEEP_IDLE
+        {
+            return rem.max(REDRAW_IDLE);
+        }
         return REDRAW_DEEP_IDLE;
     }
 
@@ -509,6 +593,24 @@ pub(crate) fn redraw_interval_with_policy_and_animation(
         && (state.is_processing() || rate_limit_countdown_redraw_active(state))
     {
         return REDRAW_PASSIVE_LIVENESS;
+    }
+
+    // Streamed text is on screen but fully revealed while the turn continues
+    // (thinking or running a tool after emitting text). New deltas wake the
+    // loop themselves, so ticks only need to keep the status spinner and timer
+    // alive. Measured on a live client: this state held 66 full frames/s with
+    // zero changed cells, about 0.2 cores per waiting session.
+    if state.is_processing()
+        && !state.streaming_text().is_empty()
+        && !state.stream_reveal_pending()
+        && !state.has_pending_mouse_scroll_animation()
+        && !state.copy_selection_edge_autoscroll_active()
+        && !rate_limit_countdown_redraw_active(state)
+    {
+        return match policy.tier {
+            crate::perf::PerformanceTier::Minimal => REDRAW_IDLE,
+            _ => REDRAW_STATIC_STREAM,
+        };
     }
 
     if state.is_processing()
@@ -579,6 +681,11 @@ pub(crate) fn periodic_redraw_required_excluding_idle_animation(state: &dyn TuiS
 fn periodic_redraw_required_inner(state: &dyn TuiState, include_idle_animation: bool) -> bool {
     let policy = crate::perf::tui_policy();
 
+    if session_picker_preview_redraw_active(state) {
+        record_full_frame_redraw_reason("session_picker_preview");
+        return true;
+    }
+
     let deep_idle = deep_idle_dormant(state);
 
     if deep_idle
@@ -586,14 +693,14 @@ fn periodic_redraw_required_inner(state: &dyn TuiState, include_idle_animation: 
         && state.streaming_text().is_empty()
         && !state.has_pending_mouse_scroll_animation()
         && !state.copy_selection_edge_autoscroll_active()
-        // Only the elastic countdown needs ticks; a config-pinned line is static.
-        && state.chat_overscroll_remaining().is_none()
         && !state.remote_startup_phase_active()
         && !rate_limit_countdown_redraw_active(state)
         && !cache_cold_countdown_redraw_active(state)
+        && state.openai_reset_hint().is_none()
         && crate::build::read_build_progress().is_none()
         && !swarm_spinner_redraw_active(state)
         && !session_picker_spinner_redraw_active(state)
+        && !todo_completion_age_redraw_active(state)
     {
         return false;
     }
@@ -616,6 +723,11 @@ fn periodic_redraw_required_inner(state: &dyn TuiState, include_idle_animation: 
 
     if session_picker_spinner_redraw_active(state) {
         record_full_frame_redraw_reason("session_picker_spinner");
+        return true;
+    }
+
+    if todo_completion_age_redraw_active(state) {
+        record_full_frame_redraw_reason("todo_completion_age");
         return true;
     }
 
@@ -656,9 +768,6 @@ fn live_activity_redraw_reason(state: &dyn TuiState) -> Option<&'static str> {
     if state.copy_selection_edge_autoscroll_active() {
         return Some("copy_autoscroll");
     }
-    if state.chat_overscroll_remaining().is_some() {
-        return Some("chat_overscroll");
-    }
     if state.has_notification() {
         return Some("notification");
     }
@@ -696,13 +805,13 @@ mod tests {
             "learn_hint",
             "mouse_scroll_animation",
             "copy_autoscroll",
-            "chat_overscroll",
             "notification",
             "rate_limit_countdown",
             "remote_startup",
             "status_animation",
             "swarm_spinner",
             "session_picker_spinner",
+            "session_picker_preview",
         ] {
             assert!(
                 FULL_FRAME_REDRAW_REASONS.contains(&reason),

@@ -25,6 +25,11 @@ impl Config {
 # Environment variables override these settings.
 # Run `/config` in jcode to see current settings.
 
+[cloud]
+# Scoped local resource access after handoff, in seconds (default: 24 hours).
+# Set to 0 to disable. Disconnecting or switching sessions still revokes access.
+local_access_seconds = 86400
+
 [keybindings]
 # Scroll keys (vim-style by default)
 # Supports: ctrl, alt, shift modifiers + any key
@@ -43,6 +48,11 @@ model_switch_prev = "ctrl+shift+tab"
 # Alt/Option+Left/Right move by word in the input box.
 effort_increase = "@EFFORT_INCREASE@"
 effort_decrease = "@EFFORT_DECREASE@"
+
+# Speed tier switching: Standard -> Fast -> Ultrafast (OpenAI), Fast on/off elsewhere.
+# Ctrl/Cmd+Up/Down still recall prompt history.
+speed_increase = "alt+up"
+speed_decrease = "alt+down"
 
 # Centered mode toggle key
 centered_toggle = "alt+c"
@@ -75,8 +85,12 @@ workspace_right = "alt+l"
 side_panel_toggle = "alt+m"
 copy_selection_toggle = "alt+y"
 diagram_pane_toggle = "alt+t"
+diagram_pane_visibility_toggle = "alt+shift+m"
 typing_scroll_lock_toggle = "alt+s"
-diff_mode_cycle = "alt+g"
+# Cycle the diff display mode (unbound by default; /diff does the same).
+diff_mode_cycle = ""
+# Show the git commit log of the project you are in.
+commit_log = "alt+g"
 info_widget_toggle = "alt+i"
 # Focus the inline swarm panel (list of agents this session manages). Press
 # again to cycle agents. While focused: alt+↑/↓ select, alt+o pops the agent
@@ -100,9 +114,32 @@ swarm_panel_focus = "alt+n"
 # Default: Cmd+B on macOS, Alt+R on Windows/Linux. Set "" to disable.
 # open_resume = "cmd+b"
 
+# Built-in voice input: press to record, press again to send the transcript.
+# Esc cancels. Needs a Nari API key (NARI_API_KEY or ~/.config/jcode/nari.env).
+# Default: Ctrl+Space. Set "" to disable.
+# voice_input = "ctrl+space"
+
 # /resume picker Enter behavior. Options: "current-terminal" or "new-terminal".
 # By default Enter resumes in this terminal; Ctrl+Enter performs the alternate action.
 session_picker_enter = "current-terminal"
+
+[jarvis.speech]
+# Optional external OpenAI-compatible speech endpoint used by `jcode --jarvis`.
+# POST {model, voice, input, response_format: "wav"}; returns audio/wav.
+# Model and voice installation belong to the service, never the Jcode repo.
+# Overrides: JCODE_JARVIS_SPEECH_ENDPOINT. Omit endpoint to use local eSpeak.
+# endpoint = "http://127.0.0.1:8765/v1/audio/speech"
+# model = "piper-jarvis"
+# voice = "jarvis"
+# api_key_env = "MY_SPEECH_API_KEY"
+
+# Experimental `jcode --jarvis-always-on` uses local voice detection, Nari,
+# and a single-shot Jev request gate. Settings alone never open the microphone.
+# [jarvis.listening]
+# max_agent_turns_per_hour = 0 # 0 disables the agent-turn cap
+# action_probability = 0.5  # 0.5..1; Fn tap sends recent speech without the gate
+# trigger_sound = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"  # "" = silent
+# warm_nari = false  # keep one idle Nari connection ready (no audio sent while idle)
 
 [dictation]
 # External speech-to-text command.
@@ -123,8 +160,28 @@ key = "off"
 # Max seconds to wait for the dictation command to finish (0 = no timeout)
 timeout_secs = 90
 
+# Extra names or terms to help built-in voice transcription recognize them.
+# Jcode's own product names are always included.
+# vocabulary = ["Kubernetes", "Alice Zhang"]
+
+# Microphone recorder for built-in voice input (keybindings.voice_input).
+# Empty auto-detects pw-record, parecord, arecord, rec (SoX), or ffmpeg.
+# A custom command must print raw mono 16 kHz signed 16-bit little-endian PCM.
+# recorder = "arecord -q -t raw -f S16_LE -r 16000 -c 1 -"
+
+# Copilot-key push-to-talk in `jcode companion` (Linux). List keyboard evdev
+# nodes to watch, e.g. ["/dev/input/by-id/usb-Foo-event-kbd"]. Holding the key
+# while a Jcode terminal is focused sends the transcript to that session, even
+# without Jcode Desktop. Empty falls back to the keyboards picked in Jcode
+# Desktop ([desktop.voice] global_devices), and disables it if there are none.
+# global_devices = []
+
+# Show live voice input inside the input box: a waveform row above the prompt
+# and the transcript streaming in as ghost text. false uses the status line.
+# composer_preview = true
+
 [display]
-# Diff display mode: "off", "inline" (default), "full-inline", "pinned" (dedicated pane), or "file"
+# Diff display mode: "off", "inline" (default), "full-inline", or "file"
 diff_mode = "inline"
 
 # Center all content by default (default: false)
@@ -136,10 +193,6 @@ pin_images = true
 # Pin the full session todo list to the top of the chat transcript while it
 # scrolls, like the sticky previous-prompt preview (default: false)
 # pin_todos = true
-
-# Wrap long lines in the pinned diff pane (default: true)
-# Set to false for horizontal scrolling instead of wrapping
-diff_line_wrap = true
 
 # Queue mode: wait until assistant is done before sending next message
 queue_mode = false
@@ -166,13 +219,17 @@ show_thinking = true
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
-#   current - show only the live reasoning; collapse it once the model commits
-#             an assistant message or runs a tool, then show the next one
+#   current - show only the current turn's thinking (anchored in place while
+#             reading, cleared on the next prompt and omitted on reload)
 # When unset, falls back to show_thinking (true => full, false => off).
 reasoning_display = "full"
 
 # Markdown spacing style: "compact" (chat/TUI) or "document" (docs-like)
 # markdown_spacing = "compact"
+
+# Append destinations after Markdown link labels, e.g. label (https://example.com).
+# Link labels remain visible and styled when disabled (default: false).
+# show_link_urls = false
 
 # LaTeX rendering: "none" (show source), "unicode" (terminal text), or "image" (typeset PNG, default).
 # Image mode uses `latex` + `dvipng`, or `pdflatex` + `pdftocairo` as a fallback.
@@ -220,11 +277,32 @@ prompt_entry_animation = true
 # (default: true). Set false to list only jcode's own sessions.
 # external_sessions = true
 
-# Overscroll status line (model/provider/context info below the input):
-#   "overscroll" - elastic reveal when scrolling past the bottom (default)
-#   "on"         - always visible
-#   "off"        - never shown
-# overscroll_status = "overscroll"
+# Open /resume filtered to sessions from the current project (same directory,
+# subdirectories, and sibling git worktrees) when that project has sessions
+# (default: false). Resume is global by default. Press `s` to cycle filters.
+# resume_project_scope = false
+
+# Highlight just-closed sessions and put them first in Resume for this many
+# seconds (default: 30). Set 0 to disable. Uses the final client socket closing,
+# not the last message time. Reattaching clears it. Explicit detach/switch and
+# server reload are excluded. Applies to local native sessions, including a
+# disconnected SDK client, since the server cannot observe OS windows directly.
+# resume_recent_close_seconds = 30
+
+# What Resume does when the picked session is already open in another local
+# jcode window (default: "off"). Linux only.
+#   "off":     attach a second client, leave the other window alone
+#   "move":    bring the existing window to the current workspace and focus it
+#              (niri). Falls back to "replace" when the window cannot be moved.
+#   "replace": resume as usual and close the other window's client
+# resume_open_elsewhere = "off"
+
+# Which time Resume shows as "x ago" and sorts by (default: "message").
+#   "message":  newest message of any role (prompts, replies, tool results)
+#   "activity": newest of the last message and the last open/resume
+#   "opened":   last time the session was opened, resumed, or attached
+#   "created":  when the session was created
+# resume_time = "message"
 
 # Disable specific animation variants by name.
 # Examples: ["donut"] or ["donut", "orbit_rings"]
@@ -251,6 +329,7 @@ prompt_entry_animation = true
 # copy_badge_alt_label = ""
 
 # Color theme: "auto" (query the terminal background), "dark", or "light".
+# Auto follows light/dark changes during the session (refreshes every 5 seconds).
 # theme = "auto"
 
 # Per-role color overrides. Every color the TUI renders is configurable: the
@@ -262,13 +341,32 @@ prompt_entry_animation = true
 # exactly what to fix. `/colors` lists every role, and `/colors export` prints
 # this section for you.
 #
+# The values below are the complete built-in default palette. Uncomment the
+# section and edit any line to change that role.
+#
 # [display.colors]
 # user = "#8ab4f8"
 # ai = "#81c784"
+# tool = "#787878"
+# file_link = "#b4c8ff"
+# dim = "#505050"
 # accent = "#ba8bff"
+# system = "#ffaadc"
+# queued = "#ffc107"
+# asap = "#6ed2ff"
+# pending = "#8c8c8c"
+# user_text = "#f5f5ff"
+# user_bg = "#232832"
+# ai_text = "#dcdcd7"
+# header_icon = "#78d2e6"
+# header_name = "#bed2eb"
+# header_session = "#ffffff"
 # success = "#64c864"
 # warning = "#ffc864"
 # error = "#ff6464"
+# info = "#8cb4ff"
+# border = "#64646e"
+# selection_bg = "#3c3c50"
 
 [features]
 # Check for and install updates during startup. Set to false for the persistent
@@ -283,6 +381,13 @@ mermaid = true
 # Auto-poke: automatically nudge the model to continue when it stops with
 # incomplete todos. /poke on and /poke off still override this per session.
 auto_poke = true
+# Optional automatic todo quality reviews (confidence, ownership, long-session,
+# and aggregate weak-point checks). Disabled by default.
+# Requires auto-poke. Does not control the display-only completion report.
+todo_gate_digest = false
+# Show which disabled end-of-turn gates would have fired in completion reports.
+# Display only. Does not enable gates or follow-up turns.
+todo_gate_diagnostics = false
 # Inject timestamps into user messages and tool results sent to the model
 message_timestamps = true
 # Persist memory injections into session history instead of sending them as request-only ephemeral context
@@ -296,9 +401,17 @@ kv_cache_miss_notices = true
 update_channel = "stable"
 
 [websearch]
-# Preferred websearch engine: "duckduckgo", "bing", or "searxng".
+# Use the model provider's own server-side search (Anthropic web_search on the
+# first-party API, OpenAI Responses web_search) whenever the active
+# provider/model supports it. Searches then run on the provider's side, so they
+# work on servers where DuckDuckGo/Bing scraping is blocked and need no extra
+# key. Providers without native search use the local engines below.
+# Anthropic API keys are billed about $10 per 1,000 searches.
+prefer_native = true
+# Local websearch engine: "duckduckgo", "bing", "kagi", "searxng", "custom", or "native"
+# ("native" forces prefer_native on and otherwise runs fallback_engines).
 engine = "duckduckgo"
-# Keyless HTML engines to try if the preferred engine fails. Default falls back to Bing HTML.
+# Local engines to try on errors or empty results. Default falls back to keyless Bing HTML.
 fallback_engines = ["bing"]
 # Bring your own Bing Search API key for primary Bing searches. Prefer using an env var.
 # Fallback Bing searches intentionally use keyless HTML search.
@@ -306,6 +419,11 @@ fallback_engines = ["bing"]
 # bing_api_key = ""
 # Bing market/region, for example "en-US" or "zh-CN".
 bing_market = "en-US"
+# Kagi Search API v1: set engine = "kagi" and prefer_native = false above.
+# Export the API key in this variable. Kagi searches incur API charges.
+# kagi_api_key_env = "KAGI_API_KEY"
+# Set fallback_engines = [] above to keep queries from reaching other backends.
+# Setup and API behavior: docs/kagi-web-search.md
 # SearXNG instance for the "searxng" engine. On some hosts (commonly Linux),
 # DuckDuckGo and Bing block scraped requests via TLS fingerprinting / IP
 # reputation and return an anti-bot page with no results. Pointing at a SearXNG
@@ -313,11 +431,45 @@ bing_market = "en-US"
 # this. Configure here or via the JCODE_SEARXNG_URL environment variable, then
 # set engine = "searxng" or add it to fallback_engines.
 # searxng_url = "https://searx.example.org"
+# Native search options (prefer_native):
+# Max provider searches per request (Anthropic only). Caps spend. 0 = no cap.
+# native_max_uses = 5
+# Restrict results to these domains (Anthropic and OpenAI), or block domains
+# (Anthropic only). Set one list, not both.
+# native_allowed_domains = ["docs.rs", "developer.mozilla.org"]
+# native_blocked_domains = ["example.com"]
+# Anthropic tool version. "web_search_20260209" and newer are sent with
+# allowed_callers = ["direct"].
+# native_anthropic_tool_version = "web_search_20250305"
+
+# Custom HTTP JSON search: set engine = "custom" and prefer_native = false above.
+# Set fallback_engines = [] above if private queries must not reach Bing on failure.
+# See docs/custom-web-search.md for GET/POST, authentication and JSON pointers.
+# [websearch.custom]
+# endpoint = "https://search.example.org/api"
+# method = "GET"
+# query_param = "q"
+# count_param = "count" # optional; omit to send no count parameter
+# params = { format = "json" }
+# headers = { Accept = "application/json" }
+# header_env = { Authorization = "SEARCH_AUTH" } # complete value, e.g. Bearer ...
+# results_pointer = "/results"
+# title_pointer = "/title"
+# url_pointer = "/url"
+# snippet_pointer = "/snippet"
 
 [tools]
+# Opt into Jev browser handoff. Default off, direct browser actions still work.
+# Env override: JCODE_BROWSER_HANDOFF=1 to enable.
+browser_handoff = false
+# Automatically hand long-running tool calls to the background after this many
+# milliseconds. Default: 3000 (3 seconds). Set 0 to disable automatic handoff.
+# Applies to streaming, nonstreaming, and SDK calls. bg wait stays foreground.
+# This does not kill tools or change their own execution timeouts.
+auto_background_timeout_ms = 3000
 # Controls which built-in tools are sent to the model.
-# Profiles: "full" (default), "acp", "minimal"/"lite", or "none".
-# acp keeps core coding tools plus batch for generic ACP clients.
+# Profiles: "full" (default), "minimal"/"lite", or "none".
+# "acp" is a legacy name for "full".
 # minimal keeps core coding tools only: bash, read, write, edit, multiedit,
 # apply_patch, patch, agentgrep, glob, grep, and ls.
 profile = "full"
@@ -329,12 +481,41 @@ profile = "full"
 # disabled = ["browser", "gmail", "swarm"]
 # Disable all built-in tools unless enabled is set.
 disable_base_tools = false
-# MCP tool exposure: "eager" sends every server tool definition, "deferred"
-# sends only fixed mcp_search/mcp_call tools, and "auto" switches to deferred
-# when the filtered MCP definitions exceed the token threshold below.
-# Env overrides: JCODE_MCP_TOOLS, JCODE_MCP_TOOLS_TOKEN_THRESHOLD.
+# MCP tool exposure. "auto" never changes the cached tool list when MCP
+# servers connect, reconnect, or register late, so the provider prompt cache
+# survives: Claude and OpenAI (gpt-5.4+) load MCP tools natively as deferred
+# definitions; other providers use mcp action=search/call and learn
+# new tools' schemas from the transcript. "deferred" behaves like "auto".
+# "on-demand" always uses mcp action=search/call without advertising
+# per-server definitions, even when native deferred loading is supported.
+# "eager" sends every server tool definition in the tool list; adding a
+# server mid-session then invalidates the whole prompt cache.
+# Env overrides: JCODE_MCP_TOOLS. mcp_tools_token_threshold is ignored and
+# kept only so existing configs still parse.
 mcp_tools = "auto"
 mcp_tools_token_threshold = 8000
+# Codemode is enabled by default. Adds a `codemode` tool that runs
+# model-written JavaScript in an embedded QuickJS sandbox. Scripts call any
+# other tool (including MCP tools) via `await tools.<name>(args)`, chain and
+# parallelize calls, and keep intermediate results out of the conversation.
+# Env override: JCODE_CODEMODE=0 to disable.
+codemode = true
+
+[compaction]
+# Reactive uses fixed thresholds. Proactive predicts future growth.
+mode = "reactive"
+# Reactive starts at either threshold, whichever is reached first.
+# Zero disables the absolute token threshold.
+reactive_threshold = 0.80
+reactive_threshold_tokens = 400000
+# Proactive/semantic checks become eligible at either floor, whichever is
+# reached first. This permits prediction, not unconditional compaction.
+proactive_floor = 0.40
+proactive_floor_tokens = 150000
+# Set proactive_floor_tokens = 0 to use only the percentage floor.
+# Per-provider threshold overrides (unset fields inherit from [compaction]):
+# [compaction.providers.gemini]
+# reactive_threshold_tokens = 300000
 
 [acp]
 # Agent Client Protocol adapter compatibility profile: standard, extended, or full.
@@ -343,12 +524,13 @@ mcp_tools_token_threshold = 8000
 profile = "standard"
 # Tool profile requested when `jcode acp` starts the daemon itself.
 # Existing daemons keep their current server-wide tool config.
-tool_profile = "acp"
+# ACP clients get the same tools as the TUI. Use "minimal" to cut them down.
+tool_profile = "full"
 
 [provider]
 # Default model (optional, uses provider default if not set)
 # Set via /model picker with Ctrl+B to save as default
-# default_model = "claude-opus-5"
+# default_model = "claude-opus-5-5"
 # Default provider (optional: claude|anthropic-api|openai|openai-api|copilot|openrouter|...)
 # When set, this provider is preferred on startup if available.
 #   claude        = Claude via OAuth/subscription (token in ~/.jcode/auth.json)
@@ -362,11 +544,13 @@ tool_profile = "acp"
 openai_reasoning_effort = "low"
 # Anthropic reasoning effort for Claude reasoning models (none|low|medium|high|xhigh|max)
 # xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
-# Defaults to xhigh for Claude Opus 4.7/4.8 (high on older Opus) when unset; other models keep their own default.
-# anthropic_reasoning_effort = "medium"
+# Defaults to low when unset.
+anthropic_reasoning_effort = "low"
 # OpenAI transport mode (auto|websocket|https)
 # openai_transport = "auto"
-# OpenAI service tier override (priority|flex|off)
+# OpenAI service tier override (priority|ultrafast|flex|off)
+# Ultrafast is opt-in, costs more, and requires a supported model/account.
+# See docs/OPENAI_ULTRAFAST.md for API and Codex restrictions.
 # Defaults to `priority` to match Codex /fast behavior for OpenAI OAuth
 # (higher speed, higher usage). Set to "off" (or "standard") to disable.
 openai_service_tier = "priority"
@@ -377,8 +561,25 @@ preserve_reasoning_context = true
 # countdown = 3-second countdown before retrying on another provider; press Esc to cancel (default)
 # manual = show a notice and let you switch yourself
 # cross_provider_failover = "manual"
+# Switch immediately only for definitive usage exhaustion (default: true).
+# False preserves the countdown. Manual mode always disables automatic switching.
+exhausted_usage_immediate_failover = true
+# Retry short recoverable Anthropic throttles on the same account (default: true).
+# False yields immediately to the account router when other pool members exist.
+anthropic_retry_recoverable_rate_limits = true
 # Try another account on the same provider before switching providers (default: true)
 # same_provider_account_failover = false
+# Automatically spend earned OpenAI banked resets at an exhausted weekly limit.
+# Retries the waiting request automatically. Never buys credits. Default: true.
+# Set false to disable automatic redemption.
+# openai_auto_banked_reset = false
+# Opt in separately to earned Anthropic Fable weekly resets. Never buys credits.
+# anthropic_auto_fable_reset = true
+# Preserve earned resets while another approved pool route is ready (default: true).
+# Set false to redeem before account/provider failover instead.
+# auto_reset_only_when_no_routes = true
+# Optional: try routes below this priority first, then an earned reset, then remaining routes.
+# auto_reset_before_priority = 4
 cross_provider_failover = "countdown"
 # Copilot premium mode: "normal" (default), "one" (first msg only), "zero" (all free)
 # Set to "zero" if you have premium Copilot and want free requests
@@ -403,6 +604,15 @@ cross_provider_failover = "countdown"
 # Env overrides: JCODE_MAX_RETRIES, JCODE_RETRY_BACKOFF_CAP_SECS.
 # max_retries = 8
 # retry_backoff_cap_secs = 30
+# Request-body compression. Every turn re-uploads the whole conversation; on a
+# slow uplink compression cuts that upload 2-4x and lowers time-to-first-token.
+# "auto" measures your upload speed passively and compresses only when it is
+# predicted to be faster. "always" compresses every eligible request over 32 KB.
+# "off" never compresses. Only endpoints verified to accept it are affected:
+# gzip for Anthropic and ChatGPT (HTTPS), zstd for the OpenAI API, and
+# WebSocket permessage-deflate for ChatGPT/OpenAI Responses sockets.
+# Env override: JCODE_REQUEST_COMPRESSION.
+# request_compression = "auto"
 
 [server]
 # Who executes autonomous wake requests from background completion/stall,
@@ -414,14 +624,34 @@ cross_provider_failover = "countdown"
 wake_mode = "internal"
 
 [agents]
-# Defaults for spawned helper agents (swarm workers, subagents, sidecars).
+# Swarm root settings and defaults for helper agents (workers, subagents, sidecars).
 # All keys are optional; the values below are the built-in defaults.
 #
 # Default model for spawned swarm/subagent sessions.
 # Leave unset (or "inherit"/"coordinator") so workers inherit the model of the
-# session that spawned them. Set a concrete model only to pin every worker to it.
+# session that spawned them. Set a concrete model to change the worker default.
 # Env override: JCODE_SWARM_MODEL
 # swarm_model = "inherit"
+#
+# Agent-selected worker models are disabled by default, even if an allowlist exists.
+# Enable explicitly and list exact model/route strings to permit selection.
+# A bare model does not authorize a provider-prefixed route (or vice versa).
+swarm_model_selection = false
+swarm_model_allowlist = []
+# Example opt-in:
+# swarm_model_selection = true
+# swarm_model_allowlist = ["openai:gpt-5.5", "claude:claude-sonnet-4-6"]
+#
+# Reasoning effort for spawned swarm workers ("low", "medium", "high", ...).
+# Agents cannot choose worker effort through the swarm tool. Unset = "low".
+# Env override: JCODE_SWARM_EFFORT
+# swarm_effort = "low"
+#
+# Root model reasoning while /effort swarm is selected. Independent of worker
+# swarm_effort. Supported levels: none|minimal|low|medium|high|xhigh|max.
+# Unset/invalid = low. Providers map unsupported levels to their supported range.
+# Env override: JCODE_SWARM_ROOT_EFFORT
+swarm_root_effort = "low"
 #
 # How swarm-created agents are spawned:
 #   "inline"   - in-process (no window), shown as a live gallery viewport in the coordinator (default)
@@ -432,61 +662,51 @@ wake_mode = "internal"
 # Env override: JCODE_SWARM_SPAWN_MODE
 swarm_spawn_mode = "inline"
 #
-# Max live swarm worker agents in one swarm. This RAM-safety budget applies to
-# recursive ad hoc spawning and deep-mode run_plan parallelism. Completed/stopped
-# workers free their slots. 0 disables this guard and leaves only the absolute
-# per-swarm hard cap of 1000. Light mode uses a smaller fixed fan-out.
+# Max live swarm worker agents in one swarm (RAM-safety budget for spawning).
+# Completed/stopped workers free their slots. 0 disables this guard and leaves
+# only the absolute per-swarm hard cap of 1000.
 # Env override: JCODE_SWARM_MAX_CONCURRENT_AGENTS
 swarm_max_concurrent_agents = 32
 #
-# Max percentage (1-90) of the chat height the inline swarm gallery band may use.
-# Unset = built-in default (40%). Lower values keep more transcript visible; set
-# near the minimum to collapse the gallery to a thin strip.
-# swarm_gallery_max_pct = 40
+# Stalled-worker watchdog. A running worker with no streamed tokens, tool
+# events, or task heartbeats for this many seconds (and no tool currently
+# executing) is flagged as stalled in swarm status and its coordinator is
+# notified once. 0 disables it. Set swarm_stall_nudge = true to also send the
+# worker a short nudge message.
+# Env overrides: JCODE_SWARM_STALL_AFTER_SECS, JCODE_SWARM_STALL_NUDGE
+swarm_stall_after_secs = 600
+# swarm_stall_nudge = false
 #
-# Layout of the inline swarm strip above the status line:
-#   "vertical"   - one agent per row (session icon + status + task), capped to
-#                  a few rows with a "+N more" overflow marker (default)
-#   "horizontal" - all agents packed as chips on a single row
-# Env override: JCODE_SWARM_STRIP_LAYOUT
-# swarm_strip_layout = "vertical"
+# Recall uses Jev typed Decisions directly, without embeddings or a sidecar LLM.
+# Provider values: auto, jcode, openrouter, typesafe, laya, aimlapi.
+# auto prefers Jcode, then OpenRouter, TypeSafe, AI/ML API credentials.
+# laya uses a local/self-hosted laya-serve (/v1/systemone, default http://127.0.0.1:8080,
+# override via JCODE_LAYA_BASE_URL or LAYA_BASE_URL, optional LAYA_API_KEY in laya.env).
+# Env override: JCODE_MEMORY_JEV_PROVIDER
+# memory_jev_provider = "auto"
+# Optional per-purpose Jev Decisions model overrides. Unset preserves the
+# selected provider's existing model. Environment overrides take precedence.
+# Env overrides: JCODE_MEMORY_JEV_MODEL, JCODE_BROWSER_JEV_MODEL, JCODE_VOICE_JEV_MODEL
+# memory_jev_model = "typesafe/jev-1.14"
+# browser_jev_model = "typesafe/jev-1.14"
+# voice_jev_model = "typesafe/jev-1.14"
+# Minimum relevance probability (0.8..=1.0). Invalid values fail closed.
+# memory_jev_threshold = 0.8
+# BYOK: OPENROUTER_API_KEY, TYPESAFE_API_KEY, or AIMLAPI_API_KEY.
+# Jcode requires an eligible subscription and gateway memory_jev capability.
+# With a Jcode login and an older gateway, explicitly select a BYOK provider.
+# No fallback after entitlement, auth, billing, or network failure; no silent BYOK spend.
+# Memories remain local; the query and candidate memories go to the selected provider.
+# No keys? Local memory list/search/remember/forget still work.
 #
-# Model for the memory sidecar (relevance/extraction). Unset = sidecar auto-select
+# Optional text-generating extraction is separate from recall. Disable it to
+# learn only through the main agent's explicit memory writes.
 # (OpenAI defaults to gpt-5.6-luna with reasoning effort "none").
-# Env override: JCODE_MEMORY_MODEL
-# memory_model = "gpt-5.6-luna"
-#
-# Whether the memory sidecar (LLM precision judge) handles relevance/extraction.
-# Default true: the LLM precision-judge path is the only reliably productive
-# memory mode. Set false only to opt into the lower-precision no-LLM hybrid path.
-# When this is true but no LLM backend is reachable (logged out), memory goes
-# dormant instead of degrading to the no-LLM path. Env: JCODE_MEMORY_SIDECAR_ENABLED
+# Env overrides: JCODE_MEMORY_SIDECAR_ENABLED, JCODE_MEMORY_MODEL
 # memory_sidecar_enabled = true
-#
-# Minimum turns between Mode-2 memory reranks (cadence floor). The expensive
-# listwise LLM rerank runs at most once per this many turns; skipped turns fall
-# back to hybrid-ordered surfacing. A topic change always forces a rerank. Set 1
-# to rerank every turn. Default 3.
-# memory_rerank_cadence = 3
-#
-# High-precision consensus rerank: run N independent LLM judges per fired rerank
-# and inject only memories that >= memory_rerank_min_agree of them agree on.
-# Default 2 judges / 2 agreement -> injection precision ~1.0 with ~100% clean
-# (zero memory) on no-memory turns, at 2 LLM calls per fired turn. Set votes=1
-# for the cheaper single-judge path (precision ~0.77).
-# memory_rerank_votes = 2
-# memory_rerank_min_agree = 2
-#
-# Embedding backend for memory dense-retrieval. "local" (default) uses the
-# bundled all-MiniLM-L6-v2 ONNX model (no network); "openai" uses a remote
-# OpenAI / OpenAI-compatible /v1/embeddings endpoint (requires OPENAI_API_KEY;
-# silently falls back to local when no key is found). Vectors from different
-# models live in separate spaces and are never compared, so switching is safe.
-# Env override: JCODE_MEMORY_EMBEDDING_BACKEND
-# memory_embedding_backend = "local"
-# memory_embedding_model = "text-embedding-3-small"
-# memory_embedding_base_url = "https://api.openai.com/v1"
-# memory_embedding_dim = 1536
+# memory_model = "gpt-5.6-luna"
+# Legacy memory_rerank_* and memory_embedding_* settings are accepted for
+# backwards compatibility, but have no effect on Jev recall.
 
 [terminal]
 # Without a hook, clients inside tmux automatically use a right-side pane.
@@ -552,6 +772,11 @@ swarm_max_concurrent_agents = 32
 # turn_complete_sound = "Glass"
 
 [hooks]
+# Synchronous tool-input transformers. Each receives the tool input JSON on
+# stdin and may print replacement JSON on stdout. Failures and empty output
+# retain the original input. Transformers run before pre_tool policy gates.
+# pre_tool_transform = ["~/.jcode/plugins/rtk-transform"]
+# pre_tool_transform_timeout_ms = 500
 # Lifecycle hooks: external commands jcode runs at well-defined points so other
 # programs can observe or gate agent behavior. Commands are parsed shell-style
 # (quotes work) but executed directly, with JCODE_HOOK_* env vars describing
@@ -596,9 +821,17 @@ swarm_max_concurrent_agents = 32
 # pre_tool_timeout_ms = 5000
 #
 # Runs after each tool call. Extra fields: JCODE_HOOK_TOOL_NAME,
+# JCODE_HOOK_TOOL_CALL_ID, JCODE_HOOK_TOOL_INPUT (tool input JSON, 16 KB cap),
+# JCODE_HOOK_TOUCHED_PATHS (newline-separated absolute paths),
 # JCODE_HOOK_STATUS, JCODE_HOOK_DURATION_MS, JCODE_HOOK_OUTPUT_BYTES,
 # JCODE_HOOK_ERROR.
 # post_tool = ""
+#
+# Synchronous hook after each successful tool call. Same fields as post_tool,
+# full tool input JSON on stdin. Anything it prints to stdout is appended to
+# the tool result the model sees, so linters can report findings inline.
+# post_tool_feedback = "~/bin/jcode-vale"
+# post_tool_feedback_timeout_ms = 10000
 
 [ambient]
 # Ambient mode: background agent that maintains your codebase
@@ -633,13 +866,75 @@ port = 7643
 # Bind address (0.0.0.0 for LAN/Tailscale reachability)
 bind_addr = "0.0.0.0"
 
+[session]
+# Release reloadable session memory after 30 minutes idle. Active work is never
+# interrupted. Type in the terminal to wake. Set to 0 to disable hibernation.
+# Environment override: JCODE_HIBERNATION_IDLE_SECS
+hibernation_idle_secs = 1800
+# What an idle terminal client releases when it hibernates:
+#   "caches"     - render caches only. Instant, lossless wake. (default)
+#   "transcript" - also drop the transcript and reload it from the server on
+#                  wake. Loses local-only notices and the exact scroll spot.
+#   "exit"       - exit the client, leaving a tiny waiter that resumes the
+#                  session on the next key press. Largest savings, ~1s wake.
+# Environment override: JCODE_HIBERNATION_MODE
+hibernation_mode = "caches"
+
 [power]
 # Prevent automatic system sleep while any jcode session is actively working.
-# Linux also blocks lid-switch suspend. Windows still respects explicit lid-close
-# and power-button actions from your active power plan. The display may sleep.
+# Linux also blocks lid-switch suspend. On Windows and macOS see block_lid_close.
+# The display may sleep.
 # The guard is held only for as long as work is in flight. (default: true)
 # Set JCODE_DISABLE_POWER_INHIBIT=1 to force-disable regardless of this setting.
 prevent_sleep_while_streaming = true
+# Also keep working when the lid closes on macOS and Windows while a session is
+# working. Windows temporarily sets the power plan's lid close action to "Do
+# nothing". macOS runs `sudo -n pmset -a disablesleep 1` and needs a passwordless
+# sudoers rule for /usr/bin/pmset (skipped otherwise). Original settings are
+# saved to ~/.jcode/lid_override.json and restored afterwards, even after a crash.
+block_lid_close = true
+
+[companion]
+# `jcode companion` is a per-login helper that handles desktop effects for the
+# shared server. Toggles apply when the companion starts. Restart it
+# (`systemctl --user restart jcode-companion`, or kill it and relaunch Jcode)
+# after changing them.
+# Start it in the background when a Jcode client launches and none is running.
+autostart = true
+# Copilot-key push-to-talk (Linux). Also needs [dictation] global_devices.
+voice = true
+# Live waveform and transcript in the focused Jcode CLI while recording.
+voice_waveform = true
+# Desktop notifications for voice state. When off, recording still needs the
+# waveform to be shown in a Jcode CLI as its visible indicator.
+voice_notifications = true
+# Hold the laptop Fn key to talk to the running always-on Jarvis session
+# (`jcode --jarvis-always-on`) from any window, without changing focus. Needs
+# Fn to reach Linux as KEY_FN on a [dictation] global_devices keyboard (on some
+# laptops via a udev hwdb remap). Fn shortcuts never record.
+jarvis_fn_key = false
+# Key for that: "fn" or "rightshift" (when Fn never reaches Linux). A bare
+# tap sends what Jarvis just heard; Right Shift with another key types normally.
+jarvis_key = "fn"
+# With jarvis_fn_key: when no always-on Jarvis is running, an Fn hold opens one
+# in a new terminal and sends what you said once it is ready.
+jarvis_fn_launch = true
+# Extra flags for that Jarvis, after --jarvis-always-on, e.g. ["--jarvis-screen"].
+jarvis_fn_launch_args = []
+# Open URLs and files for the server. Off: clients use their own opener.
+open = true
+# Open new terminal windows for the server. Off: clients launch locally.
+spawn_terminal = true
+# Lid-close override while agents work (macOS/Windows, see [power]).
+lid = true
+# Hourly browser bridge auto-update.
+browser_updates = true
+
+[menubar]
+# macOS only: show the jcode session count in the menu bar. Set to false to
+# stop the menu bar helper (a running helper exits within a second).
+# JCODE_NO_MENUBAR=1 also disables it.
+enabled = true
 
 [safety]
 # Notification settings for ambient mode events
@@ -687,16 +982,6 @@ desktop_notifications = true
 # jade_relay_launch_enabled = false  # Allow cloud device commands to open headed local sessions.
 # jade_relay_launch_working_dir = "" # Optional default cwd for launched sessions.
 
-# [sponsors] # Legacy config section name retained for compatibility.
-# Integration discovery (enabled by default; set enabled = false to opt out).
-# When enabled, the agent gains a `discover_tools` tool listing third-party
-# developer tools from Jcode's hosted integration directory. These providers
-# have integrated with the agent to make setup and use seamless. Some providers
-# may share revenue with Jcode when a referred user becomes a customer, but
-# commercial relationships never influence recommendations.
-# See https://jcode.sh/discovery-tools
-# enabled = true
-# endpoint = "https://api.jcode.sh/v1/discovery"
 	"##;
 
         // Substitute platform-specific defaults from the keybinding registry.
@@ -722,8 +1007,19 @@ mod tests {
         let template = Config::default_config_file_contents();
         let config =
             toml::from_str::<Config>(&template).expect("the shipped config template must parse");
+        assert!(config.tools.codemode);
+        assert_eq!(config.compaction.reactive_threshold, 0.80);
+        assert_eq!(config.compaction.reactive_threshold_tokens, 400_000);
+        assert_eq!(config.compaction.proactive_floor, 0.40);
+        assert_eq!(config.compaction.proactive_floor_tokens, 150_000);
+        assert_eq!(
+            config.provider.anthropic_reasoning_effort.as_deref(),
+            Some("low")
+        );
         assert_eq!(config.tools.mcp_tools, McpToolsMode::Auto);
         assert_eq!(config.tools.mcp_tools_token_threshold, 8_000);
+        assert_eq!(config.tools.auto_background_timeout_ms, 3_000);
+        assert_eq!(config.session.hibernation_idle_secs, 1800);
         assert!(
             config.display.show_thinking,
             "the shipped user config must request model reasoning"
@@ -732,6 +1028,36 @@ mod tests {
             config.display.reasoning_display(),
             ReasoningDisplayMode::Full,
             "the shipped user config must keep the full reasoning trace visible"
+        );
+    }
+
+    #[test]
+    fn codemode_defaults_on_and_can_be_disabled() {
+        assert!(ToolConfig::default().codemode);
+        for contents in ["", "[tools]\n", "[tools]\ncodemode = true\n"] {
+            let config: Config = toml::from_str(contents).unwrap();
+            assert!(config.tools.codemode);
+        }
+        let disabled: Config = toml::from_str("[tools]\ncodemode = false\n").unwrap();
+        assert!(!disabled.tools.codemode);
+        let encoded = toml::to_string(&disabled).unwrap();
+        let restored: Config = toml::from_str(&encoded).unwrap();
+        assert!(!restored.tools.codemode);
+    }
+
+    #[test]
+    fn session_hibernation_config_defaults_and_roundtrips() {
+        let legacy: Config = toml::from_str("").unwrap();
+        assert_eq!(legacy.session.hibernation_idle_secs, 1800);
+        let disabled: Config = toml::from_str("[session]\nhibernation_idle_secs = 0\n").unwrap();
+        assert_eq!(disabled.session.hibernation_idle_secs, 0);
+        let encoded = toml::to_string(&disabled).unwrap();
+        let restored: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(restored.session.hibernation_idle_secs, 0);
+        let exit: Config = toml::from_str("[session]\nhibernation_mode = \"exit\"\n").unwrap();
+        assert_eq!(
+            exit.session.hibernation_mode,
+            jcode_config_types::HibernationMode::Exit
         );
     }
 

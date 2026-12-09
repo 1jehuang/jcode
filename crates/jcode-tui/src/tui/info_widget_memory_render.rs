@@ -1,22 +1,38 @@
 use super::*;
 
-pub(super) fn render_memory_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Line<'static>> {
+/// Border layout: `🧠 42 memories` top-left, status badge in the body, and
+/// the last trace (or project/global scope counts) on the bottom border.
+pub(super) fn render_memory_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let Some(info) = &data.memory_info else {
-        return Vec::new();
+        return Framed::default();
     };
     if inner.width == 0 || inner.height == 0 {
-        return Vec::new();
+        return Framed::default();
     }
     if !info.should_render() {
-        return Vec::new();
+        return Framed::default();
     }
 
     let mut lines: Vec<Line> = Vec::new();
     let max_width = inner.width as usize;
     let activity = info.activity.as_ref();
     let show_activity = info.should_show_activity();
-
-    lines.push(render_memory_header_line(info, max_width));
+    let title = render_memory_header_line(info, max_width);
+    let footer = activity
+        .filter(|_| show_activity)
+        .and_then(|activity| render_memory_last_trace_line(activity, max_width))
+        .unwrap_or_else(|| {
+            Line::from(Span::styled(
+                clip(
+                    &format!(
+                        "{} project · {} global",
+                        info.project_count, info.global_count
+                    ),
+                    max_width,
+                ),
+                Style::default().fg(rgb(120, 120, 130)),
+            ))
+        });
 
     if show_activity && let Some(activity) = activity {
         if lines.len() < inner.height as usize {
@@ -31,16 +47,23 @@ pub(super) fn render_memory_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Li
                 lines.push(line);
             }
         }
-
-        if lines.len() < inner.height as usize
-            && let Some(trace_line) = render_memory_last_trace_line(activity, max_width)
-        {
-            lines.push(trace_line);
-        }
     }
 
+    if lines.is_empty() {
+        let detail = if !info.by_category.is_empty() {
+            format!("{} categories", info.by_category.len())
+        } else if info.sidecar_available {
+            "sidecar ready".into()
+        } else {
+            "sidecar offline".into()
+        };
+        lines.push(Line::from(Span::styled(
+            clip(&detail, max_width),
+            Style::default().fg(rgb(120, 120, 130)),
+        )));
+    }
     lines.truncate(inner.height as usize);
-    lines
+    Framed::body(lines).title(title).footer(footer)
 }
 
 fn render_memory_header_line(info: &MemoryInfo, max_width: usize) -> Line<'static> {
@@ -48,7 +71,7 @@ fn render_memory_header_line(info: &MemoryInfo, max_width: usize) -> Line<'stati
     Line::from(vec![
         Span::styled("🧠 ", Style::default().fg(rgb(200, 150, 255))),
         Span::styled(
-            truncate_with_ellipsis(&title, max_width.saturating_sub(3).max(6)),
+            clip(&title, max_width.saturating_sub(3).max(6)),
             Style::default().fg(rgb(210, 210, 220)).bold(),
         ),
     ])
@@ -59,6 +82,85 @@ fn memory_count_label(total_count: usize) -> String {
         "1 memory".to_string()
     } else {
         format!("{total_count} memories")
+    }
+}
+
+#[cfg(test)]
+mod substantive_footer_tests {
+    use super::*;
+
+    #[test]
+    fn memory_no_trace_uses_scope_counts_and_keeps_body() {
+        let data = InfoWidgetData {
+            memory_info: Some(MemoryInfo {
+                total_count: 7,
+                project_count: 4,
+                global_count: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rendered = render_memory_widget(&data, Rect::new(0, 0, 40, 1));
+        assert_eq!(rendered.lines.len(), 1);
+        assert_eq!(rendered.lines[0].to_string(), "sidecar offline");
+        assert_eq!(rendered.footer.unwrap().to_string(), "4 project · 3 global");
+        assert!(rendered.title.unwrap().to_string().contains("7 memories"));
+    }
+
+    #[test]
+    fn memory_active_no_trace_has_scope_footer_at_narrow_width() {
+        let data = InfoWidgetData {
+            memory_info: Some(MemoryInfo {
+                activity: Some(MemoryActivity {
+                    state: MemoryState::Embedding,
+                    state_since: std::time::Instant::now(),
+                    pipeline: None,
+                    recent_events: Vec::new(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rendered = render_memory_widget(&data, Rect::new(0, 0, 12, 1));
+        assert_eq!(rendered.lines.len(), 1);
+        let footer = rendered.footer.unwrap();
+        assert!(!footer.to_string().is_empty());
+        assert!(footer.width() <= 12);
+    }
+
+    #[test]
+    fn memory_active_keeps_last_trace_instead_of_scope_fallback() {
+        let now = std::time::Instant::now();
+        let data = InfoWidgetData {
+            memory_info: Some(MemoryInfo {
+                total_count: 7,
+                project_count: 4,
+                global_count: 3,
+                activity: Some(MemoryActivity {
+                    state: MemoryState::Embedding,
+                    state_since: now,
+                    pipeline: None,
+                    recent_events: vec![MemoryEvent {
+                        kind: MemoryEventKind::MemoryInjected {
+                            count: 2,
+                            prompt_chars: 318,
+                            age_ms: 44,
+                            preview: "prefers terse answers".into(),
+                            items: Vec::new(),
+                        },
+                        timestamp: now,
+                        detail: None,
+                    }],
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let rendered = render_memory_widget(&data, Rect::new(0, 0, 60, 1));
+        assert_eq!(rendered.lines.len(), 1);
+        let footer = rendered.footer.unwrap().to_string();
+        assert!(footer.starts_with("Trace: "), "{footer}");
+        assert!(!footer.contains("4 project"));
     }
 }
 
@@ -114,7 +216,7 @@ fn memory_status_badge(activity: Option<&MemoryActivity>) -> (String, Color) {
     if let Some(pipeline) = &activity.pipeline {
         let live_step = [
             ("SEARCH", &pipeline.search, rgb(140, 180, 255)),
-            ("VERIFY", &pipeline.verify, rgb(255, 200, 100)),
+            ("JEV", &pipeline.verify, rgb(255, 200, 100)),
             ("INJECT", &pipeline.inject, rgb(200, 150, 255)),
             ("UPDATE", &pipeline.maintain, rgb(120, 220, 180)),
         ]
@@ -144,7 +246,7 @@ fn memory_status_badge(activity: Option<&MemoryActivity>) -> (String, Color) {
     match &activity.state {
         MemoryState::Idle => ("IDLE".to_string(), rgb(120, 120, 130)),
         MemoryState::Embedding => ("SEARCH".to_string(), rgb(140, 180, 255)),
-        MemoryState::SidecarChecking { .. } => ("VERIFY".to_string(), rgb(255, 200, 100)),
+        MemoryState::SidecarChecking { .. } => ("JEV".to_string(), rgb(255, 200, 100)),
         MemoryState::FoundRelevant { .. } => ("READY".to_string(), rgb(100, 200, 100)),
         MemoryState::Extracting { .. } => ("SAVE".to_string(), rgb(200, 150, 255)),
         MemoryState::Maintaining { .. } => ("UPDATE".to_string(), rgb(120, 220, 180)),
@@ -186,7 +288,7 @@ fn render_memory_status_line(activity: &MemoryActivity, max_width: usize) -> Lin
     let mut spans = vec![
         Span::styled(prefix, Style::default().fg(rgb(120, 120, 130))),
         Span::styled(
-            truncate_smart(&summary, available),
+            clip(&summary, available),
             Style::default().fg(badge_color).bold(),
         ),
     ];
@@ -203,7 +305,7 @@ fn render_memory_pipeline_lines(pipeline: &PipelineState, max_width: usize) -> V
     vec![
         render_memory_step_line(
             "╭ ",
-            "Find matches",
+            "Load memories",
             &pipeline.search,
             memory_step_detail(
                 "search",
@@ -215,7 +317,7 @@ fn render_memory_pipeline_lines(pipeline: &PipelineState, max_width: usize) -> V
         ),
         render_memory_step_line(
             "├ ",
-            "Check relevance",
+            "Jev relevance",
             &pipeline.verify,
             memory_step_detail(
                 "verify",
@@ -266,14 +368,14 @@ fn render_memory_pipeline_display_lines(
     vec![
         render_memory_step_line(
             "╭ ",
-            "Find matches",
+            "Load memories",
             &search,
             memory_step_detail("search", &search, None, None),
             max_width,
         ),
         render_memory_step_line(
             "├ ",
-            "Check relevance",
+            "Jev relevance",
             &verify,
             memory_step_detail("verify", &verify, None, verify_progress),
             max_width,
@@ -367,7 +469,7 @@ fn render_memory_last_trace_line(
         Span::styled("Trace: ", Style::default().fg(rgb(120, 120, 130))),
         Span::styled(format!("{} ", icon), Style::default().fg(color)),
         Span::styled(
-            truncate_with_ellipsis(&text, max_width.saturating_sub(7)),
+            clip(&text, max_width.saturating_sub(7)),
             Style::default().fg(rgb(160, 160, 170)),
         ),
     ]))
@@ -443,10 +545,7 @@ fn render_memory_step_line(
             },
         ),
         Span::styled("  ", Style::default().fg(rgb(100, 100, 110))),
-        Span::styled(
-            truncate_smart(&detail, available),
-            Style::default().fg(detail_color),
-        ),
+        Span::styled(clip(&detail, available), Style::default().fg(detail_color)),
     ])
 }
 
@@ -548,7 +647,7 @@ pub(super) fn render_memory_compact(info: &MemoryInfo, inner_width: u16) -> Vec<
     if show_activity {
         spans.push(Span::styled(" · ", Style::default().fg(rgb(100, 100, 110))));
         spans.push(Span::styled(
-            truncate_with_ellipsis(&summary, summary_width.max(8)),
+            clip(&summary, summary_width.max(8)),
             Style::default().fg(accent),
         ));
     }

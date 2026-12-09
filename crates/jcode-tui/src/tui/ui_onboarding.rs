@@ -5,16 +5,14 @@
 //! unauthenticated / new user, or `/onboarding-preview`).
 //!
 //! Layout, top to bottom, vertically centered in the chat area:
-//!   1. Grayed telemetry notice header.
-//!   2. "Welcome to jcode onboarding" title.
-//!   3. The login / getting-started prompt with suggestions.
+//!   1. "Welcome to jcode onboarding" title.
+//!   2. The login / getting-started prompt.
 
 use super::dim_color;
 use crate::tui::TuiState;
 use crate::tui::color_support::rgb;
 use ratatui::{prelude::*, widgets::Paragraph};
 
-const TELEMETRY_LINES: u16 = 4;
 const GAP: u16 = 1;
 
 /// Accent color for the welcome title.
@@ -51,25 +49,25 @@ fn rounded_pill_caps_supported() -> bool {
         if cfg!(test) {
             return true;
         }
-        if let Ok(raw) = std::env::var("JCODE_ROUNDED_PILLS") {
+        if let Ok(raw) = jcode_env::var("JCODE_ROUNDED_PILLS") {
             match raw.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => return true,
                 "0" | "false" | "no" | "off" => return false,
                 _ => {}
             }
         }
-        if let Ok(tp) = std::env::var("TERM_PROGRAM") {
+        if let Ok(tp) = jcode_env::var("TERM_PROGRAM") {
             let tp = tp.to_ascii_lowercase();
             if tp == "ghostty" || tp == "apple_terminal" || tp == "vscode" {
                 return false;
             }
         }
-        if std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-            || std::env::var("GHOSTTY_BIN_DIR").is_ok()
+        if jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+            || jcode_env::var("GHOSTTY_BIN_DIR").is_ok()
         {
             return false;
         }
-        if let Ok(term) = std::env::var("TERM")
+        if let Ok(term) = jcode_env::var("TERM")
             && term.to_ascii_lowercase().contains("ghostty")
         {
             return false;
@@ -127,6 +125,52 @@ fn yes_no_pill_line(yes_highlighted: bool, align: Alignment) -> Line<'static> {
     Line::from(spans).alignment(align)
 }
 
+/// Build the 4-option first-run login choice pills (OpenAI, Claude, API key,
+/// Skip). Fits on a single row at 46+ columns and gracefully stacks into two
+/// balanced rows on narrower terminals so pills never clip or wrap mid-cap.
+fn login_choice_pill_lines(
+    selected: crate::tui::OnboardingLoginChoice,
+    width: u16,
+    align: Alignment,
+) -> Vec<Line<'static>> {
+    use crate::tui::OnboardingLoginChoice as Choice;
+    if width >= 46 {
+        let mut spans = Vec::new();
+        for (i, option) in Choice::ALL.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw("  "));
+            }
+            spans.extend(lozenge_pill_spans(option.label(), option == selected));
+        }
+        vec![Line::from(spans).alignment(align)]
+    } else {
+        let mut top = Vec::new();
+        top.extend(lozenge_pill_spans(
+            Choice::OpenAi.label(),
+            selected == Choice::OpenAi,
+        ));
+        top.push(Span::raw("  "));
+        top.extend(lozenge_pill_spans(
+            Choice::Claude.label(),
+            selected == Choice::Claude,
+        ));
+        let mut bottom = Vec::new();
+        bottom.extend(lozenge_pill_spans(
+            Choice::ApiKey.label(),
+            selected == Choice::ApiKey,
+        ));
+        bottom.push(Span::raw("  "));
+        bottom.extend(lozenge_pill_spans(
+            Choice::Skip.label(),
+            selected == Choice::Skip,
+        ));
+        vec![
+            Line::from(top).alignment(align),
+            Line::from(bottom).alignment(align),
+        ]
+    }
+}
+
 /// A rounded "Continue" pill button. Rendered above the import list so the user
 /// can reach the commit action just by arrowing up out of the rows (no need to
 /// read a "Press Enter" instruction). Uses the same lozenge style as the Yes/No
@@ -135,43 +179,39 @@ fn continue_pill_line(focused: bool, align: Alignment) -> Line<'static> {
     Line::from(lozenge_pill_spans("Continue", focused)).alignment(align)
 }
 
-/// The summary-screen action row. A new user can import the logins we found or
-/// use a Jcode subscription, with secondary controls for a selective import and
-/// telemetry settings.
+/// The summary-screen action row. A new user can import the logins we found,
+/// with secondary controls for a selective import and telemetry settings.
 fn import_summary_pills_line(
     focused: crate::tui::ImportSummaryPill,
     align: Alignment,
 ) -> Line<'static> {
     use crate::tui::ImportSummaryPill as Pill;
     let mut spans = Vec::new();
-    spans.extend(lozenge_pill_spans("Import", focused == Pill::Continue));
-    spans.push(Span::raw("   "));
-    spans.extend(lozenge_pill_spans(
-        "Jcode subscription",
-        focused == Pill::Subscription,
-    ));
+    spans.extend(lozenge_pill_spans("Continue", focused == Pill::Continue));
     spans.push(Span::raw("   "));
     spans.extend(lozenge_pill_spans(
         "Import less",
         focused == Pill::ImportLess,
     ));
     spans.push(Span::raw("   "));
-    spans.extend(lozenge_pill_spans("Telemetry", focused == Pill::Telemetry));
+    spans.extend(lozenge_pill_spans(
+        "Telemetry settings",
+        focused == Pill::Telemetry,
+    ));
     Line::from(spans).alignment(align)
 }
 
-/// The telemetry settings sub-page: three stacked pills, most sharing first,
-/// each with a dim one-line consequence caption. Reached from the "Telemetry
-/// settings" pill on the import summary; Esc returns without changing anything.
+/// The telemetry settings sub-page: a preselected "Continue" pill on top, then
+/// one checkbox per telemetry category with a dim caption. Reached from the
+/// "Telemetry settings" pill on the import summary; Esc returns unchanged.
 fn telemetry_settings_lines(
-    highlighted: crate::tui::TelemetryChoice,
+    page: crate::tui::TelemetryPage,
     env_forced_off: bool,
     align: Alignment,
 ) -> Vec<Line<'static>> {
-    use crate::tui::TelemetryChoice as Choice;
+    use crate::telemetry::TelemetryCategory;
     let dim = Style::default().fg(dim_color());
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(
+    let mut lines: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
             "Telemetry settings",
             Style::default()
@@ -179,31 +219,91 @@ fn telemetry_settings_lines(
                 .add_modifier(Modifier::BOLD),
         ))
         .alignment(align),
-    );
-    lines.push(Line::from(""));
-
-    let options = [
-        (
-            Choice::Everything,
-            "Share full transcripts (30-day retention)",
-            "Includes prompts, model responses, reasoning, code, and tool input/output",
-        ),
-        (
-            Choice::NoContent,
-            "No prompts or transcripts",
-            "Usage stats and crash reports only",
-        ),
-        (
-            Choice::Nothing,
-            "Send nothing",
-            "We stop seeing crashes and can't fix them",
-        ),
+        Line::from(""),
+        Line::from(lozenge_pill_spans("Continue", page.cursor == 0)).alignment(align),
+        Line::from(""),
     ];
-    for (choice, label, caption) in options {
-        lines.push(Line::from(lozenge_pill_spans(label, choice == highlighted)).alignment(align));
-        lines.push(Line::from(Span::styled(caption, dim)).alignment(align));
-        lines.push(Line::from(""));
+
+    // Same Yes/No two-column layout as the "Import less" page: a header row,
+    // then one row per category with a filled dot under the chosen column and
+    // a dim caption beneath. Every row is padded to one block width so the
+    // centered block stays left-aligned internally.
+    use unicode_width::UnicodeWidthStr;
+    const COL_W: usize = 5;
+    const GAP: &str = "  ";
+    let center_cell = |s: &str| {
+        let total = COL_W.saturating_sub(s.width());
+        let left = total / 2;
+        format!("{}{}{}", " ".repeat(left), s, " ".repeat(total - left))
+    };
+    let left_width = TelemetryCategory::ALL
+        .iter()
+        .map(|c| c.label().width())
+        .max()
+        .unwrap_or(0);
+    // Layout: "> " gutter, Yes column, gap, No column, gap, label.
+    let row_width = 2 + COL_W * 2 + GAP.len() * 2 + left_width;
+    let block_width = row_width;
+    let pad = |used: usize| " ".repeat(block_width.saturating_sub(used));
+
+    let filled = Style::default()
+        .fg(rgb(126, 211, 159))
+        .add_modifier(Modifier::BOLD);
+    let empty = dim;
+    let header_style = dim.add_modifier(Modifier::BOLD);
+    lines.push(
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(center_cell("Yes"), header_style),
+            Span::raw(GAP),
+            Span::styled(center_cell("No"), header_style),
+            Span::raw(pad(2 + COL_W * 2 + GAP.len())),
+        ])
+        .alignment(align),
+    );
+    for (i, category) in TelemetryCategory::ALL.into_iter().enumerate() {
+        let focused = page.cursor == i + 1;
+        let checked = page.checked[i];
+        let label_style = if checked {
+            Style::default().fg(rgb(210, 210, 210))
+        } else {
+            dim
+        };
+        let (yes_glyph, yes_style, no_glyph, no_style) = if checked {
+            ("●", filled, "○", empty)
+        } else {
+            ("○", empty, "●", filled)
+        };
+        lines.push(
+            Line::from(vec![
+                Span::styled(
+                    if focused { "> " } else { "  " },
+                    Style::default().fg(welcome_accent()),
+                ),
+                Span::styled(center_cell(yes_glyph), yes_style),
+                Span::raw(GAP),
+                Span::styled(center_cell(no_glyph), no_style),
+                Span::raw(GAP),
+                Span::styled(category.label(), label_style),
+                Span::raw(pad(2
+                    + COL_W * 2
+                    + GAP.len() * 2
+                    + category.label().width())),
+            ])
+            .alignment(align),
+        );
     }
+    // Describe only the focused category, in one dim line under the list, so
+    // the rows stay compact. Always reserve the line so nothing jumps.
+    lines.push(Line::from(""));
+    let description = page
+        .cursor
+        .checked_sub(1)
+        .and_then(|i| TelemetryCategory::ALL.get(i))
+        .map(|c| c.caption())
+        .unwrap_or("");
+    lines.push(Line::from(Span::styled(description, dim)).alignment(align));
+    lines.push(Line::from(""));
 
     if env_forced_off {
         lines.push(
@@ -216,7 +316,7 @@ fn telemetry_settings_lines(
     }
     lines.push(
         Line::from(Span::styled(
-            "Esc goes back. Change this later with /telemetry.",
+            "Left/Right pick Yes/No. Esc goes back. Change later with /telemetry.",
             dim,
         ))
         .alignment(align),
@@ -231,6 +331,12 @@ fn import_summary_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'sta
     let check_style = Style::default()
         .fg(rgb(126, 211, 159))
         .add_modifier(Modifier::BOLD);
+    // Pad every row to the widest so the centered block is left-aligned.
+    use unicode_width::UnicodeWidthStr;
+    let row_width = |row: &crate::tui::LoginImportRow| {
+        2 + row.provider_summary.width() + 3 + row.source_name.width()
+    };
+    let block_width = prompt.rows.iter().map(row_width).max().unwrap_or(0);
     prompt
         .rows
         .iter()
@@ -245,6 +351,7 @@ fn import_summary_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'sta
                     format!(" ({})", row.source_name),
                     Style::default().fg(dim_color()),
                 ),
+                Span::raw(" ".repeat(block_width - row_width(row))),
             ])
             .alignment(Alignment::Center)
         })
@@ -352,32 +459,6 @@ fn import_two_column_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'
     out
 }
 
-/// Grayed telemetry notice shown at the very top of the onboarding screen.
-fn telemetry_header_lines(width: u16) -> Vec<Line<'static>> {
-    let align = Alignment::Center;
-    let dim = Style::default().fg(dim_color());
-    let lines = vec![
-        "jcode collects anonymous usage statistics (version, OS, session",
-        "activity, and crash reasons). No code, prompts, or personal data.",
-        "Change anytime: /telemetry (or export JCODE_NO_TELEMETRY=1)",
-    ];
-    lines
-        .into_iter()
-        .map(|text| {
-            // Truncate defensively on very narrow terminals.
-            let text = if (text.chars().count() as u16) > width.saturating_sub(2) {
-                text.chars()
-                    .take(width.saturating_sub(3) as usize)
-                    .collect::<String>()
-                    + "…"
-            } else {
-                text.to_string()
-            };
-            Line::from(Span::styled(text, dim)).alignment(align)
-        })
-        .collect()
-}
-
 /// Welcome title line, rendered above the phase body.
 fn welcome_title_line() -> Line<'static> {
     Line::from(Span::styled(
@@ -402,7 +483,7 @@ fn keyboard_hint_line() -> Line<'static> {
 
 /// The phase-specific body of the welcome screen (everything below the title and
 /// keyboard hint), so this no longer emits the title itself.
-fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
+fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
     let align = Alignment::Center;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -506,9 +587,9 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
                 Some(prompt) if !prompt.choosing => {
                     // Telemetry settings sub-page takes over the body while
                     // it is open, then returns to the summary below.
-                    if let Some(choice) = prompt.telemetry {
+                    if let Some(page) = prompt.telemetry {
                         lines.extend(telemetry_settings_lines(
-                            choice,
+                            page,
                             prompt.telemetry_env_forced_off,
                             align,
                         ));
@@ -536,13 +617,6 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
                     lines.extend(import_summary_lines(&prompt));
                     lines.push(Line::from(""));
                     lines.push(import_summary_pills_line(prompt.summary_pill, align));
-                    lines.push(
-                        Line::from(Span::styled(
-                            "$10 to $20 inference, $20 to $40; then provider API prices. Scales through Solo.",
-                            Style::default().fg(dim_color()),
-                        ))
-                        .alignment(align),
-                    );
                 }
                 Some(prompt) => {
                     // Choose mode: a short "Import:" label, the Continue pill,
@@ -573,10 +647,10 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
             push_esc_skip_hint(&mut lines, align);
             return lines;
         }
-        OnboardingWelcomeKind::LoginOpenAi { yes_highlighted } => {
+        OnboardingWelcomeKind::LoginOpenAi { choice } => {
             lines.push(
                 Line::from(Span::styled(
-                    "Log in to OpenAI?",
+                    "How would you like to log in?",
                     Style::default()
                         .fg(welcome_accent())
                         .add_modifier(Modifier::BOLD),
@@ -585,11 +659,9 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
             );
             lines.push(Line::from(""));
 
-            // Rounded Yes/No lozenge pills; the selection is shown visually (the
-            // filled capsule), so no instruction sentence is needed.
-            lines.push(yes_no_pill_line(yes_highlighted, align));
-            // The Esc hint below already says you can log in later with /login,
-            // so we don't repeat a "choose No to skip" line here.
+            // Rounded lozenge pills for the 4 primary choices; selection is
+            // carried by fill + BOLD so monochrome terminals stay legible.
+            lines.extend(login_choice_pill_lines(choice, width, align));
             push_esc_skip_hint(&mut lines, align);
             return lines;
         }
@@ -622,6 +694,10 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
                 .alignment(align),
             );
             push_esc_skip_hint(&mut lines, align);
+            return lines;
+        }
+        OnboardingWelcomeKind::Serverless(view) => {
+            lines.extend(serverless_page_lines(&view, align));
             return lines;
         }
         OnboardingWelcomeKind::Suggestions => {}
@@ -674,41 +750,41 @@ fn welcome_body_lines(app: &dyn TuiState) -> Vec<Line<'static>> {
 /// Draw the full onboarding welcome screen into `area`.
 ///
 /// Vertical structure (top to bottom):
-///   telemetry header, gap, title, keyboard hint, gap, phase body.
+///   title, keyboard hint, gap, phase body.
+///
+/// Telemetry is not explained up front: the "Telemetry settings" pill on the
+/// import summary owns that, which keeps the first page clean.
 pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     if area.width < 4 || area.height < 6 {
         // Too small for the full treatment: fall back to a minimal welcome.
         let mut lines = vec![welcome_title_line()];
-        lines.extend(welcome_body_lines(app));
+        lines.extend(welcome_body_lines(app, area.width));
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
 
-    let telemetry = telemetry_header_lines(area.width);
-    let body = welcome_body_lines(app);
-    let telemetry_h = (telemetry.len() as u16).min(TELEMETRY_LINES);
+    let body = welcome_body_lines(app, area.width);
     let body_h = body.len() as u16;
     const TITLE_H: u16 = 1;
     const HINT_H: u16 = 1;
 
     // The title/hint block is dropped first when the area is short so the
     // phase body (the actionable part) always fits.
-    let show_title_block = area.height > telemetry_h + TITLE_H + HINT_H + body_h + GAP * 2;
+    let show_title_block = area.height > TITLE_H + HINT_H + body_h + GAP;
 
     let used = if show_title_block {
-        telemetry_h + GAP + TITLE_H + HINT_H + GAP + body_h
+        TITLE_H + HINT_H + GAP + body_h
     } else {
-        telemetry_h + GAP + body_h
+        body_h
     };
     let pad_top = area.height.saturating_sub(used) / 2;
 
-    let mut constraints = vec![Constraint::Length(pad_top), Constraint::Length(telemetry_h)];
+    let mut constraints = vec![Constraint::Length(pad_top)];
     if show_title_block {
-        constraints.push(Constraint::Length(GAP));
         constraints.push(Constraint::Length(TITLE_H));
         constraints.push(Constraint::Length(HINT_H));
+        constraints.push(Constraint::Length(GAP));
     }
-    constraints.push(Constraint::Length(GAP));
     constraints.push(Constraint::Length(body_h));
     constraints.push(Constraint::Min(0));
 
@@ -717,29 +793,187 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
         .constraints(constraints)
         .split(area);
 
-    // chunks[0] = top pad, [1] = telemetry, then optional gap/title/hint, gap, body.
-    frame.render_widget(
-        Paragraph::new(telemetry).alignment(Alignment::Center),
-        chunks[1],
-    );
-
-    let mut idx = 2;
+    // chunks[0] = top pad, then optional title/hint/gap, then body.
+    let mut idx = 1;
     if show_title_block {
-        idx += 1; // skip gap chunk
         frame.render_widget(
             Paragraph::new(welcome_title_line()).alignment(Alignment::Center),
             chunks[idx],
         );
-        idx += 1; // title -> hint
         frame.render_widget(
             Paragraph::new(keyboard_hint_line()).alignment(Alignment::Center),
-            chunks[idx],
+            chunks[idx + 1],
         );
-        idx += 1; // hint -> gap
+        idx += 3; // title, hint, gap
     }
-    idx += 1; // skip gap chunk
     frame.render_widget(
         Paragraph::new(body).alignment(Alignment::Center),
         chunks[idx],
     );
+}
+
+/// The serverless runtime page: what it is, the free hours, and how to create
+/// the Jcode account (detected email, another email, Google, or skip).
+fn serverless_page_lines(
+    view: &crate::tui::ServerlessView,
+    align: Alignment,
+) -> Vec<Line<'static>> {
+    use crate::tui::ServerlessViewStep as Step;
+    let accent = Style::default()
+        .fg(welcome_accent())
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(dim_color());
+    let text = |s: String, style: Style| Line::from(Span::styled(s, style)).alignment(align);
+    let mut lines = vec![
+        Line::from(""),
+        text("Serverless Jcode runtime".into(), accent),
+        text(
+            "Sessions keep running in the cloud, even when your laptop sleeps.".into(),
+            dim,
+        ),
+        text("Tools still run on this computer by default.".into(), dim),
+        Line::from(""),
+        text(
+            format!(
+                "Free: {} serverless session hours per user per month.",
+                view.free_hours
+            ),
+            Style::default().fg(rgb(120, 200, 140)),
+        ),
+        text("Local sessions remain unrestricted.".into(), dim),
+        Line::from(""),
+    ];
+    match &view.step {
+        Step::Choose => {
+            lines.push(text("Create your free account with:".into(), accent));
+            lines.push(Line::from(""));
+            // Lay the options out as one aligned column: pills share a width
+            // and captions are padded to a shared width, so every centered
+            // row starts at the same column. Long captions are truncated.
+            use unicode_width::UnicodeWidthStr;
+            const MAX_CAPTION: usize = 36;
+            let captions: Vec<String> = view
+                .options
+                .iter()
+                .map(|(_, c, _)| truncate_cells(c, MAX_CAPTION))
+                .collect();
+            let label_w = view
+                .options
+                .iter()
+                .map(|(l, _, _)| l.width())
+                .max()
+                .unwrap_or(0);
+            let caption_w = captions.iter().map(|c| c.width()).max().unwrap_or(0);
+            for (i, (label, _, is_skip)) in view.options.iter().enumerate() {
+                let focused = i == view.cursor;
+                let caption = &captions[i];
+                let padded = format!("{label}{}", " ".repeat(label_w - label.width()));
+                let mut spans = lozenge_pill_spans(&padded, focused);
+                if caption_w > 0 {
+                    spans.push(Span::styled(
+                        format!("  {caption}{}", " ".repeat(caption_w - caption.width())),
+                        dim,
+                    ));
+                }
+                if *is_skip && i > 0 {
+                    lines.push(Line::from(""));
+                }
+                lines.push(Line::from(spans).alignment(align));
+            }
+        }
+        Step::EnterEmail => {
+            lines.push(text("Your email:".into(), accent));
+            lines.push(text(format!("{}▏", view.input), Style::default()));
+            lines.push(Line::from(""));
+            lines.push(text(
+                "Enter to send a sign-in code · Esc to go back".into(),
+                dim,
+            ));
+        }
+        Step::EnterCode { email } => {
+            lines.push(text(format!("We sent a 6-digit code to {email}"), accent));
+            let mut code: String = view.input.clone();
+            while code.chars().count() < 6 {
+                code.push('_');
+            }
+            let spaced: String = code
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(text(spaced, Style::default().add_modifier(Modifier::BOLD)));
+            lines.push(Line::from(""));
+            lines.push(text("Type the code · Esc to go back".into(), dim));
+        }
+        Step::Browser => {
+            lines.push(text("Continue with Google in your browser…".into(), accent));
+            lines.push(text("Esc to go back".into(), dim));
+        }
+    }
+    if view.busy {
+        lines.push(text("Working…".into(), dim));
+    }
+    if let Some(error) = &view.error {
+        lines.push(Line::from(""));
+        lines.push(text(error.clone(), Style::default().fg(rgb(230, 120, 120))));
+    }
+    if matches!(view.step, Step::Choose) {
+        lines.push(Line::from(""));
+        lines.push(text(
+            "Enter to choose · Esc to skip (not recommended)".into(),
+            dim,
+        ));
+    }
+    lines
+}
+
+/// Truncate to `max` display cells, ending with an ellipsis when cut.
+fn truncate_cells(s: &str, max: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if s.width() <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod serverless_allowance_tests {
+    use super::*;
+
+    #[test]
+    fn serverless_onboarding_scopes_monthly_allowance_to_serverless_sessions() {
+        let view = crate::tui::ServerlessView {
+            step: crate::tui::ServerlessViewStep::Choose,
+            options: Vec::new(),
+            cursor: 0,
+            input: String::new(),
+            busy: false,
+            error: None,
+            free_hours: 50,
+        };
+        let rendered = serverless_page_lines(&view, Alignment::Left)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("50 serverless session hours per user per month"));
+        assert!(rendered.contains("Local sessions remain unrestricted."));
+        assert!(!rendered.to_lowercase().contains("token"));
+    }
 }

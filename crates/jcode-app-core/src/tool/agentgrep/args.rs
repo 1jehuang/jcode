@@ -46,7 +46,9 @@ pub(super) fn build_grep_args(params: &AgentGrepInput, ctx: &ToolContext) -> Res
     let query = params
         .query
         .clone()
-        .ok_or_else(|| anyhow::anyhow!("agentgrep grep requires 'query'"))?;
+        .ok_or_else(|| anyhow::anyhow!(
+            "agentgrep grep requires 'query'\n\nExample: mode: \"grep\", query: \"TODO\", path: \"src\"\n\nNo search term yet? Use mode: \"find\" (query optional) or mode: \"outline\" (needs 'file', no query) instead."
+        ))?;
     let scope = resolved_search_scope(
         ctx,
         params.path.as_deref(),
@@ -61,6 +63,8 @@ pub(super) fn build_grep_args(params: &AgentGrepInput, ctx: &ToolContext) -> Res
         paths_only: params.paths_only.unwrap_or(false),
         hidden: params.hidden.unwrap_or(false),
         no_ignore: params.no_ignore.unwrap_or(false),
+        // Keep following symlinks (pre-v0.1.7 behavior); the guardrail is opt-in.
+        no_follow: false,
         path: scope.root,
         glob: scope.glob,
     })
@@ -93,6 +97,8 @@ pub(super) fn build_find_args(params: &AgentGrepInput, ctx: &ToolContext) -> Res
         max_files: params.max_files.unwrap_or(10),
         hidden: params.hidden.unwrap_or(false),
         no_ignore: params.no_ignore.unwrap_or(false),
+        // Keep following symlinks (pre-v0.1.7 behavior); the guardrail is opt-in.
+        no_follow: false,
         path: scope.root,
         glob: scope.glob,
     })

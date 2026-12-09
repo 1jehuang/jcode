@@ -45,6 +45,7 @@ pub fn model_name_is_likely_non_chat(model: &str) -> bool {
         "gpt-audio",
         "style-transfer",
         "video-detector",
+        "dall-e",
     ];
     if SUBSTRING_MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
@@ -76,21 +77,21 @@ pub fn model_name_is_likely_non_chat(model: &str) -> bool {
         "vila",
         "nvembed",
         "reward",
+        "sora",
+        "dalle",
+        "realtime",
+        "audio",
+        "video",
     ];
-    if tokens.iter().any(|t| TOKEN_MARKERS.contains(t)) {
-        // "vision" is sometimes part of a multimodal chat model, so only drop
-        // it when paired with another non-chat signal. Vision-language chat
-        // models keep words like "instruct"/"chat" which we treat as a keep.
-        if tokens.contains(&"vision")
-            && (tokens.contains(&"instruct") || tokens.contains(&"chat") || tokens.contains(&"vl"))
-        {
-            // multimodal chat: keep
-        } else {
-            return true;
-        }
-    }
-
-    false
+    // Vision-language chat is legitimate, but a vision/chat marker must not
+    // rescue an independently disqualifying media token (such as Sora).
+    let vision_chat = tokens.contains(&"instruct")
+        || tokens.contains(&"chat")
+        || tokens.contains(&"vl")
+        || tokens.contains(&"deepseek");
+    tokens
+        .iter()
+        .any(|t| TOKEN_MARKERS.contains(t) && !(*t == "vision" && vision_chat))
 }
 
 pub fn openrouter_catalog_model_id(model: &str) -> Option<String> {
@@ -129,6 +130,7 @@ pub fn build_anthropic_oauth_route(
         api_method: "claude-oauth".to_string(),
         available,
         detail: detail.into(),
+        usage: None,
         cheapness: cheapness_for_route(model, "Anthropic", "claude-oauth"),
     }
 }
@@ -156,6 +158,7 @@ pub fn build_chatgpt_web_route() -> ModelRoute {
         api_method: "chatgpt-web".to_string(),
         available: true,
         detail: "logged-in Firefox ChatGPT session".to_string(),
+        usage: None,
         cheapness: None,
     }
 }
@@ -172,6 +175,7 @@ fn build_openai_route(
         api_method: api_method.to_string(),
         available,
         detail: detail.into(),
+        usage: None,
         cheapness: cheapness_for_route(model, "OpenAI", api_method),
     }
 }
@@ -183,6 +187,7 @@ pub fn build_copilot_route(model: &str, available: bool, detail: impl Into<Strin
         api_method: "copilot".to_string(),
         available,
         detail: detail.into(),
+        usage: None,
         cheapness: cheapness_for_route(model, "Copilot", "copilot"),
     }
 }
@@ -198,6 +203,7 @@ pub fn build_openrouter_auto_route(
         api_method: "openrouter".to_string(),
         available,
         detail: auto_detail.into(),
+        usage: None,
         cheapness: cheapness_for_route(model, "auto", "openrouter"),
     }
 }
@@ -223,6 +229,7 @@ pub fn build_openrouter_endpoint_route(
         api_method: "openrouter".to_string(),
         available,
         detail,
+        usage: None,
         cheapness: openrouter_pricing_from_model_pricing(
             &endpoint.pricing,
             RouteCostSource::OpenRouterEndpoint,
@@ -246,6 +253,7 @@ pub fn build_openrouter_fallback_provider_route(
         api_method: "openrouter".to_string(),
         available: true,
         detail: String::new(),
+        usage: None,
         cheapness: cheapness_for_route(catalog_model, provider, "openrouter"),
     }
 }
@@ -267,6 +275,9 @@ mod listable_tests {
             "01-ai/yi-large",
             "anthropic/claude-opus-4.8",
             "deepseek-chat",
+            "deepseek-v4-flash-vision-exp",
+            "deepseek/deepseek-v4-flash-vision-exp",
+            "a6api:deepseek-future-vision-preview",
             "kimi-k2",
         ] {
             assert!(
@@ -312,6 +323,15 @@ mod listable_tests {
             "us.stability.stable-style-transfer-v1:0",
             "nvidia/nemotron-4-340b-reward",
             "nvidia/ai-synthetic-video-detector",
+            "sora-2-pro",
+            "openai/sora-2",
+            "dall-e-3",
+            "gpt-image-1",
+            "gpt-4o-audio-preview",
+            "gpt-4o-realtime-preview",
+            "gpt-realtime",
+            "sora-2-vision-chat",
+            "deepseek-image-vision",
         ] {
             assert!(
                 model_name_is_likely_non_chat(model),

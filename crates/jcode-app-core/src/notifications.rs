@@ -325,13 +325,13 @@ impl MacosNotificationOrigin {
     pub fn detect() -> Self {
         let tty = controlling_tty();
         Self::from_values(
-            &std::env::var("TERM_PROGRAM").unwrap_or_default(),
-            &std::env::var("TERM").unwrap_or_default(),
+            &jcode_env::var("TERM_PROGRAM").unwrap_or_default(),
+            &jcode_env::var("TERM").unwrap_or_default(),
             tty.as_deref(),
-            std::env::var("TERM_SESSION_ID").ok().as_deref(),
-            std::env::var("ITERM_SESSION_ID").ok().as_deref(),
-            std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
-                || std::env::var("GHOSTTY_BIN_DIR").is_ok(),
+            jcode_env::var("TERM_SESSION_ID").ok().as_deref(),
+            jcode_env::var("ITERM_SESSION_ID").ok().as_deref(),
+            jcode_env::var("GHOSTTY_RESOURCES_DIR").is_ok()
+                || jcode_env::var("GHOSTTY_BIN_DIR").is_ok(),
         )
     }
 
@@ -396,19 +396,7 @@ fn valid_route_identifier(value: &str) -> bool {
 
 #[cfg(unix)]
 fn controlling_tty() -> Option<String> {
-    use std::os::fd::AsRawFd;
-
-    let fd = std::io::stdin().as_raw_fd();
-    let mut buffer = vec![0 as libc::c_char; 1024];
-    // SAFETY: `buffer` is valid and writable for its full length and `fd` is a
-    // live descriptor. `ttyname_r` writes a NUL-terminated string on success.
-    let result = unsafe { libc::ttyname_r(fd, buffer.as_mut_ptr(), buffer.len()) };
-    if result != 0 {
-        return None;
-    }
-    // SAFETY: successful `ttyname_r` guarantees a NUL terminator in `buffer`.
-    let value = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) };
-    value.to_str().ok().map(str::to_string)
+    jcode_sys::ttyname(std::io::stdin())
 }
 
 #[cfg(not(unix))]
@@ -418,21 +406,34 @@ fn controlling_tty() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn macos_notification_broker_app_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("JCODE_MACOS_NOTIFICATION_BROKER_APP") {
+    if let Some(path) = jcode_env::var_os("JCODE_MACOS_NOTIFICATION_BROKER_APP") {
         return Some(path.into());
     }
-    dirs::home_dir().map(|home| {
-        home.join("Applications")
-            .join(MACOS_NOTIFICATION_BROKER_APP_NAME)
-    })
+    let home = jcode_env::home_dir()?;
+    // Current location: hidden beside the inbox so Spotlight and Launchpad do
+    // not list the faceless helper as a second "Jcode" app. Older CLIs
+    // published it in ~/Applications; keep using that copy until the next
+    // interactive launch migrates it.
+    let current = home
+        .join(".jcode")
+        .join("notifications")
+        .join("macos")
+        .join(MACOS_NOTIFICATION_BROKER_APP_NAME);
+    if current.is_dir() {
+        return Some(current);
+    }
+    let legacy = home
+        .join("Applications")
+        .join(MACOS_NOTIFICATION_BROKER_APP_NAME);
+    Some(if legacy.is_dir() { legacy } else { current })
 }
 
 /// The durable inbox consumed by the bundled macOS broker.
 pub fn macos_notification_inbox_dir() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("JCODE_MACOS_NOTIFICATION_INBOX") {
+    if let Some(path) = jcode_env::var_os("JCODE_MACOS_NOTIFICATION_INBOX") {
         return Some(path.into());
     }
-    dirs::home_dir().map(|home| {
+    jcode_env::home_dir().map(|home| {
         home.join(".jcode")
             .join("notifications")
             .join("macos")
@@ -490,7 +491,7 @@ pub fn send_macos_turn_notification(
             }
         };
 
-        match std::process::Command::new("/usr/bin/open")
+        match jcode_env::command("/usr/bin/open")
             .arg("-gj")
             .arg(&app_path)
             .stdin(std::process::Stdio::null())
@@ -641,7 +642,7 @@ pub fn activate_macos_notification_origin(origin: &MacosNotificationOrigin) {
     let Some((program, args)) = macos_notification_activation_command(origin) else {
         return;
     };
-    if let Ok(child) = std::process::Command::new(program)
+    if let Ok(child) = jcode_env::command(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -655,10 +656,117 @@ pub fn activate_macos_notification_origin(origin: &MacosNotificationOrigin) {
 /// Send a local desktop notification without blocking.
 ///
 /// Uses Notification Center via `osascript` on macOS and `notify-send` on
-/// Linux. The child process is spawned detached and never waited on; failures
-/// are ignored (a missing notifier is not an error).
+/// Linux. The child process is reaped on a background thread; failures are
+/// ignored (a missing notifier is not an error).
 pub fn send_desktop_notification(title: &str, body: &str) {
     send_desktop_notification_rich(title, None, body, None);
+}
+
+/// Escape a string for embedding in an AppleScript double-quoted literal.
+#[cfg(target_os = "macos")]
+fn applescript_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Build the AppleScript that posts a Notification Center banner.
+///
+/// When `bundle_id` is set the `display notification` is wrapped in a
+/// `tell application id` block so macOS attributes the banner to that app.
+/// Clicking the banner then activates the terminal hosting the jcode session
+/// instead of Script Editor, which owns bare `osascript` notifications.
+#[cfg(target_os = "macos")]
+fn build_macos_notification_script(
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    sound: Option<&str>,
+    bundle_id: Option<&str>,
+) -> String {
+    let mut script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        applescript_escape(body),
+        applescript_escape(title)
+    );
+    if let Some(subtitle) = subtitle.filter(|s| !s.trim().is_empty()) {
+        script.push_str(&format!(" subtitle \"{}\"", applescript_escape(subtitle)));
+    }
+    if let Some(sound) = sound.filter(|s| !s.trim().is_empty()) {
+        script.push_str(&format!(" sound name \"{}\"", applescript_escape(sound)));
+    }
+    match bundle_id.filter(|id| !id.trim().is_empty()) {
+        Some(bundle_id) => format!(
+            "tell application id \"{}\" to {}",
+            applescript_escape(bundle_id),
+            script
+        ),
+        None => script,
+    }
+}
+
+/// Map a terminal key from the terminal detector to its macOS bundle id.
+#[cfg(target_os = "macos")]
+fn macos_terminal_bundle_id(terminal: &str) -> Option<&'static str> {
+    Some(match terminal {
+        "handterm" => "com.jcode.handterm",
+        "ghostty" => "com.mitchellh.ghostty",
+        "kitty" => "net.kovidgoyal.kitty",
+        "wezterm" => "com.github.wez.wezterm",
+        "alacritty" => "org.alacritty",
+        "iterm2" => "com.googlecode.iterm2",
+        "terminal" => "com.apple.Terminal",
+        _ => return None,
+    })
+}
+
+/// Bundle identifier of the terminal app hosting this jcode process, if it can
+/// be identified. Notifications posted via `tell application id "..."` are
+/// attributed to that app, so clicking the banner activates the terminal
+/// window with the session instead of Script Editor.
+#[cfg(target_os = "macos")]
+fn macos_host_terminal_bundle_id() -> Option<String> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Option<String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let launching = jcode_env::var_os("__CFBundleIdentifier");
+            resolve_macos_host_terminal_bundle_id(
+                launching.as_deref().and_then(std::ffi::OsStr::to_str),
+                jcode_base::terminal_launch::detected_resume_terminal().as_deref(),
+            )
+        })
+        .clone()
+}
+
+/// Resolve the host terminal bundle id from the launching app's bundle id
+/// (`__CFBundleIdentifier`, exported by every GUI-launched process) with the
+/// terminal detector as the fallback. Split out from env access so it is
+/// directly unit-testable.
+#[cfg(target_os = "macos")]
+fn resolve_macos_host_terminal_bundle_id(
+    launching_bundle_id: Option<&str>,
+    detected_terminal: Option<&str>,
+) -> Option<String> {
+    // `osascript` run from a plain shell reports Script Editor's helper id,
+    // which is exactly the attribution we are trying to avoid.
+    if let Some(explicit) = launching_bundle_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "com.apple.Terminal.osascript")
+    {
+        return Some(explicit.to_string());
+    }
+    detected_terminal
+        .and_then(macos_terminal_bundle_id)
+        .map(str::to_string)
 }
 
 /// Send a local desktop notification with optional macOS subtitle and sound.
@@ -674,49 +782,38 @@ pub fn send_desktop_notification_rich(
 ) {
     #[cfg(target_os = "macos")]
     {
-        fn applescript_escape(s: &str) -> String {
-            let mut out = String::with_capacity(s.len());
-            for ch in s.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => {}
-                    _ => out.push(ch),
-                }
-            }
-            out
-        }
-        let mut script = format!(
-            "display notification \"{}\" with title \"{}\"",
-            applescript_escape(body),
-            applescript_escape(title)
+        let script = build_macos_notification_script(
+            title,
+            subtitle,
+            body,
+            sound,
+            macos_host_terminal_bundle_id().as_deref(),
         );
-        if let Some(subtitle) = subtitle.filter(|s| !s.trim().is_empty()) {
-            script.push_str(&format!(" subtitle \"{}\"", applescript_escape(subtitle)));
-        }
-        if let Some(sound) = sound.filter(|s| !s.trim().is_empty()) {
-            script.push_str(&format!(" sound name \"{}\"", applescript_escape(sound)));
-        }
-        let _ = std::process::Command::new("osascript")
+        if let Ok(child) = jcode_env::command("osascript")
             .arg("-e")
             .arg(script)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            reap_notification_child(child);
+        }
     }
     #[cfg(target_os = "linux")]
     {
         let _ = (subtitle, sound);
-        let _ = std::process::Command::new("notify-send")
+        if let Ok(child) = jcode_env::command("notify-send")
             .arg("--app-name=jcode")
             .arg(title)
             .arg(body)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            reap_notification_child(child);
+        }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -737,7 +834,7 @@ fn send_desktop(title: &str, body: &str, urgency: &str) {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let result = std::process::Command::new("notify-send")
+        let result = jcode_env::command("notify-send")
             .arg("--app-name=jcode")
             .arg(format!("--urgency={}", urgency))
             .arg("--icon=dialog-information")
@@ -932,221 +1029,13 @@ fn format_cycle_body_detailed(transcript: &AmbientTranscript) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "notifications_tests.rs"]
+mod tests;
 
-    #[test]
-    fn test_format_cycle_body_safe() {
-        let transcript = AmbientTranscript {
-            session_id: "test_001".to_string(),
-            started_at: chrono::Utc::now(),
-            ended_at: Some(chrono::Utc::now()),
-            status: crate::safety::TranscriptStatus::Complete,
-            provider: "claude".to_string(),
-            model: "claude-sonnet-4".to_string(),
-            actions: Vec::new(),
-            pending_permissions: 0,
-            summary: Some("Cleaned up 3 stale memories.".to_string()),
-            compactions: 1,
-            memories_modified: 3,
-            conversation: None,
-        };
-
-        let body = format_cycle_body_safe(&transcript);
-        assert!(body.contains("Memories modified: 3"));
-        assert!(body.contains("Compactions: 1"));
-        assert!(body.contains("Check jcode for full details"));
-        // Safe body must NOT include model-generated summary
-        assert!(!body.contains("Cleaned up"));
-        assert!(!body.contains("permission"));
-    }
-
-    #[test]
-    fn test_format_cycle_body_detailed() {
-        let transcript = AmbientTranscript {
-            session_id: "test_001".to_string(),
-            started_at: chrono::Utc::now(),
-            ended_at: Some(chrono::Utc::now()),
-            status: crate::safety::TranscriptStatus::Complete,
-            provider: "claude".to_string(),
-            model: "claude-sonnet-4".to_string(),
-            actions: Vec::new(),
-            pending_permissions: 0,
-            summary: Some("Cleaned up 3 stale memories.".to_string()),
-            compactions: 1,
-            memories_modified: 3,
-            conversation: Some("### User\n\nBegin cycle.\n\n### Assistant\n\nDone.\n".to_string()),
-        };
-
-        let body = format_cycle_body_detailed(&transcript);
-        // Detailed body SHOULD include the summary
-        assert!(body.contains("Cleaned up 3 stale memories."));
-        assert!(body.contains("**Memories:** 3"));
-        assert!(body.contains("claude"));
-        // Should include conversation transcript
-        assert!(body.contains("# Full Transcript"));
-        assert!(body.contains("### User"));
-        assert!(body.contains("Begin cycle."));
-    }
-
-    #[test]
-    fn test_format_cycle_body_with_pending_permissions() {
-        let transcript = AmbientTranscript {
-            session_id: "test_002".to_string(),
-            started_at: chrono::Utc::now(),
-            ended_at: Some(chrono::Utc::now()),
-            status: crate::safety::TranscriptStatus::Complete,
-            provider: "claude".to_string(),
-            model: "claude-sonnet-4".to_string(),
-            actions: Vec::new(),
-            pending_permissions: 2,
-            summary: None,
-            compactions: 0,
-            memories_modified: 0,
-            conversation: None,
-        };
-
-        let safe = format_cycle_body_safe(&transcript);
-        assert!(safe.contains("2 permission request(s) pending"));
-        assert!(safe.contains("Check jcode for full details"));
-
-        let detailed = format_cycle_body_detailed(&transcript);
-        assert!(detailed.contains("2 permission request(s) pending"));
-    }
-
-    #[test]
-    fn test_priority_values() {
-        assert_eq!(Priority::Default.ntfy_value(), "3");
-        assert_eq!(Priority::High.ntfy_value(), "4");
-        assert_eq!(Priority::Urgent.ntfy_value(), "5");
-    }
-
-    #[test]
-    fn test_dispatcher_creation() {
-        // Just verify it doesn't panic
-        let cfg = SafetyConfig::default();
-        let _dispatcher = NotificationDispatcher::from_config(cfg);
-    }
-
-    #[test]
-    fn macos_origin_detects_terminal_identifiers() {
-        let terminal = MacosNotificationOrigin::from_values(
-            "Apple_Terminal",
-            "xterm-256color",
-            Some("/dev/ttys007"),
-            Some("4F3C"),
-            None,
-            false,
-        );
-        assert_eq!(terminal.terminal, MacosTerminalKind::AppleTerminal);
-        assert_eq!(terminal.bundle_id.as_deref(), Some("com.apple.Terminal"));
-        assert_eq!(terminal.tty.as_deref(), Some("/dev/ttys007"));
-        assert_eq!(terminal.session_id.as_deref(), Some("4F3C"));
-
-        let iterm = MacosNotificationOrigin::from_values(
-            "iTerm.app",
-            "xterm-256color",
-            Some("/dev/ttys011"),
-            None,
-            Some("w0t1p0:ABC"),
-            false,
-        );
-        assert_eq!(iterm.terminal, MacosTerminalKind::Iterm2);
-        assert_eq!(iterm.session_id.as_deref(), Some("w0t1p0:ABC"));
-
-        let ghostty = MacosNotificationOrigin::from_values(
-            "",
-            "xterm-ghostty",
-            Some("/dev/ttys019"),
-            None,
-            None,
-            true,
-        );
-        assert_eq!(ghostty.terminal, MacosTerminalKind::Ghostty);
-        assert_eq!(ghostty.bundle_id.as_deref(), Some("com.mitchellh.ghostty"));
-    }
-
-    #[test]
-    fn macos_origin_rejects_untrusted_route_values() {
-        let origin = MacosNotificationOrigin::from_values(
-            "Apple_Terminal",
-            "",
-            Some("/dev/ttys001\"\nrun script"),
-            Some("bad\nidentifier"),
-            None,
-            false,
-        );
-        assert_eq!(origin.tty, None);
-        assert_eq!(origin.session_id, None);
-
-        let (_, args) = macos_notification_activation_command(&origin).expect("Terminal route");
-        assert_eq!(
-            args,
-            vec!["-e", "tell application \"Terminal\" to activate"]
-        );
-    }
-
-    #[test]
-    fn macos_activation_targets_terminal_and_iterm_ttys() {
-        let terminal = MacosNotificationOrigin {
-            terminal: MacosTerminalKind::AppleTerminal,
-            bundle_id: Some("com.apple.Terminal".to_string()),
-            tty: Some("/dev/ttys003".to_string()),
-            session_id: Some("session-a".to_string()),
-        };
-        let (program, args) =
-            macos_notification_activation_command(&terminal).expect("Terminal command");
-        assert_eq!(program, "/usr/bin/osascript");
-        assert!(args[1].contains("if tty of t is \"/dev/ttys003\""));
-        assert!(args[1].contains("set selected tab of w to t"));
-
-        let iterm = MacosNotificationOrigin {
-            terminal: MacosTerminalKind::Iterm2,
-            bundle_id: Some("com.googlecode.iterm2".to_string()),
-            tty: Some("/dev/ttys004".to_string()),
-            session_id: Some("w0t0p0:guid".to_string()),
-        };
-        let (_, args) = macos_notification_activation_command(&iterm).expect("iTerm command");
-        assert!(args[1].contains("if tty of s is \"/dev/ttys004\""));
-        assert!(args[1].contains("select s"));
-    }
-
-    #[test]
-    fn macos_ghostty_activation_is_application_scoped() {
-        let origin = MacosNotificationOrigin {
-            terminal: MacosTerminalKind::Ghostty,
-            bundle_id: Some("evil.bundle".to_string()),
-            tty: Some("/dev/ttys005".to_string()),
-            session_id: None,
-        };
-        assert_eq!(
-            macos_notification_activation_command(&origin),
-            Some((
-                "/usr/bin/open".to_string(),
-                vec!["-b".to_string(), "com.mitchellh.ghostty".to_string()]
-            ))
-        );
-    }
-
-    #[test]
-    fn macos_envelope_roundtrip_preserves_origin_metadata() {
-        let envelope = MacosNotificationEnvelope {
-            schema_version: MACOS_NOTIFICATION_SCHEMA_VERSION,
-            notification_id: "jcode-turn-test".to_string(),
-            title: "jcode · done".to_string(),
-            subtitle: Some("2/2 todos".to_string()),
-            body: "Finished broker".to_string(),
-            sound: Some("Glass".to_string()),
-            origin: MacosNotificationOrigin {
-                terminal: MacosTerminalKind::Iterm2,
-                bundle_id: Some("com.googlecode.iterm2".to_string()),
-                tty: Some("/dev/ttys009".to_string()),
-                session_id: Some("w1t2p0:route".to_string()),
-            },
-        };
-        let encoded = serde_json::to_vec(&envelope).expect("encode envelope");
-        let decoded: MacosNotificationEnvelope =
-            serde_json::from_slice(&encoded).expect("decode envelope");
-        assert_eq!(decoded, envelope);
-    }
+#[cfg(all(test, target_os = "linux"))]
+mod notification_process_tests {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/notification_reaping.rs"
+    ));
 }

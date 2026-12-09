@@ -1,0 +1,340 @@
+//! Persistence failures must not erase transcripts, lose checkpoints, or leak active counts.
+
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn context(root: &std::path::Path) -> TenantContext {
+    TenantContext::remote(
+        TenantId::remote("test-tenant").unwrap(),
+        root,
+        "http://127.0.0.1:1",
+        SecretString::new("test-grant"),
+    )
+    .unwrap()
+}
+
+fn checkpoint() -> TurnCheckpoint {
+    TurnCheckpoint {
+        context: None,
+        tenant_id: "test-tenant".into(),
+        session_id: "session".into(),
+        prompt: "retry this turn".into(),
+        provider: "anthropic".into(),
+        in_flight: true,
+        updated_at_unix_s: 1,
+    }
+}
+
+fn successful_executor(calls: Arc<AtomicUsize>) -> TurnExecutor {
+    Arc::new(move |_, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(TurnResult {
+                usage: None,
+                served_account: None,
+                context: None,
+                response: "answer".into(),
+            })
+        })
+    })
+}
+
+#[test]
+fn transcript_loading_only_defaults_when_the_file_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    assert!(load_transcript(&ctx, "session").unwrap().turns.is_empty());
+    ctx.store
+        .write_scoped("sessions/session.json", b"not json")
+        .unwrap();
+    assert!(load_transcript(&ctx, "session").is_err());
+    std::fs::remove_file(ctx.store.resolve("sessions/session.json").unwrap()).unwrap();
+    std::fs::create_dir(ctx.store.resolve("sessions/session.json").unwrap()).unwrap();
+    assert!(load_transcript(&ctx, "session").is_err());
+}
+
+#[tokio::test]
+async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let original = br#"{"turns":[{"prompt":"old","response":"keep me"}]}"#;
+    ctx.store
+        .write_scoped("sessions/session.json", original)
+        .unwrap();
+    let executor: TurnExecutor =
+        Arc::new(|_, _, _| Box::pin(async { anyhow::bail!("upstream unavailable") }));
+    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert_eq!(
+        ctx.store.read_scoped("sessions/session.json").unwrap(),
+        original
+    );
+}
+
+#[tokio::test]
+async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    ctx.store
+        .write_scoped("sessions/session.json", b"corrupt but recoverable")
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert_eq!(
+        ctx.store.read_scoped("sessions/session.json").unwrap(),
+        b"corrupt but recoverable"
+    );
+}
+
+#[tokio::test]
+async fn recovery_clears_checkpoint_only_after_appending_the_result() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let executor = successful_executor(Arc::new(AtomicUsize::new(0)));
+    resume_checkpoint(ctx.clone(), cp, &executor).await.unwrap();
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let saved = load_transcript(&ctx, "session").unwrap();
+    assert_eq!(saved.turns.len(), 1);
+    assert_eq!(saved.turns[0].response, "answer");
+}
+
+#[tokio::test]
+async fn recovery_preserves_native_request_and_commits_native_result() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let native = serde_json::json!({
+        "allow_account_failover": false,
+        "history": [
+            {"role":"user", "content":[{"type":"text", "text":"first"}]},
+            {"role":"assistant", "content":[{"type":"tool_use", "id":"call", "name":"read", "input":{"file_path":"image.png"}}]},
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"call", "content":"exact output"}]}
+        ],
+        "system": "tenant-only override",
+        "current_message": {"role":"user", "content":[{"type":"image", "media_type":"image/png", "data":"original-base64"}]}
+    });
+    let mut cp = checkpoint();
+    cp.context = Some(serde_json::from_value(native.clone()).unwrap());
+    store_checkpoint(&ctx, &cp).unwrap();
+    let recovered = scan_inflight_checkpoints(root.path()).pop().unwrap();
+    let expected = serde_json::to_value(&cp.context).unwrap();
+    let executor: TurnExecutor = Arc::new(move |ctx, sid, req| {
+        assert_eq!(ctx.tenant_id.as_key(), "test-tenant");
+        assert_eq!(sid, "session");
+        assert_eq!(serde_json::to_value(&req.context).unwrap(), expected);
+        Box::pin(async move {
+            Ok(TurnResult {
+                usage: None,
+                served_account: None,
+                response: "native answer".into(),
+                context: req.context,
+            })
+        })
+    });
+    resume_checkpoint(ctx.clone(), recovered, &executor)
+        .await
+        .unwrap();
+    let saved = load_transcript(&ctx, "session").unwrap();
+    let baseline = saved.relay_history.as_ref().unwrap();
+    assert_eq!(baseline.len(), 5);
+    assert_eq!(baseline[3], native["current_message"]);
+    assert_eq!(baseline[4]["role"], "assistant");
+    assert_eq!(baseline[4]["content"][0]["text"], "native answer");
+    assert_eq!(serde_json::to_value(saved.context).unwrap(), native);
+    assert_eq!(saved.turns[0].response, "native answer");
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[test]
+fn old_prompt_only_requests_and_checkpoints_still_decode() {
+    let request: TurnRequest =
+        serde_json::from_value(serde_json::json!({"prompt":"legacy"})).unwrap();
+    assert!(request.context.is_none());
+    let mut value = serde_json::to_value(checkpoint()).unwrap();
+    value.as_object_mut().unwrap().remove("context");
+    let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
+    assert!(checkpoint.context.is_none());
+}
+
+async fn live_turn(
+    ctx: TenantContext,
+    executor: Option<TurnExecutor>,
+) -> (String, Arc<StdMutex<GatewayMetrics>>) {
+    let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
+        "http://unused".into(),
+        ctx.store.root().to_path_buf(),
+    )));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (mut server, _) = listener.accept().await.unwrap();
+    let task_metrics = metrics.clone();
+    let task = tokio::spawn(async move {
+        handle_live_turn(
+            &mut server,
+            &ctx,
+            "session",
+            br#"{"prompt":"hello"}"#,
+            None,
+            None,
+            None,
+            executor,
+            task_metrics,
+        )
+        .await
+        .unwrap();
+    });
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    task.await.unwrap();
+    (response, metrics)
+}
+
+#[tokio::test]
+async fn failed_checkpoint_write_returns_500_without_executing_and_settles_metrics() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    std::fs::create_dir_all(
+        ctx.store
+            .resolve("sessions/session.checkpoint.json")
+            .unwrap(),
+    )
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (response, metrics) = live_turn(ctx, Some(successful_executor(calls.clone()))).await;
+    assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(metrics.active_turns, 0);
+    assert_eq!(metrics.failed_turns, 1);
+    assert!(!metrics.recent_turns[0].ok);
+}
+
+#[tokio::test]
+async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metrics() {
+    const UPSTREAM_ERROR: &str = "Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit";
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor =
+        Arc::new(|_, _, _| Box::pin(async { Err(anyhow::anyhow!(UPSTREAM_ERROR)) }));
+
+    let (response, metrics) = live_turn(ctx, Some(executor)).await;
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        headers.starts_with("HTTP/1.1 429 Too Many Requests\r\n"),
+        "{response}"
+    );
+    assert!(body.contains(UPSTREAM_ERROR), "{body}");
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(metrics.active_turns, 0);
+    assert_eq!(metrics.total_turns, 1);
+    assert_eq!(metrics.failed_turns, 1);
+    assert_eq!(metrics.recent_turns.len(), 1);
+    assert!(!metrics.recent_turns[0].ok);
+    assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn missing_vault_account_is_recorded_only_in_admin_session_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor = Arc::new(|_, _, _| {
+        Box::pin(async {
+            anyhow::bail!(
+                "token=test-secret: selected serverless account is not in the uploaded vault"
+            )
+        })
+    });
+    let (response, metrics) = live_turn(ctx, Some(executor)).await;
+    assert!(response.starts_with("HTTP/1.1 409"));
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(
+        metrics.session_usage.snapshot(true)[0].prompt_count,
+        Some(1)
+    );
+    let error = metrics.session_usage.snapshot(true)[0]
+        .last_error
+        .clone()
+        .unwrap();
+    assert_eq!(
+        error.message,
+        "409: [redacted] selected serverless account is not in the uploaded vault"
+    );
+    assert!(error.at_unix_s <= now_unix_s());
+    assert!(
+        metrics.session_usage.snapshot(false)[0]
+            .last_error
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn proxy_connection_failure_returns_502_and_settles_metrics() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = context(root.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    ctx.transport = crate::CredentialTransport::AuthProxy {
+        endpoint: format!("http://{address}"),
+        grant: SecretString::new("test-grant"),
+    };
+    let (response, metrics) = live_turn(ctx, None).await;
+    assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(metrics.active_turns, 0);
+    assert_eq!(metrics.failed_turns, 1);
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let (first, _) = live_turn(ctx.clone(), Some(executor.clone())).await;
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let path = ctx.store.root().join("serverless-usage/usage.json");
+    let mut ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ledger["used_ms"] = serde_json::json!(180_000_000);
+    std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+    calls.store(0, Ordering::SeqCst);
+    let (response, metrics) = live_turn(ctx.clone(), Some(executor.clone())).await;
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.starts_with("HTTP/1.1 402 Payment Required"),
+        "{response}"
+    );
+    assert!(head.contains("application/json"), "{head}");
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["code"], "serverless_hours_exhausted");
+    assert_eq!(body["used_seconds"], 180_000.0);
+    assert_eq!(body["limit_seconds"], 180_000.0);
+    assert_eq!(body["remaining_seconds"], 0.0);
+    assert_eq!(body["upgrade_url"], "https://jcode.sh/pricing");
+    assert!(body["reset_at_unix_s"].as_u64().unwrap() > now_unix_s());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let error = resume_checkpoint(ctx, checkpoint(), &executor)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<super::super::usage::Exhausted>()
+            .is_some()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

@@ -164,10 +164,15 @@ pub fn hash_token(token: &str) -> u32 {
     hash
 }
 
+#[cfg(test)]
+#[path = "session_search_index_normalization_tests.rs"]
+mod normalization_tests;
+
 /// Tokenize searchable text into sorted unique hashes. Returns `(hashes,
 /// overflowed)`.
 pub fn hash_tokens_for_text(text: &str) -> (Vec<u32>, bool) {
-    let tokens = jcode_session_types::tokenize_session_search_query(&text.to_lowercase());
+    let tokens =
+        jcode_session_types::tokenize_prelowercased_session_search_text(&text.to_lowercase());
     let mut hashes: Vec<u32> = tokens
         .iter()
         .filter(|token| token.len() <= MAX_INDEX_TOKEN_LEN)
@@ -298,13 +303,10 @@ impl TokenHashIndex {
         for (key, mtime_ms, size, overflow, token_count, word_count) in metas {
             let bytes = cursor.take(word_count * 8)?;
             let bits: Vec<u64> = bytes
-                .chunks_exact(8)
-                .map(|chunk| {
-                    u64::from_le_bytes([
-                        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
-                        chunk[7],
-                    ])
-                })
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|chunk| u64::from_le_bytes(*chunk))
                 .collect();
             entries.push(IndexEntry {
                 key,

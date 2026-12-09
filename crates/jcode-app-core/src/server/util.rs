@@ -15,7 +15,7 @@ pub(crate) fn debug_control_allowed() -> bool {
     if crate::config::config().display.debug_socket {
         return true;
     }
-    if std::env::var("JCODE_DEBUG_CONTROL")
+    if jcode_env::var("JCODE_DEBUG_CONTROL")
         .ok()
         .map(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
@@ -33,7 +33,7 @@ pub(crate) fn debug_control_allowed() -> bool {
 
 pub(crate) fn embedding_idle_unload_secs() -> u64 {
     parse_embedding_idle_unload_secs(
-        std::env::var("JCODE_EMBEDDING_IDLE_UNLOAD_SECS")
+        jcode_env::var("JCODE_EMBEDDING_IDLE_UNLOAD_SECS")
             .ok()
             .as_deref(),
     )
@@ -67,102 +67,40 @@ pub(crate) async fn get_shared_mcp_pool(
         .clone()
 }
 
-pub(crate) fn server_update_candidate(is_selfdev_session: bool) -> Option<(PathBuf, &'static str)> {
-    build::shared_server_update_candidate(is_selfdev_session)
+#[path = "reload_exec_target.rs"]
+mod reload_exec_target;
+pub(crate) use reload_exec_target::{reload_exec_target, server_update_candidate};
+
+/// Capability marker. `jcode cloud runtime reload` greps the running daemon's
+/// executable for it to decide whether an in-place session-preserving handoff
+/// will land on the managed selection, or whether only a restart can.
+pub const MANAGED_CLOUD_LIVE_RELOAD_MARKER: &str = "jcode-managed-cloud-live-reload-v1";
+
+/// Launcher link the managed cloud updater repoints at the selected runtime.
+pub(crate) const MANAGED_CLOUD_LAUNCHER: &str = "/opt/jcode-cloud/jcode";
+const MANAGED_CLOUD_RELEASES: &str = "/opt/jcode-cloud/releases/";
+
+fn managed_cloud_reload_target(running: Option<&Path>) -> Option<(PathBuf, &'static str)> {
+    managed_cloud_reload_target_in(
+        running,
+        Path::new(MANAGED_CLOUD_LAUNCHER),
+        MANAGED_CLOUD_RELEASES,
+    )
 }
 
-/// Resolve the binary the reload should actually exec into, with a hard
-/// no-downgrade guard.
-///
-/// `server_update_candidate` can legitimately return an *older* binary (e.g. a
-/// `shared-server` channel that an update never advanced, or a leftover self-dev
-/// promotion synced from another machine). A forced reload bypasses
-/// `server_has_newer_binary`, so without this guard it would silently exec into
-/// that older binary and downgrade every connected client.
-///
-/// We never block a same-or-newer candidate (so self-dev builds, which are
-/// freshly written and therefore newer by mtime, still apply). When the
-/// candidate is *strictly older* than the running executable we refuse it and
-/// re-exec into the current executable instead: same code, fresh process and
-/// socket handoff, but no downgrade. Any mtime uncertainty is treated as "do
-/// not downgrade".
-///
-/// Crucially, the candidate is the *newest* reload candidate across BOTH
-/// self-dev flavors, not just the one matching `is_selfdev_session`. This keeps
-/// the reload target consistent with `server_has_newer_binary`, which also scans
-/// both flavors. Without this, a self-dev/canary daemon whose `shared-server`
-/// channel is pinned to an *old* self-dev build would advertise
-/// `server_has_update = true` (the normal-flavor probe self-heals to the freshly
-/// installed release) yet reload into that same old pinned build -> the server
-/// reports an update it can never apply, so the client upgrades while the server
-/// stays stale and the auto-reload loops until it is suppressed. Selecting the
-/// newest candidate across flavors still preserves a deliberately-pinned self-dev
-/// build whenever that build is the freshest one on disk (the case the pin is
-/// meant to protect).
-pub(crate) fn reload_exec_target(is_selfdev_session: bool) -> Option<(PathBuf, &'static str)> {
-    let candidate = newest_reload_candidate(is_selfdev_session)?;
-    // On Linux a self-dev rebuild rewrites the running binary in place (a dirty
-    // build reuses the same `versions/<hash>` path), which unlinks the running
-    // inode. `current_exe()` then resolves `/proc/self/exe` to a path with a
-    // trailing " (deleted)" marker that is NOT a real file. If we keep that
-    // marker we (a) fail the "same binary" fast-path below, (b) read no mtime so
-    // the freshly-built candidate looks like a downgrade, and (c) fall back to
-    // re-execing the bogus " (deleted)" path, which does not exist -> the server
-    // exits without a replacement and strands every connected client. Strip the
-    // marker so we compare against (and can re-exec) the real on-disk path.
-    let current_exe = std::env::current_exe().ok().map(strip_deleted_suffix);
-
-    // Identity/mtime comparisons must look through release wrapper scripts to
-    // the payload that actually runs (see `build::resolve_binary_payload`):
-    // the running exe is the `.bin` payload while channel candidates are tiny
-    // wrapper scripts, and comparing wrapper-vs-payload mtimes turned every
-    // release install into a phantom "downgrade"/"update". The exec target
-    // stays the original candidate path (the wrapper), which is what sets up
-    // `LD_LIBRARY_PATH` correctly.
-    let candidate_canonical = build::resolve_binary_payload(&candidate.0);
-    let current_canonical = current_exe
-        .as_ref()
-        .map(|p| build::resolve_binary_payload(p));
-
-    let current_mtime = current_canonical.as_deref().and_then(binary_mtime);
-    let candidate_mtime = binary_mtime(candidate_canonical.as_path());
-
-    match guarded_reload_target(
-        candidate.clone(),
-        candidate_canonical.as_path(),
-        current_exe.as_deref(),
-        current_canonical.as_deref(),
-        current_mtime,
-        candidate_mtime,
-    ) {
-        ReloadTargetDecision::UseCandidate(target) => Some(target),
-        ReloadTargetDecision::DowngradeBlockedUseCurrent(target) => {
-            // Never strand clients by re-execing a binary that is gone from disk.
-            // If the running exe was unlinked (e.g. an in-place rebuild) but the
-            // candidate still exists, prefer the candidate over refusing to
-            // reload. The candidate may be older, but a live downgrade beats a
-            // dead server with no replacement.
-            if !target.0.exists() && candidate_canonical.exists() {
-                crate::logging::warn(&format!(
-                    "reload downgrade guard: current binary {:?} is missing on disk; falling back to candidate {:?} to avoid stranding clients",
-                    target.0, candidate.0,
-                ));
-                return Some(candidate);
-            }
-            crate::logging::warn(&format!(
-                "reload downgrade guard: refusing to exec into older candidate; re-execing current binary {:?} instead",
-                target.0,
-            ));
-            Some(target)
-        }
-        ReloadTargetDecision::DowngradeUnverifiable(target) => {
-            crate::logging::warn(&format!(
-                "reload downgrade guard: older candidate {:?} detected but current exe is unavailable; proceeding with candidate",
-                target.0,
-            ));
-            Some(target)
-        }
+fn managed_cloud_reload_target_in(
+    running: Option<&Path>,
+    launcher: &Path,
+    releases_prefix: &str,
+) -> Option<(PathBuf, &'static str)> {
+    let running = running?.to_str()?;
+    if !running.starts_with(releases_prefix) {
+        return None;
     }
+    // Exec the resolved release, not the link, so the new process pins the
+    // runtime it actually started from even if the link moves again.
+    let target = std::fs::canonicalize(launcher).ok()?;
+    target.is_file().then_some((target, "managed-cloud"))
 }
 
 fn binary_mtime(path: &Path) -> Option<std::time::SystemTime> {
@@ -287,6 +225,125 @@ fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
     path
 }
 
+/// The real file this process was started from.
+///
+/// On macOS `current_exe()` returns the path the process was launched by,
+/// symlinks included. The shared server is started through a channel link
+/// (`builds/stable/jcode`), and installing a new build repoints that link. From
+/// then on `current_exe()` resolves to the *new* binary, so every reload check
+/// concluded the server already ran the newest build and `jcode server reload`
+/// was skipped forever. Resolve the path once, at first use (server startup),
+/// before any later install can move the link.
+pub(crate) fn running_server_binary() -> Option<PathBuf> {
+    static RUNNING: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    RUNNING
+        .get_or_init(|| match std::env::current_exe() {
+            Ok(exe) => {
+                let resolved = resolve_launch_path(exe);
+                if build::is_dynamic_loader_path(&resolved) {
+                    crate::logging::warn(&format!(
+                        "running server binary resolved to dynamic loader {:?}; suppressing mtime-based update checks",
+                        resolved
+                    ));
+                    None
+                } else {
+                    Some(resolved)
+                }
+            }
+            Err(error) => {
+                crate::logging::warn(&format!("cannot identify running server binary: {error}"));
+                None
+            }
+        })
+        .clone()
+}
+
+/// Follow channel symlinks in a launch path to the file it points at now.
+fn resolve_launch_path(exe: PathBuf) -> PathBuf {
+    let exe = strip_deleted_suffix(exe);
+    std::fs::canonicalize(&exe).unwrap_or(exe)
+}
+
+#[cfg(all(test, unix))]
+mod managed_cloud_target_tests {
+    use super::managed_cloud_reload_target_in;
+
+    #[test]
+    fn managed_daemon_reloads_onto_the_selected_release_even_if_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let releases = dir.path().join("releases");
+        let old = releases.join("aaa/jcode-linux-x86_64");
+        let new = releases.join("bbb/jcode-linux-x86_64");
+        for binary in [&old, &new] {
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(binary, b"bin").unwrap();
+        }
+        let launcher = dir.path().join("jcode");
+        std::os::unix::fs::symlink(&new, &launcher).unwrap();
+        let prefix = format!("{}/", std::fs::canonicalize(&releases).unwrap().display());
+        let running = std::fs::canonicalize(&old).unwrap();
+        let (target, label) =
+            managed_cloud_reload_target_in(Some(&running), &launcher, &prefix).unwrap();
+        assert_eq!(target, std::fs::canonicalize(&new).unwrap());
+        assert_eq!(label, "managed-cloud");
+        // Repointing to an older pinned release is still followed.
+        std::fs::remove_file(&launcher).unwrap();
+        std::os::unix::fs::symlink(&old, &launcher).unwrap();
+        let (target, _) =
+            managed_cloud_reload_target_in(Some(&running), &launcher, &prefix).unwrap();
+        assert_eq!(target, running);
+    }
+
+    #[test]
+    fn unmanaged_daemons_keep_channel_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("jcode");
+        std::fs::write(&launcher, b"bin").unwrap();
+        let local = dir.path().join("builds/versions/x/jcode");
+        assert!(
+            managed_cloud_reload_target_in(Some(&local), &launcher, "/opt/jcode-cloud/releases/")
+                .is_none()
+        );
+        assert!(
+            managed_cloud_reload_target_in(None, &launcher, "/opt/jcode-cloud/releases/").is_none()
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod running_server_binary_tests {
+    /// The server is started through a channel link; installing a new build
+    /// repoints the link. The pinned path must stay on the binary the server
+    /// was started from, so the new build counts as newer and reload runs.
+    #[test]
+    fn launch_path_pinned_before_the_channel_link_moves() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = dir.path().join("versions/old/jcode");
+        let new = dir.path().join("versions/new/jcode");
+        for binary in [&old, &new] {
+            std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            std::fs::write(binary, b"bin").unwrap();
+        }
+        let link = dir.path().join("stable/jcode");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+
+        // Server start: what running_server_binary pins.
+        let pinned = super::resolve_launch_path(link.clone());
+        // An install repoints the channel.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+
+        assert_eq!(pinned, std::fs::canonicalize(&old).unwrap());
+        // Re-resolving the launch path now (the old behavior) lands on the new
+        // build, which is why reload thought nothing was newer.
+        assert_eq!(
+            super::resolve_launch_path(link),
+            std::fs::canonicalize(&new).unwrap()
+        );
+    }
+}
+
 pub(crate) fn git_common_dir_for(path: &Path) -> Option<PathBuf> {
     let mut current = Some(path);
     while let Some(dir) = current {
@@ -327,7 +384,7 @@ pub(crate) fn git_common_dir_for(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn swarm_id_for_dir(dir: Option<PathBuf>) -> Option<String> {
-    if let Ok(sw_id) = std::env::var("JCODE_SWARM_ID") {
+    if let Ok(sw_id) = jcode_env::var("JCODE_SWARM_ID") {
         let trimmed = sw_id.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
@@ -347,7 +404,7 @@ pub(crate) fn swarm_id_for_dir(dir: Option<PathBuf>) -> Option<String> {
 /// when those sessions were unrelated. Root sessions therefore own a swarm by
 /// default. `JCODE_SWARM_ID` remains an explicit opt-in to a shared swarm.
 pub(crate) fn swarm_id_for_session(session_id: &str) -> Option<String> {
-    if let Ok(sw_id) = std::env::var("JCODE_SWARM_ID") {
+    if let Ok(sw_id) = jcode_env::var("JCODE_SWARM_ID") {
         let trimmed = sw_id.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
@@ -356,7 +413,7 @@ pub(crate) fn swarm_id_for_session(session_id: &str) -> Option<String> {
     default_swarm_id_for_session(session_id)
 }
 
-fn default_swarm_id_for_session(session_id: &str) -> Option<String> {
+pub(super) fn default_swarm_id_for_session(session_id: &str) -> Option<String> {
     if session_id.trim().is_empty() {
         None
     } else {
@@ -465,7 +522,7 @@ pub(crate) fn server_has_newer_binary() -> bool {
     // running payload compared two different files with unrelated mtimes, which
     // could report a phantom update forever and wedge clients into an infinite
     // reload loop right after `/update`.
-    let current_exe = std::env::current_exe().ok().map(strip_deleted_suffix);
+    let current_exe = running_server_binary();
     let current_canonical = current_exe
         .as_ref()
         .map(|path| build::resolve_binary_payload(path));
@@ -518,7 +575,7 @@ impl ServerIdentity {
 }
 
 pub(crate) fn startup_headless_recovery_test_delay() -> Option<std::time::Duration> {
-    let raw = std::env::var("JCODE_TEST_HEADLESS_STARTUP_RECOVERY_DELAY_MS").ok()?;
+    let raw = jcode_env::var("JCODE_TEST_HEADLESS_STARTUP_RECOVERY_DELAY_MS").ok()?;
     let delay_ms = raw.trim().parse::<u64>().ok()?;
     (delay_ms > 0).then(|| std::time::Duration::from_millis(delay_ms))
 }
@@ -882,7 +939,7 @@ mod newest_reload_candidate_integration_tests {
     fn selfdev_daemon_reloads_into_fresh_release_after_update() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -923,7 +980,7 @@ mod newest_reload_candidate_integration_tests {
     fn selfdev_pin_is_preserved_when_it_is_the_freshest_build() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -991,7 +1048,7 @@ mod newest_reload_candidate_integration_tests {
     fn normal_user_daemon_detects_and_targets_update_after_update() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
@@ -1076,7 +1133,7 @@ mod newest_reload_candidate_integration_tests {
     fn freshly_updated_release_daemon_reports_no_phantom_update() {
         let _guard = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);

@@ -26,7 +26,7 @@ use jcode_provider_antigravity_runtime::AntigravityProvider;
 /// well over a minute to return a single completion). The override applies a floor
 /// so it can only extend, never shorten, the built-in deadline.
 fn smoke_timeout(default_secs: u64) -> std::time::Duration {
-    let secs = std::env::var("JCODE_LIVE_SMOKE_TIMEOUT_SECS")
+    let secs = jcode_env::var("JCODE_LIVE_SMOKE_TIMEOUT_SECS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map(|override_secs| override_secs.max(default_secs))
@@ -222,158 +222,7 @@ pub async fn run_live_openai_compatible_smoke(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jcode_base::provider_catalog::resolve_openai_compatible_profile;
-    use jcode_provider_metadata::{
-        GEMINI_OPENAI_COMPAT_PROFILE, OPENAI_NATIVE_OPENAI_COMPAT_PROFILE,
-    };
-
-    #[test]
-    fn gemini_openai_compat_strips_models_prefix_from_catalog_ids() {
-        let resolved = resolve_openai_compatible_profile(GEMINI_OPENAI_COMPAT_PROFILE);
-        assert_eq!(
-            normalize_openai_compatible_model_id(&resolved, "models/gemini-2.5-flash"),
-            "gemini-2.5-flash"
-        );
-        // Already-bare ids pass through unchanged.
-        assert_eq!(
-            normalize_openai_compatible_model_id(&resolved, "gemini-2.5-pro"),
-            "gemini-2.5-pro"
-        );
-    }
-
-    #[test]
-    fn non_gemini_openai_compat_leaves_model_ids_untouched() {
-        let resolved = resolve_openai_compatible_profile(OPENAI_NATIVE_OPENAI_COMPAT_PROFILE);
-        // A leading `models/` segment on a non-Gemini host is not stripped.
-        assert_eq!(
-            normalize_openai_compatible_model_id(&resolved, "models/gpt-5.1"),
-            "models/gpt-5.1"
-        );
-        assert_eq!(
-            normalize_openai_compatible_model_id(&resolved, "gpt-5.1"),
-            "gpt-5.1"
-        );
-    }
-
-    fn tool_call_with_signature(signature: Option<&str>) -> NativeClaudeToolCall {
-        NativeClaudeToolCall {
-            id: "call_1".to_string(),
-            name: "read".to_string(),
-            input_json: "{}".to_string(),
-            thought_signature: signature.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn reasoning_capability_classifies_streamed_when_reasoning_text_present() {
-        let outcome = NativeClaudeStreamOutcome {
-            reasoning_text_len: 42,
-            saw_message_end: true,
-            ..Default::default()
-        };
-        assert_eq!(outcome.reasoning_capability(), "streamed");
-    }
-
-    #[test]
-    fn reasoning_capability_classifies_opaque_from_thinking_signature() {
-        // No reasoning text, but a ThinkingSignatureDelta-style signal: opaque.
-        let outcome = NativeClaudeStreamOutcome {
-            saw_reasoning_signal: true,
-            saw_message_end: true,
-            ..Default::default()
-        };
-        assert_eq!(outcome.reasoning_capability(), "opaque");
-    }
-
-    #[test]
-    fn reasoning_capability_classifies_opaque_from_tool_thought_signature() {
-        // A Gemini-3 tool call carrying a thought_signature is an opaque signal
-        // even when no reasoning text streamed.
-        let outcome = NativeClaudeStreamOutcome {
-            tool_calls: vec![tool_call_with_signature(Some("SIG_ABC"))],
-            saw_message_end: true,
-            ..Default::default()
-        };
-        assert_eq!(outcome.reasoning_capability(), "opaque");
-    }
-
-    #[test]
-    fn reasoning_capability_classifies_none_without_any_signal() {
-        // A tool call with no signature is not a reasoning signal.
-        let outcome = NativeClaudeStreamOutcome {
-            tool_calls: vec![tool_call_with_signature(None)],
-            saw_message_end: true,
-            ..Default::default()
-        };
-        assert_eq!(outcome.reasoning_capability(), "none");
-    }
-
-    #[test]
-    fn reasoning_capability_prefers_streamed_over_opaque() {
-        // Streamed reasoning text wins even when an opaque signal is also present.
-        let outcome = NativeClaudeStreamOutcome {
-            reasoning_text_len: 10,
-            saw_reasoning_signal: true,
-            tool_calls: vec![tool_call_with_signature(Some("SIG"))],
-            saw_message_end: true,
-            ..Default::default()
-        };
-        assert_eq!(outcome.reasoning_capability(), "streamed");
-    }
-
-    #[test]
-    fn parallel_tool_use_replays_every_signature_in_one_assistant_message() {
-        let calls = vec![
-            NativeClaudeToolCall {
-                id: "a".to_string(),
-                name: "read".to_string(),
-                input_json: "{\"file_path\":\"/tmp/a\"}".to_string(),
-                thought_signature: Some("SIG_A".to_string()),
-            },
-            NativeClaudeToolCall {
-                id: "b".to_string(),
-                name: "read".to_string(),
-                input_json: "{\"file_path\":\"/tmp/b\"}".to_string(),
-                thought_signature: Some("SIG_B".to_string()),
-            },
-        ];
-        let assistant = assistant_parallel_tool_uses(&calls);
-        assert!(matches!(assistant.role, Role::Assistant));
-        // One assistant message must carry BOTH tool_use blocks, each with its
-        // own signature preserved.
-        assert_eq!(assistant.content.len(), 2);
-        let sigs: Vec<Option<String>> = assistant
-            .content
-            .iter()
-            .map(|block| match block {
-                ContentBlock::ToolUse {
-                    thought_signature, ..
-                } => thought_signature.clone(),
-                other => panic!("expected ToolUse, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            sigs,
-            vec![Some("SIG_A".to_string()), Some("SIG_B".to_string())]
-        );
-
-        // The results message must answer every call with a matching id.
-        let results = parallel_tool_results(&calls);
-        assert!(matches!(results.role, Role::User));
-        assert_eq!(results.content.len(), 2);
-        let ids: Vec<String> = results
-            .content
-            .iter()
-            .map(|block| match block {
-                ContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.clone(),
-                other => panic!("expected ToolResult, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
-    }
-}
+mod tests;
 
 pub async fn run_live_openai_compatible_stream_smoke(
     profile: OpenAiCompatibleProfile,
@@ -669,6 +518,27 @@ struct NativeClaudeStreamOutcome {
     cache_creation: u64,
 }
 
+#[cfg(test)]
+#[test]
+fn borrowed_stop_reason_evidence_matches_legacy_and_retains_source() {
+    for stop_reason in [None, Some(String::new()), Some("end_turn 🦀".to_string())] {
+        let mut outcome = NativeClaudeStreamOutcome {
+            stop_reason,
+            ..Default::default()
+        };
+        let legacy = serde_json::json!(outcome.stop_reason.clone());
+        let evidence = serde_json::json!(outcome.stop_reason);
+        assert_eq!(evidence, legacy);
+        assert_eq!(
+            serde_json::to_vec(&evidence).unwrap(),
+            serde_json::to_vec(&legacy).unwrap()
+        );
+        assert_eq!(outcome.stop_reason.as_deref(), legacy.as_str());
+        outcome.stop_reason = Some("changed after serialization".to_string());
+        assert_eq!(evidence, legacy);
+    }
+}
+
 #[derive(Clone)]
 struct NativeClaudeToolCall {
     id: String,
@@ -759,13 +629,28 @@ async fn consume_native_stream(
 
     tokio::time::timeout(timeout, async move {
         let mut outcome = NativeClaudeStreamOutcome::default();
-        let mut pending_tool: Option<NativeClaudeToolCall> = None;
+        let mut current_tool: Option<String> = None;
+        let mut pending_tools = std::collections::HashMap::<String, NativeClaudeToolCall>::new();
         while let Some(event) = stream.next().await {
             outcome.total_events += 1;
-            match event.context("native provider stream event error")? {
+            let event = event.context("native provider stream event error")?;
+            let input_id = match &event {
+                StreamEvent::ToolInputDeltaFor { id, .. } | StreamEvent::ToolUseEndFor { id } => {
+                    Some(id.clone())
+                }
+                _ => current_tool.clone(),
+            };
+            match event {
                 StreamEvent::TextDelta(text) => {
                     outcome.chunk_count += 1;
                     outcome.text.push_str(&text);
+                }
+                StreamEvent::TextSuffixReplace { old_text, new_text } => {
+                    jcode_base::message::replace_text_suffix(
+                        &mut outcome.text,
+                        &old_text,
+                        &new_text,
+                    );
                 }
                 StreamEvent::ThinkingDelta(text) => {
                     outcome.thinking_chunk_count += 1;
@@ -782,21 +667,39 @@ async fn consume_native_stream(
                     outcome.saw_reasoning_signal = true;
                 }
                 StreamEvent::ToolUseStart { id, name } => {
-                    pending_tool = Some(NativeClaudeToolCall {
-                        id,
-                        name,
-                        input_json: String::new(),
-                        thought_signature: None,
-                    });
+                    current_tool = Some(id.clone());
+                    pending_tools.insert(
+                        id.clone(),
+                        NativeClaudeToolCall {
+                            id,
+                            name,
+                            input_json: String::new(),
+                            thought_signature: None,
+                        },
+                    );
                 }
-                StreamEvent::ToolInputDelta(fragment) => {
-                    if let Some(tool) = pending_tool.as_mut() {
+                StreamEvent::ToolInputDelta(fragment)
+                | StreamEvent::ToolInputDeltaFor {
+                    delta: fragment, ..
+                } => {
+                    if let Some(tool) = input_id.as_ref().and_then(|id| pending_tools.get_mut(id)) {
                         tool.input_json.push_str(&fragment);
                     }
                 }
-                StreamEvent::ToolUseEnd => {
-                    if let Some(tool) = pending_tool.take() {
+                StreamEvent::ToolUseEnd | StreamEvent::ToolUseEndFor { .. } => {
+                    if let Some(tool) = input_id.as_ref().and_then(|id| pending_tools.remove(id)) {
                         outcome.tool_calls.push(tool);
+                    }
+                }
+                StreamEvent::ToolUseSignatureFor { id, signature } => {
+                    if !signature.is_empty() {
+                        if let Some(tool) = pending_tools.get_mut(&id) {
+                            tool.thought_signature = Some(signature);
+                        } else if let Some(tool) =
+                            outcome.tool_calls.iter_mut().find(|tool| tool.id == id)
+                        {
+                            tool.thought_signature = Some(signature);
+                        }
                     }
                 }
                 // Emitted after the matching `ToolUseEnd`; attach it to the most
@@ -807,6 +710,34 @@ async fn consume_native_stream(
                     {
                         tool.thought_signature = Some(signature);
                     }
+                }
+                // Native providers such as Cursor emit a complete tool call in
+                // one event and keep their bidirectional stream open until the
+                // caller sends a result. The production agent loop does that in
+                // app-core; the doctor must do the same at this public boundary
+                // or its live probe will deadlock waiting for MessageEnd.
+                StreamEvent::NativeToolCall {
+                    request_id,
+                    tool_name,
+                    input,
+                } => {
+                    outcome.tool_calls.push(NativeClaudeToolCall {
+                        id: request_id.clone(),
+                        name: tool_name,
+                        input_json: input.to_string(),
+                        thought_signature: None,
+                    });
+                    let sender = provider
+                        .native_result_sender()
+                        .context("native provider emitted a tool call without a result bridge")?;
+                    sender
+                        .send(jcode_base::provider::NativeToolResult::success(
+                            request_id,
+                            "TOOL_RESULT_TOKEN=42. Report this token back to confirm you read it."
+                                .to_string(),
+                        ))
+                        .await
+                        .context("send native provider tool result")?;
                 }
                 StreamEvent::TokenUsage {
                     input_tokens,
@@ -861,7 +792,8 @@ pub async fn run_live_claude_native_smoke(
         content: vec![ContentBlock::Text {
             text: "Reply with exactly AUTH_TEST_OK and nothing else.".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -893,10 +825,7 @@ pub async fn run_live_claude_native_smoke(
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -921,7 +850,8 @@ pub async fn run_live_claude_native_stream_smoke(
                    only and do not call any tool."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -991,10 +921,7 @@ pub async fn run_live_claude_native_stream_smoke(
     )
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1032,6 +959,7 @@ pub async fn run_live_claude_native_tool_smoke(
             "required": ["file_path"],
             "additionalProperties": false
         }),
+        defer_loading: false,
     }];
     let system = "You are a live provider tool smoke test. When asked to read a file, you MUST \
                   call the read tool with the given path. Do not answer in text first.";
@@ -1043,7 +971,8 @@ pub async fn run_live_claude_native_tool_smoke(
                    Call the tool now; do not answer in text."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1093,7 +1022,8 @@ pub async fn run_live_claude_native_tool_smoke(
             name: tool_call.name.clone(),
             input: parsed_arguments.clone(),
             thought_signature: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     });
@@ -1104,7 +1034,8 @@ pub async fn run_live_claude_native_tool_smoke(
             content: "TOOL_RESULT_TOKEN=42. Report this token back to confirm you read it."
                 .to_string(),
             is_error: Some(false),
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     });
@@ -1188,7 +1119,8 @@ pub async fn run_live_antigravity_native_smoke(
         content: vec![ContentBlock::Text {
             text: "Reply with exactly AUTH_TEST_OK and nothing else.".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1220,10 +1152,7 @@ pub async fn run_live_antigravity_native_smoke(
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1232,9 +1161,8 @@ pub async fn run_live_antigravity_native_smoke(
 
 /// Stage: streaming chat completion.
 ///
-/// The Antigravity runtime delivers `generateContent` as a single response that
-/// jcode re-emits as text deltas, so we assert the runtime produced streamed
-/// text and reached a clean end-of-message rather than requiring many deltas.
+/// The Antigravity runtime streams SSE responses from `streamGenerateContent`
+/// and emits live thinking/text deltas as chunks arrive.
 pub async fn run_live_antigravity_native_stream_smoke(
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
@@ -1248,7 +1176,8 @@ pub async fn run_live_antigravity_native_stream_smoke(
                    only and do not call any tool."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1310,10 +1239,7 @@ pub async fn run_live_antigravity_native_stream_smoke(
     .with_evidence("attempts", serde_json::json!(attempts))
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1342,8 +1268,8 @@ pub async fn run_live_antigravity_native_tool_smoke(
 /// Stage: reasoning capability (observe-only).
 ///
 /// Delegates to the shared [`run_live_native_provider_reasoning_smoke`] so
-/// Antigravity records whether the resolved model streams reasoning text or
-/// hides it behind an opaque signal (Gemini-3 thought signatures are opaque).
+/// Antigravity records whether the resolved model streams reasoning thought
+/// summaries (`ThinkingDelta`) or hides reasoning behind an opaque signal.
 pub async fn run_live_antigravity_native_reasoning_smoke(
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
@@ -1379,7 +1305,8 @@ pub async fn run_live_native_provider_smoke(
         content: vec![ContentBlock::Text {
             text: "Reply with exactly AUTH_TEST_OK and nothing else.".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1411,10 +1338,7 @@ pub async fn run_live_native_provider_smoke(
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1440,7 +1364,8 @@ pub async fn run_live_native_provider_stream_smoke(
                    only and do not call any tool."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1502,10 +1427,7 @@ pub async fn run_live_native_provider_stream_smoke(
     .with_evidence("attempts", serde_json::json!(attempts))
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1549,7 +1471,8 @@ pub async fn run_live_native_provider_reasoning_smoke(
                    its own final line."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1606,10 +1529,7 @@ pub async fn run_live_native_provider_reasoning_smoke(
         serde_json::json!(outcome.saw_reasoning_signal),
     )
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
-    .with_evidence(
-        "stop_reason",
-        serde_json::json!(outcome.stop_reason.clone()),
-    );
+    .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
     if let Some(usage) = outcome.usage_evidence() {
         stage = stage.with_evidence("usage", usage);
     }
@@ -1662,6 +1582,7 @@ pub async fn run_live_native_provider_tool_smoke(
             "required": ["file_path"],
             "additionalProperties": false
         }),
+        defer_loading: false,
     }];
     let system = "You are a live provider tool smoke test. When asked to read a file, you MUST \
                   call the read tool with the given path. Do not answer in text first.";
@@ -1673,7 +1594,8 @@ pub async fn run_live_native_provider_tool_smoke(
                    Call the tool now; do not answer in text."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1760,7 +1682,8 @@ pub async fn run_live_native_provider_tool_smoke(
                    in text first."
                 .to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -1849,7 +1772,8 @@ pub async fn run_live_native_provider_tool_smoke(
                        text and do not wait for the first result before making the second call."
                     .to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }],
@@ -1876,7 +1800,8 @@ pub async fn run_live_native_provider_tool_smoke(
                            /tmp/auth_tool_probe_2.txt."
                         .to_string(),
                     cache_control: None,
-                }],
+                }]
+                .into(),
                 timestamp: None,
                 tool_duration_ms: None,
             },
@@ -1940,88 +1865,74 @@ pub async fn run_live_native_provider_tool_smoke(
     Ok(stage)
 }
 
-/// Parse a streamed tool-call argument blob into a JSON object (empty object for
-/// a blank payload), shared by the native tool smoke probes.
-fn parse_tool_arguments(input_json: &str) -> serde_json::Value {
-    jcode_base::message::ToolCall::parse_streamed_input_to_object(if input_json.trim().is_empty() {
-        "{}"
-    } else {
-        input_json.trim()
-    })
-}
+#[path = "live_provider_probes_tool_replay.rs"]
+mod tool_replay;
+use tool_replay::*;
 
-/// Build the assistant `tool_use` replay block for a captured native tool call,
-/// preserving any provider-emitted `thought_signature` so backends that require
-/// it (Gemini-3 via the Cloud Code/Antigravity runtime) accept the follow-up.
-fn assistant_tool_use(call: &NativeClaudeToolCall, arguments: &serde_json::Value) -> Message {
-    Message {
-        role: Role::Assistant,
-        content: vec![ContentBlock::ToolUse {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            input: arguments.clone(),
-            thought_signature: call.thought_signature.clone(),
-        }],
-        timestamp: None,
-        tool_duration_ms: None,
+#[cfg(test)]
+mod live_gemini_thought_tests {
+    use super::*;
+    use jcode_provider_gemini_runtime::GeminiProvider;
+
+    #[tokio::test]
+    #[ignore = "requires live Antigravity OAuth credentials and network access"]
+    async fn live_antigravity_gemini_streams_thoughts() {
+        let model = jcode_env::var("JCODE_LIVE_ANTIGRAVITY_MODEL")
+            .unwrap_or_else(|_| "gemini-3-flash".to_string());
+        let stage = run_live_antigravity_native_reasoning_smoke(&model)
+            .await
+            .expect("live Antigravity reasoning smoke should succeed");
+        eprintln!(
+            "Antigravity live reasoning evidence: {}",
+            serde_json::to_string_pretty(&stage).unwrap()
+        );
+        let deltas = stage
+            .evidence
+            .get("thinking_delta_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let chars = stage
+            .evidence
+            .get("reasoning_text_chars")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        assert!(
+            deltas > 0 && chars > 0,
+            "expected streamed thought deltas from Antigravity {model}, got evidence: {:?}",
+            stage.evidence
+        );
     }
-}
 
-/// Build a user turn carrying a synthetic `tool_result` for a captured native
-/// tool call, used to answer each step of the multi-call replay loop.
-fn tool_result_then_text(tool_use_id: &str, result: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![ContentBlock::ToolResult {
-            tool_use_id: tool_use_id.to_string(),
-            content: result.to_string(),
-            is_error: Some(false),
-        }],
-        timestamp: None,
-        tool_duration_ms: None,
-    }
-}
-
-/// Build a single assistant message that replays *every* captured tool call as a
-/// parallel batch (multiple `ToolUse` blocks in one message), each preserving
-/// its own `thought_signature`. This is the shape the parallel-tool-call phase
-/// asserts the backend accepts as one assistant turn carrying N `functionCall`
-/// parts.
-fn assistant_parallel_tool_uses(calls: &[NativeClaudeToolCall]) -> Message {
-    let content = calls
-        .iter()
-        .map(|call| ContentBlock::ToolUse {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            input: parse_tool_arguments(&call.input_json),
-            thought_signature: call.thought_signature.clone(),
-        })
-        .collect();
-    Message {
-        role: Role::Assistant,
-        content,
-        timestamp: None,
-        tool_duration_ms: None,
-    }
-}
-
-/// Build a single user message answering *every* parallel tool call with a
-/// synthetic `tool_result`, so a parallel assistant turn is fully resolved in
-/// one follow-up message.
-fn parallel_tool_results(calls: &[NativeClaudeToolCall]) -> Message {
-    let content = calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| ContentBlock::ToolResult {
-            tool_use_id: call.id.clone(),
-            content: format!("Contents of file {}: token_{index}.", index + 1),
-            is_error: Some(false),
-        })
-        .collect();
-    Message {
-        role: Role::User,
-        content,
-        timestamp: None,
-        tool_duration_ms: None,
+    #[tokio::test]
+    #[ignore = "requires live Gemini OAuth credentials and network access"]
+    async fn live_gemini_code_assist_streams_thoughts() {
+        let provider = GeminiProvider::new();
+        let model = jcode_env::var("JCODE_LIVE_GEMINI_MODEL")
+            .unwrap_or_else(|_| "gemini-2.5-pro".to_string());
+        provider
+            .set_model(&model)
+            .expect("select live Gemini model");
+        let stage = run_live_native_provider_reasoning_smoke(&provider, &model, "Gemini")
+            .await
+            .expect("live Gemini reasoning smoke should succeed");
+        eprintln!(
+            "Gemini live reasoning evidence: {}",
+            serde_json::to_string_pretty(&stage).unwrap()
+        );
+        let deltas = stage
+            .evidence
+            .get("thinking_delta_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let chars = stage
+            .evidence
+            .get("reasoning_text_chars")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        assert!(
+            deltas > 0 && chars > 0,
+            "expected streamed thought deltas from Gemini {model}, got evidence: {:?}",
+            stage.evidence
+        );
     }
 }

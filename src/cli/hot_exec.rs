@@ -5,11 +5,20 @@ pub use crate::session_rebuild::{hot_rebuild, spawn_background_session_rebuild};
 
 use crate::{build, tui::RunResult, update};
 
+/// Re-exec must carry both the overlay (including cleared inherited runtime
+/// credentials) and an explicit mode so startup defaults cannot change it.
+fn reexec_command(exe: &std::path::Path) -> ProcessCommand {
+    let mut cmd = jcode_env::command(exe);
+    cmd.arg(crate::serverless_client::reexec_runtime_arg());
+    cmd
+}
+
 pub fn has_requested_action(run_result: &RunResult) -> bool {
     run_result.reload_session.is_some()
         || run_result.rebuild_session.is_some()
         || run_result.update_session.is_some()
         || run_result.restart_session.is_some()
+        || run_result.hibernate_session.is_some()
 }
 
 pub fn execute_requested_action(run_result: &RunResult) -> Result<()> {
@@ -29,6 +38,13 @@ pub fn execute_requested_action(run_result: &RunResult) -> Result<()> {
         hot_restart(restart_session_id)?;
     }
 
+    if let Some(ref session_id) = run_result.hibernate_session {
+        let mut cmd = super::hibernate_wait::waiter_command(session_id)?;
+        crate::logging::info("Hibernating: exec into idle waiter");
+        let err = crate::platform::replace_process(&mut cmd);
+        return Err(anyhow::anyhow!("Failed to exec hibernation waiter: {err}"));
+    }
+
     Ok(())
 }
 
@@ -41,11 +57,14 @@ pub fn hot_restart(session_id: &str) -> Result<()> {
 
     crate::env::set_var("JCODE_RESUMING", "1");
 
-    let mut cmd = ProcessCommand::new(&exe);
+    let mut cmd = reexec_command(&exe);
     if is_selfdev {
         cmd.arg("self-dev");
     }
-    cmd.arg("--resume").arg(session_id).current_dir(&cwd);
+    cmd.arg("--resume")
+        .arg(session_id)
+        .args(crate::tui::jarvis::reexec_args())
+        .current_dir(&cwd);
     let err = crate::platform::replace_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
@@ -56,13 +75,14 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
 
     crate::env::set_var("JCODE_RESUMING", "1");
 
-    if let Ok(migrate_binary) = std::env::var("JCODE_MIGRATE_BINARY") {
+    if let Ok(migrate_binary) = jcode_env::var("JCODE_MIGRATE_BINARY") {
         let binary_path = std::path::PathBuf::from(&migrate_binary);
         if binary_path.exists() {
             crate::logging::info("Migrating to stable binary...");
-            let mut cmd = ProcessCommand::new(&binary_path);
+            let mut cmd = reexec_command(&binary_path);
             cmd.arg("--resume")
                 .arg(session_id)
+                .args(crate::tui::jarvis::reexec_args())
                 .arg("--no-update")
                 .env_remove("JCODE_MIGRATE_BINARY")
                 .current_dir(cwd);
@@ -106,12 +126,13 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
                 continue;
             }
         }
-        let mut cmd = ProcessCommand::new(&exe);
+        let mut cmd = reexec_command(&exe);
         if is_selfdev {
             cmd.arg("self-dev");
         }
         cmd.arg("--resume")
             .arg(session_id)
+            .args(crate::tui::jarvis::reexec_args())
             // The server has already completed its handoff before the client
             // re-execs. Let the replacement client paint and accept input from
             // its startup stub immediately; the authoritative History payload
@@ -139,26 +160,26 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
 pub fn hot_update(session_id: &str) -> Result<()> {
     let cwd = std::env::current_dir()?;
 
-    update::print_centered("Checking for updates...");
+    super::output::print_centered("Checking for updates...");
 
     match update::check_for_update_blocking() {
         Ok(Some(release)) => {
             let current = jcode_build_meta::version();
-            update::print_centered(&format!(
+            super::output::print_centered(&format!(
                 "Update available: {} -> {}",
                 current, release.tag_name
             ));
-            update::print_centered(&format!("Downloading {}...", release.tag_name));
+            super::output::print_centered(&format!("Downloading {}...", release.tag_name));
 
             match update::download_and_install_blocking_with_progress(&release, |progress| {
-                update::print_centered(&format!(
+                super::output::print_centered(&format!(
                     "{} {}",
                     release.tag_name,
                     update::format_download_progress_bar(progress)
                 ));
             }) {
                 Ok(path) => {
-                    update::print_centered(&format!("✓ Installed {}", release.tag_name));
+                    super::output::print_centered(&format!("✓ Installed {}", release.tag_name));
                     reload_server_after_update("installed update");
 
                     let is_selfdev = crate::cli::selfdev::client_selfdev_requested();
@@ -166,23 +187,27 @@ pub fn hot_update(session_id: &str) -> Result<()> {
                         .map(|(p, _)| p)
                         .unwrap_or(path);
 
-                    update::print_centered(&format!("Restarting with session {}...", session_id));
+                    super::output::print_centered(&format!(
+                        "Restarting with session {}...",
+                        session_id
+                    ));
 
                     crate::env::set_var("JCODE_RESUMING", "1");
 
-                    let mut cmd = ProcessCommand::new(&exe);
+                    let mut cmd = reexec_command(&exe);
                     if is_selfdev {
                         cmd.arg("self-dev");
                     }
                     cmd.arg("--resume")
                         .arg(session_id)
+                        .args(crate::tui::jarvis::reexec_args())
                         .arg("--no-update")
                         .current_dir(&cwd);
                     let err = crate::platform::replace_process(&mut cmd);
                     return Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err));
                 }
                 Err(e) => {
-                    update::print_centered(&format!(
+                    super::output::print_centered(&format!(
                         "✗ Download failed: {}",
                         update::summarize_update_error(&format!("{:#}", e))
                     ));
@@ -193,13 +218,13 @@ pub fn hot_update(session_id: &str) -> Result<()> {
             if repair_stale_shared_server_after_update_check() {
                 reload_server_after_update("repaired stale server target");
             }
-            update::print_centered(&format!(
+            super::output::print_centered(&format!(
                 "Already up to date ({})",
                 jcode_build_meta::version()
             ));
         }
         Err(e) => {
-            update::print_centered(&format!(
+            super::output::print_centered(&format!(
                 "✗ Update check failed: {}",
                 update::summarize_update_error(&format!("{:#}", e))
             ));
@@ -209,12 +234,13 @@ pub fn hot_update(session_id: &str) -> Result<()> {
     crate::env::set_var("JCODE_RESUMING", "1");
     let exe = std::env::current_exe()?;
     let is_selfdev = crate::cli::selfdev::client_selfdev_requested();
-    let mut cmd = ProcessCommand::new(&exe);
+    let mut cmd = reexec_command(&exe);
     if is_selfdev {
         cmd.arg("self-dev");
     }
     cmd.arg("--resume")
         .arg(session_id)
+        .args(crate::tui::jarvis::reexec_args())
         .arg("--no-update")
         .current_dir(&cwd);
     let err = crate::platform::replace_process(&mut cmd);
@@ -246,41 +272,57 @@ fn claim_update_fetch_slot() -> bool {
         return false;
     }
     // Touch before fetching so a spawn burst collapses to ~one fetch.
-    std::fs::write(&marker, b"").is_ok()
+    std::fs::write(&marker, b"1").is_ok()
 }
 
-pub fn check_for_updates() -> Option<bool> {
-    let repo_dir = get_repo_dir()?;
+/// `None` means this local checkout has no tracking branch, not a failed check.
+pub fn check_for_updates() -> Result<Option<bool>> {
+    let repo_dir =
+        get_repo_dir().ok_or_else(|| anyhow::anyhow!("Could not find jcode source repository"))?;
+    check_for_updates_in(&repo_dir, claim_update_fetch_slot)
+}
 
-    if claim_update_fetch_slot() {
-        let fetch = ProcessCommand::new("git")
-            .args(["fetch", "-q"])
-            .current_dir(&repo_dir)
-            .output()
-            .ok()?;
-
-        if !fetch.status.success() {
-            return None;
-        }
+pub(super) fn check_for_updates_in(
+    repo_dir: &std::path::Path,
+    claim_fetch: impl FnOnce() -> bool,
+) -> Result<Option<bool>> {
+    // Unlike @{u}, these commands distinguish a valid local branch without
+    // tracking from an inaccessible repository or a broken upstream ref.
+    let branch = source_update_git(repo_dir, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
+    if branch == "HEAD" {
+        return Ok(None); // Detached source checkouts cannot be auto-updated either.
     }
-    // When the fetch slot was claimed by another recent process, still answer
-    // from the (fresh enough) local refs instead of skipping the check.
+    let upstream = source_update_git(repo_dir, &["for-each-ref", "--format=%(upstream)", &branch])?;
+    if upstream.is_empty() {
+        return Ok(None);
+    }
 
-    let behind = ProcessCommand::new("git")
-        .args(["rev-list", "--count", "HEAD..@{u}"])
-        .current_dir(&repo_dir)
+    // Do not fetch or claim the shared throttle slot for an untracked branch.
+    if claim_fetch() {
+        source_update_git(repo_dir, &["fetch", "-q"])?;
+    }
+    // When another process claimed the slot, use the fresh-enough local refs.
+    let behind = source_update_git(repo_dir, &["rev-list", "--count", "HEAD..@{u}"])?;
+    let count: u64 = behind.parse()?;
+    Ok(Some(count > 0))
+}
+
+fn source_update_git(repo_dir: &std::path::Path, args: &[&str]) -> Result<String> {
+    use anyhow::Context;
+
+    let output = ProcessCommand::new("git")
+        .args(args)
+        .current_dir(repo_dir)
         .output()
-        .ok()?;
-
-    if behind.status.success() {
-        let count: u32 = String::from_utf8_lossy(&behind.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        Some(count > 0)
-    } else {
-        None
+        .with_context(|| format!("Could not run git {}", args.join(" ")))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
 /// True when the source checkout has local commits that upstream lacks, so a
@@ -369,10 +411,12 @@ pub fn run_auto_update() -> Result<()> {
         .map(|(p, _)| p)
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| anyhow::anyhow!("No executable path found after update"))?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
+        .collect();
 
-    let err =
-        crate::platform::replace_process(ProcessCommand::new(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",
@@ -381,77 +425,70 @@ pub fn run_auto_update() -> Result<()> {
     ))
 }
 
-pub fn run_update() -> Result<()> {
-    if update::is_release_build() {
-        update::print_centered("Checking GitHub for latest release...");
-        match update::check_for_update_blocking() {
-            Ok(Some(release)) => {
-                update::print_centered(&format!(
-                    "Downloading {} \u{2192} {}...",
-                    jcode_build_meta::version(),
-                    release.tag_name
-                ));
-                let _path =
-                    update::download_and_install_blocking_with_progress(&release, |progress| {
-                        update::print_centered(&format!(
-                            "{} {}",
-                            release.tag_name,
-                            update::format_download_progress_bar(progress)
-                        ));
-                    })?;
-                update::print_centered(&format!("✅ Updated to {}", release.tag_name));
-                reload_server_after_update("installed update");
-                update::print_centered("Restart jcode to use the new version.");
-            }
-            Ok(None) => {
-                if repair_stale_shared_server_after_update_check() {
-                    reload_server_after_update("repaired stale server target");
-                }
-                update::print_centered(&format!(
-                    "Already up to date ({})",
-                    jcode_build_meta::version()
-                ));
-            }
-            Err(e) => {
-                anyhow::bail!(
-                    "Update check failed: {}",
-                    update::summarize_update_error(&format!("{:#}", e))
+/// Explicit updates follow the configured channel for release and dev builds alike.
+/// Source rebuilds belong to self-dev and /rebuild, not the stable update path.
+pub fn run_update(channel: Option<&str>, set_channel_only: bool) -> Result<()> {
+    let explicit_channel = channel
+        .map(|value| {
+            crate::config::UpdateChannel::parse(value)
+                .ok_or_else(|| anyhow::anyhow!("Unknown update channel: {value}"))
+        })
+        .transpose()?;
+    if let Some(channel) = explicit_channel {
+        crate::config::Config::set_update_channel(channel)?;
+        if set_channel_only {
+            return Ok(());
+        }
+        super::output::print_centered(&format!("Update channel: {channel}"));
+    } else if set_channel_only {
+        anyhow::bail!("--set-channel-only requires --channel, --prerelease, or --stable");
+    }
+    let check_label =
+        match explicit_channel.unwrap_or_else(|| crate::config::config().features.update_channel) {
+            crate::config::UpdateChannel::Preview => "Checking GitHub for latest prerelease...",
+            _ => "Checking GitHub for latest release...",
+        };
+    super::output::print_centered(check_label);
+    match update::check_for_update_with_channel_blocking(explicit_channel) {
+        Ok(Some(release)) => {
+            super::output::print_centered(&format!(
+                "Downloading {} \u{2192} {}...",
+                jcode_build_meta::version(),
+                release.tag_name
+            ));
+            let _path =
+                update::download_and_install_blocking_with_progress(&release, |progress| {
+                    super::output::print_centered(&format!(
+                        "{} {}",
+                        release.tag_name,
+                        update::format_download_progress_bar(progress)
+                    ));
+                })?;
+            super::output::print_centered(&format!("✅ Updated to {}", release.tag_name));
+            if reload_server_after_update("installed update") {
+                super::output::print_centered(
+                    "Live-reloaded running jcode server and connected sessions.",
                 );
+            } else {
+                super::output::print_centered("Next launch will use the new version.");
             }
         }
-        return Ok(());
+        Ok(None) => {
+            if repair_stale_shared_server_after_update_check() {
+                reload_server_after_update("repaired stale server target");
+            }
+            super::output::print_centered(&format!(
+                "Already up to date ({})",
+                jcode_build_meta::version()
+            ));
+        }
+        Err(e) => {
+            anyhow::bail!(
+                "Update check failed: {}",
+                update::summarize_update_error(&format!("{:#}", e))
+            );
+        }
     }
-
-    let repo_dir =
-        get_repo_dir().ok_or_else(|| anyhow::anyhow!("Could not find jcode repository"))?;
-
-    update::print_centered(&format!("Updating jcode from {}...", repo_dir.display()));
-
-    update::print_centered("Pulling latest changes (fast-forward only)...");
-    update::run_git_pull_ff_only(&repo_dir, true)?;
-
-    update::print_centered("Building...");
-    let build_status = ProcessCommand::new("cargo")
-        .args(["build", "--release"])
-        .current_dir(&repo_dir)
-        .status()?;
-
-    if !build_status.success() {
-        anyhow::bail!("cargo build failed");
-    }
-
-    if let Err(e) = build::install_local_release(&repo_dir) {
-        update::print_centered(&format!("Warning: install failed: {}", e));
-    }
-
-    let hash = ProcessCommand::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(&repo_dir)
-        .output()?;
-
-    let hash = String::from_utf8_lossy(&hash.stdout);
-    update::print_centered(&format!("Successfully updated to {}", hash.trim()));
-
     Ok(())
 }
 
@@ -465,7 +502,7 @@ fn repair_stale_shared_server_after_update_check() -> bool {
                 "update: repaired stale shared-server channel {:?} -> {}",
                 previous, repaired_to
             ));
-            update::print_centered(&format!(
+            super::output::print_centered(&format!(
                 "Repaired stale server reload target: {}",
                 repaired_to
             ));
@@ -482,24 +519,29 @@ fn repair_stale_shared_server_after_update_check() -> bool {
     }
 }
 
-fn reload_server_after_update(reason: &str) {
+fn reload_server_after_update(reason: &str) -> bool {
     let exe = build::client_update_candidate(false)
         .map(|(path, _)| path)
         .or_else(|| std::env::current_exe().ok());
     let Some(exe) = exe else {
         crate::logging::warn("update: could not find jcode binary to reload stale server");
-        return;
+        return false;
     };
 
     let output = ProcessCommand::new(&exe)
-        .args(["--no-update", "server", "reload", "--force"])
+        .args(["--no-update", "server", "reload", "--force", "--json"])
         .output();
     match output {
         Ok(output) if output.status.success() => {
+            let reloaded = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+                .ok()
+                .and_then(|v| v.get("reloaded").and_then(|flag| flag.as_bool()))
+                .unwrap_or(false);
             crate::logging::info(&format!(
-                "update: requested server reload after {} via {:?}",
-                reason, exe
+                "update: requested server reload after {} via {:?} (reloaded={})",
+                reason, exe, reloaded
             ));
+            reloaded
         }
         Ok(output) => {
             crate::logging::warn(&format!(
@@ -508,12 +550,67 @@ fn reload_server_after_update(reason: &str) {
                 output.status.code(),
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
+            false
         }
         Err(error) => {
             crate::logging::warn(&format!(
                 "update: failed to request server reload after {} via {:?}: {}",
                 reason, exe, error
             ));
+            false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_reexec_mode(runtime: Option<&str>, expected_arg: &str) {
+        let _lock = crate::storage::lock_test_env();
+        const RUNTIME: &str = "JCODE_SERVERLESS_RUNTIME";
+        const RESUMING: &str = "JCODE_RESUMING";
+        let previous_runtime = jcode_env::var_os(RUNTIME);
+        let previous_resuming = jcode_env::var_os(RESUMING);
+        match runtime {
+            Some(value) => crate::env::set_var(RUNTIME, value),
+            None => crate::env::remove_var(RUNTIME),
+        }
+        crate::env::set_var(RESUMING, "1");
+
+        // Inspect the command, never replace the test process or spawn a client.
+        let mut cmd = reexec_command(std::path::Path::new("jcode-test-binary"));
+        cmd.args(["--resume", "test-session"]);
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_os_string()).collect();
+        let env: Vec<_> = cmd
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(|v| v.to_os_string())))
+            .collect();
+
+        for (key, previous) in [(RUNTIME, previous_runtime), (RESUMING, previous_resuming)] {
+            match previous {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+
+        assert_eq!(args, [expected_arg, "--resume", "test-session"]);
+        assert!(env.contains(&(RUNTIME.into(), runtime.map(Into::into))));
+        assert!(env.contains(&(RESUMING.into(), Some("1".into()))));
+    }
+
+    #[test]
+    fn hot_exec_local_command_preserves_mode_and_overlay_removal() {
+        assert_reexec_mode(None, "--no-serverless");
+    }
+
+    #[test]
+    fn hot_exec_serverless_command_preserves_mode_and_overlay_value() {
+        assert_reexec_mode(Some("gateway-runtime"), "--serverless");
+    }
+
+    #[test]
+    fn hot_exec_blank_runtime_command_stays_local() {
+        assert_reexec_mode(Some("  "), "--no-serverless");
     }
 }

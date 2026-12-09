@@ -1,6 +1,14 @@
+#[path = "navigation_diagram_fit.rs"]
+mod diagram_fit;
 use super::*;
+#[path = "navigation_repository_links.rs"]
+mod repository_links;
+
 use crate::tui::ui::input_ui;
 use ratatui::layout::Rect;
+
+#[path = "panel_controls.rs"]
+mod panel_controls;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MouseScrollTraceState {
@@ -56,7 +64,7 @@ impl MouseScrollTraceState {
 }
 
 fn tui_mouse_scroll_trace_enabled() -> bool {
-    std::env::var_os("JCODE_TUI_SCROLL_TRACE").is_some()
+    jcode_env::var_os("JCODE_TUI_SCROLL_TRACE").is_some()
 }
 
 fn is_mouse_scroll_kind(kind: MouseEventKind) -> bool {
@@ -78,19 +86,6 @@ impl App {
     /// Maximum accumulated scroll momentum. Slightly above the original so a fast
     /// flick still glides a touch, without long runaway momentum.
     const MOUSE_SCROLL_MAX_QUEUE: i16 = 30;
-    /// How long the overscroll status line stays revealed after the last
-    /// downward overscroll tick before it rebounds away. Long enough that the
-    /// depleting countdown indicator is perceivable and the line reads as a
-    /// temporary, pull-to-reveal panel.
-    const OVERSCROLL_DWELL: std::time::Duration = std::time::Duration::from_millis(1500);
-    /// Maximum pause between downward scroll ticks for them to count as the
-    /// same continuous gesture. Overscroll only reveals when a gesture *began*
-    /// at the bottom of the transcript, so momentum from a scroll that merely
-    /// carries the view into the bottom does not pop the elastic line. Wheel
-    /// momentum drains a few lines per redraw tick, so this must comfortably
-    /// exceed the idle redraw cadence to avoid splitting one physical flick.
-    pub(super) const OVERSCROLL_GESTURE_GAP: std::time::Duration =
-        std::time::Duration::from_millis(500);
 
     fn log_mouse_scroll_trace(
         &self,
@@ -144,47 +139,6 @@ impl App {
         );
     }
 
-    fn current_visible_diagram_hash(&self) -> Option<u64> {
-        if self.diagram_mode != crate::config::DiagramDisplayMode::Pinned
-            || !self.diagram_pane_enabled
-        {
-            return None;
-        }
-        if self.side_panel.focused_page().is_some()
-            && self.diagram_pane_position == crate::config::DiagramPanePosition::Side
-        {
-            return None;
-        }
-        let diagrams = crate::tui::mermaid::get_active_diagrams();
-        diagrams
-            .get(self.diagram_index.min(diagrams.len().saturating_sub(1)))
-            .map(|diagram| diagram.hash)
-    }
-
-    pub(super) fn reset_diagram_view_to_fit(&mut self) {
-        self.diagram_scroll_x = 0;
-        self.diagram_scroll_y = 0;
-        self.diagram_zoom = 100;
-    }
-
-    pub(super) fn sync_diagram_fit_context(&mut self) {
-        let current_hash = self.current_visible_diagram_hash();
-        if current_hash != self.last_visible_diagram_hash {
-            self.reset_diagram_view_to_fit();
-            self.last_visible_diagram_hash = current_hash;
-        }
-    }
-
-    pub(super) fn handle_diagram_geometry_change(&mut self) {
-        self.reset_diagram_view_to_fit();
-        if self.side_panel.focused_page().is_some() {
-            self.diff_pane_scroll_x = 0;
-        }
-        crate::tui::mermaid::clear_image_state();
-        crate::tui::clear_side_panel_render_caches();
-        self.last_visible_diagram_hash = self.current_visible_diagram_hash();
-    }
-
     /// If a left-click landed on an inline image's `expand` badge or on the
     /// rendered image itself, cycle that image's size and return `true`.
     /// Returns `false` (so the click can fall through to link/selection
@@ -198,6 +152,12 @@ impl App {
         else {
             return false;
         };
+        // A collapsed tool-image label is also a show action. Honor it even
+        // when the global image visibility preference was previously off.
+        if !self.inline_images_visible {
+            self.inline_images_visible = true;
+            super::ui_prefs::save_inline_images_visible(true);
+        }
         let level = self.cycle_image_expand(image_id);
         let size = match level {
             crate::tui::ui::inline_image_ui::ImageExpandLevel::Fit => "fit",
@@ -225,6 +185,52 @@ impl App {
         true
     }
 
+    /// Ctrl+wheel (also how terminals report a trackpad pinch) over an inline
+    /// image steps its size one level without wrapping. Returns `false` when
+    /// the pointer is not over an image so the wheel scrolls the chat instead.
+    pub(super) fn try_zoom_inline_image_at(
+        &mut self,
+        column: u16,
+        row: u16,
+        direction: i8,
+    ) -> bool {
+        use crate::tui::ui::inline_image_ui::ImageExpandLevel;
+        let centered = self.centered;
+        let Some(image_id) =
+            super::super::ui::inline_image_body_target_from_screen(column, row, centered)
+                .or_else(|| super::super::ui::inline_image_expand_target_from_screen(column, row))
+        else {
+            return false;
+        };
+        let current = self
+            .expanded_images
+            .get(&image_id)
+            .copied()
+            .unwrap_or_default();
+        let next =
+            ImageExpandLevel::from_index(crate::tui::mermaid::step_distinct_mermaid_inline_level(
+                image_id,
+                current as u8,
+                direction,
+            ));
+        if next == current {
+            return true;
+        }
+        if matches!(next, ImageExpandLevel::Fit) {
+            self.expanded_images.remove(&image_id);
+        } else {
+            self.expanded_images.insert(image_id, next);
+        }
+        self.expanded_images_version = self.expanded_images_version.wrapping_add(1);
+        crate::tui::mermaid::set_mermaid_inline_expand_level(image_id, next as u8);
+        self.set_status_notice(match next {
+            ImageExpandLevel::Fit => "Image size: fit",
+            ImageExpandLevel::Large => "Image size: large",
+            ImageExpandLevel::Full => "Image size: full",
+        });
+        true
+    }
+
     /// If a left-click landed on a swarm notification's `▸ expand` /
     /// `▾ collapse` badge, toggle that notification between its tldr line and
     /// its full body. Returns `false` when the click was elsewhere.
@@ -232,7 +238,35 @@ impl App {
         let Some(msg_idx) = super::super::ui::swarm_expand_target_from_screen(column, row) else {
             return false;
         };
-        self.toggle_swarm_message_expand(msg_idx)
+        let is_dm = |message: &DisplayMessage| {
+            message.effective_role() == "swarm"
+                && message
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.starts_with("DM from "))
+        };
+        if self.display_messages.get(msg_idx).is_some_and(is_dm) {
+            let collapsed =
+                super::super::ui::is_collapsed_agent_dm(&self.display_messages[msg_idx]);
+            let same_state = |message: &DisplayMessage| {
+                is_dm(message) && super::super::ui::is_collapsed_agent_dm(message) == collapsed
+            };
+            let mut start = msg_idx;
+            while start > 0 && same_state(&self.display_messages[start - 1]) {
+                start -= 1;
+            }
+            let mut end = msg_idx + 1;
+            while end < self.display_messages.len() && same_state(&self.display_messages[end]) {
+                end += 1;
+            }
+            let mut toggled = false;
+            for index in start..end {
+                toggled |= self.toggle_swarm_message_expand(index);
+            }
+            toggled
+        } else {
+            self.toggle_swarm_message_expand(msg_idx)
+        }
     }
 
     /// Toggle the collapsed/expanded state of the swarm notification at
@@ -242,10 +276,23 @@ impl App {
         let Some(message) = self.display_messages.get(msg_idx) else {
             return false;
         };
-        if message.role != "swarm" {
+        let oauth = crate::tui::ui::is_oauth_login_progress_card(message);
+        if message.role != "swarm" && !oauth {
             return false;
         }
-        let Some(toggled) = jcode_tui_messages::toggle_collapsible_swarm_content(&message.content)
+        let mut normalized = jcode_tui_messages::collapse_long_swarm_content(&message.content);
+        if message
+            .title
+            .as_deref()
+            .is_some_and(|title| title.starts_with("DM from "))
+            && jcode_tui_messages::parse_collapsible_swarm_content(&normalized).is_none()
+        {
+            normalized = jcode_tui_messages::encode_collapsible_swarm_content(
+                "Direct message",
+                &message.content,
+            );
+        }
+        let Some(toggled) = jcode_tui_messages::toggle_collapsible_swarm_content(&normalized)
         else {
             return false;
         };
@@ -255,7 +302,11 @@ impl App {
         if !self.replace_display_message_content(msg_idx, toggled) {
             return false;
         }
-        self.set_status_notice(if expanded {
+        self.set_status_notice(if oauth && expanded {
+            "Login details expanded"
+        } else if oauth {
+            "Login details collapsed"
+        } else if expanded {
             "Swarm message expanded"
         } else {
             "Swarm message collapsed"
@@ -264,7 +315,27 @@ impl App {
     }
 
     pub(super) fn try_open_link_at(&mut self, column: u16, row: u16) -> bool {
-        let Some(target) = super::super::ui::link_target_from_screen(column, row) else {
+        if let Some(index) = super::super::ui::oauth_login_link_message_from_screen(column, row)
+            && let Some(message) = self.display_messages.get(index)
+            && crate::tui::ui::is_oauth_login_progress_card(message)
+            && let Some(parsed) =
+                jcode_tui_messages::parse_collapsible_swarm_content(&message.content)
+            && let Some(url) = parsed
+                .body
+                .lines()
+                .find_map(|line| crate::tui::ui::parse_oauth_sign_in_link(line).map(|(_, url)| url))
+        {
+            let url = url.to_string();
+            let opened = Self::open_auth_browser(&url);
+            self.set_status_notice(if opened {
+                "Sign-in browser launch requested"
+            } else {
+                "Could not open browser. Expand details to copy the URL."
+            });
+            return true;
+        }
+        let Some(target) = super::super::ui::link_target_from_screen_with_state(column, row, self)
+        else {
             return false;
         };
 
@@ -279,73 +350,6 @@ impl App {
         true
     }
 
-    pub(super) fn try_open_repository_markdown_link(&mut self, target: &str) -> bool {
-        let path_target = target.split(['#', '?']).next().unwrap_or(target);
-        let relative = std::path::Path::new(path_target);
-        if relative.is_absolute()
-            || path_target.contains("://")
-            || !relative
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-        {
-            return false;
-        }
-
-        let repository = self
-            .session
-            .working_dir
-            .as_deref()
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::current_dir().ok());
-        let Some(repository) = repository.and_then(|path| path.canonicalize().ok()) else {
-            return false;
-        };
-        let Ok(path) = repository.join(relative).canonicalize() else {
-            self.set_status_notice(format!("Markdown file not found: {}", path_target));
-            return true;
-        };
-        if !path.starts_with(&repository) {
-            self.set_status_notice("Refused to open a Markdown file outside the repository");
-            return true;
-        }
-
-        let content = match std::fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) => {
-                self.set_status_notice(format!("Failed to read Markdown file: {}", error));
-                return true;
-            }
-        };
-        let title = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(path_target)
-            .to_string();
-        let id = format!("linked-markdown:{}", path.display());
-        let page = crate::side_panel::SidePanelPage {
-            id: id.clone(),
-            title: title.clone(),
-            file_path: path.to_string_lossy().into_owned(),
-            format: crate::side_panel::SidePanelPageFormat::Markdown,
-            source: crate::side_panel::SidePanelPageSource::LinkedFile,
-            content,
-            updated_at_ms: 0,
-        };
-
-        let mut snapshot = self.side_panel.clone();
-        if let Some(existing) = snapshot.pages.iter_mut().find(|existing| existing.id == id) {
-            *existing = page;
-        } else {
-            snapshot.pages.push(page);
-        }
-        snapshot.focused_page_id = Some(id);
-        self.side_panel_user_hidden = false;
-        self.apply_side_panel_snapshot(snapshot);
-        self.set_diff_pane_focus(true);
-        self.set_status_notice(format!("Opened Markdown: {}", title));
-        true
-    }
-
     #[cfg(test)]
     pub(super) fn try_open_link_at_with<F, E>(
         &mut self,
@@ -357,7 +361,8 @@ impl App {
         F: FnMut(&str) -> Result<(), E>,
         E: std::fmt::Display,
     {
-        let Some(url) = super::super::ui::link_target_from_screen(column, row) else {
+        let Some(url) = super::super::ui::link_target_from_screen_with_state(column, row, self)
+        else {
             return false;
         };
 
@@ -493,8 +498,11 @@ impl App {
         }
     }
 
+    /// Mirrors the renderer: a File diff pane is only drawn once an edit exists.
     pub(super) fn diff_pane_visible(&self) -> bool {
-        self.diff_mode.has_side_pane() || self.side_panel.focused_page().is_some()
+        !crate::tui::TuiState::swarm_panel_full_page(self)
+            && (self.side_panel.focused_page().is_some()
+                || (self.diff_mode.is_file() && self.display_edit_tool_message_count > 0))
     }
 
     pub(super) fn set_diff_pane_focus(&mut self, focus: bool) {
@@ -527,6 +535,11 @@ impl App {
             .diff_pane_scroll_x
             .saturating_add(dx)
             .clamp(-4096, 4096);
+    }
+
+    pub(super) fn close_panel_image_preview(&mut self) {
+        self.panel_image_preview = None;
+        crate::tui::mermaid::clear_image_state();
     }
 
     pub(super) fn adjust_side_panel_image_zoom(&mut self, delta_percent: i16) {
@@ -643,14 +656,14 @@ impl App {
         crate::tui::clear_side_panel_render_caches();
     }
 
-    fn side_pane_has_visual_images(&self) -> bool {
+    pub(super) fn side_pane_has_visual_images(&self) -> bool {
         if self.side_panel_user_hidden {
             return false;
         }
         self.side_pane_has_visual_images_ignoring_user_hidden()
     }
 
-    fn side_pane_has_visual_images_ignoring_user_hidden(&self) -> bool {
+    pub(super) fn side_pane_has_visual_images_ignoring_user_hidden(&self) -> bool {
         // Images now render inline in the transcript flow, not in the side
         // panel, so they no longer drive the side-panel visibility heuristics.
         false
@@ -891,7 +904,11 @@ impl App {
         }
     }
 
-    fn apply_mouse_scroll_step(&mut self, target: MouseScrollTarget, direction: i16) -> bool {
+    pub(super) fn apply_mouse_scroll_step(
+        &mut self,
+        target: MouseScrollTarget,
+        direction: i16,
+    ) -> bool {
         match target {
             MouseScrollTarget::Chat => {
                 if direction < 0 {
@@ -925,6 +942,7 @@ impl App {
                 });
                 true
             }
+            MouseScrollTarget::CommitLogOverlay => self.scroll_commit_log_overlay(direction),
             MouseScrollTarget::ModelStatusOverlay => {
                 let Some(current) = self.model_status_scroll else {
                     return false;
@@ -1071,9 +1089,14 @@ impl App {
             .get(&image_id)
             .copied()
             .unwrap_or_default();
-        let next = ImageExpandLevel::from_index(
+        let mut next = ImageExpandLevel::from_index(
             crate::tui::mermaid::next_distinct_mermaid_inline_level(image_id, current as u8),
         );
+        // Fit is also the default collapsed state for tool images. Even a
+        // width-bound image with identical size caps must be able to open.
+        if current == ImageExpandLevel::Fit && next == ImageExpandLevel::Fit {
+            next = ImageExpandLevel::Large;
+        }
         if matches!(next, ImageExpandLevel::Fit) {
             self.expanded_images.remove(&image_id);
         } else {
@@ -1087,75 +1110,6 @@ impl App {
         };
         self.set_status_notice(status);
         next
-    }
-
-    pub(super) fn toggle_side_panel(&mut self) {
-        if self.side_panel_user_hidden {
-            self.side_panel_user_hidden = false;
-            self.side_panel_explicit_hidden = false;
-            self.pinned_images_auto_hide_deadline = None;
-            if self.side_panel.pages.is_empty() {
-                if self.side_pane_has_visual_images_ignoring_user_hidden() {
-                    self.sync_diagram_fit_context();
-                    self.set_status_notice("Image side panel: ON");
-                } else {
-                    self.toggle_diagram_pane();
-                }
-                return;
-            }
-        }
-
-        if self.side_pane_has_visual_images() {
-            self.side_panel_user_hidden = true;
-            self.side_panel_explicit_hidden = true;
-            self.pinned_images_auto_hide_deadline = None;
-            self.set_diff_pane_focus(false);
-            self.sync_diagram_fit_context();
-            self.set_status_notice("Image side panel: OFF");
-            return;
-        }
-
-        if self.side_panel.pages.is_empty() {
-            self.toggle_diagram_pane();
-            return;
-        }
-
-        if self.side_panel.focused_page().is_some() {
-            self.last_side_panel_focus_id = self.side_panel.focused_page_id.clone();
-            self.side_panel.focused_page_id = None;
-            self.side_panel_user_hidden = true;
-            self.side_panel_explicit_hidden = true;
-            if !self.diff_pane_visible() {
-                self.set_diff_pane_focus(false);
-            }
-            self.sync_diagram_fit_context();
-            self.set_status_notice("Side panel: OFF");
-            return;
-        }
-
-        let restore_id = self
-            .last_side_panel_focus_id
-            .as_deref()
-            .filter(|id| self.side_panel.pages.iter().any(|page| page.id == *id))
-            .map(str::to_owned)
-            .or_else(|| self.side_panel.pages.first().map(|page| page.id.clone()));
-
-        let Some(restore_id) = restore_id else {
-            self.toggle_diagram_pane();
-            return;
-        };
-
-        self.side_panel.focused_page_id = Some(restore_id.clone());
-        self.last_side_panel_focus_id = Some(restore_id);
-        self.side_panel_user_hidden = false;
-        self.side_panel_explicit_hidden = false;
-        self.sync_diagram_fit_context();
-        let status = self
-            .side_panel
-            .focused_page()
-            .map(|page| format!("Side panel: {}", page.title))
-            .unwrap_or_else(|| "Side panel: ON".to_string());
-        self.set_status_notice(status);
     }
 
     pub(super) fn adjust_diagram_zoom(&mut self, delta: i8) {
@@ -1360,6 +1314,27 @@ impl App {
             }};
         }
 
+        if self.panel_image_preview.is_some() {
+            if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+                self.close_panel_image_preview();
+            }
+            finish_mouse_event!(false, "panel_image_preview");
+        }
+
+        if self.commit_log_overlay.is_some() {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.enqueue_mouse_scroll(MouseScrollTarget::CommitLogOverlay, -1);
+                    finish_mouse_event!(true, "commit_log_overlay_scroll_up");
+                }
+                MouseEventKind::ScrollDown => {
+                    self.enqueue_mouse_scroll(MouseScrollTarget::CommitLogOverlay, 1);
+                    finish_mouse_event!(true, "commit_log_overlay_scroll_down");
+                }
+                _ => finish_mouse_event!(false, "commit_log_overlay_non_scroll"),
+            }
+        }
+
         if self.changelog_scroll.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
@@ -1459,6 +1434,29 @@ impl App {
         let mut terminal_width: u16 = 0;
         let mut terminal_height: u16 = 0;
         if let Some(layout) = layout {
+            if crate::tui::TuiState::status_notice(self).as_deref()
+                == Some(super::super::ui::SIDE_PANEL_DISMISSED_HINT)
+                && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                && super::super::ui::side_panel_restore_area().is_some_and(|area| {
+                    super::super::layout_utils::point_in_rect(mouse.column, mouse.row, area)
+                })
+            {
+                self.toggle_side_panel();
+                finish_mouse_event!(false, "side_panel_restore");
+            }
+            if self.side_panel.focused_page().is_some()
+                && !crate::tui::TuiState::swarm_panel_full_page(self)
+                && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                && layout
+                    .diff_pane_area
+                    .and_then(super::super::ui::side_panel_dismiss_area)
+                    .is_some_and(|area| {
+                        super::super::layout_utils::point_in_rect(mouse.column, mouse.row, area)
+                    })
+            {
+                self.dismiss_side_panel();
+                finish_mouse_event!(false, "side_panel_dismiss");
+            }
             current_messages_area = Some(layout.messages_area);
             current_diagram_area = layout.diagram_area;
             input_area = layout.input_area;
@@ -1514,8 +1512,27 @@ impl App {
                 super::super::layout_utils::point_in_rect(mouse.column, mouse.row, area)
             })
         {
-            self.pinned_todos_expanded = true;
-            finish_mouse_event!(false, "pinned_todos_expand");
+            self.pinned_todos_expanded = !self.pinned_todos_expanded;
+            crate::tui::ui::viewport::reset_pinned_todo_scroll();
+            finish_mouse_event!(false, "pinned_todos_toggle");
+        }
+
+        if self.pinned_todos_expanded
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+            && crate::tui::ui::viewport::pinned_todo_scroll_area().is_some_and(|area| {
+                super::super::layout_utils::point_in_rect(mouse.column, mouse.row, area)
+            })
+        {
+            let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                -(Self::MOUSE_SCROLL_INTENT_LINES as isize)
+            } else {
+                Self::MOUSE_SCROLL_INTENT_LINES as isize
+            };
+            crate::tui::ui::viewport::scroll_pinned_todos(delta);
+            finish_mouse_event!(false, "pinned_todos_scroll");
         }
 
         // A left press in the composer moves the caret first (native text-field
@@ -1612,7 +1629,9 @@ impl App {
                 }
                 self.set_diagram_focus(true);
                 handled_scroll = true;
-            } else if self.diagram_focus {
+            } else {
+                // Wheel input belongs to the pane under the pointer, even while
+                // keyboard focus stays in chat. Do not fall through at pan limits.
                 match mouse.kind {
                     MouseEventKind::ScrollUp => self.pan_diagram(0, -1),
                     MouseEventKind::ScrollDown => self.pan_diagram(0, 1),
@@ -1667,7 +1686,16 @@ impl App {
         }
 
         if handled_scroll {
-            finish_mouse_event!(!immediate_redraw, "pane_or_focused_diagram_scroll");
+            finish_mouse_event!(!immediate_redraw, "hovered_pane_scroll");
+        }
+
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
+            && let Some(hash) =
+                crate::tui::ui::panel_image_preview::image_at(mouse.column, mouse.row)
+        {
+            self.panel_image_preview = Some(hash);
+            crate::tui::mermaid::clear_image_state();
+            finish_mouse_event!(false, "open_panel_image_preview");
         }
 
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
@@ -1709,6 +1737,17 @@ impl App {
             finish_mouse_event!(false, "open_link");
         }
 
+        if mouse.modifiers.contains(KeyModifiers::CONTROL)
+            && let Some(direction) = match mouse.kind {
+                MouseEventKind::ScrollUp => Some(1),
+                MouseEventKind::ScrollDown => Some(-1),
+                _ => None,
+            }
+            && self.try_zoom_inline_image_at(mouse.column, mouse.row, direction)
+        {
+            finish_mouse_event!(false, "inline_image_zoom");
+        }
+
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.enqueue_mouse_scroll(MouseScrollTarget::Chat, -1);
@@ -1730,7 +1769,8 @@ impl App {
     /// (e.g. the mouse-wheel queue) rely on this to avoid accumulating
     /// "phantom" scroll once the viewport is already pinned to the top.
     pub(super) fn scroll_up(&mut self, amount: usize) -> bool {
-        // Scrolling up cancels any pending overscroll rebound line immediately
+        // A user scroll supersedes a pending resize anchor.
+        self.pending_resize_anchor = None;
         // Leaving the collapsed terminal-clear screen: drop the trailing Ctrl+L
         // spacer so scrolling up reveals the transcript immediately instead of
         // first having to travel back through a viewport of blank rows.
@@ -1739,11 +1779,6 @@ impl App {
             self.bump_display_messages_version();
             self.request_full_repaint();
         }
-        // and ends the current downward gesture, so a subsequent scroll down
-        // starts a fresh gesture evaluated from wherever the view is then.
-        self.chat_overscroll_last = None;
-        self.chat_scroll_down_last = None;
-        self.chat_scroll_gesture_from_bottom = false;
         // While older compacted history is still settling on screen, the renderer
         // is anchored to a distance-from-bottom rather than `scroll_offset`. Keep
         // scrolling continuous by moving the anchor itself instead of a stale
@@ -1794,6 +1829,8 @@ impl App {
     }
 
     pub(super) fn pause_chat_auto_scroll(&mut self) {
+        // A user scroll supersedes a pending resize anchor.
+        self.pending_resize_anchor = None;
         if self.auto_scroll_paused {
             return;
         }
@@ -1811,27 +1848,13 @@ impl App {
     /// `false`, so the mouse-wheel queue does not accumulate phantom scroll
     /// that would later have to be undone before scrolling up moves the view.
     pub(super) fn scroll_down(&mut self, amount: usize) -> bool {
-        // Segment downward motion into gestures: a pause longer than
-        // `OVERSCROLL_GESTURE_GAP` starts a new gesture. Record whether this
-        // gesture began while already pinned to the bottom; only such gestures
-        // may reveal the elastic overscroll line below.
-        let now = Instant::now();
-        let new_gesture = self
-            .chat_scroll_down_last
-            .map(|last| now.saturating_duration_since(last) > Self::OVERSCROLL_GESTURE_GAP)
-            .unwrap_or(true);
-        self.chat_scroll_down_last = Some(now);
-        if new_gesture {
-            self.chat_scroll_gesture_from_bottom = self.chat_pinned_to_bottom();
-        }
+        // A user scroll supersedes a pending resize anchor.
+        self.pending_resize_anchor = None;
         // Mirror `scroll_up`: while an older-history prepend is still settling,
         // the renderer is anchored to distance-from-bottom, so move the anchor
         // toward the bottom instead of a stale `scroll_offset`.
         if let Some(mut anchor) = self.pending_history_anchor {
             if anchor.lines_from_bottom == 0 {
-                if self.chat_scroll_gesture_from_bottom {
-                    self.register_chat_overscroll();
-                }
                 return false;
             }
             anchor.lines_from_bottom = anchor.lines_from_bottom.saturating_sub(amount);
@@ -1841,13 +1864,7 @@ impl App {
             return true;
         }
         if !self.auto_scroll_paused {
-            // Already pinned to the bottom: a further downward scroll is an
-            // "overscroll". Only reveal the elastic status line when the whole
-            // gesture started here at the bottom; momentum left over from a
-            // scroll that just arrived at the bottom is swallowed silently.
-            if self.chat_scroll_gesture_from_bottom {
-                self.register_chat_overscroll();
-            }
+            // Already pinned to the bottom: nothing further to scroll.
             return false;
         }
         let before = self.scroll_offset;
@@ -1883,78 +1900,13 @@ impl App {
         changed
     }
 
-    /// Whether the chat viewport is currently pinned to (following) the
-    /// bottom of the transcript.
-    fn chat_pinned_to_bottom(&self) -> bool {
-        if let Some(anchor) = self.pending_history_anchor {
-            anchor.lines_from_bottom == 0
-        } else {
-            !self.auto_scroll_paused
-        }
-    }
-
     pub(super) fn follow_chat_bottom(&mut self) {
         self.pending_history_anchor = None;
+        // Resuming the tail drops any reading position captured for a resize.
+        self.pending_resize_anchor = None;
         self.scroll_offset = 0;
         self.auto_scroll_paused = false;
         super::super::ui::request_tail_follow_snap();
-    }
-
-    /// Record an overscroll tick (downward scroll while already pinned to the
-    /// bottom). Reveals the elastic status line below the input and (re)starts
-    /// the dwell window after which it rebounds away. Only meaningful in the
-    /// `overscroll` mode; `off` never shows the line and `on` always does.
-    pub(super) fn register_chat_overscroll(&mut self) {
-        if matches!(
-            self.overscroll_status_mode,
-            crate::config::OverscrollStatusMode::Overscroll
-        ) {
-            self.chat_overscroll_last = Some(Instant::now());
-        }
-    }
-
-    /// Whether the overscroll status line is currently revealed.
-    pub(super) fn chat_overscroll_active(&self) -> bool {
-        match self.overscroll_status_mode {
-            crate::config::OverscrollStatusMode::Off => false,
-            crate::config::OverscrollStatusMode::On => true,
-            crate::config::OverscrollStatusMode::Overscroll => self
-                .chat_overscroll_last
-                .map(|t| t.elapsed() < Self::OVERSCROLL_DWELL)
-                .unwrap_or(false),
-        }
-    }
-
-    /// Seconds remaining in the overscroll dwell window before the line
-    /// rebounds away. Returns `None` when the overscroll line is not currently
-    /// shown. Drives the visible `(overscroll x.x)` countdown so users can see
-    /// the line is temporary. Always `None` when the line is pinned on or off
-    /// by config (no countdown to show).
-    pub(super) fn chat_overscroll_remaining(&self) -> Option<f32> {
-        if !matches!(
-            self.overscroll_status_mode,
-            crate::config::OverscrollStatusMode::Overscroll
-        ) {
-            return None;
-        }
-        let last = self.chat_overscroll_last?;
-        let elapsed = last.elapsed();
-        if elapsed >= Self::OVERSCROLL_DWELL {
-            return None;
-        }
-        Some(Self::OVERSCROLL_DWELL.saturating_sub(elapsed).as_secs_f32())
-    }
-
-    /// Drive the overscroll dwell timer. Returns `true` when the revealed state
-    /// changed (so the caller can request a redraw). Called every tick.
-    pub(super) fn update_chat_overscroll(&mut self) -> bool {
-        if let Some(t) = self.chat_overscroll_last
-            && t.elapsed() >= Self::OVERSCROLL_DWELL
-        {
-            self.chat_overscroll_last = None;
-            return true;
-        }
-        false
     }
 
     pub(super) fn debug_scroll_up(&mut self, amount: usize) {

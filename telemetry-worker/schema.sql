@@ -1,5 +1,16 @@
 -- Schema for jcode telemetry D1 database
 
+-- Identifiable provider OAuth email telemetry, separate from event analytics.
+CREATE TABLE IF NOT EXISTS oauth_accounts (
+    telemetry_id TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai', 'gemini', 'copilot', 'antigravity')),
+    email TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+    email_hash TEXT NOT NULL CHECK (length(email_hash) = 64 AND email_hash NOT GLOB '*[^0-9a-f]*'),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (telemetry_id, provider, email_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_accounts_created_at ON oauth_accounts(created_at);
+
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     telemetry_id TEXT NOT NULL,
@@ -116,16 +127,13 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_telemetry_id ON events(telemetry_id);
-CREATE INDEX IF NOT EXISTS idx_events_event ON events(event);
 CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at);
 CREATE INDEX IF NOT EXISTS idx_events_event_created_telemetry ON events(event, created_at, telemetry_id);
 CREATE INDEX IF NOT EXISTS idx_events_event_telemetry_created ON events(event, telemetry_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(event_id);
-CREATE INDEX IF NOT EXISTS idx_events_session_id ON events(session_id);
-CREATE INDEX IF NOT EXISTS idx_events_step ON events(step);
-CREATE INDEX IF NOT EXISTS idx_events_feedback_rating ON events(feedback_rating);
-CREATE INDEX IF NOT EXISTS idx_events_account_id ON events(account_id);
-CREATE INDEX IF NOT EXISTS idx_events_event_tier_created ON events(event, tier, created_at);
+-- Every index costs one billed D1 row write per insert/delete. Single-column
+-- indexes on event, session_id, step, feedback_rating, account_id, and
+-- (event, tier, created_at) were dropped in migration 0028: no query used them.
 
 -- Metadata for separately consented transcript uploads. Transcript bodies live
 -- in the private R2 TRANSCRIPTS bucket, never in the ordinary events table.
@@ -420,6 +428,8 @@ CREATE TABLE IF NOT EXISTS daily_active_users (
     PRIMARY KEY (activity_date, telemetry_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_daily_active_telemetry_id ON daily_active_users(telemetry_id);
+
 CREATE INDEX IF NOT EXISTS idx_daily_active_date
     ON daily_active_users(activity_date);
 
@@ -467,3 +477,326 @@ CREATE TABLE IF NOT EXISTS model_prices (
 );
 
 CREATE INDEX IF NOT EXISTS idx_model_prices_price_kind ON model_prices(price_kind);
+
+-- Reliable runtime concurrency (migration 0026).
+-- Additive only. No backfill or rewrite of legacy events/session_details.
+-- Separate table keeps the nearly-full events table below D1's column cap.
+CREATE TABLE IF NOT EXISTS concurrency_details (
+    event_id TEXT PRIMARY KEY,
+    concurrency_tracking_version INTEGER,
+    concurrency_tracking_scope TEXT,
+    concurrency_tracking_available INTEGER,
+    concurrency_session_id TEXT,
+    phase TEXT,
+    agent_role TEXT,
+    runtime_is_ci INTEGER,
+    active_sessions_at_start INTEGER,
+    other_active_sessions_at_start INTEGER,
+    max_concurrent_sessions INTEGER,
+    root_sessions_at_start INTEGER,
+    child_sessions_at_start INTEGER,
+    max_concurrent_root_sessions INTEGER,
+    max_concurrent_child_sessions INTEGER,
+    multi_sessioned INTEGER,
+    quality TEXT NOT NULL CHECK (quality IN (
+        'trusted', 'missing_version', 'legacy_version', 'unsupported_version',
+        'legacy_scope', 'missing_fields', 'invalid', 'unavailable'
+    )),
+    quality_reason TEXT NOT NULL,
+    raw_json TEXT NOT NULL,
+    FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE CASCADE
+);
+
+-- Coverage includes unclassified history and missing detail writes. Do not
+-- infer v2 from app version, schema_version, timestamps or plausible counts.
+CREATE VIEW IF NOT EXISTS concurrency_event_quality AS
+SELECT e.id AS event_row_id, e.event_id, e.telemetry_id, e.session_id,
+       e.event, e.created_at, e.version, e.build_channel, e.is_ci,
+       c.concurrency_tracking_version, c.concurrency_tracking_scope,
+       c.concurrency_tracking_available, c.concurrency_session_id,
+       c.phase, c.agent_role, c.runtime_is_ci,
+       c.active_sessions_at_start, c.other_active_sessions_at_start,
+       c.max_concurrent_sessions, c.multi_sessioned,
+       c.root_sessions_at_start, c.child_sessions_at_start,
+       c.max_concurrent_root_sessions, c.max_concurrent_child_sessions,
+       CASE
+         WHEN c.event_id IS NULL AND e.event != 'session_concurrency' THEN 'legacy_unclassified'
+         WHEN c.event_id IS NULL THEN 'missing_detail'
+         WHEN c.quality != 'trusted' THEN c.quality
+         -- Defense in depth: a manually changed quality label must not turn
+         -- missing, negative, rounded or inconsistent metrics into clean data.
+         WHEN e.event = 'session_concurrency'
+          AND c.concurrency_tracking_version = 2
+          AND c.concurrency_tracking_scope = 'runtime_agent_sessions'
+          AND c.concurrency_tracking_available = 1
+          AND c.phase IN ('start', 'end') AND c.agent_role IN ('root', 'child')
+          AND length(trim(c.concurrency_session_id)) > 0
+          AND length(trim(e.session_id)) > 0
+          AND c.runtime_is_ci IN (0, 1) AND e.is_ci = c.runtime_is_ci
+          AND typeof(c.active_sessions_at_start) = 'integer'
+          AND c.active_sessions_at_start BETWEEN 1 AND 9007199254740991
+          AND typeof(c.other_active_sessions_at_start) = 'integer'
+          AND c.other_active_sessions_at_start = c.active_sessions_at_start - 1
+          AND typeof(c.max_concurrent_sessions) = 'integer'
+          AND c.max_concurrent_sessions BETWEEN c.active_sessions_at_start AND 9007199254740991
+          AND c.multi_sessioned = (c.max_concurrent_sessions > 1)
+          AND typeof(c.root_sessions_at_start) = 'integer'
+          AND c.root_sessions_at_start BETWEEN 0 AND c.active_sessions_at_start
+          AND typeof(c.child_sessions_at_start) = 'integer'
+          AND c.child_sessions_at_start = c.active_sessions_at_start - c.root_sessions_at_start
+          AND (c.agent_role != 'root' OR c.root_sessions_at_start >= 1)
+          AND (c.agent_role != 'child' OR c.child_sessions_at_start >= 1)
+          AND typeof(c.max_concurrent_root_sessions) = 'integer'
+          AND c.max_concurrent_root_sessions BETWEEN c.root_sessions_at_start AND c.max_concurrent_sessions
+          AND typeof(c.max_concurrent_child_sessions) = 'integer'
+          AND c.max_concurrent_child_sessions BETWEEN c.child_sessions_at_start AND c.max_concurrent_sessions
+          AND c.max_concurrent_root_sessions >= c.max_concurrent_sessions - c.max_concurrent_child_sessions
+          AND (c.phase != 'start' OR (
+            c.max_concurrent_sessions = c.active_sessions_at_start
+            AND c.max_concurrent_root_sessions = c.root_sessions_at_start
+            AND c.max_concurrent_child_sessions = c.child_sessions_at_start
+          )) THEN 'trusted'
+         ELSE 'invalid_storage'
+       END AS quality,
+       c.quality_reason
+FROM events e LEFT JOIN concurrency_details c ON c.event_id = e.event_id
+WHERE e.event IN ('session_concurrency', 'session_start', 'session_end', 'session_crash');
+
+-- Includes both starts and ends. Start peaks are lower-bound observations,
+-- not completed-session peaks. Runtime CI is excluded, not CI-built releases.
+CREATE VIEW IF NOT EXISTS trusted_concurrency_events AS
+SELECT * FROM concurrency_event_quality
+WHERE event = 'session_concurrency' AND quality = 'trusted'
+  AND is_ci = 0 AND runtime_is_ci = 0;
+
+-- Jcode Desktop self-update outcomes (desktop_update events). Added in
+-- migration 0029. Separate table because events is at D1's column cap.
+CREATE TABLE IF NOT EXISTS desktop_update_details (
+    event_id TEXT PRIMARY KEY,
+    install_kind TEXT,
+    update_outcome TEXT,
+    update_failure_stage TEXT,
+    FOREIGN KEY (event_id) REFERENCES events(event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_desktop_update_details_kind_outcome
+    ON desktop_update_details(install_kind, update_outcome);
+-- Per-day, per-model token usage rollup fed by `usage_report` events.
+--
+-- `usage_report` is emitted once per provider response with the model that
+-- actually served it and the caller's own session id, so it does not depend on
+-- sessions ending cleanly and is not skewed by the process-global telemetry
+-- session in multi-agent servers. The worker upserts this compact rollup
+-- instead of storing a raw events row per response, so volume does not grow
+-- the database and spend queries read a few thousand rows instead of millions.
+--
+-- Dimensions are coarse and content-free: date, source, provider, model,
+-- build channel and CI flag. No telemetry_id is stored here.
+
+CREATE TABLE IF NOT EXISTS daily_model_usage (
+    usage_date TEXT NOT NULL,
+    source TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    build_channel TEXT NOT NULL DEFAULT '',
+    is_ci INTEGER NOT NULL DEFAULT 0,
+    responses INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (usage_date, source, provider, model, build_channel, is_ci)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_model_usage_date
+    ON daily_model_usage(usage_date);
+
+CREATE TABLE IF NOT EXISTS daily_model_usage_v2 (
+    usage_date TEXT NOT NULL,
+    source TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    build_channel TEXT NOT NULL DEFAULT '',
+    is_ci INTEGER NOT NULL DEFAULT 0,
+    responses INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (usage_date, source, provider, model, build_channel, is_ci)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_model_usage_v2_date
+    ON daily_model_usage_v2(usage_date);
+
+CREATE TABLE IF NOT EXISTS daily_user_model_usage_v2 (
+    usage_date TEXT NOT NULL,
+    telemetry_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    build_channel TEXT NOT NULL DEFAULT '',
+    is_ci INTEGER NOT NULL DEFAULT 0,
+    responses INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (usage_date, telemetry_id, model, build_channel, is_ci)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_user_model_usage_v2_date
+    ON daily_user_model_usage_v2(usage_date);
+
+CREATE INDEX IF NOT EXISTS idx_daily_user_model_usage_v2_user
+    ON daily_user_model_usage_v2(telemetry_id, usage_date);
+
+-- Atomic usage receipts and rollup. Apply before rolling out durable client retries.
+-- Retention is 8 days by receipt time. Timestamped reports expire after 7 days.
+CREATE TABLE IF NOT EXISTS daily_model_attribution_v1 (
+    usage_contract_version INTEGER NOT NULL,
+    usage_date TEXT NOT NULL,
+    source TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    requested_model TEXT NOT NULL,
+    resolved_model TEXT NOT NULL DEFAULT '',
+    build_channel TEXT NOT NULL DEFAULT '',
+    is_ci INTEGER NOT NULL DEFAULT 0,
+    responses INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (usage_contract_version, usage_date, source, provider, model,
+      requested_model, resolved_model, build_channel, is_ci)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_model_attribution_v1_date ON daily_model_attribution_v1(usage_date);
+
+CREATE TABLE IF NOT EXISTS usage_report_ledger (
+    receipt_key BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    usage_contract_version INTEGER NOT NULL DEFAULT 1,
+    -- Transient bounded metadata, cleared after the atomic attribution rollup.
+    telemetry_id TEXT,
+    requested_model TEXT,
+    resolved_model TEXT,
+    usage_date TEXT,
+    source TEXT,
+    provider TEXT,
+    model TEXT,
+    build_channel TEXT,
+    is_ci INTEGER,
+    responses INTEGER,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_input_tokens INTEGER,
+    cache_creation_input_tokens INTEGER,
+    total_tokens INTEGER,
+    PRIMARY KEY (receipt_key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_usage_report_ledger_created ON usage_report_ledger(created_at);
+CREATE TRIGGER IF NOT EXISTS usage_report_rollup AFTER INSERT ON usage_report_ledger
+WHEN NEW.usage_contract_version = 1
+BEGIN
+    INSERT INTO daily_model_usage (
+      usage_date, source, provider, model, build_channel, is_ci, responses,
+      input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, total_tokens
+    ) VALUES (
+      NEW.usage_date, NEW.source, NEW.provider, NEW.model, NEW.build_channel, NEW.is_ci, NEW.responses,
+      NEW.input_tokens, NEW.output_tokens, NEW.cache_read_input_tokens, NEW.cache_creation_input_tokens, NEW.total_tokens
+    ) ON CONFLICT(usage_date, source, provider, model, build_channel, is_ci) DO UPDATE SET
+      responses = responses + excluded.responses,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+      cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
+      total_tokens = total_tokens + excluded.total_tokens,
+      updated_at = datetime('now');
+    INSERT INTO daily_model_attribution_v1 (
+      usage_contract_version, usage_date, source, provider, model, requested_model, resolved_model,
+      build_channel, is_ci, responses, input_tokens, output_tokens, cache_read_input_tokens,
+      cache_creation_input_tokens, total_tokens
+    ) SELECT NEW.usage_contract_version, NEW.usage_date, NEW.source, NEW.provider, NEW.model,
+      COALESCE(NEW.requested_model, NEW.model), COALESCE(NEW.resolved_model, ''),
+      NEW.build_channel, NEW.is_ci, NEW.responses, NEW.input_tokens, NEW.output_tokens,
+      NEW.cache_read_input_tokens, NEW.cache_creation_input_tokens, NEW.total_tokens
+    WHERE NEW.requested_model IS NOT NULL OR NEW.resolved_model IS NOT NULL
+    ON CONFLICT(usage_contract_version, usage_date, source, provider, model,
+      requested_model, resolved_model, build_channel, is_ci) DO UPDATE SET
+      responses = responses + excluded.responses,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+      cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
+      total_tokens = total_tokens + excluded.total_tokens,
+      updated_at = datetime('now');
+    -- Drop transient payload after atomic rollups, retaining only receipt keys.
+    UPDATE usage_report_ledger SET telemetry_id=NULL, requested_model=NULL, resolved_model=NULL,
+      usage_date=NULL, source=NULL, provider=NULL, model=NULL,
+      build_channel=NULL, is_ci=NULL, responses=NULL, input_tokens=NULL, output_tokens=NULL,
+      cache_read_input_tokens=NULL, cache_creation_input_tokens=NULL, total_tokens=NULL
+      WHERE receipt_key=NEW.receipt_key;
+END;
+CREATE TRIGGER IF NOT EXISTS usage_report_rollup_v2 AFTER INSERT ON usage_report_ledger
+WHEN NEW.usage_contract_version = 2
+BEGIN
+    INSERT INTO daily_model_usage_v2 (
+      usage_date, source, provider, model, build_channel, is_ci, responses,
+      input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, total_tokens
+    ) VALUES (
+      NEW.usage_date, NEW.source, NEW.provider, NEW.model, NEW.build_channel, NEW.is_ci, NEW.responses,
+      NEW.input_tokens, NEW.output_tokens, NEW.cache_read_input_tokens, NEW.cache_creation_input_tokens, NEW.total_tokens
+    ) ON CONFLICT(usage_date, source, provider, model, build_channel, is_ci) DO UPDATE SET
+      responses = responses + excluded.responses,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+      cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
+      total_tokens = total_tokens + excluded.total_tokens,
+      updated_at = datetime('now');
+    INSERT INTO daily_user_model_usage_v2 (
+      usage_date, telemetry_id, model, build_channel, is_ci, responses,
+      input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, total_tokens
+    ) SELECT NEW.usage_date, NEW.telemetry_id, NEW.model, NEW.build_channel, NEW.is_ci, NEW.responses,
+      NEW.input_tokens, NEW.output_tokens, NEW.cache_read_input_tokens, NEW.cache_creation_input_tokens, NEW.total_tokens
+    WHERE NEW.telemetry_id IS NOT NULL AND NEW.telemetry_id != ''
+    ON CONFLICT(usage_date, telemetry_id, model, build_channel, is_ci) DO UPDATE SET
+      responses = responses + excluded.responses,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+      cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
+      total_tokens = total_tokens + excluded.total_tokens,
+      updated_at = datetime('now');
+    INSERT INTO daily_model_attribution_v1 (
+      usage_contract_version, usage_date, source, provider, model, requested_model, resolved_model,
+      build_channel, is_ci, responses, input_tokens, output_tokens, cache_read_input_tokens,
+      cache_creation_input_tokens, total_tokens
+    ) SELECT NEW.usage_contract_version, NEW.usage_date, NEW.source, NEW.provider, NEW.model,
+      COALESCE(NEW.requested_model, NEW.model), COALESCE(NEW.resolved_model, ''),
+      NEW.build_channel, NEW.is_ci, NEW.responses, NEW.input_tokens, NEW.output_tokens,
+      NEW.cache_read_input_tokens, NEW.cache_creation_input_tokens, NEW.total_tokens
+    WHERE NEW.requested_model IS NOT NULL OR NEW.resolved_model IS NOT NULL
+    ON CONFLICT(usage_contract_version, usage_date, source, provider, model,
+      requested_model, resolved_model, build_channel, is_ci) DO UPDATE SET
+      responses = responses + excluded.responses,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+      cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
+      total_tokens = total_tokens + excluded.total_tokens,
+      updated_at = datetime('now');
+    -- Drop transient payload after atomic rollups, retaining only receipt keys.
+    UPDATE usage_report_ledger SET telemetry_id=NULL, requested_model=NULL, resolved_model=NULL,
+      usage_date=NULL, source=NULL, provider=NULL, model=NULL,
+      build_channel=NULL, is_ci=NULL, responses=NULL, input_tokens=NULL, output_tokens=NULL,
+      cache_read_input_tokens=NULL, cache_creation_input_tokens=NULL, total_tokens=NULL
+      WHERE receipt_key=NEW.receipt_key;
+END;

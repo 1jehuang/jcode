@@ -4,18 +4,61 @@
 
 use crate::auth;
 mod accessors;
+mod account_fetch;
+pub use account_fetch::fetch_oauth_account_usage;
+mod anthropic_fable_reset;
+mod anthropic_reset;
+pub(crate) use anthropic_fable_reset::auto_reset_fable_usage;
+mod anthropic_response;
+pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
+pub use anthropic_response::record_anthropic_response_limits;
+mod antigravity;
 mod api_keys;
+mod banked;
+pub use banked::{AccountBankedResets, cached_account_banked_resets};
 mod cache;
+mod disk_cache;
 mod display;
+mod flight;
+mod local_activity;
 mod model;
 mod openai_helpers;
+mod openai_reset;
+pub(crate) use openai_reset::auto_reset_weekly_usage;
 mod provider_fetch;
+mod remote_accounts;
+mod startup_snapshot;
 pub use accessors::*;
+pub use anthropic_reset::{
+    AnthropicLimitResetOffer, AnthropicLimitResetOutcome, AnthropicLimitResetUnavailable,
+    PendingAnthropicLimitReset, consume_anthropic_limit_reset,
+    invalidate_anthropic_usage_reset_state, prepare_anthropic_limit_reset,
+};
 use api_keys::enqueue_api_key_usage_tasks;
+pub(crate) use cache::hydrate_persisted_account_usage;
 use cache::*;
-pub use jcode_usage_types::{ProviderUsage, ProviderUsageProgress, UsageLimit};
+pub use cache::{
+    account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
+};
+pub use disk_cache::{
+    export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
+};
+pub use jcode_usage_types::{OpenAiResetCredits, ProviderUsage, ProviderUsageProgress, UsageLimit};
 pub use model::*;
+pub use openai_reset::{
+    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
+    invalidate_openai_usage_cache, invalidate_openai_usage_reset_state, prepare_openai_usage_reset,
+    prepare_openai_usage_reset_for_account,
+};
 use provider_fetch::*;
+pub use remote_accounts::{
+    clear_remote_account_usage, remote_account_banked_resets, remote_account_list,
+    remote_account_usage_received, set_remote_account_usage,
+};
+pub use startup_snapshot::{
+    AccountUsageStartupPublisher, hydrate_remote_account_usage,
+    hydrate_remote_account_usage_for_generation,
+};
 
 use anyhow::{Context, Result};
 pub use display::{format_reset_time, format_usage_bar};
@@ -28,7 +71,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 /// Usage API endpoint
-const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1";
 
 /// OpenAI ChatGPT usage endpoint
 const OPENAI_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -36,8 +79,24 @@ const OPENAI_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// Cache duration (refresh every 5 minutes - usage data is slow-changing)
 const CACHE_DURATION: Duration = Duration::from_secs(300);
 
+/// Conservative Anthropic polling policy, not a provider-guaranteed allowance.
+const ANTHROPIC_CACHE_DURATION: Duration = Duration::from_secs(900);
+
 /// Error backoff duration (wait 5 minutes before retrying after auth/credential errors)
 const ERROR_BACKOFF: Duration = Duration::from_secs(300);
+
+/// Network/transport failures (no HTTP response) are usually momentary, so
+/// retry them much sooner than auth or API errors.
+const TRANSPORT_ERROR_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How long a last-good OpenAI snapshot may stand in for a failed transport probe.
+const TRANSPORT_LAST_GOOD_MAX_AGE: Duration = Duration::from_secs(900);
+
+/// Prefix of OpenAI usage errors where the request never got an HTTP response.
+const TRANSPORT_ERROR_PREFIX: &str = "Failed to fetch: ";
+
+/// In-request retry delays for transport failures before giving up.
+const TRANSIENT_RETRY_DELAYS_MS: [u64; 2] = [500, 1500];
 
 /// Rate limit backoff duration (wait 15 minutes before retrying after 429 errors)
 const RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(900);
@@ -52,14 +111,23 @@ static PROVIDER_USAGE_CACHE: std::sync::OnceLock<
 > = std::sync::OnceLock::new();
 
 async fn fetch_anthropic_usage_data(access_token: String, cache_key: String) -> Result<UsageData> {
-    if let Some(cached) = cached_anthropic_usage(&cache_key) {
-        return Ok(cached);
-    }
+    flight::fetch(cache_key.clone(), || {
+        fetch_anthropic_usage_data_uncached(access_token, cache_key, USAGE_URL)
+    })
+    .await
+}
 
+async fn fetch_anthropic_usage_data_uncached(
+    access_token: String,
+    cache_key: String,
+    url: &str,
+) -> Result<UsageData> {
+    let mut request_log = flight::RequestLog::new(&cache_key);
+    let probe_started = Instant::now();
     let client = crate::provider::shared_http_client();
     let response = crate::provider::anthropic::apply_oauth_attribution_headers(
         client
-            .get(USAGE_URL)
+            .get(url)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header(
@@ -67,7 +135,7 @@ async fn fetch_anthropic_usage_data(access_token: String, cache_key: String) -> 
                 crate::provider::anthropic::CLAUDE_CLI_USER_AGENT,
             )
             .header("Authorization", format!("Bearer {}", access_token))
-            .header("anthropic-beta", "oauth-2025-04-20,claude-code-20250219"),
+            .header("anthropic-beta", "oauth-2025-04-20"),
         &crate::provider::anthropic::new_oauth_request_id(),
     )
     .send()
@@ -76,28 +144,56 @@ async fn fetch_anthropic_usage_data(access_token: String, cache_key: String) -> 
     let response = match response {
         Ok(response) => response,
         Err(e) => {
-            let err = anthropic_usage_error(format!("Failed to fetch usage data: {}", e));
-            store_anthropic_usage(cache_key, err.clone());
-            anyhow::bail!(
-                err.last_error
-                    .unwrap_or_else(|| "Failed to fetch usage data".into())
+            return cache_anthropic_usage_failure(
+                cache_key,
+                format!("Failed to fetch usage data: {}", e),
             );
         }
     };
 
+    request_log.received(
+        response.status().as_u16(),
+        response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()),
+    );
     if !response.status().is_success() {
         let status = response.status();
-        let error_text = response.text().await.unwrap_or_default();
-        let err = anthropic_usage_error(format!("Usage API error ({}): {}", status, error_text));
-        store_anthropic_usage(cache_key, err.clone());
-        anyhow::bail!(err.last_error.unwrap_or_else(|| "Usage API error".into()));
+        // Cache the status immediately: a stalled error body must not discard
+        // a received 429 when an outer timeout cancels the request.
+        let message = format!("Usage API error ({})", status);
+        return cache_anthropic_usage_failure_with_hint(
+            cache_key,
+            message,
+            response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+        );
     }
 
-    let data: UsageResponse = response
-        .json()
-        .await
-        .context("Failed to parse usage response")?;
+    let data: UsageResponse = match response.json().await {
+        Ok(data) => data,
+        Err(error) => {
+            return cache_anthropic_usage_failure(
+                cache_key,
+                format!("Failed to parse usage response: {error}"),
+            );
+        }
+    };
 
+    let quota_known = data
+        .five_hour
+        .as_ref()
+        .and_then(|window| window.utilization)
+        .is_some()
+        && data
+            .seven_day
+            .as_ref()
+            .and_then(|window| window.utilization)
+            .is_some();
+    let reset_status = serde_json::json!({ "juniper_tide": data.juniper_tide });
     let usage = UsageData {
         five_hour: data
             .five_hour
@@ -137,11 +233,50 @@ async fn fetch_anthropic_usage_data(access_token: String, cache_key: String) -> 
             .and_then(|e| e.is_enabled)
             .unwrap_or(false),
         fetched_at: Some(Instant::now()),
+        last_success_at: Some(Instant::now()),
+        refresh_after: None,
         last_error: None,
     };
 
+    if let Some(label) = cache_key.strip_prefix("label:")
+        && quota_known
+        && !usage.is_stale()
+        && [usage.five_hour, usage.seven_day]
+            .into_iter()
+            .chain(usage.seven_day_opus)
+            .chain(usage.model_scoped.iter().map(|window| window.utilization))
+            .all(|ratio| ratio.is_finite() && (0.0..0.99).contains(&ratio))
+    {
+        crate::provider::models::clear_quota_unavailability_after_probe(
+            "claude",
+            label,
+            probe_started,
+        );
+    }
+    let usage = disk_cache::store_success_with_reset_status(&cache_key, &usage, Some(reset_status));
     store_anthropic_usage(cache_key, usage.clone());
     Ok(usage)
+}
+
+/// A failed request keeps any last-known limits, but marks them as stale and
+/// shares the error timestamp for cross-process endpoint backoff.
+fn cache_anthropic_usage_failure(cache_key: String, message: String) -> Result<UsageData> {
+    cache_anthropic_usage_failure_with_hint(cache_key, message, None)
+}
+
+fn cache_anthropic_usage_failure_with_hint(
+    cache_key: String,
+    message: String,
+    retry_after: Option<&str>,
+) -> Result<UsageData> {
+    let data = disk_cache::store_error_with_hint(&cache_key, &message, retry_after);
+    let has_good = data.last_success_at.is_some();
+    store_anthropic_usage(cache_key, data.clone());
+    if has_good {
+        Ok(data)
+    } else {
+        Err(anyhow::anyhow!(message))
+    }
 }
 
 /// Fetch usage from all connected providers with OAuth credentials.
@@ -160,15 +295,16 @@ where
     F: FnMut(ProviderUsageProgress) + Send,
 {
     let cache = PROVIDER_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let openai_generation = openai_usage_generation();
 
     let now = Instant::now();
-    let cached_results = if let Ok(map) = cache.lock() {
-        let mut cached = map.values().map(|(_, r)| r.clone()).collect::<Vec<_>>();
-        sort_reports_most_recent_first(&mut cached);
-        cached
+    let mut cached_results = if let Ok(map) = cache.lock() {
+        map.values().map(|(_, r)| r.clone()).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
+    local_activity::refresh_cached_oauth_activity(&mut cached_results);
+    sort_reports_most_recent_first(&mut cached_results);
     let all_fresh = if let Ok(map) = cache.lock() {
         !map.is_empty()
             && map
@@ -204,7 +340,7 @@ where
     let total = enqueue_provider_usage_tasks(&mut tasks);
 
     if total == 0 {
-        sync_cached_usage_from_reports(&results).await;
+        sync_cached_usage_from_reports(&results, openai_generation).await;
         if let Ok(mut map) = cache.lock() {
             map.clear();
         }
@@ -234,9 +370,11 @@ where
         });
     }
 
-    sync_cached_usage_from_reports(&results).await;
+    sync_cached_usage_from_reports(&results, openai_generation).await;
 
-    if let Ok(mut map) = cache.lock() {
+    if let Ok(mut map) = cache.lock()
+        && openai_generation == openai_usage_generation()
+    {
         map.clear();
         let now = Instant::now();
         for r in &results {
@@ -278,8 +416,35 @@ fn sort_reports_most_recent_first(results: &mut [ProviderUsage]) {
 }
 
 /// Stamp a report with last-used recency from the activity ledger: sets the
-/// sort key and appends a human-readable "Last used" detail line.
+/// sort key and appends human-readable activity details. OAuth totals
+/// are attached after fetching (including cached/error reports), so local usage
+/// never waits for the provider quota cache to expire.
 fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
+    let oauth_details = source_key
+        .strip_prefix("openai:oauth:")
+        .map(|label| {
+            (
+                label,
+                crate::provider_activity::openai_oauth_usage_summary(label),
+            )
+        })
+        .or_else(|| {
+            source_key.strip_prefix("claude:oauth:").map(|label| {
+                (
+                    label,
+                    crate::provider_activity::anthropic_oauth_usage_summary(label),
+                )
+            })
+        });
+    if let Some((label, mut details)) = oauth_details {
+        details.push(("Account label".to_string(), label.to_string()));
+        // Replace rather than duplicate local values if a caller reattaches.
+        report
+            .extra_info
+            .retain(|(key, _)| !details.iter().any(|(local_key, _)| local_key == key));
+        report.extra_info.extend(details);
+    }
+    report.extra_info.retain(|(key, _)| key != "Last used");
     if let Some(used) = crate::provider_activity::last_used_unix_secs(source_key) {
         report.last_used_unix_secs = Some(used);
         report.extra_info.push((
@@ -316,15 +481,7 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
         total += 1;
     }
 
-    if auth::antigravity::has_cached_auth() {
-        tasks.spawn(async {
-            fetch_antigravity_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "antigravity");
-                report
-            })
-        });
-        total += 1;
-    }
+    total += antigravity::enqueue(tasks);
 
     if auth::gemini::has_api_key() {
         tasks.spawn(async {
@@ -336,10 +493,20 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
         total += 1;
     }
 
-    if auth::cursor::has_cursor_api_key() {
+    if auth::cursor::has_cursor_native_auth() {
         tasks.spawn(async {
             fetch_cursor_usage_report().await.map(|mut report| {
                 attach_activity(&mut report, "cursor");
+                report
+            })
+        });
+        total += 1;
+    }
+
+    if crate::subscription_catalog::configured_api_key().is_some() {
+        tasks.spawn(async {
+            fetch_jcode_usage_report().await.map(|mut report| {
+                attach_activity(&mut report, "jcode");
                 report
             })
         });
@@ -363,10 +530,17 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
     match source_key {
         "openrouter" => openrouter_api_key().is_some(),
         "copilot" => auth::copilot::has_copilot_credentials(),
-        "antigravity" => auth::antigravity::has_cached_auth(),
+        "antigravity" => auth::antigravity::official_cli_available(),
         "gemini" => auth::gemini::has_api_key(),
-        "cursor" => auth::cursor::has_cursor_api_key(),
+        "cursor" => auth::cursor::has_cursor_native_auth(),
+        "jcode" => crate::subscription_catalog::configured_api_key().is_some(),
         _ => {
+            // The native Muse subscription stores its credential outside the env
+            // files, so it needs its own check; without it the subscription is
+            // reported twice and the generic entry wins with an empty snapshot.
+            if source_key == format!("openai-compatible:{}", crate::auth::muse::PROFILE_ID) {
+                return crate::auth::muse::has_cached_auth();
+            }
             // Direct OpenAI-compatible profiles are reported by the API-key
             // module whenever their key is configured.
             source_key
@@ -400,6 +574,12 @@ fn enqueue_activity_sweeper_task(tasks: &mut tokio::task::JoinSet<Option<Provide
     for (source_key, entry) in leftover {
         tasks.spawn(async move {
             let mut extra_info = Vec::new();
+            if source_key == "jcode" {
+                extra_info.push((
+                    "Inference balance".to_string(),
+                    "Unavailable: no Jcode account credential configured. Use /login jcode to load your remaining allowance.".to_string(),
+                ));
+            }
             if let Some(spend) = entry.spend {
                 extra_info.push((
                     "Local spend (this machine)".to_string(),
@@ -544,9 +724,9 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
     1
 }
 
-async fn sync_cached_usage_from_reports(results: &[ProviderUsage]) {
+async fn sync_cached_usage_from_reports(results: &[ProviderUsage], openai_generation: u64) {
     sync_active_anthropic_usage_from_reports(results).await;
-    sync_openai_usage_from_reports(results).await;
+    sync_openai_usage_from_reports(results, openai_generation).await;
 }
 
 async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
@@ -556,12 +736,13 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
 
     match report {
         Some(report) => {
-            let usage_data = usage_data_from_provider_report(report);
+            let mut usage_data = usage_data_from_provider_report(report);
             if let Ok(creds) = auth::claude::load_credentials() {
                 let cache_key = anthropic_usage_cache_key(
                     &creds.access_token,
                     auth::claude::active_account_label().as_deref(),
                 );
+                usage_data = cached_or_shared_anthropic_usage(&cache_key).unwrap_or(usage_data);
                 store_anthropic_usage(cache_key, usage_data.clone());
             }
             *cached = usage_data;
@@ -579,10 +760,13 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
     }
 }
 
-async fn sync_openai_usage_from_reports(results: &[ProviderUsage]) {
+async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u64) {
     let report = active_openai_usage_report(results);
     let usage = get_openai_usage_cell().await;
     let mut cached = usage.write().await;
+    if generation != openai_usage_generation() {
+        return;
+    }
 
     match report {
         Some(report) => {

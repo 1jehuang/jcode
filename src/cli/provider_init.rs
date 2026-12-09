@@ -1,6 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::auth;
 use crate::provider;
@@ -8,8 +8,7 @@ use crate::provider::Provider;
 use crate::provider_catalog::{
     LoginProviderDescriptor, LoginProviderTarget, OpenAiCompatibleProfile,
     apply_openai_compatible_profile_env, force_apply_openai_compatible_profile_env,
-    is_safe_env_file_name, is_safe_env_key_name, resolve_login_selection,
-    resolve_openai_compatible_profile,
+    resolve_login_selection, resolve_openai_compatible_profile,
 };
 use crate::tool;
 
@@ -24,14 +23,13 @@ use crate::external_auth::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ProviderChoice {
     Jcode,
+    /// Native Claude (Anthropic OAuth/API). `claude-subprocess` is kept as a
+    /// hidden alias for old scripts; the Claude Code CLI subprocess transport
+    /// has been removed.
+    #[value(alias = "claude-subprocess")]
     Claude,
     #[value(alias = "claude-api", alias = "anthropic-key", alias = "claude-key")]
     AnthropicApi,
-    #[deprecated(
-        note = "Claude Code CLI subprocess transport is deprecated; use ProviderChoice::Claude for native Anthropic OAuth/API transport"
-    )]
-    #[value(alias = "claude-subprocess", hide = true)]
-    ClaudeSubprocess,
     Openai,
     #[value(
         alias = "openai-key",
@@ -88,6 +86,8 @@ pub enum ProviderChoice {
     Deepinfra,
     #[value(alias = "fireworks-ai", alias = "fireworks.ai")]
     Fireworks,
+    #[value(alias = "novita-ai", alias = "novita.ai")]
+    Novita,
     #[value(alias = "minimax-ai", alias = "minimaxi")]
     Minimax,
     #[value(alias = "x.ai", alias = "x-ai", alias = "grok")]
@@ -107,8 +107,16 @@ pub enum ProviderChoice {
         alias = "meta-ai"
     )]
     MetaMuse,
+    /// Native Muse subscription (experimental opt-in device flow). Distinct
+    /// from `MetaMuse`, which is the pay-as-you-go Model API key path; no local
+    /// Muse installation is required.
+    #[value(name = "muse-subscription", alias = "muse-sub")]
+    MuseSubscription,
     #[value(alias = "celeris-ai", alias = "celeris1", alias = "celeris-1")]
     Celeris,
+    #[value(alias = "venice-ai", alias = "veniceai", alias = "venice.ai")]
+    Venice,
+    YoloAuto,
     #[value(alias = "lm-studio")]
     Lmstudio,
     Ollama,
@@ -117,6 +125,8 @@ pub enum ProviderChoice {
     Cerebras,
     #[value(alias = "belvedir.ai", alias = "belvedir-ai")]
     Belvedir,
+    #[value(alias = "orca-router")]
+    Orcarouter,
     #[value(
         alias = "bailian",
         alias = "aliyun-bailian",
@@ -148,7 +158,6 @@ impl ProviderChoice {
             Self::Jcode => "jcode",
             Self::Claude => "claude",
             Self::AnthropicApi => "anthropic-api",
-            Self::ClaudeSubprocess => "claude-subprocess",
             Self::Openai => "openai",
             Self::OpenaiApi => "openai-api",
             Self::Openrouter => "openrouter",
@@ -177,18 +186,23 @@ impl ProviderChoice {
             Self::TogetherAi => "togetherai",
             Self::Deepinfra => "deepinfra",
             Self::Fireworks => "fireworks",
+            Self::Novita => "novita",
             Self::Minimax => "minimax",
             Self::Xai => "xai",
             Self::GrokBuild => "grok-build",
             Self::NvidiaNim => "nvidia-nim",
             Self::XiaomiMimo => "xiaomi-mimo",
             Self::MetaMuse => "meta-muse",
+            Self::MuseSubscription => "muse-subscription",
             Self::Celeris => "celeris",
+            Self::Venice => "venice",
+            Self::YoloAuto => "yolo-auto",
             Self::Lmstudio => "lmstudio",
             Self::Ollama => "ollama",
             Self::Chutes => "chutes",
             Self::Cerebras => "cerebras",
             Self::Belvedir => "belvedir",
+            Self::Orcarouter => "orcarouter",
             Self::AlibabaCodingPlan => "alibaba-coding-plan",
             Self::OpenaiCompatible => "openai-compatible",
             Self::Cursor => "cursor",
@@ -215,10 +229,6 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::AnthropicApi,
         crate::provider_catalog::ANTHROPIC_API_LOGIN_PROVIDER,
-    ),
-    (
-        ProviderChoice::ClaudeSubprocess,
-        crate::provider_catalog::CLAUDE_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::Openai,
@@ -333,6 +343,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
         crate::provider_catalog::FIREWORKS_LOGIN_PROVIDER,
     ),
     (
+        ProviderChoice::Novita,
+        crate::provider_catalog::NOVITA_LOGIN_PROVIDER,
+    ),
+    (
         ProviderChoice::Minimax,
         crate::provider_catalog::MINIMAX_LOGIN_PROVIDER,
     ),
@@ -357,8 +371,20 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
         crate::provider_catalog::META_MUSE_LOGIN_PROVIDER,
     ),
     (
+        ProviderChoice::MuseSubscription,
+        crate::provider_catalog::MUSE_SUBSCRIPTION_LOGIN_PROVIDER,
+    ),
+    (
         ProviderChoice::Celeris,
         crate::provider_catalog::CELERIS_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Venice,
+        crate::provider_catalog::VENICE_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::YoloAuto,
+        crate::provider_catalog::YOLO_AUTO_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::Lmstudio,
@@ -379,6 +405,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Belvedir,
         crate::provider_catalog::BELVEDIR_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Orcarouter,
+        crate::provider_catalog::ORCAROUTER_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::AlibabaCodingPlan,
@@ -418,6 +448,46 @@ pub fn login_provider_choice_mappings() -> &'static [(ProviderChoice, LoginProvi
     PROVIDER_CHOICE_LOGIN_PROVIDERS
 }
 
+/// `JCODE_OPENROUTER_MODEL` as set by the user when the process started.
+///
+/// Provider init clears and rewrites the `JCODE_OPENROUTER_*` env slots for
+/// whichever runtime it activates, so by the time the OpenRouter runtime reads
+/// the variable a user-supplied value is already gone. Snapshot it first.
+static USER_OPENROUTER_MODEL: OnceLock<Option<String>> = OnceLock::new();
+
+/// Called once from `startup::run` before any provider init. Entry points
+/// that skip startup (unit tests, embedded flows) never consult the snapshot.
+pub fn capture_user_openrouter_model_env() {
+    let _ = USER_OPENROUTER_MODEL.set(
+        jcode_env::var("JCODE_OPENROUTER_MODEL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+    );
+}
+
+fn user_openrouter_model_env() -> Option<&'static str> {
+    USER_OPENROUTER_MODEL.get()?.as_deref()
+}
+
+/// Model to use when the caller passed no `--model`: the user's
+/// `JCODE_OPENROUTER_MODEL`, but only for runtimes that variable targets
+/// (OpenRouter and OpenAI-compatible profiles).
+fn env_model_for_choice(choice: &ProviderChoice) -> Option<&'static str> {
+    env_model_for_choice_from(choice, user_openrouter_model_env())
+}
+
+fn env_model_for_choice_from<'a>(
+    choice: &ProviderChoice,
+    env_model: Option<&'a str>,
+) -> Option<&'a str> {
+    if matches!(choice, ProviderChoice::Openrouter) || profile_for_choice(choice).is_some() {
+        env_model
+    } else {
+        None
+    }
+}
+
 pub fn profile_for_choice(choice: &ProviderChoice) -> Option<OpenAiCompatibleProfile> {
     match login_provider_for_choice(choice)?.target {
         LoginProviderTarget::OpenAiCompatible(profile) => Some(profile),
@@ -437,9 +507,7 @@ pub fn login_provider_for_choice(choice: &ProviderChoice) -> Option<LoginProvide
 pub fn choice_for_login_provider(provider: LoginProviderDescriptor) -> Option<ProviderChoice> {
     PROVIDER_CHOICE_LOGIN_PROVIDERS
         .iter()
-        .find(|(choice, candidate)| {
-            candidate.id == provider.id && !matches!(choice, ProviderChoice::ClaudeSubprocess)
-        })
+        .find(|(_, candidate)| candidate.id == provider.id)
         .map(|(choice, _)| *choice)
 }
 
@@ -500,107 +568,9 @@ pub fn parse_login_provider_selection_input(
         })
 }
 
-pub fn render_login_provider_selection_menu(
-    heading: &str,
-    providers: &[LoginProviderDescriptor],
-    status: &auth::AuthStatus,
-) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::new();
-    let _ = writeln!(out, "{heading}");
-    let _ = writeln!(out);
-
-    let detected = providers
-        .iter()
-        .copied()
-        .filter_map(|provider| {
-            let assessment = status.assessment_for_provider(provider);
-            (assessment.state != auth::AuthState::NotConfigured).then(|| {
-                format!(
-                    "  - {}: {}",
-                    provider.display_name,
-                    login_provider_detection_detail(provider, &assessment)
-                )
-            })
-        })
-        .collect::<Vec<_>>();
-
-    if detected.is_empty() {
-        let _ = writeln!(out, "Autodetected auth: none found yet.");
-    } else {
-        let _ = writeln!(out, "Autodetected auth:");
-        for line in detected {
-            let _ = writeln!(out, "{line}");
-        }
-    }
-
-    let _ = writeln!(out);
-    for (index, provider) in providers.iter().copied().enumerate() {
-        let assessment = status.assessment_for_provider(provider);
-        let _ = writeln!(
-            out,
-            "  {}. {:<22} [{:<15}] - {}",
-            index + 1,
-            provider.display_name,
-            login_provider_state_badge(provider, assessment.state),
-            provider.menu_detail
-        );
-    }
-
-    let recommended = providers
-        .iter()
-        .filter(|provider| provider.recommended)
-        .map(|provider| provider.display_name)
-        .collect::<Vec<_>>();
-    if !recommended.is_empty() {
-        let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "  Recommended if you have a subscription: {}.",
-            recommended.join(", ")
-        );
-    }
-
-    let _ = writeln!(out);
-    let _ = writeln!(out, "  Skip: press Enter, or type `skip`.");
-    out
-}
-
-fn login_provider_state_badge(
-    provider: LoginProviderDescriptor,
-    state: auth::AuthState,
-) -> &'static str {
-    match state {
-        auth::AuthState::Available => {
-            if matches!(provider.target, LoginProviderTarget::AutoImport) {
-                "detected"
-            } else {
-                "configured"
-            }
-        }
-        auth::AuthState::Expired => "needs attention",
-        auth::AuthState::NotConfigured => "not configured",
-    }
-}
-
-fn login_provider_detection_detail(
-    provider: LoginProviderDescriptor,
-    assessment: &auth::ProviderAuthAssessment,
-) -> String {
-    match assessment.state {
-        auth::AuthState::Available => {
-            let prefix = if matches!(provider.target, LoginProviderTarget::AutoImport) {
-                "detected"
-            } else {
-                "configured"
-            };
-            format!("{}: {}", prefix, assessment.method_detail)
-        }
-        auth::AuthState::Expired => format!("needs attention: {}", assessment.method_detail),
-        auth::AuthState::NotConfigured => "not configured".to_string(),
-    }
-}
+#[path = "login_provider_menu.rs"]
+mod login_provider_menu;
+pub use login_provider_menu::render_login_provider_selection_menu;
 
 struct AutoProviderAvailability {
     auth_status: auth::AuthStatus,
@@ -625,30 +595,40 @@ impl AutoProviderAvailability {
     }
 }
 
-fn maybe_enable_config_default_provider_for_auto() -> Result<bool> {
+fn maybe_enable_compat_provider_for_auto() -> Result<bool> {
     let cfg = crate::config::config();
-    let Some(default_provider) = cfg
+    if let Some(default_provider) = cfg
         .provider
         .default_provider
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    else {
-        return Ok(false);
-    };
-
-    if let Some(profile) =
-        crate::provider_catalog::resolve_openai_compatible_profile_selection(default_provider)
     {
-        apply_openai_compatible_profile_env(Some(profile));
-        return Ok(provider::openrouter::has_credentials());
+        if let Some(profile) =
+            crate::provider_catalog::resolve_openai_compatible_profile_selection(default_provider)
+        {
+            apply_openai_compatible_profile_env(Some(profile));
+            return Ok(provider::openrouter::has_credentials());
+        }
+
+        if cfg.providers.contains_key(default_provider) {
+            crate::provider_catalog::apply_named_provider_profile_env_from_config(
+                default_provider,
+                cfg,
+            )?;
+            return Ok(provider::openrouter::has_credentials());
+        }
     }
 
-    if cfg.providers.contains_key(default_provider) {
-        crate::provider_catalog::apply_named_provider_profile_env_from_config(
-            default_provider,
-            cfg,
-        )?;
+    // No usable [provider] default: enable the first configured OpenAI-compatible
+    // profile (deepseek, xiaomi-mimo, ...) so `--provider auto` notices direct
+    // compat credentials instead of booting an empty deferred-auth MultiProvider.
+    if let Some(profile) = crate::provider_catalog::openai_compatible_profiles()
+        .iter()
+        .copied()
+        .find(|profile| crate::provider_catalog::openai_compatible_profile_is_configured(*profile))
+    {
+        apply_openai_compatible_profile_env(Some(profile));
         return Ok(provider::openrouter::has_credentials());
     }
 
@@ -659,7 +639,7 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
     // An exec-based daemon reload inherits this one-shot, non-secret snapshot
     // from its predecessor. Consuming it avoids repeating credential discovery
     // on the reload critical path while ensuring later processes cannot reuse it.
-    let auth_status = std::env::var("JCODE_RELOAD_AUTH_STATUS")
+    let auth_status = jcode_env::var("JCODE_RELOAD_AUTH_STATUS")
         .ok()
         .and_then(|snapshot| {
             crate::env::remove_var("JCODE_RELOAD_AUTH_STATUS");
@@ -670,7 +650,7 @@ async fn detect_auto_provider_flags() -> AutoProviderAvailability {
         has_claude: auth_status.anthropic.has_oauth || auth_status.anthropic.has_api_key,
         has_openai: auth_status.openai_has_oauth || auth_status.openai_has_api_key,
         has_copilot: auth_status.copilot_has_api_token,
-        has_antigravity: auth::antigravity::load_tokens().is_ok(),
+        has_antigravity: auth::antigravity::official_cli_available(),
         has_gemini: auth_status.gemini == auth::AuthState::Available,
         has_cursor: auth_status.cursor == auth::AuthState::Available,
         has_openrouter: auth_status.openrouter == auth::AuthState::Available,
@@ -707,7 +687,9 @@ fn provider_login_hint_for_api_key_env(env_key: &str) -> String {
         .unwrap_or_else(|| "jcode login".to_string())
 }
 
-fn ensure_external_api_key_auth_allowed_for_explicit_choice(env_key: &str) -> Result<()> {
+pub(super) fn ensure_external_api_key_auth_allowed_for_explicit_choice(
+    env_key: &str,
+) -> Result<()> {
     if direct_api_key_configured_for_env(env_key) {
         return Ok(());
     }
@@ -741,7 +723,7 @@ fn direct_api_key_configured_for_env(env_key: &str) -> bool {
     if env_key.is_empty() {
         return false;
     }
-    if std::env::var(env_key)
+    if jcode_env::var(env_key)
         .ok()
         .map(|key| !key.trim().is_empty())
         .unwrap_or(false)
@@ -1098,20 +1080,10 @@ fn maybe_enable_gemini_auth_for_auto(has_other_provider: bool) -> Result<bool> {
 }
 
 fn ensure_antigravity_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::antigravity::load_tokens().is_ok() {
-        return Ok(());
-    }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "Antigravity",
-        auth::external::preferred_unconsented_antigravity_oauth_source(),
-        "jcode login --provider antigravity",
-        false,
-        || auth::antigravity::load_tokens().is_ok(),
-    )? {
-        return Ok(());
-    }
-
+    anyhow::ensure!(
+        auth::antigravity::official_cli_available(),
+        "Official Antigravity CLI not found. Install `agy` or set JCODE_ANTIGRAVITY_CLI, then run `jcode login --provider antigravity`."
+    );
     Ok(())
 }
 
@@ -1240,13 +1212,13 @@ fn explicit_credential_mode(choice: &ProviderChoice) -> Option<provider::Credent
     }
 }
 
-fn disable_subscription_runtime_mode() {
+pub(super) fn disable_subscription_runtime_mode() {
     crate::subscription_catalog::clear_runtime_env();
 }
 
 fn disable_subscription_runtime_mode_preserving_active_provider_profile() {
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some()
-        || std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some()
+        || jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some()
     {
         crate::env::remove_var(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     } else {
@@ -1257,7 +1229,7 @@ fn disable_subscription_runtime_mode_preserving_active_provider_profile() {
 pub fn apply_login_provider_profile_env(provider: LoginProviderDescriptor) {
     // #712: the arms below clear an explicitly selected named profile, which
     // made auth-test probe (and false-negative) the generic compatible slot.
-    if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
+    if jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
         return;
     }
     match provider.target {
@@ -1380,41 +1352,93 @@ pub async fn login_and_bootstrap_provider(
     Ok(runtime)
 }
 
-pub fn save_named_api_key(env_file: &str, key_name: &str, key: &str) -> Result<()> {
-    if !is_safe_env_key_name(key_name) {
-        anyhow::bail!("Invalid API key variable name: {}", key_name);
-    }
-    if !is_safe_env_file_name(env_file) {
-        anyhow::bail!("Invalid env file name: {}", env_file);
-    }
-
-    let config_dir = crate::storage::app_config_dir()?;
-    let file_path = config_dir.join(env_file);
-    crate::storage::upsert_env_file_value(&file_path, key_name, Some(key))?;
-
-    crate::env::set_var(key_name, key);
-    Ok(())
-}
-
 pub async fn init_provider(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, true, true).await
+    init_provider_with_options(choice, model, true, true, false).await
+}
+
+/// Provider init for one-shot `jcode run`. Unlike interactive startup, a
+/// requested model that cannot be applied is an error: silently answering
+/// with a different model is worse than failing for a scripted run.
+pub async fn init_provider_for_run(
+    choice: &ProviderChoice,
+    model: Option<&str>,
+    allow_login_bootstrap: bool,
+) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
+    init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
+}
+
+/// A daemon must expose account and sign-in APIs before credentials exist.
+/// Only auto-detection defers authentication; explicit provider errors remain fatal.
+pub async fn init_provider_for_serve(
+    choice: &ProviderChoice,
+    model: Option<&str>,
+) -> Result<Arc<dyn provider::Provider>> {
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
+    init_provider_with_options(choice, model, true, false, true).await
+}
+
+/// Check runtime intent before any local provider or saved route is consulted.
+/// A missing grant is a failed cloud bootstrap, never permission to run locally.
+fn gateway_provider_if_requested(
+    model: Option<&str>,
+) -> Result<Option<Arc<dyn provider::Provider>>> {
+    let grant = match jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV) {
+        Ok(grant) => Some(grant),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("Serverless grant is not valid Unicode")
+        }
+    };
+    let requested = jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+        .map(|runtime| runtime.trim().eq_ignore_ascii_case("serverless"))
+        .unwrap_or(false)
+        || grant
+            .as_deref()
+            .is_some_and(|grant| !grant.trim().is_empty());
+    if !requested {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        grant
+            .as_deref()
+            .is_some_and(|grant| !grant.trim().is_empty()),
+        "Serverless runtime requires a gateway grant, refusing local provider initialization"
+    );
+    let gateway: Arc<dyn provider::Provider> =
+        Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
+    if let Some(model) = model.filter(|model| !model.trim().is_empty())
+        && model != gateway.model()
+    {
+        gateway.set_model(model).with_context(|| format!(
+                "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
+            ))?;
+    }
+    Ok(Some(gateway))
 }
 
 pub async fn init_provider_quiet(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, false, true).await
+    if let Some(provider) = gateway_provider_if_requested(model)? {
+        return Ok(provider);
+    }
+    init_provider_with_options(choice, model, false, true, false).await
 }
 
 pub async fn init_provider_for_validation(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, false, false).await
+    init_provider_with_options(choice, model, false, false, false).await
 }
 
 #[allow(deprecated)]
@@ -1423,6 +1447,28 @@ async fn init_provider_with_options(
     model: Option<&str>,
     show_init_messages: bool,
     allow_login_bootstrap: bool,
+    allow_deferred_auth: bool,
+) -> Result<Arc<dyn provider::Provider>> {
+    init_provider_with_model_policy(
+        choice,
+        model,
+        show_init_messages,
+        allow_login_bootstrap,
+        allow_deferred_auth,
+        false,
+    )
+    .await
+}
+
+/// `strict_model`: a requested model that cannot be applied is an error
+/// instead of a warning.
+async fn init_provider_with_model_policy(
+    choice: &ProviderChoice,
+    model: Option<&str>,
+    show_init_messages: bool,
+    allow_login_bootstrap: bool,
+    allow_deferred_auth: bool,
+    strict_model: bool,
 ) -> Result<Arc<dyn provider::Provider>> {
     // Provider construction resolves concrete runtimes through the base
     // crate's external-runtime registry (composition-root pattern). The
@@ -1433,15 +1479,17 @@ async fn init_provider_with_options(
     // OpenRouter/OpenAI-compatible factory) and their model-picker routes.
     super::startup::register_external_provider_runtimes();
 
-    if let Ok(profile_name) = std::env::var("JCODE_PROVIDER_PROFILE_NAME")
+    let model = model.or_else(|| env_model_for_choice(choice));
+
+    if let Ok(profile_name) = jcode_env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
     {
         crate::provider_catalog::apply_named_provider_profile_env(profile_name.trim())?;
         crate::env::set_var("JCODE_PROVIDER_PROFILE_ACTIVE", "1");
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
     {
         if let Some(profile) = profile_for_choice(choice) {
             apply_openai_compatible_profile_env(Some(profile));
@@ -1472,19 +1520,6 @@ async fn init_provider_with_options(
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("ANTHROPIC_API_KEY")?;
             init_notice("Using Anthropic API key as the initial provider (use /model to switch)");
-            select_initial_model_provider("claude");
-            Arc::new(provider::MultiProvider::with_preference_fast(false))
-        }
-        ProviderChoice::ClaudeSubprocess => {
-            disable_subscription_runtime_mode();
-            ensure_claude_auth_allowed_for_explicit_choice()?;
-            crate::logging::warn(
-                "Using --provider claude-subprocess is deprecated and will be removed. Prefer `--provider claude`.",
-            );
-            crate::env::set_var("JCODE_USE_CLAUDE_CLI", "1");
-            init_notice(
-                "Using deprecated Claude subprocess transport as the initial provider (legacy compatibility mode)",
-            );
             select_initial_model_provider("claude");
             Arc::new(provider::MultiProvider::with_preference_fast(false))
         }
@@ -1533,7 +1568,7 @@ async fn init_provider_with_options(
         }
         ProviderChoice::GrokBuild => {
             disable_subscription_runtime_mode();
-            init_notice("Using Grok Build subscription via the authenticated Grok CLI");
+            init_notice("Using Grok Build subscription (Grok CLI login, direct HTTPS)");
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "grok-build");
             crate::provider::external::instantiate_external_provider(
@@ -1587,66 +1622,26 @@ async fn init_provider_with_options(
         | ProviderChoice::TogetherAi
         | ProviderChoice::Deepinfra
         | ProviderChoice::Fireworks
+        | ProviderChoice::Novita
         | ProviderChoice::Minimax
         | ProviderChoice::Xai
         | ProviderChoice::NvidiaNim
         | ProviderChoice::XiaomiMimo
         | ProviderChoice::MetaMuse
         | ProviderChoice::Celeris
+        | ProviderChoice::Venice
+        | ProviderChoice::YoloAuto
         | ProviderChoice::Lmstudio
         | ProviderChoice::Ollama
         | ProviderChoice::Chutes
         | ProviderChoice::Cerebras
         | ProviderChoice::Belvedir
+        | ProviderChoice::Orcarouter
         | ProviderChoice::AlibabaCodingPlan
         | ProviderChoice::GeminiApi
+        | ProviderChoice::MuseSubscription
         | ProviderChoice::OpenaiCompatible => {
-            disable_subscription_runtime_mode();
-            let profile = profile_for_choice(choice)
-                .ok_or_else(|| anyhow::anyhow!("missing provider profile for choice"))?;
-            if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none() {
-                // An explicit `--provider <compatible>` selection should win over
-                // any stale active-profile marker inherited from a previous
-                // bootstrap/login flow. Named provider profiles still take
-                // precedence when explicitly configured.
-                force_apply_openai_compatible_profile_env(Some(profile));
-            }
-            let mut runtime_model_hint = None;
-            let display_name = if let Ok(named) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
-                if let Some(profile) = crate::config::config().providers.get(&named) {
-                    runtime_model_hint = profile.default_model.clone();
-                }
-                named
-            } else {
-                let resolved = resolve_openai_compatible_profile(profile);
-                if resolved.requires_api_key {
-                    ensure_external_api_key_auth_allowed_for_explicit_choice(
-                        &resolved.api_key_env,
-                    )?;
-                }
-                runtime_model_hint = resolved.default_model.clone();
-                resolved.display_name
-            };
-            init_notice(&format!(
-                "Using {} via OpenAI-compatible API as the initial provider",
-                display_name
-            ));
-            crate::provider::activation::apply_openai_compatible_runtime(runtime_model_hint)?;
-            if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_some() {
-                let profile_name = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")?;
-                let cfg = crate::config::config();
-                let profile = cfg.providers.get(&profile_name).ok_or_else(|| {
-                    anyhow::anyhow!("Unknown provider profile '{}'", profile_name)
-                })?;
-                Arc::new(
-                    jcode_provider_openrouter_runtime::OpenRouterProvider::new_named_openai_compatible(
-                        &profile_name,
-                        profile,
-                    )?,
-                )
-            } else {
-                Arc::new(jcode_provider_openrouter_runtime::OpenRouterProvider::new()?)
-            }
+            super::compatible_runtime::init_compatible_runtime(choice, &init_notice).await?
         }
         ProviderChoice::Antigravity => {
             disable_subscription_runtime_mode();
@@ -1754,7 +1749,7 @@ async fn init_provider_with_options(
                 }
 
                 if !has_openrouter {
-                    has_openrouter = maybe_enable_config_default_provider_for_auto()?;
+                    has_openrouter = maybe_enable_compat_provider_for_auto()?;
                 }
 
                 has_other_provider = has_openai
@@ -1804,19 +1799,16 @@ async fn init_provider_with_options(
                 crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
                 Arc::new(multi)
             } else {
-                let non_interactive = std::env::var("JCODE_NON_INTERACTIVE").is_ok();
-                // Deferred-auth bootstrap: the interactive TUI server is spawned
-                // headless (JCODE_NON_INTERACTIVE) but the user logs in *inside*
-                // the TUI on a fresh install. Rather than bail, boot an empty
-                // MultiProvider with no configured credentials yet. The TUI's
-                // `/login` flow then activates a provider via the normal
-                // auth-changed path (MultiProvider::on_auth_changed hot-inits the
-                // newly logged-in provider). Only the actual TUI server opts in
-                // via JCODE_DEFERRED_AUTH_BOOTSTRAP, so `jcode run` and other
-                // genuinely headless callers still fail loudly.
-                if std::env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some() {
+                let non_interactive = jcode_env::var("JCODE_NON_INTERACTIVE").is_ok();
+                // Both Desktop and TUI clients authenticate through the running
+                // daemon. Keep request-time auth checks, but let the control plane
+                // start with an empty provider. Other CLI entry points retain their
+                // guard unless the interactive TUI explicitly opts in.
+                if allow_deferred_auth
+                    || jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_some()
+                {
                     crate::logging::info(
-                        "No credentials configured; booting deferred-auth MultiProvider for in-TUI onboarding login",
+                        "No credentials configured; booting deferred-auth MultiProvider for client onboarding",
                     );
                     let multi = provider::MultiProvider::from_auth_status(availability.auth_status);
                     crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
@@ -1849,8 +1841,8 @@ async fn init_provider_with_options(
         })?;
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-        && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+    if jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+        && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
         && model.is_none()
         && let Some(profile) = profile_for_choice(choice)
         && let Some(default_model) = resolved_profile_default_model(profile)
@@ -1865,6 +1857,9 @@ async fn init_provider_with_options(
 
     if let Some(model_name) = model {
         if let Err(e) = provider.set_model(model_name) {
+            if strict_model {
+                anyhow::bail!("Failed to select model '{model_name}': {e}");
+            }
             init_notice(&format!(
                 "Warning: failed to set model '{}': {}",
                 model_name, e

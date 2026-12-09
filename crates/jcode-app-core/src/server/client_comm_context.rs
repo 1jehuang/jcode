@@ -295,6 +295,7 @@ pub(super) async fn handle_comm_list(
             )
             .await;
 
+            let stalled_secs = super::swarm_watchdog::stalled_for_secs(&m.session_id);
             member_list.push(AgentInfo {
                 session_id: m.session_id,
                 friendly_name: m.friendly_name,
@@ -309,9 +310,11 @@ pub(super) async fn handle_comm_list(
                 live_attachments: Some(m.live_attachments),
                 status_age_secs: Some(m.status_age_secs),
                 last_activity_age_secs: extras.last_activity_age_secs,
+                stalled_secs,
                 activity: extras.activity,
                 provider_name: extras.provider_name,
                 provider_model: extras.provider_model,
+                provider_effort: extras.provider_effort,
                 turn_count: extras.turn_count,
                 recent_total_tokens: extras.recent_total_tokens,
                 recent_output_tokens: extras.recent_output_tokens,

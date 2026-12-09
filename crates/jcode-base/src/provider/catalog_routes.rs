@@ -10,8 +10,9 @@ use super::{
     build_openrouter_fallback_provider_route, configured_standard_openrouter_profile_routes,
     copilot, dedupe_model_routes, direct_openai_compatible_profile_routes,
     format_account_model_availability_detail, is_listable_model_name, known_anthropic_model_ids,
-    known_openai_model_ids, model_availability_for_account, openrouter,
-    openrouter_catalog_model_id, provider_for_model, standard_openrouter_profile_configured,
+    known_openai_model_ids_for_scope, model_availability_for_account, model_availability_for_scope,
+    openrouter, openrouter_catalog_model_id, provider_for_model,
+    standard_openrouter_profile_configured,
 };
 
 /// Build the fast local route snapshot used by the TUI model picker while the
@@ -46,6 +47,7 @@ pub fn simplified_model_routes_for_picker(
                     } else {
                         "requires OPENAI_API_KEY".to_string()
                     },
+                    usage: None,
                     cheapness: None,
                 });
                 continue;
@@ -57,6 +59,7 @@ pub fn simplified_model_routes_for_picker(
                     api_method: "openai-oauth".to_string(),
                     available: true,
                     detail: String::new(),
+                    usage: None,
                     cheapness: None,
                 });
             }
@@ -67,6 +70,7 @@ pub fn simplified_model_routes_for_picker(
                     api_method: "openai-api-key".to_string(),
                     available: true,
                     detail: String::new(),
+                    usage: None,
                     cheapness: None,
                 });
             }
@@ -77,6 +81,7 @@ pub fn simplified_model_routes_for_picker(
                     api_method: "openai-oauth".to_string(),
                     available: false,
                     detail: "no credentials".to_string(),
+                    usage: None,
                     cheapness: None,
                 });
             }
@@ -143,6 +148,7 @@ pub fn simplified_model_routes_for_picker(
             api_method,
             available,
             detail,
+            usage: None,
             cheapness: None,
         });
     }
@@ -154,11 +160,161 @@ pub fn simplified_model_routes_for_picker(
             api_method: "current".to_string(),
             available: true,
             detail: "simplified catalog".to_string(),
+            usage: None,
             cheapness: None,
         });
     }
 
-    routes
+    expand_saved_account_routes(routes)
+}
+
+/// Replace implicit OAuth routes with every saved account's own catalog.
+/// API-key and other provider routes stay unchanged. The account-qualified API
+/// method is carried through RPC, deduplication, selection, and restoration.
+fn expand_saved_account_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
+    let claude = match crate::auth::claude::list_accounts() {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot expand saved claude account routes: {error}"
+            ));
+            Vec::new()
+        }
+    };
+    let openai = match crate::auth::codex::list_accounts() {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot expand saved openai account routes: {error}"
+            ));
+            Vec::new()
+        }
+    };
+    if !claude.is_empty() {
+        routes.retain(|route| route.api_method != "claude-oauth");
+        // Auth and disk-catalog reads are account facts, not model facts.
+        let active_label = crate::auth::claude::active_account_label();
+        let now = chrono::Utc::now().timestamp_millis();
+        for account in claude {
+            let scope = format!("oauth::{}", account.label);
+            let cached_models = super::cached_anthropic_model_ids_for_scope(&scope);
+            let cached = cached_models.is_some();
+            let pro_plan = account
+                .subscription_type
+                .as_deref()
+                .is_some_and(|plan| plan.eq_ignore_ascii_case("pro"));
+            let is_active = active_label.as_deref() == Some(account.label.as_str());
+            let extra_usage_allowed = if is_active {
+                crate::usage::has_extra_usage()
+            } else {
+                cached
+            };
+            let has_access = !account.access.is_empty();
+            let has_refresh = !account.refresh.is_empty()
+                && !crate::auth::refresh_state::refresh_token_is_known_rejected(
+                    "claude",
+                    &account.refresh,
+                );
+            let expired = account.expires <= now;
+            let models =
+                cached_models.unwrap_or_else(|| super::known_anthropic_model_ids_for_scope(&scope));
+            for model in models {
+                let (available, detail) = if model.ends_with("[1m]") && !extra_usage_allowed {
+                    (false, "requires extra usage".to_string())
+                } else if !cached && model.contains("opus") && pro_plan {
+                    (false, "requires Max subscription".to_string())
+                } else {
+                    (true, String::new())
+                };
+                let mut route = build_anthropic_oauth_route(&model, available, detail);
+                apply_saved_account_status(
+                    &mut route,
+                    "claude",
+                    &account.label,
+                    has_access,
+                    has_refresh,
+                    expired,
+                );
+                qualify_saved_account_route(&mut route, &account.label, account.email.as_deref());
+                routes.push(route);
+            }
+        }
+    }
+    if !openai.is_empty() {
+        routes.retain(|route| route.api_method != "openai-oauth");
+        for account in openai {
+            for model in known_openai_model_ids_for_scope(&account.label) {
+                if !is_listable_model_name(&model)
+                    || model == CHATGPT_WEB_MODEL
+                    || jcode_provider_core::is_openai_api_only_pro_model(&model)
+                {
+                    continue;
+                }
+                let availability = model_availability_for_scope(&account.label, &model);
+                let mut route = build_openai_oauth_route(
+                    &model,
+                    availability.state != AccountModelAvailabilityState::Unavailable,
+                    format_account_model_availability_detail(&availability).unwrap_or_default(),
+                );
+                apply_saved_account_status(
+                    &mut route,
+                    "openai",
+                    &account.label,
+                    !account.access_token.is_empty(),
+                    !account.refresh_token.is_empty(),
+                    account
+                        .expires_at
+                        .is_some_and(|expires| expires <= chrono::Utc::now().timestamp_millis()),
+                );
+                qualify_saved_account_route(&mut route, &account.label, account.email.as_deref());
+                routes.push(route);
+            }
+        }
+    }
+    dedupe_model_routes(routes)
+}
+
+fn apply_saved_account_status(
+    route: &mut ModelRoute,
+    provider: &str,
+    label: &str,
+    has_access: bool,
+    has_refresh: bool,
+    expired: bool,
+) {
+    let status = if (!has_access || expired) && !has_refresh {
+        route.available = false;
+        Some("saved login expired or missing credentials; run /login".to_string())
+    } else if let Some(detail) =
+        super::models::provider_unavailability_detail_for_account_label(provider, Some(label))
+    {
+        route.available = false;
+        Some(detail)
+    } else if expired {
+        Some("expired access token; refresh on selection".to_string())
+    } else {
+        None
+    };
+    if let Some(status) = status {
+        route.detail = if route.detail.is_empty() {
+            status
+        } else {
+            format!("{} · {status}", route.detail)
+        };
+    }
+}
+
+fn qualify_saved_account_route(route: &mut ModelRoute, label: &str, email: Option<&str>) {
+    route.api_method = format!("{}@{label}", route.api_method);
+    let identity = match email {
+        Some(email) => format!("account {label} · {email}"),
+        None => format!("account {label}"),
+    };
+    route.detail = if route.detail.is_empty() {
+        identity
+    } else {
+        format!("{identity} · {}", route.detail)
+    };
 }
 
 pub fn append_simplified_anthropic_model_routes(
@@ -167,33 +323,33 @@ pub fn append_simplified_anthropic_model_routes(
     auth: &AuthStatus,
 ) {
     let model = model.into();
-    if auth.anthropic.has_oauth {
+    for (oauth, configured) in [
+        (false, auth.anthropic.has_api_key),
+        (true, auth.anthropic.has_oauth),
+    ] {
+        // Keep both routes discoverable even before credentials are configured.
+        let (available, detail) = if !configured {
+            (
+                false,
+                if oauth {
+                    "no Claude login"
+                } else {
+                    "no API key"
+                }
+                .to_string(),
+            )
+        } else if oauth {
+            anthropic_oauth_route_availability(&model)
+        } else {
+            anthropic_api_key_route_availability(&model)
+        };
         routes.push(ModelRoute {
             model: model.clone(),
             provider: "Anthropic".to_string(),
-            api_method: "claude-oauth".to_string(),
-            available: true,
-            detail: String::new(),
-            cheapness: None,
-        });
-    }
-    if auth.anthropic.has_api_key {
-        routes.push(ModelRoute {
-            model: model.clone(),
-            provider: "Anthropic".to_string(),
-            api_method: "claude-api".to_string(),
-            available: true,
-            detail: String::new(),
-            cheapness: None,
-        });
-    }
-    if !auth.anthropic.has_oauth && !auth.anthropic.has_api_key {
-        routes.push(ModelRoute {
-            model,
-            provider: "Anthropic".to_string(),
-            api_method: "claude-oauth".to_string(),
-            available: false,
-            detail: "no credentials".to_string(),
+            api_method: if oauth { "claude-oauth" } else { "claude-api" }.to_string(),
+            available,
+            detail,
+            usage: None,
             cheapness: None,
         });
     }
@@ -251,6 +407,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
             api_method: "openrouter".to_string(),
             available: false,
             detail: "OPENROUTER_API_KEY not set".to_string(),
+            usage: None,
             cheapness: None,
         });
     }
@@ -260,7 +417,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     }
 
     let total_ms = routes_started.elapsed().as_millis();
-    if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+    if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
         crate::logging::info(&format!(
             "[TIMING] model_routes: routes={}, openrouter_configured={}, openrouter_models={}, openrouter_endpoint_cache_hits={}, openrouter_endpoint_routes={}, openrouter_scheduled_endpoint_refreshes={}, total={}ms",
             routes.len(),
@@ -315,72 +472,110 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
             }
         }
     }
-    routes
+    expand_saved_account_routes(routes)
 }
 
 /// Anthropic models via OAuth and/or API key.
-fn append_anthropic_routes(
-    provider: &MultiProvider,
+pub(super) fn append_anthropic_routes(
+    _provider: &MultiProvider,
     routes: &mut Vec<ModelRoute>,
     has_oauth: bool,
     has_api_key: bool,
 ) {
-    let anthropic_models = if let Some(anthropic) = provider.anthropic_provider() {
-        anthropic.available_models_for_switching()
-    } else if let Some(claude) = provider.claude_provider() {
-        claude.available_models_for_switching()
-    } else {
-        known_anthropic_model_ids()
-    };
-
-    for model in anthropic_models {
-        let (available, detail) = if has_oauth && !has_api_key {
-            anthropic_oauth_route_availability(&model)
-        } else {
-            (true, String::new())
-        };
-
-        if has_oauth {
-            routes.push(build_anthropic_oauth_route(
-                &model,
-                available,
-                detail.clone(),
-            ));
-        }
-        if has_api_key {
-            let (ak_available, ak_detail) = anthropic_api_key_route_availability(&model);
-            routes.push(ModelRoute {
-                model: model.to_string(),
-                provider: "Anthropic".to_string(),
-                api_method: "claude-api".to_string(),
-                available: ak_available,
-                detail: ak_detail,
-                cheapness: cheapness_for_route(&model, "Anthropic", "claude-api"),
-            });
-        }
-        if !has_oauth && !has_api_key {
-            routes.push(ModelRoute {
-                model: model.to_string(),
-                provider: "Anthropic".to_string(),
-                api_method: "claude-oauth".to_string(),
-                available: false,
-                detail: "no credentials".to_string(),
-                cheapness: cheapness_for_route(&model, "Anthropic", "claude-oauth"),
-            });
+    for (oauth, configured) in [(false, has_api_key), (true, has_oauth)] {
+        let scope = super::anthropic_catalog_scope_for_route(oauth);
+        for model in super::known_anthropic_model_ids_for_scope(&scope) {
+            let (available, detail) = if !configured {
+                (
+                    false,
+                    if oauth {
+                        "no Claude login"
+                    } else {
+                        "no API key"
+                    }
+                    .to_string(),
+                )
+            } else if oauth {
+                anthropic_oauth_route_availability(&model)
+            } else {
+                anthropic_api_key_route_availability(&model)
+            };
+            if oauth {
+                routes.push(build_anthropic_oauth_route(&model, available, detail));
+            } else {
+                routes.push(ModelRoute {
+                    model: model.clone(),
+                    provider: "Anthropic".to_string(),
+                    api_method: "claude-api".to_string(),
+                    available,
+                    detail,
+                    usage: None,
+                    cheapness: cheapness_for_route(&model, "Anthropic", "claude-api"),
+                });
+            }
         }
     }
 }
 
 /// OpenAI models via OAuth and/or API key, with per-account availability.
+///
+/// The ChatGPT/Codex OAuth catalog and the platform API-key catalog list
+/// different models, so each route is offered only for models in its own
+/// credential's catalog and judged against that catalog's availability. Using
+/// one shared list advertised API-only models under OAuth (and vice versa),
+/// and the switch then failed against the other credential's catalog.
 fn append_openai_routes(
     provider: &MultiProvider,
     routes: &mut Vec<ModelRoute>,
     openai_auth: &crate::auth::AuthStatus,
 ) {
-    let openai_models = if let Some(openai) = provider.openai_provider() {
-        openai.available_models_for_switching()
+    let has_runtime = provider.openai_provider().is_some();
+    let oauth_scope = super::openai_catalog_scope_for_credential(true, "");
+    let api_scope =
+        crate::provider_catalog::load_api_key_from_env_or_config("OPENAI_API_KEY", "openai.env")
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .map(|key| super::openai_catalog_scope_for_credential(false, &key));
+
+    let oauth_models = known_openai_model_ids_for_scope(&oauth_scope);
+    let api_models = api_scope
+        .as_deref()
+        .filter(|_| openai_auth.openai_has_api_key)
+        .map(|scope| {
+            known_openai_model_ids_for_scope(scope)
+                .into_iter()
+                .filter(|model| is_listable_model_name(model))
+                .collect::<Vec<_>>()
+        });
+    let mut openai_models = if openai_auth.openai_has_oauth || api_models.is_none() {
+        oauth_models.clone()
     } else {
-        known_openai_model_ids()
+        Vec::new()
+    };
+    for model in api_models.iter().flatten() {
+        if !openai_models.contains(model) {
+            openai_models.push(model.clone());
+        }
+    }
+
+    let route_availability = |scope: &str, model: &str| -> (bool, String) {
+        if !has_runtime {
+            return (false, "no credentials".to_string());
+        }
+        let availability = model_availability_for_scope(scope, model);
+        match availability.state {
+            AccountModelAvailabilityState::Available => (true, String::new()),
+            AccountModelAvailabilityState::Unavailable => (
+                false,
+                format_account_model_availability_detail(&availability)
+                    .unwrap_or_else(|| "not available".to_string()),
+            ),
+            AccountModelAvailabilityState::Unknown => {
+                let detail = format_account_model_availability_detail(&availability)
+                    .unwrap_or_else(|| "availability unknown".to_string());
+                (true, detail)
+            }
+        }
     };
 
     for model in openai_models {
@@ -388,31 +583,13 @@ fn append_openai_routes(
             routes.push(build_chatgpt_web_route());
             continue;
         }
-        let availability = model_availability_for_account(&model);
-        let (available, detail) = if provider.openai_provider().is_none() {
-            (false, "no credentials".to_string())
-        } else {
-            match availability.state {
-                AccountModelAvailabilityState::Available => (true, String::new()),
-                AccountModelAvailabilityState::Unavailable => (
-                    false,
-                    format_account_model_availability_detail(&availability)
-                        .unwrap_or_else(|| "not available".to_string()),
-                ),
-                AccountModelAvailabilityState::Unknown => {
-                    let detail = format_account_model_availability_detail(&availability)
-                        .unwrap_or_else(|| "availability unknown".to_string());
-                    (true, detail)
-                }
-            }
-        };
         // GPT Pro models are platform-API-only: never offer an OAuth route
         // for them (the Codex backend rejects them for ChatGPT accounts).
         if jcode_provider_core::is_openai_api_only_pro_model(&model) {
             if openai_auth.openai_has_api_key {
                 routes.push(build_openai_api_key_route(
                     &model,
-                    provider.openai_provider().is_some(),
+                    has_runtime,
                     String::new(),
                 ));
             } else {
@@ -424,17 +601,19 @@ fn append_openai_routes(
             }
             continue;
         }
-        if openai_auth.openai_has_oauth {
-            routes.push(build_openai_oauth_route(&model, available, detail.clone()));
+        let in_oauth = oauth_models.contains(&model);
+        if openai_auth.openai_has_oauth && in_oauth {
+            let (available, detail) = route_availability(&oauth_scope, &model);
+            routes.push(build_openai_oauth_route(&model, available, detail));
         }
-        if openai_auth.openai_has_api_key {
-            routes.push(build_openai_api_key_route(
-                &model,
-                provider.openai_provider().is_some(),
-                String::new(),
-            ));
+        if let (Some(api_scope), Some(api_models)) = (api_scope.as_deref(), api_models.as_ref())
+            && api_models.contains(&model)
+        {
+            let (available, detail) = route_availability(api_scope, &model);
+            routes.push(build_openai_api_key_route(&model, available, detail));
         }
         if !openai_auth.openai_has_oauth && !openai_auth.openai_has_api_key {
+            let (_, detail) = route_availability(&oauth_scope, &model);
             routes.push(build_openai_oauth_route(&model, false, detail));
         }
     }
@@ -540,6 +719,7 @@ fn named_provider_profile_routes(
             api_method: api_method.clone(),
             available: true,
             detail: detail.clone(),
+            usage: None,
             cheapness: None,
         });
     }
@@ -577,6 +757,7 @@ fn append_gemini_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute>) 
                 api_method: "code-assist-oauth".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             });
         }
@@ -598,6 +779,7 @@ fn append_cursor_routes(provider: &MultiProvider, routes: &mut Vec<ModelRoute>) 
                 api_method: "cursor".to_string(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             });
         }
@@ -699,6 +881,7 @@ fn append_openrouter_routes(
                 api_method,
                 available: has_openrouter,
                 detail,
+                usage: None,
                 cheapness: None,
             });
         }
@@ -846,843 +1029,9 @@ fn log_model_routes_summary(
     );
 }
 
-pub fn remote_model_routes_fallback(
-    remote_provider_name: Option<&str>,
-    remote_available_entries: &[String],
-) -> Vec<ModelRoute> {
-    if remote_provider_name.is_some_and(|name| {
-        name.eq_ignore_ascii_case(crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME)
-    }) {
-        return remote_available_entries
-            .iter()
-            .filter(|model| is_listable_model_name(model))
-            .map(|model| ModelRoute {
-                model: model.clone(),
-                provider: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-                api_method: crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string(),
-                available: true,
-                detail: "jcode subscription routing · managed server-side".to_string(),
-                cheapness: None,
-            })
-            .collect();
-    }
-
-    let auth = AuthStatus::check_fast();
-    let mut routes = Vec::new();
-    for model in remote_available_entries {
-        if !is_listable_model_name(model) {
-            continue;
-        }
-
-        let openrouter_catalog_model = openrouter_catalog_model_id(model);
-        let openrouter_cached = openrouter_catalog_model
-            .as_deref()
-            .and_then(openrouter::load_endpoints_disk_cache_public);
-
-        if super::bedrock::BedrockProvider::is_bedrock_model_id(model) {
-            let available = auth.bedrock != AuthState::NotConfigured
-                || super::bedrock::BedrockProvider::has_credentials();
-            routes.push(ModelRoute {
-                model: model.clone(),
-                provider: "AWS Bedrock".to_string(),
-                api_method: "bedrock".to_string(),
-                available,
-                detail: if available {
-                    String::new()
-                } else {
-                    "no Bedrock credentials or region; run /login bedrock".to_string()
-                },
-                cheapness: None,
-            });
-            continue;
-        }
-
-        if model.contains('/')
-            && let Some(route) = remote_openai_compatible_route_for_model(model)
-        {
-            routes.push(route);
-            continue;
-        }
-
-        if model.contains('/') {
-            let cached = openrouter_cached;
-            let auto_detail = cached
-                .as_ref()
-                .and_then(|(eps, _)| eps.first().map(|ep| format!("→ {}", ep.provider_name)))
-                .unwrap_or_default();
-            routes.push(build_openrouter_auto_route(
-                model,
-                auth.openrouter != AuthState::NotConfigured,
-                auto_detail,
-            ));
-            if let Some((endpoints, age)) = cached {
-                let age_str = if age < 3600 {
-                    format!("{}m ago", age / 60)
-                } else if age < 86400 {
-                    format!("{}h ago", age / 3600)
-                } else {
-                    format!("{}d ago", age / 86400)
-                };
-                for ep in &endpoints {
-                    routes.push(build_openrouter_endpoint_route(
-                        model,
-                        ep,
-                        auth.openrouter != AuthState::NotConfigured,
-                        Some(&age_str),
-                    ));
-                }
-            }
-            continue;
-        }
-
-        let mut added_any = false;
-
-        if provider_for_model(model) == Some("claude") {
-            if auth.anthropic.has_oauth {
-                let (available, detail) = anthropic_oauth_route_availability(model);
-                routes.push(build_anthropic_oauth_route(model, available, detail));
-                added_any = true;
-            }
-            // An Anthropic API key is an equally valid direct route. Without
-            // this, a model that only reaches the picker via the names-only
-            // fallback path (e.g. a newly released model whose detailed route
-            // frame was oversized) shows an OAuth route but silently loses its
-            // API-key route even though the key works.
-            if auth.anthropic.has_api_key {
-                let (available, detail) = anthropic_api_key_route_availability(model);
-                routes.push(ModelRoute {
-                    model: model.clone(),
-                    provider: "Anthropic".to_string(),
-                    api_method: "claude-api".to_string(),
-                    available,
-                    detail,
-                    cheapness: cheapness_for_route(model, "Anthropic", "claude-api"),
-                });
-                added_any = true;
-            }
-        }
-
-        if jcode_provider_core::model_id::matches_known_model(model, ALL_OPENAI_MODELS) {
-            let availability = model_availability_for_account(model);
-            let (available, detail) = if auth.openai == AuthState::NotConfigured {
-                (false, "no credentials".to_string())
-            } else {
-                match availability.state {
-                    AccountModelAvailabilityState::Available => (true, String::new()),
-                    AccountModelAvailabilityState::Unavailable => (
-                        false,
-                        format_account_model_availability_detail(&availability)
-                            .unwrap_or_else(|| "not available".to_string()),
-                    ),
-                    AccountModelAvailabilityState::Unknown => (
-                        true,
-                        format_account_model_availability_detail(&availability)
-                            .unwrap_or_else(|| "availability unknown".to_string()),
-                    ),
-                }
-            };
-            routes.push(build_openai_oauth_route(model, available, detail));
-            added_any = true;
-        }
-
-        if auth.openrouter != AuthState::NotConfigured {
-            let catalog_lists_model = openrouter_catalog_model
-                .as_deref()
-                .and_then(openrouter::standard_catalog_lists_model);
-            match (provider_for_model(model), openrouter_cached.as_ref()) {
-                (_, Some((endpoints, _age))) => {
-                    for ep in endpoints {
-                        routes.push(build_openrouter_endpoint_route(model, ep, true, None));
-                    }
-                    added_any = true;
-                }
-                // Skip fallback routes for models the OpenRouter catalog
-                // definitively does not list (e.g. gpt-5.3-codex-spark).
-                (Some("claude"), None) if catalog_lists_model != Some(false) => {
-                    routes.push(build_openrouter_fallback_provider_route(
-                        model,
-                        openrouter_catalog_model.as_deref().unwrap_or(model),
-                        "Anthropic",
-                    ));
-                    added_any = true;
-                }
-                (Some("openai"), None) if catalog_lists_model != Some(false) => {
-                    routes.push(build_openrouter_fallback_provider_route(
-                        model,
-                        openrouter_catalog_model.as_deref().unwrap_or(model),
-                        "OpenAI",
-                    ));
-                    added_any = true;
-                }
-                _ => {}
-            }
-        }
-
-        if let Some(route) = remote_openai_compatible_route_for_model(model) {
-            routes.push(route);
-            added_any = true;
-        }
-
-        if !added_any
-            && let Some(route) =
-                remote_current_openai_compatible_route_for_model(remote_provider_name, model)
-        {
-            routes.push(route);
-            added_any = true;
-        }
-
-        if !added_any && remote_model_should_offer_copilot_route(model) && !model.contains("[1m]") {
-            routes.push(build_copilot_route(
-                model,
-                auth.copilot == AuthState::Available || remote_model_is_server_copilot_only(model),
-                String::new(),
-            ));
-            added_any = true;
-        }
-
-        if super::gemini::is_gemini_model_id(model) {
-            routes.push(ModelRoute {
-                model: model.clone(),
-                provider: "Gemini".to_string(),
-                api_method: "code-assist-oauth".to_string(),
-                available: auth.gemini == AuthState::Available,
-                detail: String::new(),
-                cheapness: None,
-            });
-            added_any = true;
-        }
-
-        if !added_any {
-            routes.push(ModelRoute {
-                model: model.clone(),
-                provider: "unknown".to_string(),
-                api_method: "unknown".to_string(),
-                available: false,
-                detail: "no matching configured provider route".to_string(),
-                cheapness: None,
-            });
-        }
-    }
-    routes
-}
-
-pub fn remote_model_routes_lightweight_fallback(
-    remote_provider_name: Option<&str>,
-    remote_available_entries: &[String],
-    current_model: &str,
-) -> Vec<ModelRoute> {
-    let is_jcode_subscription = remote_provider_name.is_some_and(|name| {
-        name.eq_ignore_ascii_case(crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME)
-    });
-    let provider = remote_provider_name
-        .map(str::to_string)
-        .unwrap_or_else(|| "remote".to_string());
-    let mut routes = Vec::new();
-    for model in remote_available_entries {
-        if !is_listable_model_name(model) {
-            continue;
-        }
-        routes.push(ModelRoute {
-            model: model.clone(),
-            provider: provider.clone(),
-            api_method: if is_jcode_subscription {
-                crate::subscription_catalog::JCODE_ROUTE_API_METHOD.to_string()
-            } else {
-                "remote-catalog".to_string()
-            },
-            available: true,
-            detail: if is_jcode_subscription {
-                "jcode subscription routing · managed server-side".to_string()
-            } else {
-                "refreshing route details…".to_string()
-            },
-            cheapness: None,
-        });
-    }
-
-    if routes.is_empty() && !current_model.is_empty() && current_model != "unknown" {
-        routes.push(ModelRoute {
-            model: current_model.to_string(),
-            provider,
-            api_method: "current".to_string(),
-            available: true,
-            detail: "refreshing model catalog…".to_string(),
-            cheapness: None,
-        });
-    }
-
-    routes
-}
-
-pub fn remote_current_openai_compatible_route_for_model(
-    remote_provider_name: Option<&str>,
-    model: &str,
-) -> Option<ModelRoute> {
-    if model.trim().is_empty() || (!model.contains('/') && provider_for_model(model).is_some()) {
-        return None;
-    }
-
-    let provider_name = remote_provider_name?.trim();
-    let profile_id =
-        crate::provider_catalog::openai_compatible_profile_id_for_display_name(provider_name)?;
-    let profile = crate::provider_catalog::openai_compatible_profile_by_id(profile_id)?;
-    if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
-        return None;
-    }
-    let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-    if model.contains('/')
-        && !remote_openai_compatible_profile_models(&resolved, profile)
-            .iter()
-            .any(|candidate| candidate.0 == model)
-    {
-        return None;
-    }
-
-    Some(ModelRoute {
-        model: model.to_string(),
-        provider: resolved.display_name,
-        api_method: format!("openai-compatible:{}", resolved.id),
-        available: true,
-        detail: resolved.api_base,
-        cheapness: None,
-    })
-}
-
-pub fn remote_model_should_offer_copilot_route(model: &str) -> bool {
-    remote_openai_compatible_route_for_model(model).is_none()
-        && (remote_model_is_server_copilot_only(model)
-            || super::copilot::is_known_display_model(model))
-}
-
-pub fn remote_openai_compatible_route_for_model(model: &str) -> Option<ModelRoute> {
-    for profile in crate::provider_catalog::openai_compatible_profiles()
-        .iter()
-        .copied()
-    {
-        if !crate::provider_catalog::openai_compatible_profile_is_configured(profile) {
-            continue;
-        }
-        let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-        let Some(from_live_catalog) = remote_openai_compatible_profile_models(&resolved, profile)
-            .iter()
-            .find_map(|candidate| (candidate.0 == model).then_some(candidate.1))
-        else {
-            continue;
-        };
-        let detail = if from_live_catalog {
-            resolved.api_base.clone()
-        } else if resolved.api_base.trim().is_empty() {
-            "fallback: static provider model list".to_string()
-        } else {
-            format!(
-                "{}; fallback: static provider model list",
-                resolved.api_base
-            )
-        };
-        return Some(ModelRoute {
-            model: model.to_string(),
-            provider: resolved.display_name,
-            api_method: format!("openai-compatible:{}", resolved.id),
-            available: true,
-            detail,
-            cheapness: None,
-        });
-    }
-    named_provider_profile_route_for_model(model)
-}
-
-/// Route for `model` when it belongs to a user-defined `[providers.<name>]`
-/// profile from config.toml.
-///
-/// Built-in OpenAI-compatible profiles are handled above; without this, a
-/// bare model id from a custom profile (e.g. a local MLX server) matches no
-/// known provider and falls through to the Copilot heuristic, which then
-/// labels it `Copilot` and builds a `copilot:<model>` id that no runtime can
-/// resolve (issue #694).
-fn named_provider_profile_route_for_model(model: &str) -> Option<ModelRoute> {
-    named_provider_profile_route_for_model_in(model, &crate::config::config().providers)
-}
-
-fn named_provider_profile_route_for_model_in(
-    model: &str,
-    providers: &std::collections::BTreeMap<String, crate::config::NamedProviderConfig>,
-) -> Option<ModelRoute> {
-    let model = model.trim();
-    if model.is_empty() {
-        return None;
-    }
-    for (profile_name, profile_config) in providers {
-        if !named_provider_profile_routes(profile_name, profile_config)
-            .iter()
-            .any(|route| route.model == model)
-        {
-            continue;
-        }
-        let detail = if profile_config.base_url.trim().is_empty() {
-            "configured provider profile".to_string()
-        } else {
-            profile_config.base_url.trim().to_string()
-        };
-        return Some(ModelRoute {
-            model: model.to_string(),
-            provider: profile_name.clone(),
-            api_method: format!("openai-compatible:{}", profile_name),
-            available: true,
-            detail,
-            cheapness: None,
-        });
-    }
-    None
-}
-
-fn remote_openai_compatible_profile_models(
-    resolved: &crate::provider_catalog::ResolvedOpenAiCompatibleProfile,
-    profile: crate::provider_catalog::OpenAiCompatibleProfile,
-) -> Vec<(String, bool)> {
-    let mut models = Vec::new();
-    let mut push = |model: String, from_live_catalog: bool| {
-        let model = model.trim().to_string();
-        if !model.is_empty() && !models.iter().any(|(existing, _)| existing == &model) {
-            models.push((model, from_live_catalog));
-        }
-    };
-
-    if let Some(cache) =
-        jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)
-    {
-        let source_matches = cache
-            .source_api_base
-            .as_deref()
-            .and_then(crate::provider_catalog::normalize_api_base)
-            == crate::provider_catalog::normalize_api_base(&resolved.api_base);
-        if source_matches {
-            for model in cache.models {
-                push(model.id, true);
-            }
-        }
-    }
-
-    for model in crate::provider_catalog::openai_compatible_profile_static_models(profile) {
-        push(model, false);
-    }
-
-    models
-}
-
-pub fn remote_model_is_server_copilot_only(model: &str) -> bool {
-    !model.is_empty()
-        && !model.contains('/')
-        && remote_openai_compatible_route_for_model(model).is_none()
-        && !matches!(
-            provider_for_model(model),
-            Some("claude" | "openai" | "gemini" | "cursor")
-        )
-}
-
+#[path = "catalog_remote_routes.rs"]
+mod remote;
+pub use remote::*;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::auth::{AuthState, ProviderAuth};
-
-    struct EnvGuard {
-        vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
-        _temp: tempfile::TempDir,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl EnvGuard {
-        fn new() -> Self {
-            let lock = crate::storage::lock_test_env();
-            let temp = tempfile::tempdir().expect("tempdir");
-            let vars = vec![
-                ("JCODE_HOME", std::env::var_os("JCODE_HOME")),
-                ("OPENCODE_API_KEY", std::env::var_os("OPENCODE_API_KEY")),
-            ];
-            crate::env::set_var("JCODE_HOME", temp.path());
-            crate::env::set_var("OPENCODE_API_KEY", "sk-test-opencode");
-            Self {
-                vars,
-                _temp: temp,
-                _lock: lock,
-            }
-        }
-
-        fn save_opencode_cache(&self, source_api_base: &str, model_ids: &[&str]) {
-            let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
-            let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
-            std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-            let cache = jcode_provider_openrouter::DiskCache {
-                cached_at: jcode_provider_openrouter::current_unix_secs()
-                    .expect("current unix time"),
-                source_api_base: Some(source_api_base.to_string()),
-                models: model_ids
-                    .iter()
-                    .map(|id| jcode_provider_openrouter::ModelInfo {
-                        id: (*id).to_string(),
-                        name: String::new(),
-                        context_length: None,
-                        pricing: jcode_provider_openrouter::ModelPricing::default(),
-                        created: None,
-                    })
-                    .collect(),
-            };
-            std::fs::write(
-                cache_dir.join("opencode_models.json"),
-                serde_json::to_string(&cache).expect("serialize cache"),
-            )
-            .expect("write cache");
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.vars.drain(..) {
-                if let Some(value) = value {
-                    crate::env::set_var(key, value);
-                } else {
-                    crate::env::remove_var(key);
-                }
-            }
-        }
-    }
-
-    /// Issue #694: a bare model id from a user-defined `[providers.<name>]`
-    /// profile must resolve to that profile, not fall through to the Copilot
-    /// heuristic (which mislabels it and builds an unresolvable `copilot:` id).
-    #[test]
-    fn named_provider_profile_model_routes_to_its_own_profile() {
-        let mut providers = std::collections::BTreeMap::new();
-        providers.insert(
-            "omlx".to_string(),
-            crate::config::NamedProviderConfig {
-                base_url: "http://127.0.0.1:18000/v1".to_string(),
-                default_model: Some("KAT-Coder-V2.5-Dev-OptiQ-4bit".to_string()),
-                ..Default::default()
-            },
-        );
-
-        let route =
-            named_provider_profile_route_for_model_in("KAT-Coder-V2.5-Dev-OptiQ-4bit", &providers)
-                .expect("custom profile model must resolve to its profile");
-        assert_eq!(route.provider, "omlx");
-        assert_eq!(route.api_method, "openai-compatible:omlx");
-        assert_eq!(route.detail, "http://127.0.0.1:18000/v1");
-        assert!(!route.api_method.starts_with("copilot"));
-        assert!(matches!(
-            route.api_method_kind(),
-            jcode_provider_core::ModelRouteApiMethod::OpenAiCompatible { .. }
-        ));
-    }
-
-    #[test]
-    fn named_anthropic_profile_preserves_profile_identity_in_picker_switch() {
-        let mut providers = std::collections::BTreeMap::new();
-        providers.insert(
-            "corp-claude".to_string(),
-            crate::config::NamedProviderConfig {
-                provider_type: crate::config::NamedProviderType::AnthropicCompatible,
-                base_url: "https://gateway.example/anthropic/v1".to_string(),
-                default_model: Some("claude-custom".to_string()),
-                ..Default::default()
-            },
-        );
-
-        let route = named_provider_profile_route_for_model_in("claude-custom", &providers)
-            .expect("Anthropic-compatible model must resolve to its profile");
-        assert_eq!(route.provider, "corp-claude");
-        assert_eq!(route.api_method, "openai-compatible:corp-claude");
-        assert_eq!(
-            MultiProvider::model_switch_request_for_session_route(
-                &route.model,
-                Some(&route.provider),
-                Some(&route.api_method),
-            ),
-            "corp-claude:claude-custom"
-        );
-    }
-
-    #[test]
-    fn unknown_model_does_not_match_named_provider_profiles() {
-        let mut providers = std::collections::BTreeMap::new();
-        providers.insert(
-            "omlx".to_string(),
-            crate::config::NamedProviderConfig {
-                base_url: "http://127.0.0.1:18000/v1".to_string(),
-                default_model: Some("KAT-Coder-V2.5-Dev-OptiQ-4bit".to_string()),
-                ..Default::default()
-            },
-        );
-
-        assert!(
-            named_provider_profile_route_for_model_in("some-other-model", &providers).is_none()
-        );
-        assert!(named_provider_profile_route_for_model_in("", &providers).is_none());
-    }
-
-    #[test]
-    fn simplified_anthropic_routes_preserve_oauth_vs_api_key_state_space() {
-        for (has_oauth, has_api_key, expected_methods) in [
-            (true, false, vec!["claude-oauth"]),
-            (false, true, vec!["claude-api"]),
-            (true, true, vec!["claude-oauth", "claude-api"]),
-            (false, false, vec!["claude-oauth"]),
-        ] {
-            let auth = AuthStatus {
-                anthropic: ProviderAuth {
-                    state: if has_oauth || has_api_key {
-                        AuthState::Available
-                    } else {
-                        AuthState::NotConfigured
-                    },
-                    has_oauth,
-                    oauth_state: if has_oauth {
-                        AuthState::Available
-                    } else {
-                        AuthState::NotConfigured
-                    },
-                    has_api_key,
-                },
-                ..AuthStatus::default()
-            };
-            let mut routes = Vec::new();
-
-            append_simplified_anthropic_model_routes(
-                &mut routes,
-                "claude-opus-4-6".to_string(),
-                &auth,
-            );
-
-            let methods = routes
-                .iter()
-                .map(|route| route.api_method.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                methods, expected_methods,
-                "oauth={has_oauth} api={has_api_key}"
-            );
-            assert!(routes.iter().all(|route| route.provider == "Anthropic"));
-            assert_eq!(
-                routes.iter().all(|route| route.available),
-                has_oauth || has_api_key
-            );
-        }
-    }
-
-    /// Issue #694 through the real path a user hits: a custom
-    /// `[providers.<name>]` profile in config.toml. The picker must route the
-    /// model to that profile, and must not offer it a Copilot route.
-    #[test]
-    fn custom_config_profile_model_is_routed_and_not_offered_a_copilot_route() {
-        let _guard = EnvGuard::new();
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
-        std::fs::write(
-            std::path::PathBuf::from(jcode_home).join("config.toml"),
-            "[providers.omlx]\ntype = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:18000/v1\"\ndefault_model = \"KAT-Coder-V2.5-Dev-OptiQ-4bit\"\n",
-        )
-        .expect("write config.toml");
-        crate::config::invalidate_config_cache();
-
-        let model = "KAT-Coder-V2.5-Dev-OptiQ-4bit";
-        let route = remote_openai_compatible_route_for_model(model)
-            .expect("custom config profile model must be routed to its profile");
-        assert_eq!(route.provider, "omlx");
-        assert_eq!(route.api_method, "openai-compatible:omlx");
-        assert!(
-            !remote_model_should_offer_copilot_route(model),
-            "a custom profile's model must never be offered a Copilot route"
-        );
-
-        // The full fallback builder (what the picker renders) agrees.
-        let routes = remote_model_routes_fallback(Some("omlx"), &[model.to_string()]);
-        assert!(
-            routes
-                .iter()
-                .all(|route| !route.api_method.contains("copilot")),
-            "picker routes must not contain a copilot route: {routes:?}"
-        );
-        assert!(
-            routes
-                .iter()
-                .any(|route| route.api_method == "openai-compatible:omlx"),
-            "picker routes must include the profile route: {routes:?}"
-        );
-    }
-
-    /// Issue #694 across both route sources. The picker is fed either by the
-    /// server-built catalog (named profile routes) or, before that frame
-    /// arrives, by the client-side fallback. Neither may attach a Copilot
-    /// route to a custom profile model, otherwise the label flickers to
-    /// Copilot and the selected id becomes a copilot-prefixed id.
-    #[test]
-    fn custom_config_profile_model_never_gets_a_copilot_route_from_either_source() {
-        let _guard = EnvGuard::new();
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
-        std::fs::write(
-            std::path::PathBuf::from(jcode_home).join("config.toml"),
-            "[providers.omlx]\ntype = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:18000/v1\"\ndefault_model = \"KAT-Coder-V2.5-Dev-OptiQ-4bit\"\n",
-        )
-        .expect("write config.toml");
-        crate::config::invalidate_config_cache();
-
-        let model = "KAT-Coder-V2.5-Dev-OptiQ-4bit";
-
-        // Source 1: the named-profile routes the server contributes.
-        let named = named_provider_profile_routes(
-            "omlx",
-            crate::config::config()
-                .providers
-                .get("omlx")
-                .expect("omlx profile"),
-        );
-        assert!(
-            named
-                .iter()
-                .any(|route| route.model == model && route.api_method == "openai-compatible:omlx"),
-            "server catalog must offer the profile route: {named:?}"
-        );
-
-        // Source 2: the client-side fallback, including the lightweight
-        // variant used while route details are still refreshing.
-        for routes in [
-            remote_model_routes_fallback(Some("omlx"), &[model.to_string()]),
-            remote_model_routes_lightweight_fallback(Some("omlx"), &[model.to_string()], model),
-        ] {
-            assert!(!routes.is_empty(), "fallback must offer the model");
-            assert!(
-                routes.iter().all(|route| {
-                    !route.api_method.contains("copilot") && route.provider != "Copilot"
-                }),
-                "no source may attach a Copilot route: {routes:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn remote_compatible_route_uses_live_cache_and_does_not_mark_fallback() {
-        let guard = EnvGuard::new();
-        guard.save_opencode_cache("https://opencode.ai/zen/v1", &["qwen3.6-plus"]);
-
-        let route = remote_openai_compatible_route_for_model("qwen3.6-plus")
-            .expect("live-cache-only OpenCode model should be routed");
-
-        assert_eq!(route.provider, "OpenCode Zen");
-        assert_eq!(route.api_method, "openai-compatible:opencode");
-        assert_eq!(route.detail, "https://opencode.ai/zen/v1");
-        assert!(!route.detail.contains("fallback"));
-    }
-
-    #[test]
-    fn slash_model_fallback_prefers_matching_compatible_profile() {
-        let guard = EnvGuard::new();
-        let model = "vendouple/gpt-5.6-sol";
-        guard.save_opencode_cache("https://opencode.ai/zen/v1", &[model]);
-
-        let routes = remote_model_routes_fallback(Some("OpenCode Zen"), &[model.to_string()]);
-
-        assert_eq!(routes.len(), 1, "unexpected fallback routes: {routes:?}");
-        assert_eq!(routes[0].provider, "OpenCode Zen");
-        assert_eq!(routes[0].api_method, "openai-compatible:opencode");
-        assert!(routes[0].available);
-    }
-
-    #[test]
-    fn current_compatible_profile_accepts_only_cataloged_slash_models() {
-        let guard = EnvGuard::new();
-        let model = "vendouple/gpt-5.6-sol";
-        guard.save_opencode_cache("https://opencode.ai/zen/v1", &[model]);
-
-        let route = remote_current_openai_compatible_route_for_model(Some("OpenCode Zen"), model)
-            .expect("cataloged slash model should use the current compatible profile");
-        assert_eq!(route.api_method, "openai-compatible:opencode");
-        assert!(
-            remote_current_openai_compatible_route_for_model(Some("OpenCode Zen"), "unknown/model")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn remote_compatible_route_marks_static_model_list_fallback() {
-        let _guard = EnvGuard::new();
-
-        let route = remote_openai_compatible_route_for_model("glm-4.7")
-            .expect("static OpenCode fallback model should be routed");
-
-        assert_eq!(route.provider, "OpenCode Zen");
-        assert!(
-            route
-                .detail
-                .contains("fallback: static provider model list")
-        );
-    }
-
-    #[test]
-    fn remote_compatible_route_ignores_live_cache_from_wrong_api_base() {
-        let guard = EnvGuard::new();
-        guard.save_opencode_cache("https://wrong.example.test/v1", &["qwen3.6-plus"]);
-
-        assert!(remote_openai_compatible_route_for_model("qwen3.6-plus").is_none());
-    }
-
-    fn save_openrouter_catalog_cache(model_ids: &[&str]) {
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("JCODE_HOME set");
-        let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
-        std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-        let cache = jcode_provider_openrouter::DiskCache {
-            cached_at: jcode_provider_openrouter::current_unix_secs().expect("current unix time"),
-            source_api_base: None,
-            models: model_ids
-                .iter()
-                .map(|id| jcode_provider_openrouter::ModelInfo {
-                    id: (*id).to_string(),
-                    name: String::new(),
-                    context_length: None,
-                    pricing: jcode_provider_openrouter::ModelPricing::default(),
-                    created: None,
-                })
-                .collect(),
-        };
-        std::fs::write(
-            cache_dir.join("openrouter_models.json"),
-            serde_json::to_string(&cache).expect("serialize cache"),
-        )
-        .expect("write cache");
-    }
-
-    /// OpenRouter alternative routes must not be fabricated for models the
-    /// OpenRouter catalog definitively does not list (e.g. the
-    /// ChatGPT-exclusive `gpt-5.3-codex-spark`), while staying optimistic
-    /// when no catalog cache exists yet.
-    #[test]
-    fn openrouter_alternative_routes_skip_models_absent_from_catalog() {
-        let _guard = EnvGuard::new();
-
-        // No catalog cache: optimistic, spark gets a fallback route.
-        let mut routes = Vec::new();
-        let mut stats = OpenRouterRouteStats::default();
-        append_openrouter_alternative_routes(&mut routes, &mut stats);
-        assert!(
-            routes
-                .iter()
-                .any(|r| r.model == "gpt-5.3-codex-spark" && r.api_method == "openrouter"),
-            "without a catalog cache the fallback route stays optimistic"
-        );
-
-        // Fresh catalog listing codex but not spark: spark route is dropped.
-        save_openrouter_catalog_cache(&["openai/gpt-5.3-codex", "openai/gpt-5.5"]);
-        let mut routes = Vec::new();
-        let mut stats = OpenRouterRouteStats::default();
-        append_openrouter_alternative_routes(&mut routes, &mut stats);
-        assert!(
-            !routes
-                .iter()
-                .any(|r| r.model == "gpt-5.3-codex-spark" && r.api_method == "openrouter"),
-            "catalog-confirmed-absent model must not get an OpenRouter fallback route"
-        );
-        assert!(
-            routes
-                .iter()
-                .any(|r| r.model == "gpt-5.3-codex" && r.api_method == "openrouter"),
-            "catalog-listed model keeps its OpenRouter fallback route"
-        );
-    }
-}
+#[path = "catalog_routes_tests.rs"]
+mod tests;

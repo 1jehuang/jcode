@@ -11,35 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const WEBSOCKET_FALLBACK_NOTICE: &str = "falling back from websockets to https transport";
 static FALLBACK_TOOL_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
-static RECOVERED_TEXT_WRAPPED_TOOL_CALLS: AtomicU64 = AtomicU64::new(0);
 static NORMALIZED_NULL_TOOL_ARGUMENTS: AtomicU64 = AtomicU64::new(0);
 
-fn truncated_stream_payload_context(data: &str) -> String {
-    jcode_core::util::truncate_str(&data.trim().replace("\n", "\\n"), 240).to_string()
-}
-
-fn is_structured_response_event(data: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
-        return false;
-    };
-    let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
-        return false;
-    };
-    kind.starts_with("response.") || kind == "error"
-}
-
-fn is_websocket_fallback_notice(data: &str) -> bool {
-    // The proxy injects the fallback notice as a plain-text control frame, not a
-    // structured Responses API event. A legitimate `response.*`/`error` event can
-    // contain this phrase in model output or tool-call arguments and must still be
-    // parsed normally.
-    if is_structured_response_event(data) {
-        return false;
-    }
-    data.to_lowercase().contains(WEBSOCKET_FALLBACK_NOTICE)
-}
+use crate::websocket_health::{is_structured_response_event, is_websocket_fallback_notice};
 
 fn extract_error_with_retry(
     response: &Option<Value>,
@@ -105,116 +80,6 @@ fn extract_error_with_retry(
 
     (message, retry_after)
 }
-pub fn parse_text_wrapped_tool_call(text: &str) -> Option<(String, String, String, String)> {
-    let marker = "to=functions.";
-    let marker_idx = text.find(marker)?;
-    let after_marker = &text[marker_idx + marker.len()..];
-
-    let mut tool_name_end = 0usize;
-    for (idx, ch) in after_marker.char_indices() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            tool_name_end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    if tool_name_end == 0 {
-        return None;
-    }
-
-    let tool_name = after_marker[..tool_name_end].to_string();
-    let remaining = &after_marker[tool_name_end..];
-    let mut fallback: Option<(String, String, String, String)> = None;
-    for (brace_idx, ch) in remaining.char_indices() {
-        if ch != '{' {
-            continue;
-        }
-        let slice = &remaining[brace_idx..];
-        let mut stream = serde_json::Deserializer::from_str(slice).into_iter::<Value>();
-        let parsed = match stream.next() {
-            Some(Ok(value)) => value,
-            Some(Err(_)) => continue,
-            None => continue,
-        };
-        let consumed = stream.byte_offset();
-        if !parsed.is_object() {
-            continue;
-        }
-
-        let prefix = text[..marker_idx].trim_end().to_string();
-        let suffix = remaining[brace_idx + consumed..].trim().to_string();
-        let args = serde_json::to_string(&parsed).ok()?;
-        if suffix.is_empty() {
-            return Some((prefix, tool_name.clone(), args, suffix));
-        }
-        if fallback.is_none() {
-            fallback = Some((prefix, tool_name.clone(), args, suffix));
-        }
-    }
-
-    fallback
-}
-
-fn stream_text_or_recovered_tool_call(
-    text: &str,
-    pending: &mut VecDeque<StreamEvent>,
-) -> Option<StreamEvent> {
-    if text.is_empty() {
-        return None;
-    }
-
-    if let Some((prefix, tool_name, arguments, suffix)) = parse_text_wrapped_tool_call(text) {
-        let total = RECOVERED_TEXT_WRAPPED_TOOL_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
-        jcode_logging::warn(&format!(
-            "[openai] Recovered text-wrapped tool call for '{}' (total={})",
-            tool_name, total
-        ));
-        let suffix = sanitize_recovered_tool_suffix(&suffix);
-        if !prefix.is_empty() {
-            pending.push_back(StreamEvent::TextDelta(prefix));
-        }
-        pending.push_back(StreamEvent::ToolUseStart {
-            id: format!(
-                "fallback_text_call_{}",
-                FALLBACK_TOOL_CALL_COUNTER.fetch_add(1, Ordering::Relaxed)
-            ),
-            name: tool_name,
-        });
-        pending.push_back(StreamEvent::ToolInputDelta(arguments));
-        pending.push_back(StreamEvent::ToolUseEnd);
-        if !suffix.is_empty() {
-            pending.push_back(StreamEvent::TextDelta(suffix));
-        }
-        return pending.pop_front();
-    }
-
-    Some(StreamEvent::TextDelta(text.to_string()))
-}
-
-fn sanitize_recovered_tool_suffix(suffix: &str) -> String {
-    let trimmed = suffix.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let normalized = trimmed.trim_start_matches('"');
-
-    if normalized.starts_with(",\"item_id\"")
-        || normalized.starts_with(",\"output_index\"")
-        || normalized.starts_with(",\"sequence_number\"")
-        || normalized.starts_with(",\"call_id\"")
-        || normalized.starts_with(",\"type\":\"response.")
-        || (normalized.starts_with(',')
-            && normalized.contains("\"item_id\"")
-            && (normalized.contains("\"output_index\"")
-                || normalized.contains("\"sequence_number\"")))
-    {
-        return String::new();
-    }
-
-    suffix.to_string()
-}
-
 #[derive(Deserialize, Debug)]
 struct ResponseSseEvent {
     #[serde(rename = "type")]
@@ -222,18 +87,28 @@ struct ResponseSseEvent {
     item: Option<Value>,
     delta: Option<String>,
     item_id: Option<String>,
+    output_index: Option<u64>,
+    summary_index: Option<u64>,
     call_id: Option<String>,
     name: Option<String>,
     arguments: Option<String>,
+    input: Option<String>,
     response: Option<Value>,
     error: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct StreamingToolCallState {
+    identities: HashSet<String>,
+    fallback_id: String,
     call_id: Option<String>,
     name: Option<String>,
     arguments: String,
+    emitted_id: Option<String>,
+    started: bool,
+    emitted_arguments: usize,
+    complete: bool,
+    order: usize,
 }
 
 fn normalize_openai_tool_arguments(raw_arguments: String) -> String {
@@ -253,41 +128,175 @@ fn normalize_openai_tool_arguments(raw_arguments: String) -> String {
 fn streaming_tool_item_id(item: &Value) -> Option<String> {
     item.get("id")
         .and_then(|v| v.as_str())
-        .or_else(|| item.get("item_id").and_then(|v| v.as_str()))
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            item.get("item_id")
+                .and_then(|v| v.as_str())
+                .filter(|id| !id.trim().is_empty())
+        })
         .map(|id| id.to_string())
 }
 
-fn stream_tool_call_from_state(
-    item_id: Option<String>,
-    mut state: StreamingToolCallState,
-    pending: &mut VecDeque<StreamEvent>,
-) -> Option<StreamEvent> {
-    let tool_name = state.name.take().filter(|name| !name.is_empty())?;
-    let raw_call_id = state
-        .call_id
-        .take()
-        .filter(|id| !id.is_empty())
-        .or(item_id)
-        .unwrap_or_else(|| {
+fn tool_call_state<'a>(
+    calls: &'a mut HashMap<String, StreamingToolCallState>,
+    completed: &mut HashSet<String>,
+    output_index: Option<u64>,
+    item_id: Option<&str>,
+    call_id: Option<&str>,
+) -> Option<&'a mut StreamingToolCallState> {
+    let item_id = item_id.filter(|id| !id.trim().is_empty());
+    let call_id = call_id.filter(|id| !id.trim().is_empty());
+    // Some Responses-compatible providers regenerate item IDs on every event.
+    // output_index is stable even on argument deltas without a call_id. Keep
+    // aliases so item-only/call-only snapshots still find the same call.
+    // Keep raw item IDs for callers of the public parser's completed-item set,
+    // and namespace synthetic identities away from ordinary provider IDs.
+    let identities: Vec<String> = output_index
+        .map(|index| format!("\0output:{index}"))
+        .into_iter()
+        .chain(item_id.map(str::to_string))
+        .chain(call_id.map(|id| format!("\0call:{id}")))
+        .collect();
+    if identities.iter().any(|id| completed.contains(id)) {
+        completed.extend(identities);
+        return None;
+    }
+    let key = identities
+        .iter()
+        .find_map(|identity| {
+            calls
+                .iter()
+                .find_map(|(key, state)| state.identities.contains(identity).then(|| key.clone()))
+        })
+        .or_else(|| identities.first().cloned())?;
+    let order = calls.values().map(|state| state.order).max().unwrap_or(0) + 1;
+    let state = calls.entry(key).or_insert_with(|| StreamingToolCallState {
+        order,
+        fallback_id: item_id.or(call_id).map(str::to_string).unwrap_or_else(|| {
             format!(
-                "fallback_text_call_{}",
+                "fallback_call_{}",
                 FALLBACK_TOOL_CALL_COUNTER.fetch_add(1, Ordering::Relaxed)
             )
-        });
-    let call_id = sanitize_tool_id(&raw_call_id);
-    let arguments = normalize_openai_tool_arguments(if state.arguments.is_empty() {
-        "{}".to_string()
-    } else {
-        state.arguments
+        }),
+        ..Default::default()
     });
+    state.identities.extend(identities);
+    Some(state)
+}
 
-    pending.push_back(StreamEvent::ToolUseStart {
-        id: call_id,
-        name: tool_name,
-    });
-    pending.push_back(StreamEvent::ToolInputDelta(arguments));
-    pending.push_back(StreamEvent::ToolUseEnd);
+fn update_tool_call_from_item(
+    state: &mut StreamingToolCallState,
+    item: &Value,
+    complete: bool,
+) -> bool {
+    if let Some(id) = item
+        .get("call_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    {
+        state.call_id = Some(id.to_string());
+    }
+    if let Some(name) = item.get("name").and_then(Value::as_str) {
+        state.name = Some(name.to_string());
+    }
+    let arguments = item
+        .get("arguments")
+        .or_else(|| item.get("input"))
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| value.to_string())
+        });
+    if complete {
+        complete_tool_arguments(state, arguments)
+    } else {
+        if state.arguments.is_empty() {
+            state.arguments = arguments.unwrap_or_default();
+        }
+        true
+    }
+}
+
+fn inconsistent_tool_arguments() -> Option<StreamEvent> {
+    Some(StreamEvent::Error {
+        message: "OpenAI tool argument snapshot differs from streamed arguments".to_string(),
+        retry_after_secs: None,
+    })
+}
+
+fn stream_tool_calls(
+    calls: &mut HashMap<String, StreamingToolCallState>,
+    completed: &mut HashSet<String>,
+    pending: &mut VecDeque<StreamEvent>,
+) -> Option<StreamEvent> {
+    // Keyed events let every named call advance independently, even when an
+    // earlier call has not supplied any arguments yet.
+    let mut ready: Vec<_> = calls
+        .iter()
+        .filter(|(_, state)| {
+            state.started || state.name.as_ref().is_some_and(|name| !name.is_empty())
+        })
+        .map(|(id, state)| (state.order, id.clone()))
+        .collect();
+    ready.sort_by_key(|(order, _)| *order);
+    for (_, item_id) in ready {
+        let state = calls.get_mut(&item_id).expect("selected tool call");
+        let id = state
+            .emitted_id
+            .get_or_insert_with(|| {
+                sanitize_tool_id(
+                    state
+                        .call_id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty())
+                        .unwrap_or(&state.fallback_id),
+                )
+            })
+            .clone();
+        if !state.started {
+            pending.push_back(StreamEvent::ToolUseStart {
+                id: id.clone(),
+                name: state.name.clone().expect("named tool call"),
+            });
+            state.started = true;
+        }
+        if state.complete {
+            state.arguments = normalize_openai_tool_arguments(std::mem::take(&mut state.arguments));
+        }
+        // Hold only a possible empty/null value until it can be normalized.
+        // Ordinary JSON fragments flow through without waiting for valid JSON.
+        if state.complete || !"null".starts_with(state.arguments.trim()) {
+            let delta = &state.arguments[state.emitted_arguments..];
+            if !delta.is_empty() {
+                pending.push_back(StreamEvent::ToolInputDeltaFor {
+                    id: id.clone(),
+                    delta: delta.to_string(),
+                });
+                state.emitted_arguments = state.arguments.len();
+            }
+        }
+        if !state.complete {
+            continue;
+        }
+        pending.push_back(StreamEvent::ToolUseEndFor { id });
+        let state = calls.remove(&item_id).expect("completed tool call");
+        completed.extend(state.identities);
+    }
     pending.pop_front()
+}
+
+fn complete_tool_arguments(state: &mut StreamingToolCallState, arguments: Option<String>) -> bool {
+    if let Some(arguments) = arguments {
+        // A done snapshot normally repeats the deltas. Only its unseen suffix
+        // may be appended, otherwise the consumer would parse duplicated JSON.
+        if !arguments.starts_with(&state.arguments[..state.emitted_arguments]) {
+            return false;
+        }
+        state.arguments = arguments;
+    }
+    state.complete = true;
+    true
 }
 
 pub fn parse_openai_response_event(
@@ -298,12 +307,42 @@ pub fn parse_openai_response_event(
     completed_tool_items: &mut HashSet<String>,
     pending: &mut VecDeque<StreamEvent>,
 ) -> Option<StreamEvent> {
+    // Use only upstream response metadata, never the requested model alias.
+    // Keep this in the shared parser so WebSocket and HTTP transports agree.
+    let mut model = None;
+    let event = parse_openai_response_event_inner(
+        data,
+        saw_text_delta,
+        saw_thinking_delta,
+        streaming_tool_calls,
+        completed_tool_items,
+        pending,
+        &mut model,
+    );
+    if let Some(model) = model {
+        if let Some(event) = event {
+            pending.push_front(event);
+        }
+        return Some(StreamEvent::ResolvedModel { model });
+    }
+    event
+}
+
+fn parse_openai_response_event_inner(
+    data: &str,
+    saw_text_delta: &mut bool,
+    saw_thinking_delta: &mut bool,
+    streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
+    completed_tool_items: &mut HashSet<String>,
+    pending: &mut VecDeque<StreamEvent>,
+    resolved_model: &mut Option<String>,
+) -> Option<StreamEvent> {
     if data == "[DONE]" {
         return Some(StreamEvent::MessageEnd { stop_reason: None });
     }
 
     if is_websocket_fallback_notice(data) {
-        jcode_logging::warn(&format!("OpenAI stream transport notice: {}", data.trim()));
+        jcode_logging::warn("OpenAI stream transport notice (body omitted)");
         return None;
     }
 
@@ -322,19 +361,51 @@ pub fn parse_openai_response_event(
         Ok(parsed) => parsed,
         Err(error) => {
             jcode_logging::warn(&format!(
-                "OpenAI SSE JSON parse failed: {} payload={}",
-                error,
-                truncated_stream_payload_context(data)
+                "OpenAI SSE JSON parse failed: {} (payload omitted)",
+                error
             ));
             return None;
         }
     };
 
+    *resolved_model = event
+        .response
+        .as_ref()
+        .and_then(|response| response.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| !model.trim().is_empty())
+        .map(str::to_owned);
+
+    if matches!(
+        event.kind.as_str(),
+        "response.completed" | "response.incomplete"
+    ) && let Some(response) = event.response.as_ref()
+    {
+        jcode_logging::info(&format!(
+            "OPENAI_CACHE_RESPONSE: {}",
+            cache_response_evidence(response)
+        ));
+    }
+
     match event.kind.as_str() {
+        "response.created" => {
+            return event.response.as_ref().and_then(extract_service_tier);
+        }
         "response.output_text.delta" => {
             if let Some(delta) = event.delta {
                 *saw_text_delta = true;
-                return stream_text_or_recovered_tool_call(&delta, pending);
+                // Text is data, even when it quotes a tool-call example. Only
+                // structured function/custom-tool events may start a tool call.
+                return (!delta.is_empty()).then_some(StreamEvent::TextDelta(delta));
+            }
+        }
+        "response.reasoning_summary_part.added" => {
+            // Each summary part is a separate paragraph, not another token
+            // chunk. Preserve its boundary just as the item.done fallback's
+            // summary.join("\n") does, without splitting ordinary deltas or
+            // adding a leading blank line before the first part.
+            if event.summary_index.is_some_and(|index| index > 0) && *saw_thinking_delta {
+                return Some(StreamEvent::ThinkingDelta("\n".to_string()));
             }
         }
         "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
@@ -345,91 +416,105 @@ pub fn parse_openai_response_event(
         }
         "response.reasoning.done" | "response.output_item.added" => {
             if let Some(item) = &event.item {
+                if item.get("type").and_then(Value::as_str) == Some("web_search_call") {
+                    return Some(StreamEvent::ProviderNative {
+                        provider: jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
+                            .to_string(),
+                        item: item.clone(),
+                    });
+                }
                 if item.get("type").and_then(|v| v.as_str()) == Some("reasoning") {
                     return Some(StreamEvent::ThinkingStart);
                 }
                 if matches!(
                     item.get("type").and_then(|v| v.as_str()),
                     Some("function_call") | Some("custom_tool_call")
-                ) && let Some(item_id) = streaming_tool_item_id(item)
-                {
-                    let state = streaming_tool_calls.entry(item_id).or_default();
-                    state.call_id = item
-                        .get("call_id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .or_else(|| state.call_id.clone());
-                    state.name = item
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .or_else(|| state.name.clone());
-                    if let Some(arguments) = item
-                        .get("arguments")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| item.get("input").and_then(|v| v.as_str()))
-                    {
-                        state.arguments = arguments.to_string();
-                    } else if let Some(input) = item.get("input")
-                        && (input.is_object() || input.is_array())
-                    {
-                        state.arguments = input.to_string();
-                    }
+                ) {
+                    let state = tool_call_state(
+                        streaming_tool_calls,
+                        completed_tool_items,
+                        event.output_index,
+                        streaming_tool_item_id(item).as_deref(),
+                        item.get("call_id").and_then(Value::as_str),
+                    )?;
+                    update_tool_call_from_item(state, item, false);
+                    return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
                 }
             }
         }
-        "response.function_call_arguments.delta" => {
-            if let Some(item_id) = event.item_id {
-                let state = streaming_tool_calls.entry(item_id).or_default();
-                if let Some(call_id) = event.call_id {
-                    state.call_id = Some(call_id);
-                }
-                if let Some(name) = event.name {
-                    state.name = Some(name);
-                }
-                if let Some(delta) = event.delta {
-                    state.arguments.push_str(&delta);
-                }
+        "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
+            let state = tool_call_state(
+                streaming_tool_calls,
+                completed_tool_items,
+                event.output_index,
+                event.item_id.as_deref(),
+                event.call_id.as_deref(),
+            )?;
+            if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
+                state.call_id = Some(call_id);
             }
+            if let Some(name) = event.name {
+                state.name = Some(name);
+            }
+            if let Some(delta) = event.delta {
+                state.arguments.push_str(&delta);
+            }
+            return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
         }
-        "response.function_call_arguments.done" => {
-            if let Some(item_id) = event.item_id {
-                let mut state = streaming_tool_calls.remove(&item_id).unwrap_or_default();
-                if let Some(call_id) = event.call_id {
-                    state.call_id = Some(call_id);
-                }
-                if let Some(name) = event.name {
-                    state.name = Some(name);
-                }
-                if let Some(arguments) = event.arguments {
-                    state.arguments = arguments;
-                }
-                if let Some(tool_event) =
-                    stream_tool_call_from_state(Some(item_id.clone()), state.clone(), pending)
-                {
-                    completed_tool_items.insert(item_id);
-                    return Some(tool_event);
-                }
-                streaming_tool_calls.insert(item_id, state);
+        "response.function_call_arguments.done" | "response.custom_tool_call_input.done" => {
+            let state = tool_call_state(
+                streaming_tool_calls,
+                completed_tool_items,
+                event.output_index,
+                event.item_id.as_deref(),
+                event.call_id.as_deref(),
+            )?;
+            if let Some(call_id) = event.call_id.filter(|id| !id.trim().is_empty()) {
+                state.call_id = Some(call_id);
             }
+            if let Some(name) = event.name {
+                state.name = Some(name);
+            }
+            if !complete_tool_arguments(state, event.arguments.or(event.input)) {
+                return inconsistent_tool_arguments();
+            }
+            return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
         }
         "response.output_item.done" => {
             if let Some(item) = event.item {
-                if let Some(item_id) = streaming_tool_item_id(&item)
-                    && completed_tool_items.contains(&item_id)
-                    && matches!(
-                        item.get("type").and_then(|v| v.as_str()),
-                        Some("function_call") | Some("custom_tool_call")
-                    )
+                if matches!(
+                    item.get("type").and_then(|v| v.as_str()),
+                    Some("function_call") | Some("custom_tool_call")
+                ) && (event.output_index.is_some()
+                    || streaming_tool_item_id(&item).is_some()
+                    || item
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.trim().is_empty()))
                 {
-                    completed_tool_items.remove(&item_id);
-                    return None;
+                    let state = tool_call_state(
+                        streaming_tool_calls,
+                        completed_tool_items,
+                        event.output_index,
+                        streaming_tool_item_id(&item).as_deref(),
+                        item.get("call_id").and_then(Value::as_str),
+                    )?;
+                    if !update_tool_call_from_item(state, &item, true) {
+                        return inconsistent_tool_arguments();
+                    }
+                    return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
                 }
-                if let Some(event) =
-                    handle_openai_output_item(item, saw_text_delta, saw_thinking_delta, pending)
-                {
-                    return Some(event);
+                let is_message = item.get("type").and_then(Value::as_str) == Some("message");
+                let first =
+                    handle_openai_output_item(item, saw_text_delta, saw_thinking_delta, pending);
+                if is_message {
+                    // output_item.done, not reasoning or response.completed, is
+                    // the actual assistant-message boundary. Preserve fallback
+                    // text before the marker and reset deduplication per message.
+                    pending.push_back(StreamEvent::TextDone);
+                    *saw_text_delta = false;
                 }
+                return first.or_else(|| pending.pop_front());
             }
         }
         "response.incomplete" => {
@@ -447,6 +532,9 @@ pub fn parse_openai_response_event(
             return pending.pop_front();
         }
         "response.completed" => {
+            if let Some(tier) = event.response.as_ref().and_then(extract_service_tier) {
+                pending.push_back(tier);
+            }
             let stop_reason = event
                 .response
                 .as_ref()
@@ -461,8 +549,8 @@ pub fn parse_openai_response_event(
         }
         "response.failed" | "response.error" | "error" => {
             jcode_logging::warn(&format!(
-                "OpenAI stream error event (type={}): response={:?}, error={:?}",
-                event.kind, event.response, event.error
+                "OpenAI stream error event (type={}, body omitted)",
+                event.kind
             ));
             let (message, retry_after_secs) =
                 extract_error_with_retry(&event.response, &event.error);
@@ -475,6 +563,53 @@ pub fn parse_openai_response_event(
     }
 
     None
+}
+
+// Keep this explicitly allowlisted. Never log the response body: it can contain
+// user text, tool arguments, encrypted reasoning, and provider-private fields.
+fn cache_response_evidence(response: &Value) -> Value {
+    let identifier = |field: &str| {
+        response.get(field).and_then(Value::as_str).filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-._/".contains(&c))
+        })
+    };
+    let usage = response.get("usage");
+    let diagnostic = response.get("prompt_cache_diagnostics");
+    let allowed_diagnostic = |field: &str, allowed: &[&str]| {
+        diagnostic
+            .and_then(|value| value.get(field))
+            .and_then(Value::as_str)
+            .filter(|value| allowed.contains(value))
+            .map(str::to_owned)
+    };
+    serde_json::json!({
+        "response_id_hash": response.get("id").and_then(Value::as_str)
+            .map(|id| jcode_provider_core::fingerprint::stable_hash_json(&Value::String(id.to_owned()))),
+        "model": identifier("model"),
+        "service_tier": identifier("service_tier"),
+        "input_tokens": usage.and_then(|value| value.get("input_tokens")).and_then(Value::as_u64),
+        "cached_tokens": usage.and_then(|value| extract_input_token_detail(value, "cached_tokens")),
+        "cache_write_tokens": usage.and_then(|value| extract_input_token_detail(value, "cache_write_tokens")),
+        "diagnostic_type": allowed_diagnostic("type", &["cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"]),
+        "diagnostic_reason": allowed_diagnostic("reason", &[
+            "model_changed", "prompt_cache_key_changed", "service_tier_changed", "tools_changed",
+            "text_format_changed", "reasoning_effort_changed", "verbosity_changed", "context_compacted", "input_changed",
+        ]),
+        "comparison_reusable_tokens": diagnostic.and_then(|value| value.get("comparison_reusable_tokens")).and_then(Value::as_u64),
+        "cache_missed_tokens": diagnostic.and_then(|value| value.get("cache_missed_tokens")).and_then(Value::as_u64),
+    })
+}
+
+fn extract_service_tier(response: &Value) -> Option<StreamEvent> {
+    let tier = response.get("service_tier")?.as_str()?.trim();
+    (!tier.is_empty()).then(|| StreamEvent::ServiceTier {
+        tier: tier.to_string(),
+        requested: None,
+    })
 }
 
 fn extract_last_assistant_message_phase(response: &Value) -> Option<String> {
@@ -564,8 +699,11 @@ pub fn handle_openai_output_item(
                 id: call_id.clone(),
                 name,
             });
-            pending.push_back(StreamEvent::ToolInputDelta(arguments));
-            pending.push_back(StreamEvent::ToolUseEnd);
+            pending.push_back(StreamEvent::ToolInputDeltaFor {
+                id: call_id.clone(),
+                delta: arguments,
+            });
+            pending.push_back(StreamEvent::ToolUseEndFor { id: call_id });
             return pending.pop_front();
         }
         "image_generation_call" => {
@@ -573,11 +711,17 @@ pub fn handle_openai_output_item(
                 return Some(event);
             }
         }
+        "web_search_call" => {
+            // Hosted web search already ran on OpenAI's side. Keep the item
+            // verbatim so it is replayed in later requests.
+            return Some(StreamEvent::ProviderNative {
+                provider: jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI.to_string(),
+                item,
+            });
+        }
         "message" => {
-            if *saw_text_delta {
-                return None;
-            }
             let mut text = String::new();
+            let mut rendered = String::new();
             if let Some(content) = item.get("content").and_then(|v| v.as_array()) {
                 for entry in content {
                     let entry_type = entry.get("type").and_then(|v| v.as_str());
@@ -585,10 +729,22 @@ pub fn handle_openai_output_item(
                         && let Some(t) = entry.get("text").and_then(|v| v.as_str())
                     {
                         text.push_str(t);
+                        rendered.push_str(&crate::citations::render_annotated_text(
+                            t,
+                            entry.get("annotations"),
+                        ));
                     }
                 }
             }
-            return stream_text_or_recovered_tool_call(&text, pending);
+            if *saw_text_delta {
+                // URL annotations arrive after raw deltas. Correct only this
+                // completed message, before TextDone closes its render frame.
+                return (rendered != text).then_some(StreamEvent::TextSuffixReplace {
+                    old_text: text,
+                    new_text: rendered,
+                });
+            }
+            return (!rendered.is_empty()).then_some(StreamEvent::TextDelta(rendered));
         }
         "reasoning" => {
             let id = item
@@ -767,12 +923,15 @@ fn handle_openai_image_generation_item(
 }
 
 pub struct OpenAIResponsesStream {
+    last_transport_activity: std::time::Instant,
+    transport_bytes: u64,
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     buffer: String,
     /// Carries incomplete multi-byte UTF-8 sequences across chunk boundaries
     /// so split CJK characters are not dropped (#609).
     utf8: jcode_core::util::Utf8StreamDecoder,
     pending: VecDeque<StreamEvent>,
+    resolved_model: Option<String>,
     saw_text_delta: bool,
     saw_thinking_delta: bool,
     streaming_tool_calls: HashMap<String, StreamingToolCallState>,
@@ -782,15 +941,27 @@ pub struct OpenAIResponsesStream {
 impl OpenAIResponsesStream {
     pub fn new(stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static) -> Self {
         Self {
+            last_transport_activity: std::time::Instant::now(),
+            transport_bytes: 0,
             inner: Box::pin(stream),
             buffer: String::new(),
             utf8: jcode_core::util::Utf8StreamDecoder::new(),
             pending: VecDeque::new(),
+            resolved_model: None,
             saw_text_delta: false,
             saw_thinking_delta: false,
             streaming_tool_calls: HashMap::new(),
             completed_tool_items: HashSet::new(),
         }
+    }
+
+    /// Includes SSE comments and status events that do not produce agent events.
+    pub fn transport_idle_for(&self) -> std::time::Duration {
+        self.last_transport_activity.elapsed()
+    }
+
+    pub fn transport_bytes(&self) -> u64 {
+        self.transport_bytes
     }
 
     fn parse_next_event(&mut self) -> Option<StreamEvent> {
@@ -830,25 +1001,34 @@ impl OpenAIResponsesStream {
     }
 }
 
-fn extract_cached_input_tokens(usage: &Value) -> Option<u64> {
-    usage
-        .get("input_tokens_details")
-        .or_else(|| usage.get("prompt_tokens_details"))
-        .and_then(|details| details.get("cached_tokens"))
-        .and_then(|v| v.as_u64())
+fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
+    // Fall back per field: an empty/null Responses detail object should not
+    // hide a value reported under the compatibility prompt_tokens_details key.
+    ["input_tokens_details", "prompt_tokens_details"]
+        .iter()
+        .find_map(|key| usage.get(key)?.get(field)?.as_u64())
 }
 
-fn extract_usage_from_response(response: &Value) -> Option<StreamEvent> {
+/// Extract provider counters without converting inclusive OpenAI input totals.
+pub fn extract_usage_from_response(response: &Value) -> Option<StreamEvent> {
     let usage = response.get("usage")?;
     let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
     let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
-    let cache_read_input_tokens = extract_cached_input_tokens(usage);
-    if input_tokens.is_some() || output_tokens.is_some() || cache_read_input_tokens.is_some() {
+    // OpenAI input_tokens is the total, including both cache-read and
+    // cache-write subsets. Do not add these details to it or infer writes from
+    // an uncached remainder: missing details mean unknown, not zero.
+    let cache_read_input_tokens = extract_input_token_detail(usage, "cached_tokens");
+    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens");
+    if input_tokens.is_some()
+        || output_tokens.is_some()
+        || cache_read_input_tokens.is_some()
+        || cache_creation_input_tokens.is_some()
+    {
         Some(StreamEvent::TokenUsage {
             input_tokens,
             output_tokens,
             cache_read_input_tokens,
-            cache_creation_input_tokens: None,
+            cache_creation_input_tokens,
         })
     } else {
         None
@@ -861,16 +1041,26 @@ impl Stream for OpenAIResponsesStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         loop {
             if let Some(event) = self.parse_next_event() {
+                if let StreamEvent::ResolvedModel { model } = &event {
+                    if self.resolved_model.as_ref() == Some(model) {
+                        continue;
+                    }
+                    self.resolved_model = Some(model.clone());
+                }
                 return Poll::Ready(Some(Ok(event)));
             }
 
             match self.inner.as_mut().poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
+                    if !bytes.is_empty() {
+                        self.last_transport_activity = std::time::Instant::now();
+                        self.transport_bytes += bytes.len() as u64;
+                    }
                     let text = self.utf8.decode(&bytes);
                     self.buffer.push_str(&text);
                 }
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Some(Err(anyhow::anyhow!("Stream error: {}", e))));
+                    return Poll::Ready(Some(Err(anyhow::Error::new(e).context("Stream error"))));
                 }
                 Poll::Ready(None) => {
                     return Poll::Ready(None);
@@ -884,149 +1074,25 @@ impl Stream for OpenAIResponsesStream {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "stream_tests.rs"]
+mod tests;
 
-    #[test]
-    fn structured_stream_read_error_is_extracted_and_classified_as_transient() {
-        let error = serde_json::json!({
-            "type": "upstream_error",
-            "code": "stream_read_error"
-        });
+#[cfg(test)]
+#[path = "stream_benchmarks.rs"]
+mod benchmarks;
 
-        let (message, retry_after) = extract_error_with_retry(&None, &Some(error));
+#[cfg(test)]
+#[path = "resolved_model_tests.rs"]
+mod resolved_model_tests;
 
-        assert_eq!(
-            message,
-            "upstream_error (stream_read_error): OpenAI response stream error (unknown)"
-        );
-        assert_eq!(retry_after, None);
-        assert!(jcode_provider_core::is_transient_transport_error(&message));
-    }
+#[cfg(test)]
+#[path = "stream_tool_tests.rs"]
+mod stream_tool_tests;
 
-    #[test]
-    fn parse_text_wrapped_tool_call_rejects_non_object_json() {
-        let text = "prefix to=functions.read [1,2,3]";
-        let parsed = parse_text_wrapped_tool_call(text);
-        assert!(parsed.is_none());
-    }
+#[cfg(test)]
+#[path = "stream_citation_tests.rs"]
+mod stream_citation_tests;
 
-    #[test]
-    fn parse_openai_response_event_ignores_malformed_json_chunks() {
-        let mut saw_text_delta = false;
-        let mut saw_thinking_delta = false;
-        let mut streaming_tool_calls = HashMap::new();
-        let mut completed_tool_items = HashSet::new();
-        let mut pending = VecDeque::new();
-
-        let event = parse_openai_response_event(
-            "{not-json}",
-            &mut saw_text_delta,
-            &mut saw_thinking_delta,
-            &mut streaming_tool_calls,
-            &mut completed_tool_items,
-            &mut pending,
-        );
-
-        assert!(event.is_none());
-        assert!(!saw_text_delta);
-        assert!(streaming_tool_calls.is_empty());
-        assert!(completed_tool_items.is_empty());
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
-        // Regression: when the model edits source that mentions the websocket
-        // fallback phrase, that text rides along inside structured events. A
-        // `response.completed` frame containing the phrase must still produce a
-        // MessageEnd, otherwise the stream "ends before the completion marker".
-        let mut saw_text_delta = false;
-        let mut saw_thinking_delta = false;
-        let mut streaming_tool_calls = HashMap::new();
-        let mut completed_tool_items = HashSet::new();
-        let mut pending = VecDeque::new();
-
-        let payload = serde_json::json!({
-            "type": "response.completed",
-            "response": {
-                "status": "completed",
-                "output": [{
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{
-                        "type": "output_text",
-                        "text": "falling back from websockets to https transport"
-                    }]
-                }]
-            }
-        })
-        .to_string();
-
-        let event = parse_openai_response_event(
-            &payload,
-            &mut saw_text_delta,
-            &mut saw_thinking_delta,
-            &mut streaming_tool_calls,
-            &mut completed_tool_items,
-            &mut pending,
-        );
-
-        assert!(
-            matches!(event, Some(StreamEvent::MessageEnd { .. })),
-            "expected MessageEnd, got {event:?}"
-        );
-    }
-
-    #[test]
-    fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
-        let mut saw_text_delta = false;
-        let mut saw_thinking_delta = false;
-        let mut streaming_tool_calls = HashMap::new();
-        let mut completed_tool_items = HashSet::new();
-        let mut pending = VecDeque::new();
-
-        let payload = serde_json::json!({
-            "type": "response.function_call_arguments.done",
-            "item_id": "fc_1",
-            "call_id": "call_1",
-            "name": "bash",
-            "arguments": "{\"command\":\"echo falling back from websockets to https transport\"}"
-        })
-        .to_string();
-
-        let event = parse_openai_response_event(
-            &payload,
-            &mut saw_text_delta,
-            &mut saw_thinking_delta,
-            &mut streaming_tool_calls,
-            &mut completed_tool_items,
-            &mut pending,
-        );
-
-        assert!(
-            matches!(event, Some(StreamEvent::ToolUseStart { .. })),
-            "expected ToolUseStart, got {event:?}"
-        );
-    }
-
-    #[test]
-    fn plain_text_fallback_notice_is_still_dropped() {
-        let mut saw_text_delta = false;
-        let mut saw_thinking_delta = false;
-        let mut streaming_tool_calls = HashMap::new();
-        let mut completed_tool_items = HashSet::new();
-        let mut pending = VecDeque::new();
-
-        let event = parse_openai_response_event(
-            "falling back from websockets to https transport",
-            &mut saw_text_delta,
-            &mut saw_thinking_delta,
-            &mut streaming_tool_calls,
-            &mut completed_tool_items,
-            &mut pending,
-        );
-
-        assert!(event.is_none());
-    }
-}
+#[cfg(test)]
+#[path = "text_framing_tests.rs"]
+mod text_framing_tests;

@@ -30,6 +30,8 @@ SERVER COMMANDS (server: prefix or no prefix):
   cancel                   - Cancel in-flight generation (urgent interrupt)
   clear                    - Clear conversation history
   agent:info               - Get comprehensive agent internal state
+  agent:context            - Inspect assembled prompt, mode, current and locked provider tools (no inference)
+  agent:context:prepare    - Prepare/freeze actual provider tool snapshot without inference (updates tool cache)
   agent:memory             - Get process + session memory breakdown
   allocator                - Get allocator info and jemalloc stats, if available
   allocator:purge          - Release retained heap (jemalloc arena purge / glibc malloc_trim)
@@ -58,6 +60,12 @@ SERVER COMMANDS (server: prefix or no prefix):
   server:info              - Server identity, health, uptime
   swarm                    - List swarm members + status (alias: swarm:members)
   swarm:help               - Full swarm command reference
+  group_transfer:inspect:<selection JSON> - Expand full swarms + selected sessions (idle daemon)
+  group_transfer:prepare:<request JSON>   - Check expected bundle, checkpoint, fence and evict source
+  group_transfer:abort:<bundle JSON>      - Cancel pending prepare and restore prior source leases
+  group_transfer:reserve:<bundle JSON>    - Fence destination before installing incoming files
+  group_transfer:import:<bundle JSON>     - Install only selected topology, keep pending leases
+  group_transfer:check_import:<bundle JSON> - Validate destination topology without changes
   create_session                - Create headless session
   create_session:<path>         - Create session with working dir
   create_session:selfdev:<path> - Create headless self-dev session

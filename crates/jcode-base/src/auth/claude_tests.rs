@@ -8,7 +8,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
@@ -82,7 +82,31 @@ fn jcode_path_respects_jcode_home() {
 }
 
 #[test]
-fn load_auth_file_renames_existing_labels_to_animal_scheme() {
+fn sandboxed_jcode_home_is_detected_without_hiding_explicit_env_credentials() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+
+    assert!(crate::storage::running_with_sandboxed_home());
+
+    let _token = EnvVarGuard::set(
+        CLAUDE_CODE_OAUTH_TOKEN_ENV,
+        std::path::Path::new("test-token"),
+    );
+    assert!(native_credentials_present());
+}
+
+#[test]
+fn real_jcode_home_is_not_treated_as_a_sandbox() {
+    let _lock = crate::storage::lock_test_env();
+    let real_home = jcode_env::home_dir().unwrap().join(".jcode");
+    let _home = EnvVarGuard::set("JCODE_HOME", &real_home);
+
+    assert!(!crate::storage::running_with_sandboxed_home());
+}
+
+#[test]
+fn load_auth_file_preserves_existing_named_labels() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
@@ -117,9 +141,9 @@ fn load_auth_file_renames_existing_labels_to_animal_scheme() {
             .iter()
             .map(|account| account.label.as_str())
             .collect::<Vec<_>>(),
-        vec!["claude-otter", "claude-fox"]
+        vec!["personal", "work"]
     );
-    assert_eq!(auth.active_anthropic_account.as_deref(), Some("claude-fox"));
+    assert_eq!(auth.active_anthropic_account.as_deref(), Some("work"));
 }
 
 #[test]
@@ -556,13 +580,13 @@ struct EnvStringGuard {
 
 impl EnvStringGuard {
     fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, previous }
     }

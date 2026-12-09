@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginProviderAuthKind {
     OAuth,
@@ -142,10 +143,21 @@ pub struct ResolvedOpenAiCompatibleProfile {
     pub requires_api_key: bool,
 }
 
+mod api_key_detect;
 mod catalog;
+mod muse;
 
+pub use api_key_detect::{
+    AMBIGUOUS_SK_CANDIDATES, ApiKeyDetection, detect_api_key_provider, format_api_key_candidates,
+    is_api_key_login_provider, is_auto_api_key_login_alias, normalize_pasted_api_key,
+    resolve_api_key_provider_input,
+};
 pub use catalog::*;
 use catalog::{LOGIN_PROVIDERS, OPENAI_COMPAT_PROFILES};
+pub use muse::{
+    META_MUSE_LOGIN_PROVIDER, META_MUSE_PROFILE, MUSE_SUBSCRIPTION_LOGIN_PROVIDER,
+    MUSE_SUBSCRIPTION_PROFILE,
+};
 
 pub fn openai_compatible_profiles() -> &'static [OpenAiCompatibleProfile] {
     &OPENAI_COMPAT_PROFILES
@@ -278,27 +290,31 @@ fn allows_insecure_http_host(host: &str) -> bool {
         return true;
     }
 
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let raw = u32::from(v4);
-                let is_carrier_grade_nat = (raw & 0xffc0_0000) == 0x6440_0000;
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || is_carrier_grade_nat
-            }
-            std::net::IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unique_local()
-                    || v6.is_unicast_link_local()
-                    || v6.is_unspecified()
-            }
-        };
-    }
+    // Any IPv4/IPv6 literal is accepted for plaintext http. A bare address
+    // already names one machine, which is how self-hosted inference servers
+    // are reached: on the LAN (`10.15.15.53`), in a container network, or on a
+    // cloud host with a public address. Restricting the answer to RFC 1918
+    // ranges only forced those servers behind an extra https proxy.
+    ip_addr_from_host(&host_lower).is_some()
+}
 
-    false
+/// Parse a URL host as an IP literal, tolerating brackets and an IPv6 zone id
+/// (`[fe80::1%25eth0]` becomes `fe80::1`, which `IpAddr` cannot parse itself).
+pub fn ip_addr_from_host(host: &str) -> Option<std::net::IpAddr> {
+    let host = host.trim();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    // `IpAddr` rejects zone ids, so compare on the address part only.
+    #[expect(
+        clippy::manual_ok_err,
+        reason = "DNS hostnames are valid inputs but are explicitly not IP literals"
+    )]
+    match host.split('%').next()?.parse() {
+        Ok(address) => Some(address),
+        Err(_) => None, // DNS names and malformed literals are not IP addresses.
+    }
 }
 
 fn normalize_provider_input(input: &str) -> Option<String> {
@@ -384,9 +400,27 @@ mod tests {
     }
 
     #[test]
-    fn normalize_api_base_rejects_public_http_hosts() {
+    fn normalize_api_base_accepts_any_ip_http_host() {
+        // A bare IP names a single machine, so plaintext http is allowed even
+        // when that address is public.
+        assert_eq!(
+            normalize_api_base("http://8.8.8.8/v1").as_deref(),
+            Some("http://8.8.8.8/v1")
+        );
+        assert_eq!(
+            normalize_api_base("http://203.0.113.10:8080/v1/").as_deref(),
+            Some("http://203.0.113.10:8080/v1")
+        );
+        assert_eq!(
+            normalize_api_base("http://[2001:db8::1]:8080/v1").as_deref(),
+            Some("http://[2001:db8::1]:8080/v1")
+        );
+        // Named hosts still need a local name or https.
         assert_eq!(normalize_api_base("http://example.com/v1"), None);
-        assert_eq!(normalize_api_base("http://8.8.8.8/v1"), None);
+        assert_eq!(
+            normalize_api_base("https://example.com/v1").as_deref(),
+            Some("https://example.com/v1")
+        );
     }
 
     #[test]
@@ -448,9 +482,86 @@ mod tests {
     }
 
     #[test]
+    fn muse_subscription_login_is_device_code_without_stealing_muse_alias() {
+        let provider = resolve_login_provider("muse-subscription").expect("muse-subscription");
+        assert_eq!(provider, MUSE_SUBSCRIPTION_LOGIN_PROVIDER);
+        assert_eq!(provider.auth_kind, LoginProviderAuthKind::DeviceCode);
+        assert_eq!(provider.display_name, "Muse subscription (experimental)");
+        // The bare `muse` alias stays with pay-as-you-go meta-muse.
+        assert_eq!(
+            resolve_login_provider("muse").map(|provider| provider.id),
+            Some("meta-muse")
+        );
+        assert_eq!(
+            resolve_login_provider("muse-sub").map(|provider| provider.id),
+            Some("muse-subscription")
+        );
+        let LoginProviderTarget::OpenAiCompatible(profile) = provider.target else {
+            panic!("muse-subscription must share the OpenAiCompatible target");
+        };
+        assert_eq!(profile, MUSE_SUBSCRIPTION_PROFILE);
+        // Coordinator pins this exact tuple for credential resolution.
+        assert_eq!(profile.api_base, "https://api.meta.ai/v1");
+        assert_eq!(profile.api_key_env, "JCODE_MUSE_SUBSCRIPTION_API_KEY");
+        assert_eq!(profile.env_file, "muse-subscription.env");
+        // STANDARD default; contributor is never auto-selected.
+        assert_eq!(profile.default_model, Some("muse-spark-1.3"));
+        assert!(openai_compatible_profiles().contains(&MUSE_SUBSCRIPTION_PROFILE));
+        for providers in [
+            cli_login_providers(),
+            tui_login_providers(),
+            server_bootstrap_login_providers(),
+            auto_init_login_providers(),
+            auth_status_login_providers(),
+        ] {
+            assert_eq!(
+                resolve_login_selection("muse-subscription", &providers),
+                Some(MUSE_SUBSCRIPTION_LOGIN_PROVIDER)
+            );
+        }
+    }
+
+    #[test]
     fn minimax_profile_uses_official_openai_compatible_configuration() {
         assert_eq!(MINIMAX_PROFILE.api_base, "https://api.minimax.io/v1");
         assert_eq!(MINIMAX_PROFILE.api_key_env, "MINIMAX_API_KEY");
+    }
+
+    #[test]
+    fn novita_profile_and_login_are_available_on_all_surfaces() {
+        assert_eq!(NOVITA_PROFILE.api_base, "https://api.novita.ai/openai");
+        assert_eq!(NOVITA_PROFILE.api_key_env, "NOVITA_API_KEY");
+        assert_eq!(NOVITA_PROFILE.env_file, "novita.env");
+        assert_eq!(NOVITA_PROFILE.default_model, Some("zai-org/glm-5.3"));
+        const { assert!(NOVITA_PROFILE.requires_api_key) };
+        assert!(openai_compatible_profiles().contains(&NOVITA_PROFILE));
+        for input in ["novita", "novita-ai", "novita.ai", " NOVITA "] {
+            assert_eq!(resolve_login_provider(input), Some(NOVITA_LOGIN_PROVIDER));
+        }
+        assert_eq!(
+            resolve_login_provider_loose("Novita AI"),
+            Some(NOVITA_LOGIN_PROVIDER)
+        );
+        assert_eq!(
+            NOVITA_LOGIN_PROVIDER.auth_kind,
+            LoginProviderAuthKind::ApiKey
+        );
+        assert_eq!(
+            NOVITA_LOGIN_PROVIDER.target,
+            LoginProviderTarget::OpenAiCompatible(NOVITA_PROFILE)
+        );
+        for providers in [
+            cli_login_providers(),
+            tui_login_providers(),
+            server_bootstrap_login_providers(),
+            auto_init_login_providers(),
+            auth_status_login_providers(),
+        ] {
+            assert_eq!(
+                resolve_login_selection("novita", &providers),
+                Some(NOVITA_LOGIN_PROVIDER)
+            );
+        }
     }
 
     #[test]
@@ -509,7 +620,7 @@ mod tests {
         assert_eq!(BELVEDIR_PROFILE.api_key_env, "BELVEDIR_API_KEY");
         assert_eq!(BELVEDIR_PROFILE.env_file, "belvedir.env");
         assert_eq!(BELVEDIR_PROFILE.default_model, Some("auto"));
-        assert!(BELVEDIR_PROFILE.requires_api_key);
+        const { assert!(BELVEDIR_PROFILE.requires_api_key) };
 
         let provider = resolve_login_provider("belvedir.ai").expect("Belvedir alias resolves");
         assert_eq!(provider.id, "belvedir");

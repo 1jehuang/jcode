@@ -75,7 +75,9 @@ pub fn next_account_label() -> Result<String> {
     let auth = load_auth_file()?;
     Ok(crate::auth::account_store::next_account_label(
         ACCOUNT_LABEL_PREFIX,
-        auth.openai_accounts.len(),
+        auth.openai_accounts
+            .iter()
+            .map(|account| account.label.as_str()),
     ))
 }
 
@@ -127,7 +129,7 @@ pub fn trust_legacy_auth_for_future_use() -> Result<()> {
 }
 
 pub fn legacy_auth_allowed() -> bool {
-    std::env::var(ALLOW_LEGACY_AUTH_ENV)
+    jcode_env::var(ALLOW_LEGACY_AUTH_ENV)
         .ok()
         .map(|value| {
             matches!(
@@ -158,6 +160,8 @@ pub fn has_unconsented_legacy_credentials() -> bool {
 }
 
 pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let path = jcode_auth_path()?;
     let mut auth = if path.exists() {
         crate::storage::harden_secret_file_permissions(&path);
@@ -168,9 +172,7 @@ pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
     };
 
     if relabel_accounts(&mut auth) {
-        crate::logging::info(
-            "Renaming OpenAI accounts to animal labels (openai-otter, openai-fox, ...)",
-        );
+        crate::logging::info("Migrating legacy OpenAI account labels");
         save_auth_file(&auth)?;
     }
 
@@ -178,6 +180,8 @@ pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
 }
 
 pub fn save_auth_file(auth: &JcodeOpenAiAuthFile) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let auth_path = jcode_auth_path()?;
     let clean = JcodeOpenAiAuthFile {
         openai_accounts: auth.openai_accounts.clone(),
@@ -193,6 +197,33 @@ pub fn list_accounts() -> Result<Vec<OpenAiAccount>> {
     Ok(auth.openai_accounts)
 }
 
+/// Label of the saved account whose tokens these credentials are. This is the
+/// account a request actually authenticates as, which can differ from the
+/// globally active login when a session loaded its credentials earlier.
+pub fn account_label_for_credentials(
+    accounts: &[OpenAiAccount],
+    credentials: &CodexCredentials,
+) -> Option<String> {
+    accounts
+        .iter()
+        .find(|account| {
+            (!credentials.access_token.is_empty()
+                && account.access_token == credentials.access_token)
+                || (!credentials.refresh_token.is_empty()
+                    && account.refresh_token == credentials.refresh_token)
+        })
+        .or_else(|| {
+            // Tokens rotate; the ChatGPT account id is stable per login.
+            let account_id = credentials.account_id.as_deref()?;
+            let mut matches = accounts
+                .iter()
+                .filter(|account| account.account_id.as_deref() == Some(account_id));
+            let account = matches.next()?;
+            matches.next().is_none().then_some(account)
+        })
+        .map(|account| account.label.clone())
+}
+
 pub fn active_account_label() -> Option<String> {
     let auth = load_auth_file().ok()?;
     crate::auth::account_store::active_account_label(
@@ -204,6 +235,8 @@ pub fn active_account_label() -> Option<String> {
 }
 
 pub fn set_active_account(label: &str) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     crate::auth::account_store::set_active_account(
         label,
@@ -218,6 +251,8 @@ pub fn set_active_account(label: &str) -> Result<()> {
 }
 
 pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
@@ -232,6 +267,8 @@ pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
 }
 
 pub fn remove_account(label: &str) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     let before = auth.openai_accounts.len();
     auth.openai_accounts
@@ -254,6 +291,8 @@ pub fn remove_account(label: &str) -> Result<()> {
 }
 
 pub fn clear_accounts() -> Result<usize> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     let removed = auth.openai_accounts.len();
     auth.openai_accounts.clear();
@@ -271,6 +310,8 @@ pub fn update_account_tokens(
     account_id: Option<String>,
     expires_at: Option<i64>,
 ) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     if let Some(account) = auth
         .openai_accounts
@@ -279,11 +320,20 @@ pub fn update_account_tokens(
     {
         account.access_token = access_token.to_string();
         account.refresh_token = refresh_token.to_string();
-        account.id_token = id_token.clone();
-        account.account_id =
-            account_id.or_else(|| id_token.as_deref().and_then(extract_account_id));
+        // Refresh grants may omit id_token. Keep identity hints from login so
+        // cloud return can still verify the same account after token rotation.
+        if let Some(email) = id_token.as_deref().and_then(extract_email) {
+            account.email = Some(email);
+        }
+        if let Some(identity) =
+            account_id.or_else(|| id_token.as_deref().and_then(extract_account_id))
+        {
+            account.account_id = Some(identity);
+        }
+        if id_token.is_some() {
+            account.id_token = id_token;
+        }
         account.expires_at = expires_at;
-        account.email = id_token.as_deref().and_then(extract_email);
         save_auth_file(&auth)?;
         Ok(())
     } else {
@@ -295,6 +345,8 @@ pub fn update_account_tokens(
 }
 
 pub fn update_account_profile(label: &str, email: Option<String>) -> Result<()> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
     if let Some(account) = auth
         .openai_accounts
@@ -529,7 +581,7 @@ fn account_from_credentials(
 }
 
 fn load_env_api_key() -> Option<String> {
-    std::env::var("OPENAI_API_KEY")
+    jcode_env::var("OPENAI_API_KEY")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -554,7 +606,19 @@ pub fn extract_email(id_token: &str) -> Option<String> {
         .map(|value| value.to_string())
 }
 
-fn decode_jwt_payload(token: &str) -> Option<Value> {
+/// Read plan metadata as a routing hint, never as proof of authorization.
+pub fn extract_subscription_type(token: &str) -> Option<String> {
+    let payload = decode_jwt_payload(token)?;
+    payload
+        .get("https://api.openai.com/auth")?
+        .get("chatgpt_plan_type")?
+        .as_str()
+        .map(str::trim)
+        .filter(|plan| !plan.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
     let payload_b64 = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload_b64.as_bytes()).ok()?;
     serde_json::from_slice::<Value>(&decoded).ok()

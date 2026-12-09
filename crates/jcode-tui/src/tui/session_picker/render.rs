@@ -2,6 +2,75 @@ use super::*;
 use ratatui::widgets::Wrap;
 
 impl SessionPicker {
+    pub(super) fn todo_dot_spans(session: &SessionInfo, width: usize) -> Vec<Span<'static>> {
+        let count = session.todo_statuses.len();
+        let visible = count.min(width);
+        (0..visible)
+            .map(|index| {
+                if index + 1 == visible && count > visible {
+                    return Span::styled("…", Style::default().fg(rgb(140, 140, 140)));
+                }
+                let color = match session.todo_statuses[index].as_str() {
+                    "completed" => rgb(129, 199, 132),
+                    "in_progress" => rgb(255, 213, 79),
+                    "cancelled" => rgb(80, 80, 80),
+                    _ => rgb(140, 140, 140),
+                };
+                Span::styled("●", Style::default().fg(color))
+            })
+            .collect()
+    }
+
+    pub(super) fn fit_footer_help(segments: &[String], max_width: usize) -> String {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+        if max_width < 3 || segments.is_empty() {
+            return String::new();
+        }
+        let inner_max = max_width - 2; // leading and trailing space
+        let sep = " · ";
+        let sep_width = sep.width();
+
+        let mut out = String::new();
+        let mut used = 0usize;
+        for seg in segments {
+            let seg_w = seg.width();
+            if out.is_empty() {
+                if seg_w <= inner_max {
+                    out.push_str(seg);
+                    used = seg_w;
+                } else {
+                    let mut truncated = String::new();
+                    let mut w = 0usize;
+                    let limit = inner_max.saturating_sub(1);
+                    for ch in seg.chars() {
+                        let cw = ch.width().unwrap_or(0);
+                        if w + cw > limit {
+                            break;
+                        }
+                        truncated.push(ch);
+                        w += cw;
+                    }
+                    if !truncated.is_empty() {
+                        truncated.push('…');
+                    }
+                    return format!(" {truncated} ");
+                }
+            } else if used + sep_width + seg_w <= inner_max {
+                out.push_str(sep);
+                out.push_str(seg);
+                used += sep_width + seg_w;
+            } else {
+                break;
+            }
+        }
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!(" {out} ")
+        }
+    }
+
     fn running_spinner_frame() -> usize {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -35,6 +104,7 @@ impl SessionPicker {
         ]))
     }
 
+    #[cfg(test)]
     pub(super) fn format_estimated_tokens(tokens: usize) -> String {
         if tokens < 1_000 {
             return format!("~{} tok", tokens);
@@ -181,26 +251,29 @@ impl SessionPicker {
     ) -> Vec<Line<'static>> {
         let dim: Color = rgb(100, 100, 100);
         let dimmer: Color = rgb(70, 70, 70);
-        let user_clr: Color = rgb(138, 180, 248);
-        let accent: Color = rgb(186, 139, 255);
         let batch_restore: Color = rgb(255, 140, 140);
 
-        let created_ago = format_time_ago(session.created_at);
+        // Same timestamp the list is sorted by (`display.resume_time`).
+        let active_ago = format_time_ago(session_resume_time(session));
         let in_batch_restore = self.crashed_session_ids.contains(&session.id);
         let is_marked = self.selected_session_ids.contains(&session.id);
         let same_dir = self.session_in_current_dir(session);
         let same_dir_clr: Color = rgb(120, 200, 140);
         let highlight_tokens = self.active_highlight_tokens();
 
+        let recently_closed = self.session_recently_closed(session);
         let name_style = if is_selected {
             Style::default()
                 .fg(rgb(140, 220, 160))
+                .add_modifier(Modifier::BOLD)
+        } else if recently_closed {
+            Style::default()
+                .fg(rgb(255, 193, 7))
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::White)
         };
 
-        let canary_marker = if session.is_canary { " 🔬" } else { "" };
         let debug_marker = if session.is_debug { " 🧪" } else { "" };
         let saved_marker = if session.saved { " 📌" } else { "" };
         let selection_marker = if is_marked { "● " } else { "○ " };
@@ -212,50 +285,7 @@ impl SessionPicker {
             Style::default().fg(rgb(90, 90, 90))
         };
 
-        let time_ago = format_time_ago(session.last_message_time);
-        // Live presence (a running process owns this session) takes precedence
-        // over the persisted snapshot status: it distinguishes sessions still
-        // working on a response from ones ready for input, which the stored
-        // `SessionStatus::Active` alone cannot.
         let is_current = self.session_is_current(session);
-        let live_badge = if self.session_is_live(session) {
-            if session.source == SessionSource::ClaudeCode {
-                Some(("●", rgb(120, 210, 255), "live Claude".to_string()))
-            } else if self.session_is_streaming(session) {
-                let label = match self.session_streaming_duration(session) {
-                    Some(elapsed) => format!("working {}", format_short_duration(elapsed)),
-                    None => "working".to_string(),
-                };
-                Some((
-                    jcode_tui_render::swarm_gallery::STRIP_SPINNER_FRAMES[spinner_frame
-                        % jcode_tui_render::swarm_gallery::STRIP_SPINNER_FRAMES.len()],
-                    rgb(255, 193, 7),
-                    label,
-                ))
-            } else {
-                Some(("●", rgb(100, 220, 130), "ready".to_string()))
-            }
-        } else {
-            None
-        };
-        let (status_icon, status_color, time_label) = match live_badge {
-            Some(badge) => badge,
-            None => match &session.status {
-                SessionStatus::Active => ("▶", rgb(100, 200, 100), "active".to_string()),
-                SessionStatus::Closed => ("✓", dim, format!("closed {}", time_ago)),
-                SessionStatus::Crashed { .. } => {
-                    ("💥", rgb(220, 100, 100), format!("crashed {}", time_ago))
-                }
-                SessionStatus::Reloaded => ("🔄", user_clr, format!("reloaded {}", time_ago)),
-                SessionStatus::Compacted => {
-                    ("📦", rgb(255, 193, 7), format!("compacted {}", time_ago))
-                }
-                SessionStatus::RateLimited => ("⏳", accent, format!("rate-limited {}", time_ago)),
-                SessionStatus::Error { .. } => {
-                    ("❌", rgb(220, 100, 100), format!("errored {}", time_ago))
-                }
-            },
-        };
 
         let primary_title = Self::primary_title_display(session);
         let mut line1_spans = vec![
@@ -271,14 +301,8 @@ impl SessionPicker {
             name_style,
         ));
         line1_spans.extend([
-            Span::styled(canary_marker, Style::default().fg(rgb(255, 193, 7))),
             Span::styled(debug_marker, Style::default().fg(rgb(180, 180, 180))),
             Span::styled(saved_marker, Style::default().fg(rgb(255, 180, 100))),
-            Span::styled(
-                format!(" {}", status_icon),
-                Style::default().fg(status_color),
-            ),
-            Span::styled(format!("  {}", time_label), Style::default().fg(dim)),
         ]);
         if let Some(ref label) = session.save_label {
             let label_style = Style::default().fg(rgb(255, 200, 140));
@@ -292,6 +316,29 @@ impl SessionPicker {
                 Style::default()
                     .fg(rgb(120, 210, 255))
                     .add_modifier(Modifier::BOLD),
+            ));
+        }
+        if session.server_icon.as_deref() == Some("☁")
+            && let Some(host) = session.server_name.as_deref()
+        {
+            line1_spans.push(Span::styled(
+                format!("  ☁ {host}"),
+                Style::default().fg(rgb(120, 210, 255)),
+            ));
+        }
+        if let Some(runtime) = session
+            .server_name
+            .as_deref()
+            .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
+        {
+            // Same palette as the overscroll line's serverless badge.
+            line1_spans.push(Span::styled(
+                "  ☁ ",
+                Style::default().fg(rgb(142, 134, 178)),
+            ));
+            line1_spans.push(Span::styled(
+                runtime.to_string(),
+                Style::default().fg(rgb(162, 154, 194)),
             ));
         }
         if in_batch_restore {
@@ -310,114 +357,110 @@ impl SessionPicker {
                     .add_modifier(Modifier::BOLD),
             ));
         }
+        line1_spans.extend(Self::todo_dot_spans(session, 64));
+        let line1 = Line::from(line1_spans);
+
+        // Identity and todo dots above, directory and last activity below.
+        // Trailing indicators are reserved before truncating each row's left side.
+        let mut detail_spans = vec![Span::raw("  ")];
+        if let Some(dir) = session.working_dir.as_deref() {
+            let directory_icon = if session.server_icon.as_deref() == Some("☁") {
+                "☁"
+            } else {
+                "📁"
+            };
+            detail_spans.extend(Self::highlight_spans(
+                &format!("{directory_icon} {}", compact_dir(dir)),
+                &highlight_tokens,
+                Style::default().fg(if same_dir { same_dir_clr } else { dim }),
+            ));
+        } else {
+            detail_spans.push(Span::styled("No directory", Style::default().fg(dimmer)));
+        }
         if same_dir {
-            line1_spans.push(Span::styled(
+            detail_spans.push(Span::styled(
                 "  ▸ here",
                 Style::default()
                     .fg(same_dir_clr)
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        let line1 = Line::from(line1_spans);
-
-        let tokens_display = Self::format_estimated_tokens(session.estimated_tokens);
-        let line2 = if session.message_count > 0
-            && session.user_message_count == 0
-            && session.assistant_message_count == 0
-        {
-            Line::from(vec![
-                Span::styled("     ", Style::default()),
-                Span::styled(
-                    format!("{}", session.message_count),
-                    Style::default().fg(user_clr),
-                ),
-                Span::styled(" messages", Style::default().fg(dimmer)),
-                Span::styled(" · ", Style::default().fg(dimmer)),
-                Span::styled(tokens_display, Style::default().fg(dimmer)),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled("     ", Style::default()),
-                Span::styled(
-                    format!("{}", session.user_message_count),
-                    Style::default().fg(user_clr),
-                ),
-                Span::styled(" user", Style::default().fg(dimmer)),
-                Span::styled(" · ", Style::default().fg(dimmer)),
-                Span::styled(
-                    format!("{}", session.assistant_message_count),
-                    Style::default().fg(rgb(129, 199, 132)),
-                ),
-                Span::styled(" assistant", Style::default().fg(dimmer)),
-                Span::styled(" · ", Style::default().fg(dimmer)),
-                Span::styled(tokens_display, Style::default().fg(dimmer)),
-            ])
-        };
-
-        let dir_part = if let Some(ref dir) = session.working_dir {
-            let dir_display = if dir.chars().count() > 28 {
-                let chars: Vec<char> = dir.chars().collect();
-                let suffix: String = chars
-                    .iter()
-                    .rev()
-                    .take(25)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                format!("...{}", suffix)
-            } else {
-                dir.clone()
-            };
-            format!("  📁 {}", dir_display)
-        } else {
-            String::new()
-        };
-        let dir_style = Style::default().fg(if same_dir { same_dir_clr } else { dimmer });
-        let mut line3_spans = vec![
-            Span::styled("     ", Style::default()),
-            Span::styled(
-                format!("created: {}", created_ago),
-                Style::default().fg(dimmer),
-            ),
-        ];
-        if !dir_part.is_empty() {
-            line3_spans.extend(Self::highlight_spans(
-                &dir_part,
-                &highlight_tokens,
-                dir_style,
-            ));
+        let (match_hint_line, transcript_only_match) =
+            Self::search_match_hint_line(session, &highlight_tokens);
+        if transcript_only_match {
+            detail_spans.push(Span::styled("  · transcript", Style::default().fg(dimmer)));
         }
-        let line3 = Line::from(line3_spans);
-
-        let mut rows = vec![line1, line2];
-        if let Some(prompt) = session.first_user_prompt.as_deref().map(str::trim)
-            && !prompt.is_empty()
-        {
-            let prompt = prompt.replace('\n', " ");
-            let prompt_display = if prompt.chars().count() > 72 {
-                format!("{}...", safe_truncate(&prompt, 69))
-            } else {
-                prompt
-            };
-            let mut prompt_spans = vec![
-                Span::styled("     ", Style::default()),
-                Span::styled("prompt: ", Style::default().fg(dimmer)),
-            ];
-            prompt_spans.extend(Self::highlight_spans(
-                &prompt_display,
-                &highlight_tokens,
-                Style::default().fg(rgb(180, 180, 220)),
+        // A running turn is a state, not an age: show a spinner instead of
+        // a stale "x ago" that would count up while the agent is busy.
+        if self.session_is_streaming(session) {
+            let frames = jcode_tui_render::swarm_gallery::STRIP_SPINNER_FRAMES;
+            detail_spans.push(Span::styled(
+                format!("  {} running", frames[spinner_frame % frames.len()]),
+                Style::default().fg(rgb(255, 193, 7)),
             ));
-            rows.push(Line::from(prompt_spans));
+        } else {
+            let activity = format!("  {active_ago}");
+            detail_spans.push(Span::styled(activity, Style::default().fg(dim)));
         }
-        rows.push(line3);
+        let mut rows = vec![line1, Line::from(detail_spans)];
+        if let Some(hint_line) = match_hint_line {
+            rows.push(hint_line);
+        }
         if let Some(reason_line) = Self::crash_reason_line(session) {
             rows.push(reason_line);
         }
-        rows.push(Line::from(""));
 
         rows
+    }
+
+    fn search_match_hint_line(
+        session: &SessionInfo,
+        highlight_tokens: &[String],
+    ) -> (Option<Line<'static>>, bool) {
+        if highlight_tokens.is_empty() {
+            return (None, false);
+        }
+        let title_lower = session.title.to_lowercase();
+        let label_lower = session
+            .save_label
+            .as_deref()
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        let title_covers_all = highlight_tokens.iter().all(|token| {
+            title_lower.contains(token.as_str()) || label_lower.contains(token.as_str())
+        });
+        if title_covers_all {
+            return (None, false);
+        }
+        let label_style = Style::default().fg(rgb(130, 140, 155));
+        let text_style = Style::default().fg(rgb(155, 165, 180));
+        if let Some(intention) = session.user_intention.as_deref() {
+            let lower = intention.to_lowercase();
+            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
+                let compact = intention.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut spans = vec![Span::styled("  intent: ", label_style)];
+                spans.extend(Self::highlight_spans(
+                    &compact,
+                    highlight_tokens,
+                    text_style,
+                ));
+                return (Some(Line::from(spans)), false);
+            }
+        }
+        if let Some(prompt) = session.first_user_prompt.as_deref() {
+            let lower = prompt.to_lowercase();
+            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
+                let compact = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut spans = vec![Span::styled("  prompt: ", label_style)];
+                spans.extend(Self::highlight_spans(
+                    &compact,
+                    highlight_tokens,
+                    text_style,
+                ));
+                return (Some(Line::from(spans)), false);
+            }
+        }
+        (None, true)
     }
 
     fn render_session_item(
@@ -425,18 +468,131 @@ impl SessionPicker {
         session: &SessionInfo,
         is_selected: bool,
         spinner_frame: usize,
+        striped: bool,
+        width: usize,
     ) -> ListItem<'static> {
         let batch_row_bg: Color = rgb(36, 18, 18);
         let in_batch_restore = self.crashed_session_ids.contains(&session.id);
-        let rows = self.render_session_item_lines_at_frame(session, is_selected, spinner_frame);
+        let rows: Vec<_> = self
+            .render_session_item_lines_at_frame(session, is_selected, spinner_frame)
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut line)| {
+                if index == 0 {
+                    // Keep at least half the row for identity, even for huge plans.
+                    line.spans
+                        .truncate(line.spans.len() - session.todo_statuses.len().min(64));
+                    let dots = Self::todo_dot_spans(session, width.saturating_sub(8) / 2);
+                    if dots.is_empty() {
+                        return jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                            &line, width,
+                        );
+                    }
+                    let left_width = width.saturating_sub(dots.len() + 2);
+                    let mut left =
+                        jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, left_width);
+                    left.spans
+                        .push(Span::raw(" ".repeat(width - dots.len() - left.width())));
+                    left.spans.extend(dots);
+                    return left;
+                }
+                if index < 2 {
+                    let Some(suffix) = line.spans.pop() else {
+                        return line;
+                    };
+                    // Tiny terminals prioritize a truncated identity/directory.
+                    if suffix.width() + 8 <= width {
+                        let left_width = width - suffix.width();
+                        let mut left = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                            &line, left_width,
+                        );
+                        left.spans
+                            .push(Span::raw(" ".repeat(left_width - left.width())));
+                        left.spans.push(suffix);
+                        return left;
+                    }
+                    line.spans.push(suffix);
+                }
+                jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, width)
+            })
+            .collect();
         let mut item = ListItem::new(rows);
         if in_batch_restore && !is_selected {
             item = item.style(Style::default().bg(batch_row_bg));
+        } else if striped {
+            item = item.style(Style::default().bg(rgb(28, 30, 34)));
         }
         item
     }
 
     pub(super) fn render_session_list(&mut self, frame: &mut Frame, area: Rect) {
+        self.render_session_list_impl(frame, area, true);
+    }
+
+    fn list_session_at(&self, index: usize) -> Option<&SessionInfo> {
+        self.item_to_session
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|index| self.visible_sessions.get(index).copied())
+            .and_then(|session_ref| self.session_by_ref(session_ref))
+    }
+
+    pub(super) fn render_session_list_impl(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        virtualize: bool,
+    ) {
+        self.poll_transcript_search();
+        // Reserve a compact warning row without substituting for local sessions.
+        // Keep it independent of loading state so Fresh(local) cannot erase it.
+        let area = if let Some(warning) = self.cloud_warning.as_deref().filter(|_| area.height > 2)
+        {
+            let line = Line::from(Span::styled(
+                warning.to_string(),
+                Style::default().fg(rgb(255, 200, 100)),
+            ));
+            let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+                &line,
+                usize::from(area.width),
+            );
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect::new(area.x, area.y, area.width, 1),
+            );
+            Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+        } else {
+            area
+        };
+        self.last_list_area = Some(area);
+        // List rows never wrap. Determine exact heights without formatting the
+        // offscreen titles, prompts, paths, timestamps, or highlighted spans.
+        let mut item_heights: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                if !matches!(item, PickerItem::Session) {
+                    return 1;
+                }
+                self.list_session_at(index).map_or(1, |session| {
+                    2 + usize::from(matches!(session.status, SessionStatus::Crashed { .. }))
+                })
+            })
+            .collect();
+        let inner_height = area.height.saturating_sub(2) as usize;
+        let virtualize = virtualize && self.loading_message.is_none() && !self.items.is_empty();
+        let visible = if virtualize {
+            performance::visible_item_bounds(
+                &item_heights,
+                self.list_state.selected(),
+                self.list_state.offset(),
+                inner_height,
+            )
+        } else {
+            0..self.items.len()
+        };
         let server_color: Color = rgb(255, 200, 100);
         let dim: Color = rgb(100, 100, 100);
         let spinner_frame = Self::running_spinner_frame();
@@ -478,6 +634,8 @@ impl SessionPicker {
             self.items
                 .iter()
                 .enumerate()
+                .skip(visible.start)
+                .take(visible.len())
                 .map(|(idx, item)| {
                     let is_selected = self.list_state.selected() == Some(idx);
 
@@ -500,7 +658,11 @@ impl SessionPicker {
                                         .add_modifier(Modifier::BOLD),
                                 ),
                                 Span::styled(
-                                    format!("  {} · {} sessions", version, session_count),
+                                    if version.is_empty() {
+                                        format!("  {} sessions", session_count)
+                                    } else {
+                                        format!("  {} · {} sessions", version, session_count)
+                                    },
                                     Style::default().fg(dim),
                                 ),
                             ]);
@@ -538,15 +700,19 @@ impl SessionPicker {
                             ListItem::new(vec![line1])
                         }
                         PickerItem::Session => self
-                            .item_to_session
-                            .get(idx)
-                            .and_then(|session_idx| {
-                                session_idx
-                                    .and_then(|i| self.visible_sessions.get(i).copied())
-                                    .and_then(|session_ref| self.session_by_ref(session_ref))
-                            })
+                            .list_session_at(idx)
                             .map(|session| {
-                                self.render_session_item(session, is_selected, spinner_frame)
+                                // Use the filtered session ordinal, not the viewport row,
+                                // so headers and scrolling do not change stripe parity.
+                                let striped =
+                                    self.item_to_session[idx].is_some_and(|index| index % 2 == 1);
+                                self.render_session_item(
+                                    session,
+                                    is_selected,
+                                    spinner_frame,
+                                    striped,
+                                    area.width.saturating_sub(3) as usize,
+                                )
                             })
                             .unwrap_or_else(|| ListItem::new(Line::from(""))),
                     }
@@ -557,7 +723,11 @@ impl SessionPicker {
         let mut title_parts: Vec<Span> = Vec::new();
         if self.loading_message.is_some() {
             title_parts.push(Span::styled(
-                " loading sessions ",
+                if self.search_active {
+                    " loading "
+                } else {
+                    " loading sessions "
+                },
                 Style::default()
                     .fg(rgb(255, 200, 100))
                     .add_modifier(Modifier::BOLD),
@@ -608,12 +778,16 @@ impl SessionPicker {
             format!("  {}", filter_label),
             Style::default().fg(rgb(255, 180, 100)),
         ));
-        title_parts.push(Span::styled(
-            " (s/S filter)",
-            Style::default().fg(rgb(80, 80, 80)),
-        ));
+        // These shortcuts insert search text while editing, so do not advertise
+        // them there or let their hint push the query out of a narrow header.
+        if !self.search_active {
+            title_parts.push(Span::styled(
+                " (s/S filter)",
+                Style::default().fg(rgb(80, 80, 80)),
+            ));
+        }
 
-        if self.hidden_test_count > 0 {
+        if self.hidden_test_count > 0 && !self.search_active {
             title_parts.push(Span::styled(
                 format!(" (+{} hidden)", self.hidden_test_count),
                 Style::default().fg(rgb(80, 80, 80)),
@@ -636,27 +810,82 @@ impl SessionPicker {
 
         title_parts.push(Span::styled(" ", Style::default()));
 
-        let mut help = if self.loading_message.is_some() {
-            " Esc cancel ".to_string()
+        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
+            vec![notice.to_string()]
+        } else if self.search_submission_pending() {
+            vec![
+                "confirming best match…".to_string(),
+                "waits ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Esc cancel".to_string(),
+            ]
+        } else if self.search_active && self.loading_message.is_some() {
+            vec![
+                "type to filter".to_string(),
+                "loading…".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+C cancel".to_string(),
+            ]
+        } else if self.loading_message.is_some() {
+            vec![
+                "/ search".to_string(),
+                "s/S filter".to_string(),
+                "Esc cancel".to_string(),
+            ]
+        } else if self.search_busy_visible() && self.search_selection.following() {
+            vec![
+                "finding best match…".to_string(),
+                "auto-focus ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Enter confirm".to_string(),
+            ]
+        } else if self.search_busy_visible() {
+            vec![
+                "searching in background…".to_string(),
+                "selection held".to_string(),
+                "↑↓ nav".to_string(),
+                "Enter confirm".to_string(),
+            ]
         } else if self.search_active {
-            " type to filter · Ctrl+J/K or ↑↓ nav · Ctrl+W word-del · Esc cancel ".to_string()
+            vec![
+                "Enter open".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+W del word".to_string(),
+                "Ctrl+J/K move".to_string(),
+            ]
         } else {
+            let mut segs = Vec::with_capacity(8);
+            if self.selected_live_claude_target().is_some() {
+                segs.push("T take over Claude".to_string());
+            }
             match crate::config::config().keybindings.session_picker_enter {
                 crate::config::SessionPickerResumeAction::CurrentTerminal => {
-                    " Space select · Enter in place · Ctrl+Enter new terminal · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter open".to_string());
+                    segs.push("Ctrl+Enter new terminal".to_string());
                 }
                 crate::config::SessionPickerResumeAction::NewTerminal => {
-                    " Space select · Enter new terminal · Ctrl+Enter in place · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter new terminal".to_string());
+                    segs.push("Ctrl+Enter open here".to_string());
                 }
             }
+            segs.push("q close".to_string());
+            segs.push("Space select".to_string());
+            segs.push("y copy ID".to_string());
+            if self.show_test_sessions {
+                segs.push("d hide debug".to_string());
+            } else if self.hidden_test_count > 0 {
+                segs.push("d show hidden".to_string());
+            }
+            segs.push("h/l pane".to_string());
+            segs
         };
-        if self.selected_live_claude_target().is_some() && !self.search_active {
-            help = format!(" T take over live Claude ·{}", help);
-        }
+        let help = Self::fit_footer_help(&help_segments, area.width.saturating_sub(2) as usize);
 
         let border_dim: Color = rgb(70, 70, 70);
         let border_focus: Color = rgb(130, 130, 160);
-        let border_color = if self.focus == PaneFocus::Sessions {
+        let border_color = if self.search_busy_visible() && self.search_selection.following() {
+            rgb(220, 180, 100)
+        } else if self.focus == PaneFocus::Sessions {
             border_focus
         } else {
             border_dim
@@ -667,13 +896,19 @@ impl SessionPicker {
         // its own line count (no wrapping), so summing item heights gives the
         // exact content height, and a prefix sum maps the scroll offset (first
         // visible item index) to a rendered-row offset for the scrollbar thumb.
-        let item_heights: Vec<usize> = items.iter().map(|item| item.height().max(1)).collect();
+        if !virtualize {
+            item_heights = items.iter().map(|item| item.height().max(1)).collect();
+        }
         let total_item_rows: usize = item_heights.iter().sum();
-        let inner_height = area.height.saturating_sub(2) as usize;
         let show_scrollbar =
             super::super::ui::native_scrollbar_visible(true, total_item_rows, inner_height);
 
         let list = List::new(items)
+            // Reserve the rail even on unselected rows so moving focus never
+            // shifts text. A quiet green-gray fill blends with the zebra rows.
+            .highlight_symbol("▌")
+            .repeat_highlight_symbol(true)
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
             .block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -691,11 +926,25 @@ impl SessionPicker {
                 Style::default().fg(rgb(150, 150, 160))
             } else {
                 Style::default()
-                    .bg(rgb(40, 44, 52))
+                    .fg(rgb(140, 220, 160))
+                    .bg(rgb(36, 43, 42))
                     .add_modifier(Modifier::BOLD)
             });
 
-        frame.render_stateful_widget(list, area, &mut self.list_state);
+        if virtualize {
+            let mut visible_state = ListState::default().with_selected(
+                self.list_state
+                    .selected()
+                    .filter(|index| visible.contains(index))
+                    .map(|index| index - visible.start),
+            );
+            frame.render_stateful_widget(list, area, &mut visible_state);
+            if inner_height > 0 && area.width > 2 {
+                *self.list_state.offset_mut() = visible.start + visible_state.offset();
+            }
+        } else {
+            frame.render_stateful_widget(list, area, &mut self.list_state);
+        }
 
         // Draw the scrollbar inside the right border, after the list has updated
         // its scroll offset for this frame. Translate the first-visible item index
@@ -725,16 +974,11 @@ impl SessionPicker {
             return;
         };
 
-        let omitted = if info.omitted_crashed_count > 0 {
-            format!(" · {} older skipped", info.omitted_crashed_count)
-        } else {
-            String::new()
-        };
-        let title = format!(
-            " R restore shown group · {} relevant crashed session(s) detected{} ",
-            info.session_ids.len(),
-            omitted
-        );
+        let mut title_segments = vec![format!("R restore ({} crashed)", info.session_ids.len())];
+        if info.omitted_crashed_count > 0 {
+            title_segments.push(format!("{} older skipped", info.omitted_crashed_count));
+        }
+        let title = Self::fit_footer_help(&title_segments, area.width.saturating_sub(2) as usize);
         let names = info.display_names.join(", ");
         let body = vec![
             Line::from(vec![
@@ -757,5 +1001,94 @@ impl SessionPicker {
             )
             .wrap(Wrap { trim: false });
         frame.render_widget(block, area);
+    }
+}
+
+/// Short, recognizable form of a session directory: `~` for home and, when
+/// still long, the trailing path components that fit (never a cut-off name).
+pub(super) fn compact_dir(dir: &str) -> String {
+    const MAX: usize = 28;
+    let dir = dir.trim_end_matches('/');
+    let dir = match jcode_env::home_dir() {
+        Some(home) => {
+            let home = home.to_string_lossy();
+            match dir.strip_prefix(home.as_ref()) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                _ => dir.to_string(),
+            }
+        }
+        None => dir.to_string(),
+    };
+    if dir.chars().count() <= MAX {
+        return dir;
+    }
+    let mut tail: Vec<&str> = Vec::new();
+    let mut len = 2; // leading "…/"
+    for component in dir.rsplit('/').filter(|c| !c.is_empty()) {
+        let extra = component.chars().count() + usize::from(!tail.is_empty());
+        if !tail.is_empty() && len + extra > MAX {
+            break;
+        }
+        tail.push(component);
+        len += extra;
+    }
+    tail.reverse();
+    let joined = tail.join("/");
+    if joined.chars().count() + 2 > MAX {
+        let head: String = joined.chars().take(MAX - 3).collect();
+        return format!("…/{head}…");
+    }
+    format!("…/{joined}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn fit_footer_help_drops_whole_segments_instead_of_clipping_mid_shortcut() {
+        let segments: Vec<String> = [
+            "Enter open",
+            "Ctrl+Enter new terminal",
+            "q close",
+            "Space select",
+            "y copy ID",
+            "d show hidden",
+            "h/l pane",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let narrow = SessionPicker::fit_footer_help(&segments, 50);
+        assert!(
+            narrow.width() <= 50,
+            "got width {}: {narrow:?}",
+            narrow.width()
+        );
+        assert!(narrow.contains("Enter open"), "got: {narrow:?}");
+        assert!(
+            narrow.contains("Ctrl+Enter new terminal"),
+            "got: {narrow:?}"
+        );
+        assert!(narrow.contains("q close"), "got: {narrow:?}");
+        assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
+
+        let wide = SessionPicker::fit_footer_help(&segments, 140);
+        assert!(wide.contains("y copy ID"), "got: {wide:?}");
+        assert!(wide.contains("h/l pane "), "got: {wide:?}");
+    }
+
+    #[test]
+    fn fit_footer_help_truncates_single_overlong_segment_with_ellipsis() {
+        let segments = vec!["Copied session ID to clipboard".to_string()];
+        let fitted = SessionPicker::fit_footer_help(&segments, 16);
+        assert!(
+            fitted.width() <= 16,
+            "got width {}: {fitted:?}",
+            fitted.width()
+        );
+        assert!(fitted.ends_with("… "), "got: {fitted:?}");
     }
 }

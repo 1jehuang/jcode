@@ -4,6 +4,8 @@ use std::{
     sync::{Mutex, MutexGuard, OnceLock},
 };
 
+pub(super) static TEST_DELIVERY_MODES: Mutex<Vec<DeliveryMode>> = Mutex::new(Vec::new());
+
 // All of these tests mutate process-global state: the env-var opt-out tests
 // flip `JCODE_NO_TELEMETRY` / `DO_NOT_TRACK`, while the session tests drive the
 // global `SESSION_STATE`. They must be serialized against *each other* with a
@@ -44,9 +46,9 @@ fn global_test_lock() -> TestEnvironment {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let home = tempfile::tempdir().expect("create isolated telemetry test home");
-    let previous_home = std::env::var_os("JCODE_HOME");
-    let previous_no_telemetry = std::env::var_os("JCODE_NO_TELEMETRY");
-    let previous_do_not_track = std::env::var_os("DO_NOT_TRACK");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_no_telemetry = jcode_env::var_os("JCODE_NO_TELEMETRY");
+    let previous_do_not_track = jcode_env::var_os("DO_NOT_TRACK");
     jcode_core::env::set_var("JCODE_HOME", home.path());
     jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
     jcode_core::env::remove_var("DO_NOT_TRACK");
@@ -60,140 +62,12 @@ fn global_test_lock() -> TestEnvironment {
     }
 }
 
-#[test]
-fn permanent_telemetry_statuses_trip_the_process_breaker() {
-    assert!(telemetry_status_is_permanent(400));
-    assert!(telemetry_status_is_permanent(401));
-    assert!(telemetry_status_is_permanent(404));
-    assert!(!telemetry_status_is_permanent(408));
-    assert!(!telemetry_status_is_permanent(425));
-    assert!(!telemetry_status_is_permanent(429));
-    assert!(!telemetry_status_is_permanent(500));
-}
-
-#[test]
-fn background_delivery_queue_is_bounded() {
-    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
-    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
-    let sender = spawn_background_worker(1, move |_| {
-        let _ = started_tx.send(());
-        let _ = release_rx.recv();
-    })
-    .expect("start test telemetry worker");
-
-    sender
-        .send(serde_json::json!({"event": "first"}))
-        .expect("enqueue first payload");
-    started_rx.recv().expect("worker started first payload");
-    sender
-        .try_send(serde_json::json!({"event": "second"}))
-        .expect("bounded queue accepts one waiting payload");
-    assert!(matches!(
-        sender.try_send(serde_json::json!({"event": "third"})),
-        Err(std::sync::mpsc::TrySendError::Full(_))
-    ));
-
-    release_tx.send(()).expect("release telemetry worker");
-}
-
-#[test]
-fn telemetry_endpoint_uses_production_custom_domain() {
-    assert_eq!(TELEMETRY_ENDPOINT, "https://telemetry.jcode.sh/v1/event");
-    assert_eq!(
-        TRANSCRIPT_ENDPOINT,
-        "https://telemetry.jcode.sh/v1/transcript"
-    );
-}
-
-#[test]
-fn transcript_upload_requires_separate_content_consent() {
-    let _guard = lock_test_env();
-    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
-
-    assert!(!record_transcript(
-        "provider",
-        "model",
-        SessionEndReason::NormalExit,
-        serde_json::json!([{"role": "user", "content": "secret prompt"}]),
-    ));
-    assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
-}
-
-#[test]
-fn opted_in_transcript_payload_contains_full_structured_messages() {
-    let _guard = lock_test_env();
-    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
-    assert!(set_content_sharing_enabled(true));
-    let messages = serde_json::json!([
-        {"role": "user", "content": [{"type": "text", "text": "secret prompt"}]},
-        {"role": "assistant", "content": [{"type": "reasoning", "text": "private reasoning"}]}
-    ]);
-
-    assert!(record_transcript(
-        "provider",
-        "model",
-        SessionEndReason::NormalExit,
-        messages.clone(),
-    ));
-    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap();
-    let payload = payloads.last().expect("transcript payload");
-    assert_eq!(payload["event"], "transcript");
-    assert_eq!(payload["consent_version"], 1);
-    assert_eq!(payload["message_count"], 2);
-    assert_eq!(payload["messages"], messages);
-    assert!(uuid::Uuid::parse_str(payload["upload_id"].as_str().unwrap()).is_ok());
-}
-
 fn lock_test_env() -> TestEnvironment {
     global_test_lock()
 }
 
 fn lock_telemetry_test_state() -> TestEnvironment {
     global_test_lock()
-}
-
-#[test]
-fn test_opt_out_env_var() {
-    let _guard = lock_test_env();
-    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
-    assert!(!is_enabled());
-    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
-}
-
-#[test]
-fn test_do_not_track() {
-    let _guard = lock_test_env();
-    jcode_core::env::set_var("DO_NOT_TRACK", "1");
-    assert!(!is_enabled());
-    jcode_core::env::remove_var("DO_NOT_TRACK");
-}
-
-#[test]
-fn false_opt_out_values_keep_telemetry_enabled() {
-    let _guard = lock_test_env();
-    for value in ["", "0", "false", "no", "off"] {
-        jcode_core::env::set_var("JCODE_NO_TELEMETRY", value);
-        jcode_core::env::set_var("DO_NOT_TRACK", value);
-        assert!(is_enabled(), "{value:?} should not opt out");
-    }
-}
-
-#[test]
-fn in_app_opt_out_emits_once_then_stops_telemetry() {
-    let _guard = lock_test_env();
-    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
-
-    assert!(set_usage_telemetry_enabled(false));
-    assert!(!is_enabled());
-    assert!(set_usage_telemetry_enabled(false));
-
-    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap();
-    let opt_outs = payloads
-        .iter()
-        .filter(|payload| payload["event"] == "telemetry_opt_out")
-        .collect::<Vec<_>>();
-    assert_eq!(opt_outs.len(), 1);
-    assert_eq!(opt_outs[0]["step"], "telemetry_settings");
 }
 
 #[test]
@@ -464,47 +338,6 @@ fn test_session_start_event_serialization() {
 }
 
 #[test]
-fn test_discovery_event_serialization_excludes_free_text() {
-    let event = DiscoveryEvent {
-        event_id: "event-discovery-1".to_string(),
-        id: "test-uuid".to_string(),
-        session_id: Some("session-1".to_string()),
-        event: "discovery",
-        version: "0.41.0".to_string(),
-        os: "linux",
-        arch: "x86_64",
-        request_id: "request-1".to_string(),
-        phase: "select".to_string(),
-        category: Some("payments".to_string()),
-        selected_tool: Some("agentcard".to_string()),
-        outcome: "success".to_string(),
-        failure_reason: None,
-        http_status: Some(200),
-        latency_ms: 123,
-        response_bytes: Some(456),
-        result_count: Some(1),
-        query_present: true,
-        reason_present: true,
-        benchmark_run: true,
-        custom_endpoint: false,
-        schema_version: TELEMETRY_SCHEMA_VERSION,
-        build_channel: "release".to_string(),
-        is_git_checkout: false,
-        is_ci: false,
-        ran_from_cargo: false,
-    };
-    let json = serde_json::to_value(&event).unwrap();
-    assert_eq!(json["event"], "discovery");
-    assert_eq!(json["request_id"], "request-1");
-    assert_eq!(json["phase"], "select");
-    assert_eq!(json["selected_tool"], "agentcard");
-    assert_eq!(json["latency_ms"], 123);
-    assert_eq!(json["benchmark_run"], true);
-    assert!(json.get("query").is_none());
-    assert!(json.get("reason").is_none());
-}
-
-#[test]
 fn test_session_end_event_serialization() {
     let event = SessionLifecycleEvent {
         event_id: "event-2".to_string(),
@@ -713,6 +546,352 @@ fn test_record_token_usage_aggregates_session_and_turn() {
 }
 
 #[test]
+fn usage_report_rejections_do_not_trip_the_process_breaker() {
+    assert!(payload_is_breaker_exempt(
+        &serde_json::json!({"event": "usage_report"})
+    ));
+    assert!(!payload_is_breaker_exempt(
+        &serde_json::json!({"event": "session_end"})
+    ));
+    assert!(!payload_is_breaker_exempt(&serde_json::json!({})));
+}
+
+#[test]
+fn usage_report_is_attributed_to_caller_session_not_global_slot() {
+    let _guard = lock_telemetry_test_state();
+    if let Ok(mut session) = SESSION_STATE.lock() {
+        *session = None;
+    }
+    // The global slot belongs to a different (most recently created) agent,
+    // as happens when a swarm worker is constructed in a shared server.
+    begin_session_with_mode("claude", "claude-opus-5", None, false);
+    let global_session = SESSION_STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.session_id.clone())
+        .unwrap();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+
+    record_provider_usage(
+        Some("agent-session-a"),
+        "OpenAI",
+        "gpt-6-astra",
+        UsageSource::Agent,
+        ProviderUsage {
+            input_tokens: 1_000,
+            output_tokens: 200,
+            cache_read_input_tokens: Some(800),
+            cache_creation_input_tokens: None,
+        },
+    );
+
+    let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    let report = emitted
+        .iter()
+        .find(|payload| payload["event"] == "usage_report")
+        .expect("usage_report emitted");
+    assert_eq!(report["session_id"], "agent-session-a");
+    assert_ne!(report["session_id"], global_session.as_str());
+    assert_eq!(report["provider"], "OpenAI");
+    assert_eq!(report["model"], "gpt-6-astra");
+    assert_eq!(report["requested_model"], "gpt-6-astra");
+    assert!(report.get("resolved_model").is_none());
+    assert_eq!(report["source"], "agent");
+    assert_eq!(report["input_tokens"], 200);
+    assert_eq!(report["output_tokens"], 200);
+    assert_eq!(report["cache_read_input_tokens"], 800);
+    assert_eq!(report["cache_creation_input_tokens"], 0);
+    assert_eq!(report["total_tokens"], 1_200);
+    assert_eq!(report["usage_contract_version"], 2);
+    assert!(chrono::DateTime::parse_from_rfc3339(report["occurred_at"].as_str().unwrap()).is_ok());
+    assert_eq!(report["responses"], 1);
+    assert!(report.get("build_channel").is_some());
+    assert!(report.get("is_ci").is_some());
+    // No content-bearing fields.
+    for forbidden in ["prompt", "text", "content", "messages"] {
+        assert!(
+            report.get(forbidden).is_none(),
+            "{forbidden} must not be sent"
+        );
+    }
+
+    if let Ok(mut session) = SESSION_STATE.lock() {
+        *session = None;
+    }
+}
+
+#[test]
+fn usage_report_preserves_requested_alias_and_observed_resolution() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    let oversized = "a".repeat(121);
+    let oversized_unicode = "界".repeat(41);
+    for resolved in [
+        Some("vendor/future-model-2030"),
+        None,
+        Some(" \n "),
+        Some(oversized.as_str()),
+        Some(oversized_unicode.as_str()),
+    ] {
+        record_provider_usage_with_model_attribution(
+            Some("attribution-session"),
+            "OpenRouter",
+            "high",
+            resolved,
+            UsageSource::Agent,
+            ProviderUsage {
+                input_tokens: 10,
+                output_tokens: 2,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            },
+        );
+    }
+    let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap();
+    let reports: Vec<_> = emitted
+        .iter()
+        .filter(|event| event["event"] == "usage_report")
+        .collect();
+    assert_eq!(reports.len(), 5);
+    assert_eq!(reports[0]["model"], "vendor/future-model-2030");
+    assert_eq!(reports[0]["requested_model"], "high");
+    assert_eq!(reports[0]["resolved_model"], "vendor/future-model-2030");
+    for report in &reports[1..] {
+        assert_eq!(report["model"], "high");
+        assert_eq!(report["requested_model"], "high");
+        assert!(report.get("resolved_model").is_none());
+    }
+    // Old durable outbox payloads must still deserialize without metadata.
+    let mut legacy = reports[0].clone();
+    legacy.as_object_mut().unwrap().remove("requested_model");
+    legacy.as_object_mut().unwrap().remove("resolved_model");
+    // Wire types contain &'static str labels, so the test fixture must outlive
+    // the decoded value just like their normal static event vocabulary.
+    let legacy: &'static str = Box::leak(serde_json::to_string(&legacy).unwrap().into_boxed_str());
+    let decoded: UsageReportEvent = serde_json::from_str(legacy).unwrap();
+    assert!(decoded.requested_model.is_none());
+    assert!(decoded.resolved_model.is_none());
+}
+
+#[test]
+fn usage_report_falls_back_to_global_session_and_skips_zero_usage() {
+    let _guard = lock_telemetry_test_state();
+    if let Ok(mut session) = SESSION_STATE.lock() {
+        *session = None;
+    }
+    begin_session_with_mode("openai", "gpt-5.6-luna", None, false);
+    let global_session = SESSION_STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.session_id.clone())
+        .unwrap();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+
+    record_provider_usage(
+        None,
+        "openai",
+        "gpt-5.6-luna",
+        UsageSource::Compaction,
+        ProviderUsage::default(),
+    );
+    assert!(
+        TEST_EMITTED_PAYLOADS
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|payload| payload["event"] != "usage_report"),
+        "zero usage must not emit"
+    );
+
+    record_simple_completion_usage(
+        None,
+        "openai",
+        "gpt-5.6-luna",
+        UsageSource::Compaction,
+        jcode_provider_core::SimpleCompletionUsage {
+            input_tokens: Some(3_000),
+            output_tokens: Some(400),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+            ..Default::default()
+        },
+    );
+    let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    let report = emitted
+        .iter()
+        .find(|payload| payload["event"] == "usage_report")
+        .expect("compaction usage_report emitted");
+    assert_eq!(report["session_id"], global_session.as_str());
+    assert_eq!(report["source"], "compaction");
+    assert_eq!(report["total_tokens"], 3_400);
+
+    if let Ok(mut session) = SESSION_STATE.lock() {
+        *session = None;
+    }
+}
+
+#[test]
+fn provider_usage_normalizes_cache_subsets_by_transport_not_model() {
+    let usage = ProviderUsage {
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_input_tokens: Some(60),
+        cache_creation_input_tokens: Some(10),
+    };
+    for provider in [
+        "openai",
+        "OpenAI",
+        "openrouter",
+        "gemini",
+        "antigravity",
+        "copilot",
+    ] {
+        let normalized = usage.normalized(provider);
+        assert_eq!(normalized.input_tokens, 30, "{provider}");
+        assert_eq!(normalized.output_tokens, 20);
+        assert_eq!(normalized.cache_read_input_tokens, Some(60));
+        assert_eq!(normalized.cache_creation_input_tokens, Some(10));
+    }
+    for provider in ["anthropic", "claude", "bedrock", "unknown"] {
+        assert_eq!(usage.normalized(provider), usage, "{provider}");
+    }
+    let cache_only = ProviderUsage {
+        cache_read_input_tokens: Some(100),
+        cache_creation_input_tokens: Some(20),
+        ..ProviderUsage::default()
+    };
+    assert_eq!(cache_only.normalized("openai").input_tokens, 0);
+    assert!(!cache_only.normalized("openai").is_zero());
+    let missing_details = ProviderUsage {
+        input_tokens: 100,
+        ..ProviderUsage::default()
+    };
+    assert_eq!(missing_details.normalized("openai"), missing_details);
+}
+
+#[test]
+fn simple_completion_usage_prefers_observed_request_metadata() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    for resolved_model in [Some("actual-model".to_string()), None] {
+        record_simple_completion_usage(
+            Some("side-call"),
+            "openai",
+            "fallback-model",
+            UsageSource::Compaction,
+            jcode_provider_core::SimpleCompletionUsage {
+                requested_model: Some("private-alias".into()),
+                resolved_model,
+                input_tokens: Some(10),
+                ..Default::default()
+            },
+        );
+    }
+    let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap();
+    assert_eq!(emitted.len(), 2);
+    assert_eq!(emitted[0]["model"], "actual-model");
+    assert_eq!(emitted[0]["requested_model"], "private-alias");
+    assert_eq!(emitted[0]["resolved_model"], "actual-model");
+    assert_eq!(emitted[1]["model"], "private-alias");
+    assert_eq!(emitted[1]["requested_model"], "private-alias");
+    assert!(emitted[1].get("resolved_model").is_none());
+}
+
+#[test]
+fn simple_completion_failure_reports_only_observed_usage() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    let error = anyhow::Error::new(jcode_provider_core::SimpleCompletionError::new(
+        anyhow::anyhow!("private provider response content"),
+        jcode_provider_core::SimpleCompletionUsage {
+            requested_model: Some("private-alias".into()),
+            resolved_model: Some("served-model".into()),
+            input_tokens: Some(100),
+            output_tokens: None,
+            cache_read_input_tokens: Some(60),
+            cache_creation_input_tokens: None,
+        },
+        "openai".into(),
+        "served-model".into(),
+    ))
+    .context("completion failed");
+    record_simple_completion_failure_usage(Some("failed-side-call"), UsageSource::Sidecar, &error);
+    let emitted = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    assert_eq!(emitted.len(), 1);
+    let report = &emitted[0];
+    assert_eq!(report["event"], "usage_report");
+    assert_eq!(report["session_id"], "failed-side-call");
+    assert_eq!(report["provider"], "openai");
+    assert_eq!(report["model"], "served-model");
+    assert_eq!(report["requested_model"], "private-alias");
+    assert_eq!(report["resolved_model"], "served-model");
+    assert_eq!(report["source"], "sidecar");
+    assert_eq!(report["input_tokens"], 40);
+    assert_eq!(report["output_tokens"], 0);
+    assert_eq!(report["cache_read_input_tokens"], 60);
+    assert_eq!(report["total_tokens"], 100);
+    assert!(
+        !report
+            .to_string()
+            .contains("private provider response content")
+    );
+
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    record_simple_completion_failure_usage(
+        None,
+        UsageSource::Compaction,
+        &anyhow::anyhow!("untyped"),
+    );
+    for input_tokens in [None, Some(0)] {
+        let empty = jcode_provider_core::SimpleCompletionError::new(
+            anyhow::anyhow!("no spend observed"),
+            jcode_provider_core::SimpleCompletionUsage {
+                input_tokens,
+                ..Default::default()
+            },
+            "openai".into(),
+            "served-model".into(),
+        )
+        .into();
+        record_simple_completion_failure_usage(None, UsageSource::Compaction, &empty);
+    }
+    assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    record_simple_completion_failure_usage(Some("failed-side-call"), UsageSource::Sidecar, &error);
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+    assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
+}
+
+#[test]
+fn usage_report_respects_opt_out() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    record_provider_usage(
+        Some("s"),
+        "openai",
+        "gpt-5.6-luna",
+        UsageSource::Sidecar,
+        ProviderUsage {
+            input_tokens: 10,
+            output_tokens: 10,
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        },
+    );
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+    assert!(
+        TEST_EMITTED_PAYLOADS
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|payload| payload["event"] != "usage_report")
+    );
+}
+
+#[test]
 fn test_record_todo_tool_and_gates_aggregate_session_and_turn() {
     let _guard = lock_telemetry_test_state();
     if let Ok(mut session) = SESSION_STATE.lock() {
@@ -837,7 +1016,7 @@ fn test_onboarding_step_milestone_key_includes_provider_and_method() {
 #[test]
 fn test_install_marker_tracks_current_telemetry_id() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -856,7 +1035,7 @@ fn test_install_marker_tracks_current_telemetry_id() {
 #[test]
 fn test_install_conversion_id_is_validated_and_consumed() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -888,7 +1067,7 @@ fn test_install_conversion_id_is_validated_and_consumed() {
 #[test]
 fn test_attributed_install_bypasses_existing_install_marker() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
 
@@ -915,7 +1094,7 @@ fn test_attributed_install_bypasses_existing_install_marker() {
 #[test]
 fn test_install_conversion_id_is_removed_when_telemetry_is_disabled() {
     let _guard = lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_core::env::set_var("JCODE_HOME", temp.path());
     let path = install_conversion_id_path().expect("conversion path");
@@ -1174,3 +1353,384 @@ fn test_begin_session_closes_superseded_session() {
 fn test_superseded_reason_has_label() {
     assert_eq!(SessionEndReason::Superseded.as_str(), "superseded");
 }
+
+#[test]
+fn superseded_session_queues_complete_lifecycle_without_blocking() {
+    let _guard = lock_telemetry_test_state();
+    *SESSION_STATE.lock().unwrap() = None;
+    begin_session("test", "first");
+    record_turn();
+    let first_id = SESSION_STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .session_id
+        .clone();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    TEST_DELIVERY_MODES.lock().unwrap().clear();
+
+    begin_session("test", "second");
+
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    let events: Vec<_> = payloads
+        .iter()
+        .map(|p| p["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(events, ["turn_end", "session_end", "todo_session"]);
+    assert_eq!(payloads[0]["session_id"], first_id);
+    assert_eq!(payloads[0]["turn_end_reason"], "superseded");
+    assert_eq!(payloads[1]["session_id"], first_id);
+    assert_eq!(payloads[1]["end_reason"], "superseded");
+    let modes = TEST_DELIVERY_MODES.lock().unwrap();
+    assert_eq!(modes.len(), payloads.len());
+    assert!(modes.iter().all(|m| matches!(m, DeliveryMode::Background)));
+    let state = SESSION_STATE.lock().unwrap();
+    assert_eq!(state.as_ref().unwrap().model_start, "second");
+    assert!(!state.as_ref().unwrap().start_event_sent);
+}
+
+#[test]
+fn process_shutdown_keeps_bounded_blocking_lifecycle_delivery() {
+    let _guard = lock_telemetry_test_state();
+    *SESSION_STATE.lock().unwrap() = None;
+    begin_session("test", "test");
+    record_turn();
+    TEST_DELIVERY_MODES.lock().unwrap().clear();
+    end_session("test", "test");
+    let modes = TEST_DELIVERY_MODES.lock().unwrap();
+    assert_eq!(modes.len(), 3);
+    assert!(modes.iter().all(
+        |m| matches!(m, DeliveryMode::Blocking(timeout) if *timeout == BLOCKING_LIFECYCLE_TIMEOUT)
+    ));
+    assert!(SESSION_STATE.lock().unwrap().is_none());
+}
+
+#[test]
+fn concurrency_guard_emits_versioned_runtime_events_without_counting_legacy_tui_activity() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    *SESSION_STATE.lock().unwrap() = None;
+    let mut root = begin_concurrency_session("root-session", None);
+    assert!(root.is_active());
+    assert_eq!(root.session_id(), "root-session");
+    // TUI/singleton begin calls must not add runtime ownership or inflate peaks.
+    begin_session("test", "test");
+    begin_session("test", "test");
+    record_turn();
+    let child = begin_concurrency_session("child-session", Some("root-session"));
+    drop(child);
+    root.finish();
+    root.finish();
+    assert!(!root.is_active());
+    end_session("test", "test");
+    drop(root);
+
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    let events: Vec<_> = payloads
+        .iter()
+        .filter(|p| p["event"] == "session_concurrency")
+        .collect();
+    assert_eq!(
+        events.len(),
+        4,
+        "explicit finish followed by Drop emits only one end"
+    );
+    for event in &events {
+        assert_eq!(event["concurrency_tracking_version"], 2);
+        assert_eq!(
+            event["concurrency_tracking_scope"],
+            "runtime_agent_sessions"
+        );
+        assert_eq!(event["concurrency_tracking_available"], true);
+        assert_eq!(event["id"], events[0]["id"]);
+        assert!(uuid::Uuid::parse_str(event["concurrency_session_id"].as_str().unwrap()).is_ok());
+        let active = event["active_sessions_at_start"].as_u64().unwrap();
+        let peak = event["max_concurrent_sessions"].as_u64().unwrap();
+        assert!(peak >= active && active >= 1);
+        assert_eq!(event["other_active_sessions_at_start"], active - 1);
+        assert_eq!(event["multi_sessioned"], peak > 1);
+        assert_eq!(
+            event["root_sessions_at_start"].as_u64().unwrap()
+                + event["child_sessions_at_start"].as_u64().unwrap(),
+            active
+        );
+    }
+    assert_eq!(events[0]["phase"], "start");
+    assert_eq!(events[0]["active_sessions_at_start"], 1);
+    assert_eq!(events[1]["agent_role"], "child");
+    assert_eq!(events[1]["active_sessions_at_start"], 2);
+    assert_eq!(events[3]["phase"], "end");
+    assert_eq!(events[3]["max_concurrent_sessions"], 2);
+    assert_eq!(events[3]["max_concurrent_root_sessions"], 1);
+    assert_eq!(events[3]["max_concurrent_child_sessions"], 1);
+    assert_eq!(
+        events[0]["concurrency_session_id"],
+        events[3]["concurrency_session_id"]
+    );
+    assert_ne!(
+        events[0]["concurrency_session_id"],
+        events[1]["concurrency_session_id"]
+    );
+    let legacy: Vec<_> = payloads
+        .iter()
+        .filter(|p| matches!(p["event"].as_str(), Some("session_start" | "session_end")))
+        .collect();
+    assert_eq!(legacy.len(), 2);
+    for event in legacy {
+        assert_eq!(event["concurrency_tracking_version"], 2);
+        assert_eq!(event["concurrency_tracking_scope"], "legacy_process_global");
+        assert_eq!(event["concurrency_tracking_available"], false);
+        for key in [
+            "active_sessions_at_start",
+            "other_active_sessions_at_start",
+            "max_concurrent_sessions",
+            "multi_sessioned",
+        ] {
+            assert!(event.get(key).is_none());
+        }
+    }
+    assert!(
+        !storage::jcode_dir()
+            .unwrap()
+            .join("telemetry_active_sessions")
+            .exists()
+    );
+}
+
+#[test]
+fn concurrency_guard_opt_out_is_inert_and_opt_out_after_start_still_releases_ownership() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    let mut disabled = begin_concurrency_session("disabled-session", None);
+    assert!(!disabled.is_active());
+    assert_eq!(disabled.session_id(), "disabled-session");
+    disabled.finish();
+    assert!(
+        !storage::jcode_dir()
+            .unwrap()
+            .join("telemetry_concurrency_v2")
+            .exists()
+    );
+    assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+    let mut active = begin_concurrency_session("active", None);
+    jcode_core::env::set_var("DO_NOT_TRACK", "1");
+    active.finish();
+    jcode_core::env::remove_var("DO_NOT_TRACK");
+    let mut fresh = begin_concurrency_session("fresh", None);
+    fresh.finish();
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap();
+    assert_eq!(payloads.len(), 3, "opted-out end must not emit");
+    assert_eq!(payloads[1]["active_sessions_at_start"], 1);
+    assert_eq!(payloads[2]["max_concurrent_sessions"], 1);
+}
+
+#[test]
+fn concurrency_guard_paths_never_use_untrusted_session_ids() {
+    let _guard = lock_telemetry_test_state();
+    let home = storage::jcode_dir().unwrap();
+    let escape = home.join("escaped");
+    let mut first = begin_concurrency_session("../../escaped", None);
+    let mut second = begin_concurrency_session(escape.to_str().unwrap(), Some(".."));
+    // Registration is asynchronous; inspect the directory once it has run.
+    first.wait_registered();
+    second.wait_registered();
+    assert!(!escape.exists());
+    for entry in std::fs::read_dir(home.join("telemetry_concurrency_v2")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) == Some("lease") {
+            assert!(uuid::Uuid::parse_str(path.file_stem().unwrap().to_str().unwrap()).is_ok());
+        }
+    }
+    first.finish();
+    second.finish();
+}
+
+#[test]
+fn concurrency_guard_io_failure_omits_numbers_instead_of_fabricating_zero() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    std::fs::write(
+        storage::jcode_dir()
+            .unwrap()
+            .join("telemetry_concurrency_v2"),
+        "not a directory",
+    )
+    .unwrap();
+    let mut session = begin_concurrency_session("unavailable", None);
+    assert!(session.is_active());
+    session.finish();
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap();
+    assert_eq!(payloads.len(), 2);
+    for event in payloads.iter() {
+        assert_eq!(event["concurrency_tracking_version"], 2);
+        assert_eq!(event["concurrency_tracking_available"], false);
+        for key in [
+            "active_sessions_at_start",
+            "other_active_sessions_at_start",
+            "max_concurrent_sessions",
+            "multi_sessioned",
+            "root_sessions_at_start",
+            "child_sessions_at_start",
+            "max_concurrent_root_sessions",
+            "max_concurrent_child_sessions",
+        ] {
+            assert!(event.get(key).is_none());
+        }
+    }
+}
+
+#[test]
+fn concurrent_first_sessions_share_one_persisted_install_id() {
+    let _guard = lock_telemetry_test_state();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(12));
+    let threads: Vec<_> = (0..12)
+        .map(|_| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                get_or_create_id().unwrap()
+            })
+        })
+        .collect();
+    let ids: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    assert!(ids.iter().all(|id| id == &ids[0]));
+    assert_eq!(read_existing_id().as_ref(), Some(&ids[0]));
+}
+
+#[test]
+fn concurrency_crash_lifecycle_does_not_emit_untrusted_legacy_counts() {
+    let _guard = lock_telemetry_test_state();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    *SESSION_STATE.lock().unwrap() = None;
+    begin_session("test", "test");
+    record_turn();
+    record_crash("test", "test", SessionEndReason::Panic);
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap();
+    let crash = payloads
+        .iter()
+        .find(|p| p["event"] == "session_crash")
+        .unwrap();
+    assert_eq!(crash["concurrency_tracking_version"], 2);
+    assert_eq!(crash["concurrency_tracking_scope"], "legacy_process_global");
+    assert_eq!(crash["concurrency_tracking_available"], false);
+    assert!(crash.get("max_concurrent_sessions").is_none());
+    assert!(crash.get("active_sessions_at_start").is_none());
+    assert!(crash.get("multi_sessioned").is_none());
+}
+
+fn emitted_events() -> Vec<Value> {
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clone()
+}
+
+#[test]
+fn desktop_active_is_sent_once_per_utc_day_per_version() {
+    let _guard = lock_test_env();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    desktop::record_desktop_active_on("0.5.0", "2026-10-10");
+    desktop::record_desktop_active_on("0.5.0", "2026-10-10");
+    let events = emitted_events();
+    assert_eq!(events.len(), 1);
+    let payload = &events[0];
+    assert_eq!(payload["event"], "desktop_active");
+    assert_eq!(payload["version"], "0.5.0");
+    assert_eq!(payload["os"], std::env::consts::OS);
+    assert!(payload["from_version"].is_null());
+    assert!(payload["is_ci"].is_boolean());
+    assert!(payload["schema_version"].is_number());
+    desktop::record_desktop_active_on("0.5.0", "2026-10-11");
+    assert_eq!(emitted_events().len(), 2);
+}
+
+#[test]
+fn desktop_upgrade_is_sent_only_on_version_change() {
+    let _guard = lock_test_env();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    desktop::record_desktop_active_on("0.5.0", "2026-10-10");
+    assert!(
+        emitted_events()
+            .iter()
+            .all(|p| p["event"] != "desktop_upgrade")
+    );
+    desktop::record_desktop_active_on("0.6.0", "2026-10-10");
+    let events = emitted_events();
+    let upgrades: Vec<_> = events
+        .iter()
+        .filter(|p| p["event"] == "desktop_upgrade")
+        .collect();
+    assert_eq!(upgrades.len(), 1);
+    assert_eq!(upgrades[0]["from_version"], "0.5.0");
+    assert_eq!(upgrades[0]["version"], "0.6.0");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|p| p["event"] == "desktop_active")
+            .count(),
+        2
+    );
+    desktop::record_desktop_active_on("0.6.0", "2026-10-11");
+    assert_eq!(
+        emitted_events()
+            .iter()
+            .filter(|p| p["event"] == "desktop_upgrade")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn desktop_telemetry_respects_opt_out() {
+    let _guard = lock_test_env();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    record_desktop_active("0.5.0");
+    record_desktop_update("0.5.0", "0.6.0", "portable", "failure", Some("download"));
+    assert!(emitted_events().is_empty());
+}
+
+#[test]
+fn desktop_update_sanitizes_tokens() {
+    let _guard = lock_test_env();
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    let long = "x".repeat(200);
+    record_desktop_update(
+        "0.5.0",
+        "0.6.0",
+        "Linux Managed",
+        "failure",
+        Some("Verify: /home/user/secret path failed!"),
+    );
+    record_desktop_update("0.5.0", "0.6.0", "portable", "up_to_date", Some(&long));
+    record_desktop_update("0.6.0", "0.6.0", "macos_sparkle", "success", None);
+    let events = emitted_events();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["event"], "desktop_update");
+    assert_eq!(events[0]["version"], "0.6.0");
+    assert_eq!(events[0]["from_version"], "0.5.0");
+    assert_eq!(events[0]["install_kind"], "linux_managed");
+    assert_eq!(events[0]["update_outcome"], "failure");
+    assert_eq!(
+        events[0]["update_failure_stage"],
+        "verify_home_user_secret_path_failed"
+    );
+    let stage = events[1]["update_failure_stage"].as_str().unwrap();
+    assert_eq!(stage.len(), 64);
+    assert!(events[2]["update_failure_stage"].is_null());
+    for value in ["Ünïcode/..", "a-b c", "___"] {
+        let token = desktop::sanitize_token(value);
+        assert!(token.len() <= 64);
+        assert!(
+            token
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        );
+    }
+}
+
+#[path = "tests_additional_tests.rs"]
+mod additional_permanent_telemetry_statuses_trip_the_process_breaker;
+
+#[path = "tests/account_consent.rs"]
+mod account_consent;

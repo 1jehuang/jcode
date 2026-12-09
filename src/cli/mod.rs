@@ -1,18 +1,32 @@
 pub mod account;
 pub mod acp;
 pub mod args;
+pub mod auth_import;
 pub mod auth_test;
+pub mod cloud_ephemeral;
+pub mod cloud_managed;
+pub mod cloud_move;
+#[cfg(unix)]
+pub mod cloud_mux;
+pub mod cloud_runtime;
 pub mod commands;
+pub mod companion_autostart;
+pub mod compatible_runtime;
 pub mod debug;
 pub mod dispatch;
+pub mod hibernate_wait;
 pub mod hot_exec;
 pub mod login;
 pub mod macos_notification_broker;
+pub mod mcp;
 pub mod output;
 pub mod proctitle;
 pub mod provider_doctor;
 pub mod provider_init;
 pub mod selfdev;
+pub mod ssh;
+#[cfg(unix)]
+pub mod ssh_transport;
 pub mod startup;
 pub mod telemetry;
 pub mod terminal;

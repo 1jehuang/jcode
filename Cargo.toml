@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "0.81.2"
+version = "1.5.1"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -9,7 +9,10 @@ autobins = false
 members = [
     ".",
     "crates/jcode-agent-runtime",
+    "crates/jcode-alloc-counter",
     "crates/jcode-app-core",
+    "crates/jcode-sys",
+    "crates/jcode-docs-data",
     "crates/jcode-base",
     "crates/jcode-tui",
     "crates/jcode-build-meta",
@@ -27,6 +30,7 @@ members = [
     "crates/jcode-config-types",
     "crates/jcode-command-risk",
     "crates/jcode-core",
+    "crates/jcode-env",
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",
@@ -42,7 +46,10 @@ members = [
     "crates/jcode-session-types",
     "crates/jcode-setup-hints",
     "crates/jcode-storage",
+    "crates/jcode-serverless",
+    "crates/jcode-serverless-tui",
     "crates/jcode-side-panel-types",
+    "crates/jcode-applet-types",
     "crates/jcode-azure-auth",
     "crates/jcode-notify-email",
     "crates/jcode-provider-metadata",
@@ -60,7 +67,6 @@ members = [
     "crates/jcode-provider-cursor-runtime",
     "crates/jcode-provider-antigravity-runtime",
     "crates/jcode-provider-copilot-runtime",
-    "crates/jcode-provider-claude-cli-runtime",
     "crates/jcode-provider-openrouter-runtime",
     "crates/jcode-provider-anthropic-runtime",
     "crates/jcode-provider-openai-runtime",
@@ -72,7 +78,9 @@ members = [
     "crates/jcode-tui-core",
     "crates/jcode-tui-mermaid",
     "crates/jcode-task-types",
+    "crates/jcode-todo-policy",
     "crates/jcode-transport",
+    "crates/jcode-codemode",
     "crates/jcode-tool-core",
     "crates/jcode-tool-types",
     "crates/jcode-tui-account-picker",
@@ -87,9 +95,15 @@ members = [
     "crates/jcode-update-core",
     "crates/jcode-terminal-launch",
     "crates/jcode-terminal-image",
+    "crates/jcode-terminal-prompt",
+    "crates/jcode-voice",
+    "crates/jcode-desktop-open",
+    "crates/jcode-companion",
     "crates/jcode-telemetry-core",
     "crates/jcode-tui-workspace",
     "crates/jcode-render-core",
+    "vendor/ratatui-jcode/ratatui-core",
+    "vendor/ratatui-jcode/ratatui-widgets",
 ]
 
 [lib]
@@ -129,6 +143,8 @@ path = "src/bin/tui_bench.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-env = { path = "crates/jcode-env" }
+jcode-sys = { path = "crates/jcode-sys" }
 # Memory allocator (reduces fragmentation for long-running server)
 tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"], optional = true }
 
@@ -143,8 +159,9 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] 
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 
 # Serialization
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
+uuid = { version = "1", features = ["v4"] }
 toml = "0.8"
 
 # CLI
@@ -153,7 +170,6 @@ clap = { version = "4", features = ["derive"] }
 # File operations
 
 # Utilities
-dirs = "5"               # home directory
 anyhow = "1"
 libc = "0.2"             # Unix system calls (flock)
 chrono = { version = "0.4", features = ["serde"] }
@@ -173,11 +189,13 @@ tokio-stream = "0.1"
 # TUI
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }
+unicode-width = "0.2"
 
 # Markdown & syntax highlighting
 
 # PDF parsing (behind feature flag)
 jcode-build-meta = { path = "crates/jcode-build-meta" }
+jcode-docs-data = { path = "crates/jcode-docs-data" }
 # Tiny leaf helpers (console/env/fs/id) used directly by the cli layer.
 # Presentation layer: the terminal UI (`tui`) + offline replay (`video_export`),
 # compiled as a separate rustc unit. It re-exports the application core
@@ -186,6 +204,9 @@ jcode-build-meta = { path = "crates/jcode-build-meta" }
 # so the root feature set fully controls the downstream features (see
 # [features]).
 jcode-tui = { path = "crates/jcode-tui", default-features = false }
+jcode-terminal-prompt = { path = "crates/jcode-terminal-prompt" }
+jcode-voice = { path = "crates/jcode-voice" }
+jcode-companion = { path = "crates/jcode-companion" }
 # `jcode provider-doctor` / provider diagnostics; sits downstream of jcode-base
 # so doctor edits do not rebuild the base -> app-core -> tui spine.
 jcode-provider-doctor = { path = "crates/jcode-provider-doctor" }
@@ -196,7 +217,6 @@ jcode-provider-gemini-runtime = { path = "crates/jcode-provider-gemini-runtime" 
 jcode-provider-cursor-runtime = { path = "crates/jcode-provider-cursor-runtime" }
 jcode-provider-antigravity-runtime = { path = "crates/jcode-provider-antigravity-runtime" }
 jcode-provider-copilot-runtime = { path = "crates/jcode-provider-copilot-runtime" }
-jcode-provider-claude-cli-runtime = { path = "crates/jcode-provider-claude-cli-runtime" }
 jcode-provider-openrouter-runtime = { path = "crates/jcode-provider-openrouter-runtime" }
 jcode-provider-anthropic-runtime = { path = "crates/jcode-provider-anthropic-runtime" }
 jcode-provider-openai-runtime = { path = "crates/jcode-provider-openai-runtime" }
@@ -207,11 +227,9 @@ jcode-selfdev-types = { path = "crates/jcode-selfdev-types" }
 tempfile = "3"
 
 [features]
-# Include local ONNX/tokenizer embeddings in default builds so memory recall,
-# semantic retrieval, and embedding-backed features work out of the box.
-# Use `JCODE_DEV_FEATURE_PROFILE=minimal` for compile-speed probes that need
-# to skip optional default feature stacks.
-default = ["pdf", "embeddings", "bedrock"]
+# Memory recall uses Jev Decisions and needs no local inference stack.
+# Keep embeddings opt-in for historical benchmarks/debugging only.
+default = ["pdf", "bedrock"]
 dev-bins = ["jcode-tui/dev-bins"]
 jemalloc = [
     "dep:tikv-jemallocator",
@@ -337,6 +355,22 @@ opt-level = 3
 [profile.test.package."jcode-fuzzy"]
 opt-level = 3
 
+# Session snapshots can be tens of MB, and every reload re-parses them on the
+# resume path. Unoptimized, serde_json's tokenizer made a 40MB parse take
+# 0.7-1.7s in selfdev builds. It is a stable dependency, so optimizing it costs
+# one compile and never recompiles during iterative work.
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.selfdev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.selfdev.package.serde]
+opt-level = 3
+
 [profile.release.package."jcode-fuzzy"]
 opt-level = 3
 
@@ -418,6 +452,17 @@ opt-level = 3
 [profile.selfdev.package.compact_str]
 opt-level = 3
 [profile.test.package.compact_str]
+opt-level = 3
+
+# The streaming markdown path re-renders every text delta in the focused TUI.
+# Live clients run selfdev builds, so keep it optimized there. Measured with
+# the ignored stream_cost_probe test (9k-char reply, per update late in the
+# reply): 0.219 ms at opt-level 0, 0.059 ms with these three at opt-level 3.
+[profile.selfdev.package.pulldown-cmark]
+opt-level = 3
+[profile.selfdev.package."jcode-tui-markdown"]
+opt-level = 3
+[profile.selfdev.package."jcode-render-core"]
 opt-level = 3
 
 # Keep the text-shaping stack optimized even in dev/selfdev/test builds.
@@ -599,6 +644,7 @@ codegen-units = 256
 
 [dev-dependencies]
 async-stream = "0.3"
+jcode-harness-api = { path = "crates/jcode-harness-api" }
 # Used by tests/context_window_matrix.rs to assert the shared context-window
 # resolution invariants directly, without going through a live provider.
 jcode-provider-core = { path = "crates/jcode-provider-core" }
@@ -610,3 +656,19 @@ jcode-provider-core = { path = "crates/jcode-provider-core" }
 jcode-tui = { path = "crates/jcode-tui", default-features = false, features = ["test-support"] }
 
 [build-dependencies]
+
+# ratatui-jcode: in-tree fork of ratatui-core / ratatui-widgets tuned for
+# jcode's per-frame hot paths. See vendor/ratatui-jcode/README.md.
+[patch.crates-io]
+ratatui-core = { path = "vendor/ratatui-jcode/ratatui-core" }
+ratatui-widgets = { path = "vendor/ratatui-jcode/ratatui-widgets" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+
+[lints]
+workspace = true

@@ -2,209 +2,6 @@ use super::*;
 use anyhow::{Result, anyhow};
 
 #[test]
-fn test_session_exists_roundtrip() -> Result<()> {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "jcode-session-test-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| anyhow!(e))?
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(tmp_dir.join("sessions"))?;
-
-    assert!(!session_path_in_dir(&tmp_dir, "missing-session").exists());
-
-    let session_path = session_path_in_dir(&tmp_dir, "exists-session");
-    std::fs::write(&session_path, "{}")?;
-    assert!(session_path.exists());
-
-    let random_id = format!(
-        "missing-session-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| anyhow!(e))?
-            .as_nanos()
-    );
-    assert!(!session_exists(&random_id));
-    Ok(())
-}
-
-#[test]
-fn derive_session_provider_key_prefers_runtime_identity_over_transport() {
-    let _lock = lock_env();
-    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "azure-openai");
-    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "azure-cache");
-    let _active = EnvVarGuard::set("JCODE_ACTIVE_PROVIDER", "openrouter");
-
-    assert_eq!(
-        derive_session_provider_key("openrouter").as_deref(),
-        Some("azure-openai")
-    );
-}
-
-#[test]
-fn derive_session_provider_key_falls_back_to_openrouter_namespace() {
-    let _lock = lock_env();
-    let _runtime = EnvVarGuard::remove("JCODE_RUNTIME_PROVIDER");
-    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "azure-openai");
-    let _active = EnvVarGuard::set("JCODE_ACTIVE_PROVIDER", "openrouter");
-
-    assert_eq!(
-        derive_session_provider_key("openrouter").as_deref(),
-        Some("azure-openai")
-    );
-}
-
-#[test]
-fn derive_session_provider_key_keeps_openai_compatible_profile_namespace() {
-    let _lock = lock_env();
-    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "openai-compatible");
-    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "zai");
-    let _active = EnvVarGuard::set("JCODE_ACTIVE_PROVIDER", "openrouter");
-
-    assert_eq!(
-        derive_session_provider_key("openrouter").as_deref(),
-        Some("zai")
-    );
-}
-
-#[test]
-fn rename_title_preserves_generated_title_for_clear() {
-    let mut session = Session::create_with_id(
-        "session_rename_clear_123".to_string(),
-        None,
-        Some("Generated first prompt title".to_string()),
-    );
-
-    assert_eq!(
-        session.display_title(),
-        Some("Generated first prompt title")
-    );
-    session.rename_title(Some("Custom planning name".to_string()));
-    assert_eq!(
-        session.title.as_deref(),
-        Some("Generated first prompt title")
-    );
-    assert_eq!(
-        session.custom_title.as_deref(),
-        Some("Custom planning name")
-    );
-    assert_eq!(session.display_title(), Some("Custom planning name"));
-
-    session.rename_title(None);
-    assert_eq!(
-        session.title.as_deref(),
-        Some("Generated first prompt title")
-    );
-    assert!(session.custom_title.is_none());
-    assert_eq!(
-        session.display_title(),
-        Some("Generated first prompt title")
-    );
-
-    session.custom_title = Some("   ".to_string());
-    assert_eq!(
-        session.display_title(),
-        Some("Generated first prompt title")
-    );
-}
-
-#[test]
-fn test_debug_memory_profile_reports_messages_and_provider_cache() {
-    let mut session = Session::create_with_id(
-        "session_memory_profile_test".to_string(),
-        None,
-        Some("Memory profile".to_string()),
-    );
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: "hello world".to_string(),
-            cache_control: None,
-        }],
-    );
-    session.add_message(
-        Role::Assistant,
-        vec![
-            ContentBlock::ToolUse {
-                id: "tool_1".to_string(),
-                name: "bash".to_string(),
-                input: serde_json::json!({"command": "echo hi"}),
-                thought_signature: None,
-            },
-            ContentBlock::ToolResult {
-                tool_use_id: "tool_1".to_string(),
-                content: "hi".to_string(),
-                is_error: None,
-            },
-        ],
-    );
-
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "summary".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 7,
-        original_turn_count: 9,
-        compacted_count: 7,
-    });
-
-    let _ = session.provider_messages();
-    let profile = session.debug_memory_profile();
-
-    assert_eq!(profile["messages"]["count"], 2);
-    assert_eq!(profile["messages"]["memory"]["text_blocks"], 1);
-    assert_eq!(profile["messages"]["memory"]["tool_use_blocks"], 1);
-    assert_eq!(profile["messages"]["memory"]["tool_result_blocks"], 1);
-    assert!(profile["messages"]["json_bytes"].as_u64().unwrap_or(0) > 0);
-    assert_eq!(profile["provider_messages_cache"]["count"], 2);
-    assert_eq!(profile["compaction"]["present"], true);
-    assert_eq!(profile["compaction"]["covers_up_to_turn"], 7);
-    assert_eq!(profile["compaction"]["original_turn_count"], 9);
-    assert_eq!(profile["compaction"]["compacted_count"], 7);
-    assert!(
-        profile["provider_messages_cache"]["json_bytes"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-    );
-}
-
-#[test]
-fn released_provider_message_cache_rebuilds_from_canonical_history() {
-    let mut session = Session::create_with_id(
-        "session_provider_cache_release_test".to_string(),
-        None,
-        Some("Provider cache release".to_string()),
-    );
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: "large derived payload".repeat(1024),
-            cache_control: None,
-        }],
-    );
-
-    let before = session.provider_messages().to_vec();
-    assert_eq!(before.len(), 1);
-    assert_eq!(
-        session.debug_memory_profile()["provider_messages_cache"]["count"],
-        1
-    );
-
-    session.release_provider_messages_cache();
-    let released = session.debug_memory_profile();
-    assert_eq!(released["provider_messages_cache"]["count"], 0);
-    assert_eq!(released["provider_messages_cache"]["json_bytes"], 0);
-
-    let rebuilt = session.provider_messages();
-    assert_eq!(rebuilt.len(), 1);
-    assert_eq!(
-        serde_json::to_value(rebuilt).unwrap(),
-        serde_json::to_value(before).unwrap()
-    );
-}
-
-#[test]
 fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist() {
     let mut session = Session::create_with_id(
         "session_token_usage_totals_test".to_string(),
@@ -219,10 +16,12 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
         }],
         None,
         Some(StoredTokenUsage {
+            prompt_tokens: None,
             input_tokens: 100,
             output_tokens: 10,
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
+            request_elapsed_ms: None,
         }),
     );
     session.add_message_ext(
@@ -233,10 +32,12 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
         }],
         None,
         Some(StoredTokenUsage {
+            prompt_tokens: None,
             input_tokens: 200,
             output_tokens: 20,
             cache_read_input_tokens: Some(150),
             cache_creation_input_tokens: Some(25),
+            request_elapsed_ms: None,
         }),
     );
 
@@ -477,7 +278,8 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         content: vec![ContentBlock::Text {
             text: "hello world".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -551,7 +353,8 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
         content: vec![ContentBlock::Text {
             text: "hello remote startup".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -725,6 +528,53 @@ fn untouched_session_is_not_persisted_until_real_conversation_starts() -> Result
 }
 
 #[test]
+fn empty_fork_is_persisted_before_first_visible_message() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let mut child = Session::create(Some("session_empty_parent".into()), None);
+    child.append_fork_notice("session_empty_parent", "empty parent");
+    assert_eq!(child.visible_conversation_message_count(), 0);
+    child.save()?;
+
+    let restored = Session::load(&child.id)?;
+    assert_eq!(restored.parent_id.as_deref(), Some("session_empty_parent"));
+    assert_eq!(restored.visible_conversation_message_count(), 0);
+    assert!(
+        restored
+            .messages
+            .last()
+            .unwrap()
+            .content_preview()
+            .contains("forked")
+    );
+    assert!(!session_path("session_empty_parent")?.exists());
+    Ok(())
+}
+
+#[test]
+fn session_created_with_title_is_persisted_before_first_visible_message() -> Result<()> {
+    // Regression for #1144: `Session::create(_, Some(title))` was skipped by
+    // the untouched-session gate, so later lookups by id found nothing.
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-session-titled-save-test-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let id = "session_titled_eager_save";
+    let mut session = Session::create_with_id(id.to_string(), None, Some("review".to_string()));
+    assert!(session.ensure_initial_session_context_message());
+    session.save()?;
+    assert!(session_path(id)?.exists());
+
+    let stub = Session::load_startup_stub(id)?;
+    assert_eq!(stub.title.as_deref(), Some("review"));
+    Ok(())
+}
+
+#[test]
 fn test_save_persists_full_session_content() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
@@ -793,18 +643,89 @@ fn test_save_persists_compaction_state() -> Result<()> {
         None,
         Some("compaction persistence test".to_string()),
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "saved summary".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 8,
-        original_turn_count: 8,
-        compacted_count: 8,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "saved summary".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 8,
+            original_turn_count: 8,
+            compacted_count: 8,
+        }
+        .into(),
+    );
 
     session.save()?;
 
     let loaded = Session::load("session_compaction_persist_test")?;
     assert_eq!(loaded.compaction, session.compaction);
+    Ok(())
+}
+
+/// A metadata-only stub (no transcript, no compaction loaded) that is saved
+/// through the journal must not erase the owner's compaction summary. Doing so
+/// made the next resume/split see the whole transcript and emergency-compact it.
+#[test]
+fn test_startup_stub_save_preserves_compaction_state() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-session-stub-compaction-test-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let id = "session_stub_compaction_test";
+    let mut owner = Session::create_with_id(id.to_string(), None, Some("owner".to_string()));
+    for i in 0..4 {
+        owner.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("message {i}"),
+                cache_control: None,
+            }],
+        );
+    }
+    owner.save()?;
+    // Compaction lands in the journal, as it does for a live large session.
+    owner.compaction = Some(
+        StoredCompactionState {
+            summary_text: "owner summary".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 3,
+            original_turn_count: 3,
+            compacted_count: 3,
+        }
+        .into(),
+    );
+    owner.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "after compaction".into(),
+            cache_control: None,
+        }],
+    );
+    owner.save()?;
+    // A later append marks compaction unchanged, so the stub, which reads only
+    // the latest journal metadata, never sees the summary.
+    owner.add_message(
+        Role::Assistant,
+        vec![ContentBlock::Text {
+            text: "reply".into(),
+            cache_control: None,
+        }],
+    );
+    owner.save()?;
+
+    let mut stub = Session::load_startup_stub(id)?;
+    stub.compaction = None;
+    stub.last_pid = Some(1);
+    stub.save()?;
+    let mut stub = Session::load_startup_stub(id)?;
+    assert!(stub.messages.is_empty());
+    stub.save()?;
+
+    let loaded = Session::load(id)?;
+    assert_eq!(loaded.compaction, owner.compaction);
+    assert_eq!(loaded.messages.len(), 6);
     Ok(())
 }
 
@@ -855,6 +776,103 @@ fn test_save_persists_reasoning_effort() -> Result<()> {
     let loaded = Session::load("session_reasoning_effort_persist_test")?;
     assert_eq!(loaded.model.as_deref(), Some("gpt-5.4"));
     assert_eq!(loaded.reasoning_effort.as_deref(), Some("xhigh"));
+    Ok(())
+}
+
+#[test]
+fn context_cap_survives_snapshot_journal_and_startup_loaders() -> Result<()> {
+    let _env_lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let id = "session_context_cap_persist_test";
+    let mut session = Session::create_with_id(id.into(), None, Some("cap test".into()));
+    session.context_cap = Some(40_000);
+    // Large metadata changes use the journal rather than rewriting a snapshot.
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "x".repeat(2 * 1024 * 1024),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    let assert_loaders = |cap| -> Result<()> {
+        assert_eq!(Session::load(id)?.context_cap, cap);
+        assert_eq!(Session::load_startup_stub(id)?.context_cap, cap);
+        assert_eq!(Session::load_for_remote_startup(id)?.context_cap, cap);
+        Ok(())
+    };
+    assert_loaders(Some(40_000))?;
+    session.context_cap = Some(80_000);
+    session.save()?;
+    assert!(session_journal_path(id)?.exists());
+    assert_loaders(Some(80_000))?;
+    session.context_cap = None;
+    session.save()?;
+    assert_loaders(None)?;
+    // Force a full snapshot after clearing the override.
+    session.replace_messages(session.messages.clone());
+    session.save()?;
+    assert_loaders(None)?;
+    Ok(())
+}
+
+#[test]
+fn original_working_dir_survives_snapshot_journal_and_startup_loaders() -> Result<()> {
+    let _env_lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let id = "session_original_working_dir_test";
+    let mut session = Session::create_with_id(id.into(), None, None);
+    session.working_dir = Some("/projects/start".into());
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "x".repeat(2 * 1024 * 1024),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    session.original_working_dir = session.working_dir.clone();
+    session.working_dir = Some("/projects/current".into());
+    session.save()?;
+    assert!(session_journal_path(id)?.exists());
+    for loaded in [
+        Session::load(id)?,
+        Session::load_startup_stub(id)?,
+        Session::load_for_remote_startup(id)?,
+    ] {
+        assert_eq!(
+            loaded.original_working_dir.as_deref(),
+            Some("/projects/start")
+        );
+        assert_eq!(loaded.working_dir.as_deref(), Some("/projects/current"));
+    }
+    Ok(())
+}
+
+#[test]
+fn context_cap_missing_is_backward_compatible_for_all_snapshot_types() -> Result<()> {
+    let session = Session::create_with_id("session_context_cap_legacy".into(), None, None);
+    let value = serde_json::to_value(&session)?;
+    assert!(value.get("context_cap").is_none());
+    assert_eq!(
+        serde_json::from_value::<Session>(value.clone())?.context_cap,
+        None
+    );
+    let stub = serde_json::from_value::<SessionStartupStub>(value.clone())?;
+    assert_eq!(Session::session_from_startup_stub(stub).context_cap, None);
+    let snapshot = serde_json::from_value::<RemoteStartupSessionSnapshot>(value)?;
+    assert_eq!(
+        Session::session_from_remote_startup_snapshot(snapshot).context_cap,
+        None
+    );
+    let mut meta = serde_json::to_value(session.journal_meta())?;
+    meta.as_object_mut().unwrap().remove("context_cap");
+    assert_eq!(
+        serde_json::from_value::<SessionJournalMeta>(meta)?.context_cap,
+        None
+    );
     Ok(())
 }
 
@@ -1016,6 +1034,111 @@ fn test_journal_replay_skips_corrupt_line_and_keeps_tail() -> Result<()> {
     Ok(())
 }
 
+fn text_block(text: &str) -> ContentBlock {
+    ContentBlock::Text {
+        text: text.to_string(),
+        cache_control: None,
+    }
+}
+
+/// #1632: a process killed between writing the checkpoint snapshot and
+/// deleting the journal must not duplicate the journaled messages on the next
+/// load, and later genuinely-new journal entries must still replay.
+#[test]
+fn test_interrupted_checkpoint_does_not_duplicate_journal_messages() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-session-journal-interrupted-checkpoint-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let session_id = "session_interrupted_checkpoint_test";
+    let mut session = Session::create_with_id(session_id.to_string(), None, Some("t".into()));
+    session.add_message(Role::User, vec![text_block("start")]);
+    session.save()?;
+
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "toolu_1".into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+            thought_signature: None,
+        }],
+    );
+    session.save()?;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "toolu_1".into(),
+            content: "ok".into(),
+            is_error: None,
+        }],
+    );
+    session.save()?;
+
+    let journal_path = session_journal_path(session_id)?;
+    let stale_journal = std::fs::read_to_string(&journal_path)?;
+    assert_eq!(stale_journal.lines().count(), 2);
+
+    // Checkpoint, then put the journal back as if the delete never happened.
+    session.mark_messages_full_dirty();
+    session.save()?;
+    assert!(!journal_path.exists());
+    std::fs::write(&journal_path, &stale_journal)?;
+
+    let loaded = Session::load(session_id)?;
+    assert_eq!(
+        loaded.messages.len(),
+        3,
+        "journal replay duplicated messages"
+    );
+    let remote = Session::load_for_remote_startup(session_id)?;
+    assert_eq!(remote.messages.len(), 3);
+
+    // A genuinely new entry after the stale prefix still replays.
+    let mut resumed = loaded;
+    resumed.add_message(Role::Assistant, vec![text_block("after restart")]);
+    resumed.save()?;
+    let reloaded = Session::load(session_id)?;
+    assert_eq!(reloaded.messages.len(), 4);
+    assert_eq!(reloaded.messages[3].content_preview(), "after restart");
+    let mut ids: Vec<_> = reloaded.messages.iter().map(|m| m.id.clone()).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), 4);
+    Ok(())
+}
+
+/// #1632: snapshots that were already written with duplicated messages (by
+/// builds before idempotent replay) are repaired on load and on the next save.
+#[test]
+fn test_load_repairs_snapshot_with_duplicated_message_ids() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-session-duplicate-ids-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let session_id = "session_duplicate_ids_test";
+    let mut session = Session::create_with_id(session_id.to_string(), None, Some("t".into()));
+    session.add_message(Role::User, vec![text_block("one")]);
+    session.add_message(Role::Assistant, vec![text_block("two")]);
+    let dup = session.messages[1].clone();
+    session.messages.push(dup);
+    session.mark_messages_full_dirty();
+    session.save()?;
+
+    let mut loaded = Session::load(session_id)?;
+    assert_eq!(loaded.messages.len(), 2);
+    loaded.save()?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(session_path(session_id)?)?)?;
+    assert_eq!(raw["messages"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
 #[test]
 fn test_journal_replay_salvages_glued_entries_on_torn_line() -> Result<()> {
     let _env_lock = lock_env();
@@ -1136,140 +1259,8 @@ fn test_corrupt_journal_heals_via_checkpoint_on_next_save() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn test_redacted_for_export_redacts_tool_result_and_tool_input() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redact_persist_test".to_string(),
-        None,
-        Some("redaction test".to_string()),
-    );
-
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::ToolResult {
-            tool_use_id: "tool_1".to_string(),
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            is_error: None,
-        }],
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::ToolUse {
-            id: "tool_2".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({
-                "command": "echo ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
-                "api_key": "short-secret-value",
-                "source": "fn add(a: i32, b: i32) -> i32 { a + b }"
-            }),
-            thought_signature: None,
-        }],
-    );
-
-    let persisted = session.redacted_for_export();
-
-    let first_content = &persisted.messages[0].content[0];
-    let ContentBlock::ToolResult { content, .. } = first_content else {
-        return Err(anyhow!("expected tool result block"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789"));
-
-    let second_content = &persisted.messages[1].content[0];
-    let ContentBlock::ToolUse { input, .. } = second_content else {
-        return Err(anyhow!("expected tool use block"));
-    };
-    let input_str = input.to_string();
-    assert!(input_str.contains("[REDACTED_SECRET]"));
-    assert!(!input_str.contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"));
-    assert!(!input_str.contains("short-secret-value"));
-    assert!(input_str.contains("fn add(a: i32, b: i32)"));
-    Ok(())
-}
-
-#[test]
-fn test_redacted_for_export_redacts_replay_events() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redacted_replay_events_test".to_string(),
-        None,
-        Some("redacted replay events".to_string()),
-    );
-
-    session.record_replay_display_message(
-        "swarm",
-        Some("DM from fox".to_string()),
-        "OPENROUTER_API_KEY=sk-or-v1-secret-value",
-    );
-    session.record_swarm_status_event(vec![crate::protocol::SwarmMemberStatus {
-        session_id: "session_fox".to_string(),
-        friendly_name: Some("fox".to_string()),
-        status: "running".to_string(),
-        detail: Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-        role: Some("agent".to_string()),
-        is_headless: None,
-        live_attachments: None,
-        status_age_secs: None,
-        output_tail: None,
-        report_back_to_session_id: None,
-        todo_progress: None,
-        todo_items: Vec::new(),
-        task_label: None,
-        runtime: crate::protocol::SwarmMemberRuntime::default(),
-    }]);
-    session.record_swarm_plan_event(
-        "swarm_test".to_string(),
-        1,
-        vec![crate::plan::PlanItem {
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            status: "pending".to_string(),
-            priority: "high".to_string(),
-            id: "task-1".to_string(),
-            subsystem: None,
-            file_scope: Vec::new(),
-            blocked_by: vec![],
-            assigned_to: None,
-        }],
-        vec![],
-        Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-    );
-
-    let redacted = session.redacted_for_export();
-    assert_eq!(redacted.replay_events.len(), 3);
-
-    let StoredReplayEventKind::DisplayMessage { content, .. } = &redacted.replay_events[0].kind
-    else {
-        return Err(anyhow!("expected display message replay event"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-secret-value"));
-
-    let StoredReplayEventKind::SwarmStatus { members } = &redacted.replay_events[1].kind else {
-        return Err(anyhow!("expected swarm status replay event"));
-    };
-    let detail = members[0].detail.as_deref().unwrap_or_default();
-    assert!(detail.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!detail.contains("sk-ant-secret-value"));
-
-    let StoredReplayEventKind::SwarmPlan { items, reason, .. } = &redacted.replay_events[2].kind
-    else {
-        return Err(anyhow!("expected swarm plan replay event"));
-    };
-    assert!(
-        items[0]
-            .content
-            .contains("OPENROUTER_API_KEY=[REDACTED_SECRET]")
-    );
-    assert!(
-        !items[0]
-            .content
-            .contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789")
-    );
-    let reason = reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!reason.contains("sk-ant-secret-value"));
-    Ok(())
-}
+#[path = "export_redaction.rs"]
+mod export_redaction;
 
 #[test]
 fn test_summarize_tool_calls_includes_tool_only_assistant_messages() {
@@ -1295,6 +1286,134 @@ fn test_summarize_tool_calls_includes_tool_only_assistant_messages() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].tool_name, "bash");
     assert!(summaries[0].brief_output.contains("pwd"));
+}
+
+#[test]
+fn failed_wake_error_survives_roundtrip_without_provider_context_pollution() {
+    let mut session = Session::create(None, None);
+    session.add_message_with_display_role(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "wake worker".into(),
+            cache_control: None,
+        }],
+        Some(StoredDisplayRole::System),
+    );
+    let wake_time = session.messages[0].timestamp.unwrap();
+    let error =
+        "request failed: invalid_request_error: No tool call found for function call output";
+    session.record_replay_display_message("error", None, error);
+    session.replay_events[0].timestamp = wake_time + chrono::Duration::seconds(1);
+
+    let reloaded: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+    assert_eq!(reloaded.messages.len(), 1);
+    let rendered = render_messages(&reloaded);
+    assert_eq!(rendered.len(), 2);
+    assert_eq!(rendered[0].content, "wake worker");
+    assert_eq!(rendered[1].role, "error");
+    assert_eq!(rendered[1].content, error);
+    assert_eq!(rendered[1].stored_index, None);
+
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "next turn".into(),
+            cache_control: None,
+        }],
+    );
+    session.messages[1].timestamp = Some(wake_time + chrono::Duration::seconds(2));
+    session.record_replay_display_message("error", None, "second failure");
+    session.replay_events[1].timestamp = wake_time + chrono::Duration::seconds(3);
+    // Unrelated replay records must not get duplicated into ordinary history.
+    session.record_replay_display_message("system", None, "replay-only notice");
+    let rendered = render_messages(&session);
+    assert_eq!(
+        rendered
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["wake worker", error, "next turn", "second failure"]
+    );
+    assert_eq!(session.messages.len(), 2);
+}
+
+#[test]
+fn failed_wake_errors_follow_compacted_history_window() {
+    let mut session = Session::create(None, None);
+    let start = chrono::Utc::now();
+    for turn in 0..20 {
+        for response in 0..5 {
+            let index = session.messages.len();
+            session.add_message(
+                if response == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                vec![ContentBlock::Text {
+                    text: format!("turn {turn} message {response}"),
+                    cache_control: None,
+                }],
+            );
+            session.messages[index].timestamp =
+                Some(start + chrono::Duration::seconds(index as i64));
+        }
+        if matches!(turn, 0 | 18) {
+            session.record_replay_display_message("error", None, format!("failure {turn}"));
+            session.replay_events.last_mut().unwrap().timestamp = start
+                + chrono::Duration::seconds(session.messages.len() as i64 - 1)
+                + chrono::Duration::milliseconds(500);
+        }
+    }
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "current wake".into(),
+            cache_control: None,
+        }],
+    );
+    session.messages[100].timestamp = Some(start + chrono::Duration::seconds(100));
+    session.record_replay_display_message("error", None, "current failure");
+    session.replay_events.last_mut().unwrap().timestamp = start + chrono::Duration::seconds(101);
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older context".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 20,
+            original_turn_count: 20,
+            compacted_count: 100,
+        }
+        .into(),
+    );
+    let (limited, _, info) = render_messages_and_images_with_compacted_history(&session, 10);
+    assert!(info.unwrap().remaining_messages > 0);
+    assert!(!limited.iter().any(|message| message.content == "failure 0"));
+    let visible_failure = limited
+        .iter()
+        .position(|message| message.content == "failure 18")
+        .unwrap();
+    assert_eq!(limited[visible_failure - 1].content, "turn 18 message 4");
+    assert_eq!(limited[visible_failure + 1].content, "turn 19 message 0");
+    assert_eq!(limited.last().unwrap().content, "current failure");
+    assert_eq!(limited[limited.len() - 2].content, "current wake");
+
+    let (expanded, _, info) =
+        render_messages_and_images_with_compacted_history(&session, usize::MAX);
+    assert_eq!(info.unwrap().remaining_messages, 0);
+    assert_eq!(
+        expanded
+            .iter()
+            .filter(|message| message.role == "error")
+            .count(),
+        3
+    );
+    let old_failure = expanded
+        .iter()
+        .position(|message| message.content == "failure 0")
+        .unwrap();
+    assert_eq!(expanded[old_failure - 1].content, "turn 0 message 4");
+    assert_eq!(expanded[old_failure + 1].content, "turn 1 message 0");
+    assert_eq!(session.messages.len(), 101);
 }
 
 #[test]
@@ -1416,217 +1535,8 @@ fn test_render_messages_shows_auto_poke_continuations_as_system_not_user() {
     );
 }
 
-#[test]
-fn test_render_messages_renders_reasoning_before_answer_in_stored_order() {
-    // Regression: providers persist the assistant turn as `[Text, ReasoningTrace,
-    // ToolUse]` (see agent/turn_loops.rs push order). On resume/re-render the
-    // reasoning must still appear *before* the answer text to match the live
-    // streaming order, even though the Text block is stored first.
-    use jcode_render_core::REASONING_SENTINEL;
-
-    let _env_lock = lock_env();
-    let _mode = EnvVarGuard::set("JCODE_REASONING_DISPLAY", "full");
-    crate::config::invalidate_config_cache();
-
-    let mut session = Session::create_with_id(
-        "session_render_reasoning_order_test".to_string(),
-        None,
-        Some("render reasoning order test".to_string()),
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![
-            ContentBlock::Text {
-                text: "Here is the answer.".to_string(),
-                cache_control: None,
-            },
-            ContentBlock::ReasoningTrace {
-                text: "step one\nstep two".to_string(),
-            },
-        ],
-    );
-
-    let rendered = render_messages(&session);
-    assert_eq!(rendered.len(), 1);
-    let content = &rendered[0].content;
-    assert!(
-        content.contains(&format!("*{0}step one{0}*", REASONING_SENTINEL)),
-        "expected reasoning markup, got: {content:?}"
-    );
-    assert!(content.contains("Here is the answer."));
-    let reasoning_pos = content.find("step two").unwrap();
-    let answer_pos = content.find("Here is the answer.").unwrap();
-    assert!(
-        reasoning_pos < answer_pos,
-        "reasoning should precede the answer text even when stored after it: {content:?}"
-    );
-}
-
-#[test]
-fn test_render_messages_renders_persisted_reasoning() {
-    use jcode_render_core::REASONING_SENTINEL;
-
-    let _env_lock = lock_env();
-    let _mode = EnvVarGuard::set("JCODE_REASONING_DISPLAY", "full");
-    crate::config::invalidate_config_cache();
-
-    let mut session = Session::create_with_id(
-        "session_render_reasoning_test".to_string(),
-        None,
-        Some("render reasoning test".to_string()),
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![
-            ContentBlock::ReasoningTrace {
-                text: "step one\nstep two".to_string(),
-            },
-            ContentBlock::Text {
-                text: "Here is the answer.".to_string(),
-                cache_control: None,
-            },
-        ],
-    );
-
-    let rendered = render_messages(&session);
-    assert_eq!(rendered.len(), 1);
-    let content = &rendered[0].content;
-    // Reasoning lines are rendered as dim/italic markup with the sentinel.
-    assert!(
-        content.contains(&format!("*{0}step one{0}*", REASONING_SENTINEL)),
-        "expected reasoning markup, got: {content:?}"
-    );
-    assert!(
-        content.contains(&format!("*{0}step two{0}*", REASONING_SENTINEL)),
-        "expected reasoning markup, got: {content:?}"
-    );
-    // Answer text follows the reasoning block.
-    assert!(content.contains("Here is the answer."));
-    let reasoning_end = content.find("step two").unwrap();
-    let answer_start = content.find("Here is the answer.").unwrap();
-    assert!(
-        reasoning_end < answer_start,
-        "reasoning should precede the answer text: {content:?}"
-    );
-}
-
-#[test]
-fn test_render_messages_renders_legacy_reasoning_variant() {
-    use jcode_render_core::REASONING_SENTINEL;
-
-    let _env_lock = lock_env();
-    let _mode = EnvVarGuard::set("JCODE_REASONING_DISPLAY", "full");
-    crate::config::invalidate_config_cache();
-
-    let mut session = Session::create_with_id(
-        "session_render_legacy_reasoning_test".to_string(),
-        None,
-        Some("render legacy reasoning test".to_string()),
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::Reasoning {
-            text: "legacy thought".to_string(),
-        }],
-    );
-
-    let rendered = render_messages(&session);
-    assert_eq!(rendered.len(), 1);
-    assert!(
-        rendered[0]
-            .content
-            .contains(&format!("*{0}legacy thought{0}*", REASONING_SENTINEL)),
-        "expected legacy reasoning markup, got: {:?}",
-        rendered[0].content
-    );
-}
-
-#[test]
-fn test_render_messages_hides_persisted_reasoning_in_current_mode() {
-    use jcode_render_core::REASONING_SENTINEL;
-
-    let _env_lock = lock_env();
-    let _mode = EnvVarGuard::set("JCODE_REASONING_DISPLAY", "current");
-    crate::config::invalidate_config_cache();
-
-    let mut session = Session::create_with_id(
-        "session_render_reasoning_current_test".to_string(),
-        None,
-        Some("render reasoning current test".to_string()),
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![
-            ContentBlock::ReasoningTrace {
-                text: "step one\nstep two\nstep three".to_string(),
-            },
-            ContentBlock::Text {
-                text: "Here is the answer.".to_string(),
-                cache_control: None,
-            },
-        ],
-    );
-
-    let rendered = render_messages(&session);
-    assert_eq!(rendered.len(), 1);
-    let content = &rendered[0].content;
-    // In `current` mode only the *live* reasoning block is ever shown; it streams
-    // then is discarded once the model answers. Re-rendered history therefore
-    // shows no past reasoning at all (no trace line, no lines, no sentinel).
-    assert!(
-        !content.contains(REASONING_SENTINEL),
-        "no reasoning markup expected in current mode on reload: {content:?}"
-    );
-    assert!(
-        !content.contains("step one")
-            && !content.contains("step two")
-            && !content.contains("thought"),
-        "individual reasoning lines/trace must not be replayed in current mode: {content:?}"
-    );
-    // The answer text is preserved.
-    assert!(content.contains("Here is the answer."));
-}
-
-#[test]
-fn test_render_messages_hides_persisted_reasoning_in_off_mode() {
-    use jcode_render_core::REASONING_SENTINEL;
-
-    let _env_lock = lock_env();
-    let _mode = EnvVarGuard::set("JCODE_REASONING_DISPLAY", "off");
-    crate::config::invalidate_config_cache();
-
-    let mut session = Session::create_with_id(
-        "session_render_reasoning_off_test".to_string(),
-        None,
-        Some("render reasoning off test".to_string()),
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![
-            ContentBlock::ReasoningTrace {
-                text: "secret thought".to_string(),
-            },
-            ContentBlock::Text {
-                text: "Here is the answer.".to_string(),
-                cache_control: None,
-            },
-        ],
-    );
-
-    let rendered = render_messages(&session);
-    assert_eq!(rendered.len(), 1);
-    let content = &rendered[0].content;
-    assert!(
-        !content.contains(REASONING_SENTINEL) && !content.contains("secret thought"),
-        "reasoning must be hidden entirely in off mode: {content:?}"
-    );
-    assert!(content.contains("Here is the answer."));
-}
+#[path = "reasoning_render_tests.rs"]
+mod reasoning_render;
 
 #[test]
 fn test_render_messages_honors_background_task_display_role_override() {
@@ -1703,13 +1613,16 @@ fn test_render_messages_shows_recent_compacted_history_by_default() {
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "old prompt and response".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 2,
-        original_turn_count: 2,
-        compacted_count: 2,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "old prompt and response".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 2,
+            original_turn_count: 2,
+            compacted_count: 2,
+        }
+        .into(),
+    );
 
     let rendered = render_messages(&session);
     assert_eq!(rendered.len(), 4);
@@ -1752,13 +1665,16 @@ fn test_render_messages_can_expand_compacted_history_window() {
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "old prompt and response".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 2,
-        original_turn_count: 2,
-        compacted_count: 2,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "old prompt and response".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 2,
+            original_turn_count: 2,
+            compacted_count: 2,
+        }
+        .into(),
+    );
 
     // A small compacted prefix (few renderable messages, a single turn) must
     // never be truncated, even when a tiny visible window is requested. A single
@@ -1828,13 +1744,16 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
     );
 
     let compacted_count = prefix_turns * 5; // every prefix message is compacted
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: prefix_turns,
-        original_turn_count: prefix_turns,
-        compacted_count,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: prefix_turns,
+            original_turn_count: prefix_turns,
+            compacted_count,
+        }
+        .into(),
+    );
 
     let total_renderable = prefix_turns * 5; // 100
 
@@ -1897,13 +1816,16 @@ fn test_compacted_history_never_truncates_single_long_turn() {
     );
 
     let compacted_count = 151; // prompt + 150 responses
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 1,
-        original_turn_count: 1,
-        compacted_count,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 1,
+            original_turn_count: 1,
+            compacted_count,
+        }
+        .into(),
+    );
 
     // Even with a tiny requested window, a single long turn is never truncated.
     let (_rendered, _images, info) = render_messages_and_images_with_compacted_history(&session, 5);
@@ -1957,13 +1879,16 @@ fn test_compacted_history_window_counts_renderable_messages_not_hidden_reminders
             cache_control: None,
         }],
     );
-    session.compaction = Some(StoredCompactionState {
-        summary_text: "older compacted context".to_string(),
-        openai_encrypted_content: None,
-        covers_up_to_turn: 4,
-        original_turn_count: 4,
-        compacted_count: 4,
-    });
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "older compacted context".to_string(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 4,
+            original_turn_count: 4,
+            compacted_count: 4,
+        }
+        .into(),
+    );
 
     let (rendered, _images, info) = render_messages_and_images_with_compacted_history(&session, 1);
     let info = info.expect("compacted info");
@@ -2077,7 +2002,8 @@ fn reasoning_trace_survives_session_save_and_load() -> Result<()> {
                 text: "Here is my answer.".to_string(),
                 cache_control: None,
             },
-        ],
+        ]
+        .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
         tool_duration_ms: None,
@@ -2295,7 +2221,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
     {
         let _streaming = StreamingGuard::new("session_power");
 
-        let output = std::process::Command::new("pmset")
+        let output = jcode_env::command("pmset")
             .args(["-g", "assertions"])
             .output()
             .expect("pmset -g assertions should run on macOS");
@@ -2307,7 +2233,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
         );
     }
 
-    let output = std::process::Command::new("pmset")
+    let output = jcode_env::command("pmset")
         .args(["-g", "assertions"])
         .output()
         .expect("pmset -g assertions should run on macOS");
@@ -2494,3 +2420,693 @@ fn test_rewind_after_undo_uses_the_new_target_not_the_previous_one() {
     assert_eq!(after.last().unwrap(), "prompt-6");
     assert_eq!(session.rewind_target_count(), 11);
 }
+
+#[test]
+fn restored_tool_image_boundaries_follow_returned_history_rows() {
+    let mut session = Session::create_with_id("image-boundaries".into(), None, None);
+    let text = |text: &str| ContentBlock::Text {
+        text: text.into(),
+        cache_control: None,
+    };
+    let result = |id: &str| ContentBlock::ToolResult {
+        tool_use_id: id.into(),
+        content: "read image".into(),
+        is_error: None,
+    };
+    let image = |data: &str| ContentBlock::Image {
+        media_type: "image/png".into(),
+        data: data.into(),
+    };
+    session.add_message(Role::User, vec![text("prompt")]);
+    session.add_message(
+        Role::Assistant,
+        vec![
+            text("before read"),
+            ContentBlock::ToolUse {
+                id: "read-1".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            },
+        ],
+    );
+    session.add_message(
+        Role::User,
+        vec![
+            result("read-1"),
+            image("one"),
+            image("two"),
+            result("read-2"),
+            image("three"),
+        ],
+    );
+    session.add_message(Role::Assistant, vec![text("after read")]);
+    let (messages, images) = render_messages_and_images(&session);
+    assert_eq!(
+        messages.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(),
+        ["user", "assistant", "tool", "tool", "assistant"]
+    );
+    assert_eq!(
+        images
+            .iter()
+            .map(|i| i.history_message_index)
+            .collect::<Vec<_>>(),
+        [Some(3), Some(3), Some(4)]
+    );
+    assert_eq!(
+        messages[images[2].history_message_index.unwrap()].content,
+        "after read"
+    );
+    assert_eq!(
+        images[0].anchor,
+        Some(RenderedImageAnchor::ToolCall {
+            id: "read-1".into()
+        })
+    );
+
+    // Compaction adds a synthetic notice. Boundaries count returned rows, not
+    // stored message indices or user-prompt ordinals.
+    session.compaction = Some(
+        StoredCompactionState {
+            summary_text: "summary".into(),
+            openai_encrypted_content: None,
+            covers_up_to_turn: 1,
+            original_turn_count: 1,
+            compacted_count: 1,
+        }
+        .into(),
+    );
+    let (messages, images, _) =
+        render_messages_and_images_with_compacted_history(&session, usize::MAX);
+    assert_eq!(messages[0].role, "system");
+    assert_eq!(
+        images
+            .iter()
+            .map(|i| i.history_message_index)
+            .collect::<Vec<_>>(),
+        [Some(4), Some(4), Some(5)]
+    );
+}
+
+#[test]
+fn restored_tool_image_boundary_can_be_history_end() {
+    let mut session = Session::create_with_id("image-tail-boundary".into(), None, None);
+    session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "orphan".into(),
+                content: String::new(),
+                is_error: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "image".into(),
+            },
+        ],
+    );
+    let (messages, images) = render_messages_and_images(&session);
+    assert_eq!(images[0].history_message_index, Some(messages.len()));
+}
+
+#[test]
+fn rendered_image_history_boundary_is_backward_compatible() {
+    let legacy = serde_json::json!({"media_type": "image/png", "data": "bytes", "label": null,
+        "source": {"kind": "tool_result", "tool_name": "read"}, "anchor": {"kind": "tool_call", "id": "read-1"}});
+    let mut image: RenderedImage = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(image.history_message_index, None);
+    assert_eq!(serde_json::to_value(&image).unwrap(), legacy);
+    image.history_message_index = Some(2);
+    let encoded = serde_json::to_value(&image).unwrap();
+    assert_eq!(encoded["history_message_index"], 2);
+    assert_eq!(
+        serde_json::from_value::<RenderedImage>(encoded).unwrap(),
+        image
+    );
+}
+
+#[test]
+fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
+    let mut session = Session::create_with_id("cache_prompt_totals".into(), None, None);
+    for usage in [
+        // Inclusive OpenAI input: read and write are subsets.
+        StoredTokenUsage {
+            prompt_tokens: Some(10_000),
+            input_tokens: 10_000,
+            output_tokens: 100,
+            cache_read_input_tokens: Some(6_000),
+            cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
+        },
+        // Anthropic uncached input: read and write are disjoint.
+        StoredTokenUsage {
+            prompt_tokens: Some(10_000),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            cache_read_input_tokens: Some(7_000),
+            cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
+        },
+    ] {
+        let json = serde_json::to_string(&usage).unwrap();
+        let restored: StoredTokenUsage = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.prompt_tokens, Some(10_000));
+        assert_eq!(restored.request_elapsed_ms, Some(1_234));
+        session.add_message_ext(Role::Assistant, vec![], None, Some(restored));
+    }
+    let totals = session.token_usage_totals();
+    assert_eq!(totals.cache_prompt_tokens, Some(20_000));
+    assert_eq!(totals.cache_reported_input_tokens, 11_000);
+    assert_eq!(totals.cache_read_input_tokens, 13_000);
+    assert_eq!(totals.cache_creation_input_tokens, 4_000);
+    let legacy: StoredTokenUsage = serde_json::from_str(r#"{"input_tokens":10000,"output_tokens":100,"cache_read_input_tokens":6000,"cache_creation_input_tokens":2000}"#).unwrap();
+    assert_eq!(legacy.prompt_tokens, None);
+    assert_eq!(legacy.request_elapsed_ms, None);
+    session.add_message_ext(Role::Assistant, vec![], None, Some(legacy));
+    assert_eq!(session.token_usage_totals().cache_prompt_tokens, None);
+    assert_eq!(session.token_usage_totals().cache_read_input_tokens, 19_000);
+}
+
+#[test]
+fn system_prompt_persists_before_first_message_and_across_metadata_updates() -> Result<()> {
+    let _lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    for prompt in ["custom system prompt", ""] {
+        let mut session = Session::create(None, None);
+        assert_eq!(session.system_prompt, None);
+        session.system_prompt = Some(prompt.into());
+        session.save()?;
+        assert_eq!(
+            Session::load(&session.id)?.system_prompt.as_deref(),
+            Some(prompt)
+        );
+        assert_eq!(
+            Session::load_startup_stub(&session.id)?
+                .system_prompt
+                .as_deref(),
+            Some(prompt)
+        );
+        // Unchanged prompt survives metadata-only journal persistence too.
+        session.model = Some("test-model".into());
+        session.save()?;
+        assert_eq!(
+            Session::load(&session.id)?.system_prompt.as_deref(),
+            Some(prompt)
+        );
+        session.system_prompt = Some("replacement".into());
+        session.save()?;
+        assert_eq!(
+            Session::load_startup_stub(&session.id)?
+                .system_prompt
+                .as_deref(),
+            Some("replacement")
+        );
+        session.system_prompt = None;
+        session.save()?;
+        assert_eq!(Session::load(&session.id)?.system_prompt, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn system_prompt_missing_in_legacy_session_defaults_to_none() -> Result<()> {
+    let session = Session::create_with_id("legacy-prompt-test".into(), None, None);
+    let json = serde_json::to_value(&session)?;
+    assert!(json.get("system_prompt").is_none());
+    let restored: Session = serde_json::from_value(json)?;
+    assert_eq!(restored.system_prompt, None);
+    Ok(())
+}
+
+#[test]
+fn first_visible_user_prompt_becomes_the_generated_title() {
+    let mut session = Session::create_with_id("session_prompt_title_1".to_string(), None, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "<system-reminder>\n# Session Context\n</system-reminder>".into(),
+            cache_control: None,
+        }],
+    );
+    session.add_message_with_display_role(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "background finished".into(),
+            cache_control: None,
+        }],
+        Some(StoredDisplayRole::BackgroundTask),
+    );
+    assert_eq!(session.title, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "<transcription>\nFix the   sidebar names\n</transcription>".into(),
+            cache_control: None,
+        }],
+    );
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "second prompt".into(),
+            cache_control: None,
+        }],
+    );
+    assert_eq!(session.display_title(), Some("Fix the sidebar names"));
+
+    session.rename_title(Some("Custom".into()));
+    assert_eq!(session.display_title(), Some("Custom"));
+}
+
+/// Resuming a long session records an env snapshot. Past the retention cap
+/// that used to force a full rewrite of a tens-of-MB snapshot on every
+/// resume. It must append to the journal instead, and trim only when a
+/// checkpoint rewrites the snapshot anyway.
+#[test]
+fn env_snapshot_past_cap_appends_instead_of_rewriting_snapshot() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-env-snapshot-append-test-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let session_id = "session_env_snapshot_append";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    session.append_stored_message(StoredMessage {
+        id: "msg_env_1".to_string(),
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "hello".to_string(),
+            cache_control: None,
+        }]
+        .into(),
+        display_role: None,
+        timestamp: Some(Utc::now()),
+        tool_duration_ms: None,
+        token_usage: None,
+    });
+    let snapshot = |reason: &str| EnvSnapshot {
+        captured_at: Utc::now(),
+        reason: reason.to_string(),
+        session_id: session_id.to_string(),
+        working_dir: None,
+        provider: "openai".to_string(),
+        model: "gpt-5.4".to_string(),
+        jcode_version: "test".to_string(),
+        jcode_git_hash: None,
+        jcode_git_dirty: None,
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        pid: 1,
+        is_selfdev: false,
+        is_debug: false,
+        is_canary: false,
+        testing_build: None,
+        working_git: None,
+    };
+    for i in 0..MAX_ENV_SNAPSHOTS {
+        session.record_env_snapshot(snapshot(&format!("fill{i}")));
+    }
+    session.save()?;
+
+    let snapshot_path = storage_paths::session_path(session_id)?;
+    let journal_path = session_journal_path_from_snapshot(&snapshot_path);
+    let snapshot_bytes = std::fs::read(&snapshot_path)?;
+
+    session.record_env_snapshot(snapshot("resume"));
+    session.save()?;
+
+    assert_eq!(
+        std::fs::read(&snapshot_path)?,
+        snapshot_bytes,
+        "recording one env snapshot past the cap must not rewrite the snapshot"
+    );
+    assert!(journal_path.exists(), "the new env snapshot is journaled");
+
+    let loaded = Session::load(session_id)?;
+    assert_eq!(
+        loaded.env_snapshots.last().map(|s| s.reason.as_str()),
+        Some("resume")
+    );
+    Ok(())
+}
+
+/// Resuming a large session changes metadata (status, pid). That used to
+/// rewrite the whole multi-MB snapshot on every resume. It must journal the
+/// change instead, and both full and startup-stub loads must see it.
+#[test]
+fn metadata_change_on_large_session_is_journaled_not_rewritten() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-meta-journal-test-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let session_id = "session_meta_journal_large";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    let big = "x".repeat(64 * 1024);
+    for i in 0..24 {
+        session.append_stored_message(StoredMessage {
+            id: format!("msg_{i}"),
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: big.clone(),
+                cache_control: None,
+            }]
+            .into(),
+            display_role: None,
+            timestamp: Some(Utc::now()),
+            tool_duration_ms: None,
+            token_usage: None,
+        });
+    }
+    session.save()?;
+    let snapshot_path = storage_paths::session_path(session_id)?;
+    let before = std::fs::read(&snapshot_path)?;
+    assert!(before.len() as u64 >= 1024 * 1024, "fixture must be large");
+
+    session.custom_title = Some("renamed".to_string());
+    session.status = SessionStatus::Closed;
+    session.save()?;
+
+    assert_eq!(
+        std::fs::read(&snapshot_path)?,
+        before,
+        "a metadata change must not rewrite a large snapshot"
+    );
+    let full = Session::load(session_id)?;
+    assert_eq!(full.custom_title.as_deref(), Some("renamed"));
+    assert!(matches!(full.status, SessionStatus::Closed));
+    let stub = Session::load_startup_stub(session_id)?;
+    assert_eq!(stub.custom_title.as_deref(), Some("renamed"));
+    assert!(matches!(stub.status, SessionStatus::Closed));
+    Ok(())
+}
+
+fn assert_persisted_route(session_id: &str, expected: Option<&str>) -> Result<()> {
+    assert_eq!(
+        Session::load(session_id)?.route_api_method.as_deref(),
+        expected
+    );
+    assert_eq!(
+        Session::load_startup_stub(session_id)?
+            .route_api_method
+            .as_deref(),
+        expected
+    );
+    assert_eq!(
+        Session::load_for_remote_startup(session_id)?
+            .route_api_method
+            .as_deref(),
+        expected
+    );
+    Ok(())
+}
+
+fn route_journal_roundtrip(large: bool) -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let session_id = "session_route_journal";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    session.provider_key = Some("openai".into());
+    session.model = Some("same-model".into());
+    session.route_api_method = Some("account:first".into());
+    session.append_stored_message(StoredMessage {
+        id: "message".into(),
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "x".repeat(if large { 2 * 1024 * 1024 } else { 10 }),
+            cache_control: None,
+        }]
+        .into(),
+        display_role: None,
+        timestamp: Some(Utc::now()),
+        tool_duration_ms: None,
+        token_usage: None,
+    });
+    session.save()?;
+    let path = storage_paths::session_path(session_id)?;
+    let before = std::fs::read(&path)?;
+    for route in [Some("account:second"), Some("account:third"), None] {
+        session.route_api_method = route.map(str::to_string);
+        session.save()?;
+        assert_persisted_route(session_id, route)?;
+        if large {
+            assert_eq!(std::fs::read(&path)?, before);
+            assert!(session_journal_path(session_id)?.exists());
+        } else {
+            // Small metadata updates keep the snapshot self-contained.
+            let snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            assert_eq!(snapshot["route_api_method"].as_str(), route);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn route_journal_small_session_roundtrip() -> Result<()> {
+    route_journal_roundtrip(false)
+}
+
+#[test]
+fn route_journal_large_session_roundtrip() -> Result<()> {
+    route_journal_roundtrip(true)
+}
+
+#[test]
+fn route_journal_legacy_entries_preserve_snapshot_and_prior_journal_route() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let session_id = "session_route_legacy_journal";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    session.route_api_method = Some("account:snapshot".into());
+    session.title = Some("legacy route test".into());
+    session.save()?;
+    // Metadata-only entries at or before the checkpoint timestamp are stale.
+    session.updated_at += chrono::Duration::seconds(1);
+    let mut legacy = serde_json::to_value(session.journal_meta())?;
+    legacy.as_object_mut().unwrap().remove("route_api_method");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("route_api_method_present");
+    let legacy_line = serde_json::json!({"meta": legacy}).to_string();
+    let path = session_journal_path(session_id)?;
+    std::fs::write(&path, format!("{legacy_line}\n"))?;
+    assert_persisted_route(session_id, Some("account:snapshot"))?;
+
+    session.route_api_method = Some("account:journal".into());
+    let current_line = serde_json::json!({"meta": session.journal_meta()}).to_string();
+    // A downgraded writer can append legacy metadata after new metadata.
+    std::fs::write(&path, format!("{current_line}\n{legacy_line}\n"))?;
+    assert_persisted_route(session_id, Some("account:journal"))?;
+
+    session.route_api_method = None;
+    let cleared_line = serde_json::json!({"meta": session.journal_meta()}).to_string();
+    std::fs::write(
+        &path,
+        format!("{current_line}\n{cleared_line}\n{legacy_line}\n"),
+    )?;
+    assert_persisted_route(session_id, None)?;
+    Ok(())
+}
+
+fn big_compaction(tag: &str) -> std::sync::Arc<crate::session::StoredCompactionState> {
+    crate::session::StoredCompactionState {
+        summary_text: String::new(),
+        openai_encrypted_content: Some(format!("{tag}{}", "e".repeat(300 * 1024)).into()),
+        covers_up_to_turn: 3,
+        original_turn_count: 3,
+        compacted_count: 3,
+    }
+    .into()
+}
+
+/// Multi-MB compaction state must not be repeated in every journal entry
+/// (that overflowed the journal cap on each save and forced full rewrites),
+/// yet every load path must still see the current compaction.
+#[test]
+fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-compaction-elide-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+
+    let session_id = "session_compaction_elide";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    let msg = |i: usize| StoredMessage {
+        id: format!("m{i}"),
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: format!("hello {i}"),
+            cache_control: None,
+        }]
+        .into(),
+        display_role: None,
+        timestamp: Some(Utc::now()),
+        tool_duration_ms: None,
+        token_usage: None,
+    };
+    session.append_stored_message(msg(0));
+    session.compaction = Some(big_compaction("A"));
+    session.save()?; // first save: snapshot carries compaction
+
+    let snapshot_path = storage_paths::session_path(session_id)?;
+    let journal_path = session_journal_path_from_snapshot(&snapshot_path);
+    for i in 1..6 {
+        session.append_stored_message(msg(i));
+        session.save()?;
+    }
+    let journal_len = std::fs::metadata(&journal_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert!(
+        journal_len > 0 && journal_len < 64 * 1024,
+        "unchanged compaction must be elided from journal entries (journal {journal_len} bytes)"
+    );
+
+    let full = Session::load(session_id)?;
+    assert_eq!(full.messages.len(), 6);
+    assert_eq!(full.compaction, Some(big_compaction("A")));
+    let stub = Session::load_startup_stub(session_id)?;
+    assert_eq!(stub.compaction, Some(big_compaction("A")));
+    let remote = Session::load_for_remote_startup(session_id)?;
+    assert_eq!(remote.compaction, Some(big_compaction("A")));
+
+    // A changed compaction is written and wins on reload.
+    session.compaction = Some(big_compaction("B"));
+    session.append_stored_message(msg(6));
+    session.save()?;
+    session.append_stored_message(msg(7));
+    session.save()?;
+    let reloaded = Session::load(session_id)?;
+    assert_eq!(reloaded.compaction, Some(big_compaction("B")));
+    assert_eq!(reloaded.messages.len(), 8);
+
+    // Clearing compaction is persisted too (not mistaken for "unchanged").
+    let mut cleared = reloaded;
+    cleared.compaction = None;
+    cleared.append_stored_message(msg(8));
+    cleared.save()?;
+    assert_eq!(Session::load(session_id)?.compaction, None);
+    Ok(())
+}
+
+/// Journals written before the elision flag existed carry the full
+/// compaction in every entry and must still load unchanged.
+#[test]
+fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::Builder::new()
+        .prefix("jcode-compaction-legacy-")
+        .tempdir()
+        .map_err(|e| anyhow!(e))?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let session_id = "session_compaction_legacy";
+    let mut session = Session::create_with_id(session_id.to_string(), None, None);
+    session.append_stored_message(StoredMessage {
+        id: "m0".into(),
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "hi".into(),
+            cache_control: None,
+        }]
+        .into(),
+        display_role: None,
+        timestamp: Some(Utc::now()),
+        tool_duration_ms: None,
+        token_usage: None,
+    });
+    session.save()?;
+    let snapshot_path = storage_paths::session_path(session_id)?;
+    let journal_path = session_journal_path_from_snapshot(&snapshot_path);
+    // Hand-write a legacy-format entry (no compaction_unchanged field).
+    let mut meta = serde_json::to_value(session.journal_meta())?;
+    meta["compaction"] = serde_json::to_value(big_compaction("L"))?;
+    meta.as_object_mut().unwrap().remove("compaction_unchanged");
+    // Replay ignores entries not newer than the snapshot.
+    meta["updated_at"] = serde_json::to_value(Utc::now() + chrono::Duration::seconds(5))?;
+    let line = serde_json::json!({ "meta": meta });
+    std::fs::write(&journal_path, format!("{line}\n"))?;
+    assert_eq!(
+        Session::load(session_id)?.compaction,
+        Some(big_compaction("L"))
+    );
+    assert_eq!(
+        Session::load_startup_stub(session_id)?.compaction,
+        Some(big_compaction("L"))
+    );
+    Ok(())
+}
+
+/// Fixture writer for the old-binary compatibility check. Writes a session
+/// with large compaction followed by journal entries that elide it. Runs only
+/// when JCODE_COMPAT_FIXTURE_HOME is set.
+#[test]
+#[ignore]
+fn write_compaction_elision_compat_fixture() -> Result<()> {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+        return Ok(());
+    };
+    let _env_lock = lock_env();
+    let _home = EnvVarGuard::set("JCODE_HOME", &home);
+    let mut session = Session::create_with_id("session_compat_fixture_1".to_string(), None, None);
+    for i in 0..4 {
+        session.append_stored_message(StoredMessage {
+            id: format!("m{i}"),
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: format!("compat {i}"),
+                cache_control: None,
+            }]
+            .into(),
+            display_role: None,
+            timestamp: Some(Utc::now()),
+            tool_duration_ms: None,
+            token_usage: None,
+        });
+        if i == 0 {
+            session.compaction = Some(big_compaction("C"));
+        }
+        session.save()?;
+    }
+    Ok(())
+}
+
+/// Reader half of the compatibility check: after an older binary has loaded
+/// and re-saved the fixture, every message must still be present.
+#[test]
+#[ignore]
+fn read_compaction_elision_compat_fixture() -> Result<()> {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+        return Ok(());
+    };
+    let _env_lock = lock_env();
+    let _home = EnvVarGuard::set("JCODE_HOME", &home);
+    let session = Session::load("session_compat_fixture_1")?;
+    let ids: Vec<_> = session.messages.iter().map(|m| m.id.clone()).collect();
+    for i in 0..4 {
+        assert!(ids.contains(&format!("m{i}")), "message m{i} lost: {ids:?}");
+    }
+    println!(
+        "COMPAT messages={} compaction_present={}",
+        session.messages.len(),
+        session.compaction.is_some()
+    );
+    Ok(())
+}
+
+#[path = "provider_identity_tests.rs"]
+mod provider_identity;
+
+#[path = "memory_profile_tests.rs"]
+mod memory_profile;
+
+#[path = "cases_additional_tests.rs"]
+mod additional_test_session_exists_roundtrip;

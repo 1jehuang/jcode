@@ -1,5 +1,13 @@
+#[path = "mod_picker_memory.rs"]
+mod picker_memory;
+use picker_memory::estimate_picker_entry_bytes;
+
 pub mod account_picker;
 pub(crate) mod app;
+pub mod jarvis;
+pub mod justrust_status;
+pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -22,20 +30,28 @@ pub struct BackgroundTaskRow {
     pub label: String,
     pub percent: Option<f32>,
     pub status: BackgroundTaskRowStatus,
-    /// When a successful task stopped being actionable. Running and failed
-    /// tasks remain visible until their state changes or the session closes.
+    /// When a successful task stopped being actionable, retained until session closure.
     pub completed_at: Option<std::time::Instant>,
 }
 
 pub mod backend;
+mod cloud_git;
+mod cloud_latency;
+mod cloud_status;
 pub(crate) mod color_support;
 mod core;
 pub(crate) mod fuzzy;
+pub mod herdr;
+mod info_widget_cloud;
+mod info_widget_cloud_directories;
 // Terminal image display + metadata helpers now live in the dependency-free
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
-// so existing `crate::tui::image` / `crate::tui::image_metadata` paths keep working.
+// so existing `crate::tui::image` paths keep working.
 pub use jcode_terminal_image::display as image;
-use jcode_terminal_image::metadata as image_metadata;
+#[path = "tui_text_filter.rs"]
+mod text_filter;
+
+mod focus_carryover;
 pub mod info_widget;
 mod info_widget_layout;
 mod info_widget_overview;
@@ -54,9 +70,9 @@ mod redraw_schedule;
 #[allow(unused_imports)]
 pub(crate) use redraw_schedule::{
     REDRAW_DEEP_IDLE, REDRAW_DEEP_IDLE_AFTER, REDRAW_IDLE, REDRAW_PASSIVE_LIVENESS,
-    REDRAW_REMOTE_STARTUP, REDRAW_SWARM_SPINNER, current_full_frame_redraw_reason,
-    idle_donut_active, last_full_frame_redraw_reason, periodic_redraw_required,
-    periodic_redraw_required_excluding_idle_animation, redraw_interval,
+    REDRAW_REMOTE_STARTUP, REDRAW_STATIC_STREAM, REDRAW_SWARM_SPINNER,
+    current_full_frame_redraw_reason, idle_donut_active, last_full_frame_redraw_reason,
+    periodic_redraw_required, periodic_redraw_required_excluding_idle_animation, redraw_interval,
     redraw_interval_with_policy,
 };
 mod remote_diff;
@@ -64,6 +80,7 @@ pub mod screenshot;
 pub(crate) mod session_facts;
 pub mod session_picker;
 mod stream_buffer;
+mod terminal_events;
 pub mod terminal_setup;
 pub mod test_harness;
 pub mod theme_detect;
@@ -71,6 +88,7 @@ mod ui;
 mod ui_diff;
 pub mod usage_overlay;
 pub mod visual_debug;
+pub(crate) mod window_visibility;
 pub mod workspace_client;
 pub use jcode_tui_workspace::workspace_map;
 pub use jcode_tui_workspace::workspace_map_widget;
@@ -79,11 +97,13 @@ pub use crate::generated_image::{
     generated_image_side_panel_markdown, generated_image_side_panel_page_id,
     write_generated_image_side_panel_page,
 };
-pub use app::{App, CopyBadgeUiState, ProcessingStatus, RunResult};
+pub use app::{App, CloudHandoff, CopyBadgeUiState, ProcessingStatus, RunResult};
 
 use crate::message::ToolCall;
 use ratatui::prelude::Frame;
 use ratatui::text::Line;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(crate) fn scheduled_notification_text(
@@ -116,7 +136,45 @@ fn keyboard_enhancement_flags() -> crossterm::event::KeyboardEnhancementFlags {
         | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
 }
 
-/// Enable Kitty keyboard protocol for unambiguous key reporting.
+/// Whether this process still owns an unbalanced entry on the terminal's
+/// Kitty keyboard-protocol stack.
+///
+/// The stack is shared with every program on the terminal: an editor spawned
+/// via `suspend_terminal_for_editor` may push its own entry after jcode popped
+/// ours. A later cleanup (signal handler, guard drop, picker exit) must not pop
+/// again, or it would remove the editor's entry instead of ours.
+static KITTY_KEYBOARD_PUSH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether an external editor currently owns the terminal.
+///
+/// During editor handoff jcode has already restored cooked input, left the
+/// alternate screen, and disabled its reporting modes. If jcode receives a
+/// process-only termination signal while the editor remains alive, cleanup must
+/// not write mode disables again because the editor may have enabled those modes
+/// for itself.
+static EDITOR_TERMINAL_OWNERSHIP: AtomicBool = AtomicBool::new(false);
+
+/// Whether a termination signal has already begun the process's final cleanup.
+///
+/// Once termination started, the process is exiting and the shell behind it
+/// must inherit a fully restored terminal. Re-arming any mode afterwards (an
+/// editor reclaim/resume that lost the race against the signal cleanup) would
+/// leave modes enabled after death because no further cleanup runs (greptile
+/// #4232838288). Recorded under the kitty state lock so it cannot interleave
+/// with the reclaim's ownership swap.
+static TERMINATION_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Serializes the terminal writes and the ownership flag transitions of the
+/// Kitty push/pop pair. A termination signal (tokio task, not a UNIX signal
+/// handler, so taking a lock is allowed) runs its terminal cleanup on the
+/// event loop; this lock makes that cleanup wait for an in-flight push or pop
+/// to finish instead of observing a half-applied state and skipping the pop.
+static KITTY_KEYBOARD_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) static TERMINAL_OWNERSHIP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Request Kitty keyboard reporting and tmux's extended-key mode.
 ///
 /// Intentionally avoid REPORT_ALL_KEYS_AS_ESCAPE_CODES for now. When that flag is enabled,
 /// terminals such as kitty/Alacritty/Warp can report printable keys as a base key plus
@@ -125,33 +183,225 @@ fn keyboard_enhancement_flags() -> crossterm::event::KeyboardEnhancementFlags {
 /// shifted symbols for every keyboard layout. Prefer the terminal-delivered printable character
 /// and only synthesize ASCII letter casing in the input fallback.
 ///
-/// Returns true if successfully enabled, false if the terminal doesn't support it.
+/// Returns whether the requests were written, not whether the terminal supports them.
 pub fn enable_keyboard_enhancement() -> bool {
-    use crossterm::event::PushKeyboardEnhancementFlags;
-    let result = crossterm::execute!(
-        std::io::stdout(),
-        PushKeyboardEnhancementFlags(keyboard_enhancement_flags())
-    )
-    .is_ok();
+    let _guard = kitty_keyboard_state_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if termination_started() {
+        crate::logging::info("Keyboard enhancement request skipped: termination already started");
+        return false;
+    }
+    let result = enable_keyboard_enhancement_to(&mut std::io::stdout(), inside_tmux()).is_ok();
     crate::logging::info(&format!(
-        "Kitty keyboard protocol: {}",
-        if result { "enabled" } else { "FAILED" }
+        "Keyboard enhancement request: {}",
+        if result { "sent" } else { "FAILED" }
     ));
+    if result {
+        // Set while still holding the state lock so a signal cleanup cannot
+        // observe the push write without the ownership flag.
+        kitty_keyboard_push_active().store(true, Ordering::Release);
+    }
     result
 }
 
-/// Disable Kitty keyboard protocol, restoring default key reporting.
+/// Adopt a Kitty keyboard entry the previous process left on the stack when
+/// it exec'd into this one (restart, reload, rebuild, update).
+///
+/// The exec handoff deliberately keeps the terminal in raw mode with all
+/// modes armed instead of popping and re-pushing, so this process must record
+/// that the inherited entry is ours to pop on exit. Otherwise every cleanup
+/// gate skips the pop and the following shell is left in CSI u mode.
+pub fn adopt_keyboard_enhancement_ownership() {
+    let _guard = kitty_keyboard_state_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if termination_started() {
+        return;
+    }
+    kitty_keyboard_push_active().store(true, Ordering::Release);
+}
+
+fn inside_tmux() -> bool {
+    jcode_env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+}
+
+fn enable_keyboard_enhancement_to(
+    writer: &mut impl std::io::Write,
+    inside_tmux: bool,
+) -> std::io::Result<()> {
+    use crossterm::event::PushKeyboardEnhancementFlags;
+    request_tmux_extended_keys_to(writer, inside_tmux)?;
+    crossterm::execute!(
+        writer,
+        PushKeyboardEnhancementFlags(keyboard_enhancement_flags())
+    )
+}
+
+/// Reset tmux extended keys and pop Kitty keyboard reporting.
+///
+/// The pop is skipped when this process has no unbalanced push on the
+/// terminal's stack (a suspended editor or the calling shell may own the top
+/// entry), so an extra pop cannot remove someone else's keyboard settings.
 pub fn disable_keyboard_enhancement() {
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::event::PopKeyboardEnhancementFlags
-    );
+    if !disable_keyboard_enhancement_if_owned() {
+        crate::logging::info("Keyboard enhancement pop skipped: no active push owned");
+    }
+}
+
+/// Pop the Kitty keyboard entry this process pushed, if it is still unbalanced.
+///
+/// Returns whether a pop was performed. The state lock orders this against
+/// a concurrent push or signal cleanup, so the flag swap and the pop write
+/// happen as one unit: termination waits for the pop instead of exiting with
+/// the entry still active.
+pub fn disable_keyboard_enhancement_if_owned() -> bool {
+    disable_keyboard_enhancement_if_owned_to(&mut std::io::stdout(), inside_tmux())
+}
+
+/// Writer-backed form of [`disable_keyboard_enhancement_if_owned`] so tests
+/// can verify the pop bytes without writing to the developer's terminal or
+/// resetting tmux extended keys.
+fn disable_keyboard_enhancement_if_owned_to(
+    writer: &mut impl std::io::Write,
+    inside_tmux: bool,
+) -> bool {
+    let _guard = kitty_keyboard_state_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if !kitty_keyboard_push_active().swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    if let Err(error) = disable_keyboard_enhancement_to(writer, inside_tmux) {
+        crate::logging::debug(&format!("Could not disable keyboard enhancement: {error}"));
+    }
+    true
+}
+
+/// Test hook: reset the ownership flag without touching the terminal.
+#[cfg(test)]
+fn reset_keyboard_enhancement_ownership_for_test() {
+    kitty_keyboard_push_active().store(false, Ordering::Release);
+}
+
+fn kitty_keyboard_push_active() -> &'static AtomicBool {
+    &KITTY_KEYBOARD_PUSH_ACTIVE
+}
+
+fn kitty_keyboard_state_lock() -> &'static Mutex<()> {
+    &KITTY_KEYBOARD_STATE_LOCK
+}
+
+pub fn editor_owns_terminal() -> bool {
+    EDITOR_TERMINAL_OWNERSHIP.load(Ordering::Acquire)
+}
+
+pub fn set_editor_terminal_ownership(owns_terminal: bool) {
+    EDITOR_TERMINAL_OWNERSHIP.store(owns_terminal, Ordering::Release);
+}
+
+/// Publish that an external editor owns the terminal, atomically with the
+/// signal cleanup's ownership check (both take the kitty state lock).
+///
+/// Callers must only publish AFTER jcode's own terminal restores finished
+/// (`suspend_terminal_for_editor` completed): while the restores are in flight
+/// the flag must stay false so a termination signal in that window performs a
+/// full cleanup instead of skipping one and leaving the shell in raw mode
+/// (greptile #4230626960).
+pub fn publish_editor_terminal_handoff() {
+    with_kitty_state_lock(|| {
+        set_editor_terminal_ownership(true);
+    });
+}
+
+/// Reclaim the terminal after the editor exited, atomically with the signal
+/// cleanup's ownership check. Called before `resume_terminal_after_editor`
+/// re-arms jcode's own modes: a signal arriving after the editor exited must
+/// run the full cleanup against whatever state the resume loop has armed so
+/// far, not skip it.
+pub fn reclaim_editor_terminal_handoff() {
+    with_kitty_state_lock(|| {
+        // The signal cleanup released the lock but the process has not exited
+        // yet: this reclaim runs in that gap, and letting the subsequent resume
+        // re-arm modes would leave them enabled after death because no further
+        // cleanup runs (greptile #4232838288). Leave ownership set so the
+        // resume loop sees the terminating state and writes nothing.
+        if termination_started() {
+            return;
+        }
+        set_editor_terminal_ownership(false);
+    });
+}
+
+/// Run `cleanup` while holding the kitty state lock, so an in-flight editor
+/// handoff publication or reclaim (which takes the same lock) is ordered
+/// against it. A signal arriving mid-handoff then sees a consistent state:
+/// either jcode still owns the terminal (restore everything) or the editor
+/// does (skip).
+pub fn with_kitty_state_lock<R>(cleanup: impl FnOnce() -> R) -> R {
+    let lock = kitty_keyboard_state_lock();
+    let _state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cleanup()
+}
+
+/// Record that termination has begun, under the kitty state lock.
+///
+/// Called by the termination-signal cleanup as soon as it decides what to do
+/// with the terminal. Recording under the same lock as the editor handoff's
+/// publish/reclaim closes the gap between this cleanup releasing the lock and
+/// the process actually exiting: a reclaim racing into that gap observes the
+/// flag and leaves the terminal modes alone, so the shell receives normal
+/// input after jcode dies instead of escape sequences (greptile #4232838288).
+pub fn record_termination_started() {
+    with_kitty_state_lock(|| {
+        TERMINATION_STARTED.store(true, Ordering::Release);
+    });
+}
+
+fn termination_started() -> bool {
+    TERMINATION_STARTED.load(Ordering::Acquire)
+}
+
+/// Test hook: clear the shared termination flag without touching the terminal.
+#[cfg(test)]
+fn reset_termination_started_for_test() {
+    TERMINATION_STARTED.store(false, Ordering::Release);
+}
+
+fn disable_keyboard_enhancement_to(
+    writer: &mut impl std::io::Write,
+    inside_tmux: bool,
+) -> std::io::Result<()> {
+    if inside_tmux {
+        writer.write_all(b"\x1b[>4;0m")?;
+    }
+    crossterm::execute!(writer, crossterm::event::PopKeyboardEnhancementFlags)
+}
+
+fn request_tmux_extended_keys_to(
+    writer: &mut impl std::io::Write,
+    inside_tmux: bool,
+) -> std::io::Result<()> {
+    if inside_tmux {
+        // `extended-keys on` needs modifyOtherKeys opt-in, not a Kitty push.
+        writer.write_all(b"\x1b[>4;2m")?;
+    }
+    Ok(())
+}
+
+fn reapply_keyboard_enhancement_to(
+    writer: &mut impl std::io::Write,
+    inside_tmux: bool,
+) -> std::io::Result<()> {
+    request_tmux_extended_keys_to(writer, inside_tmux)?;
+    write!(writer, "\x1b[={}u", keyboard_enhancement_flags().bits())
 }
 
 /// Reassert terminal modes that terminals may clear while the TUI remains alive.
 ///
-/// These commands are idempotent. Kitty keyboard enhancement uses its `set`
-/// form rather than the stack-based `push`, keeping the shutdown pop balanced.
+/// Kitty keyboard enhancement uses its `set` form rather than the stack-based
+/// `push`, keeping the shutdown pop balanced. Enabling focus reporting may itself
+/// produce a focus event, so focus-event handlers must pass `focus_change = false`.
 pub(crate) fn reapply_terminal_modes_to(
     writer: &mut impl std::io::Write,
     mouse_capture: bool,
@@ -170,29 +420,194 @@ pub(crate) fn reapply_terminal_modes_to(
         // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
         // hosts such as VS Code also need the VT tracking modes reasserted.
         #[cfg(windows)]
-        writer.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")?;
+        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
+        writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     }
     if keyboard_enhanced {
-        write!(writer, "\x1b[={}u", keyboard_enhancement_flags().bits())?;
+        reapply_keyboard_enhancement_to(writer, inside_tmux())?;
     }
     writer.flush()
 }
 
-pub(crate) fn reapply_configured_terminal_modes() {
+pub(crate) fn reapply_configured_terminal_modes_after_focus() {
     let policy = crate::perf::tui_policy();
-    if let Err(error) = reapply_terminal_modes_to(
+    if let Err(error) = reapply_terminal_modes_after_focus_to(
         &mut std::io::stdout(),
         policy.enable_mouse_capture,
         policy.enable_keyboard_enhancement,
-        policy.enable_focus_change,
     ) {
         crate::logging::warn(&format!("failed to reapply terminal modes: {error}"));
     }
 }
 
+fn reapply_terminal_modes_after_focus_to(
+    writer: &mut impl std::io::Write,
+    mouse_capture: bool,
+    keyboard_enhanced: bool,
+) -> std::io::Result<()> {
+    reapply_terminal_modes_to(
+        writer,
+        mouse_capture,
+        keyboard_enhanced,
+        // Ghostty reports its current focus when mode 1004 is enabled. Re-arming
+        // it from FocusGained would feed that reply back into this handler forever.
+        // Startup and resume-after-editor still enable focus reporting normally.
+        false,
+    )
+}
+
 #[cfg(test)]
 mod terminal_mode_tests {
-    use super::reapply_terminal_modes_to;
+    use super::{
+        disable_keyboard_enhancement_to, enable_keyboard_enhancement_to,
+        kitty_keyboard_push_active, reapply_keyboard_enhancement_to,
+        reapply_terminal_modes_after_focus_to, reapply_terminal_modes_to,
+        reset_keyboard_enhancement_ownership_for_test,
+    };
+
+    #[test]
+    fn disable_skips_kitty_pop_when_no_push_is_owned() {
+        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        reset_keyboard_enhancement_ownership_for_test();
+
+        // Greptile #4228191597: suspend_terminal_for_editor already popped our
+        // entry while the editor runs, so an extra pop (signal handler firing in
+        // that window) must be a no-op instead of removing the editor's own
+        // stack entry.
+        assert!(!super::disable_keyboard_enhancement_if_owned());
+        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
+
+        reset_keyboard_enhancement_ownership_for_test();
+    }
+
+    #[test]
+    fn disable_pops_kitty_entry_exactly_once_then_ownership_is_released() {
+        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        reset_keyboard_enhancement_ownership_for_test();
+
+        // Greptile #4228894633: run the pop against a buffer so the test never
+        // writes the pop (or the tmux extended-keys reset) to the developer's
+        // real terminal.
+        kitty_keyboard_push_active().store(true, std::sync::atomic::Ordering::Release);
+        let mut output = Vec::new();
+        assert!(super::disable_keyboard_enhancement_if_owned_to(
+            &mut output,
+            false
+        ));
+        assert!(!output.is_empty());
+        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
+
+        // A second cleanup (SIGTERM during the editor window, or a duplicated
+        // teardown) must not pop again now that the ownership is released.
+        let mut second = Vec::new();
+        assert!(!super::disable_keyboard_enhancement_if_owned_to(
+            &mut second,
+            false
+        ));
+        assert!(second.is_empty());
+
+        reset_keyboard_enhancement_ownership_for_test();
+    }
+
+    #[test]
+    fn adopt_records_inherited_entry_without_pushing() {
+        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        reset_keyboard_enhancement_ownership_for_test();
+
+        // Greptile #4228894613: after an exec handoff the entry is already on
+        // the stack, so adopting must only record ownership — no push bytes —
+        // and the pop must then balance the inherited entry.
+        super::adopt_keyboard_enhancement_ownership();
+        assert!(kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
+
+        let mut output = Vec::new();
+        assert!(super::disable_keyboard_enhancement_if_owned_to(
+            &mut output,
+            false
+        ));
+        assert_eq!(output, b"\x1b[<1u");
+
+        reset_keyboard_enhancement_ownership_for_test();
+    }
+
+    #[test]
+    fn cleanup_waits_for_in_flight_kitty_push_to_finish() {
+        let _guard = super::TERMINAL_OWNERSHIP_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        reset_keyboard_enhancement_ownership_for_test();
+
+        // Greptile #4228894626: a termination cleanup must not observe the
+        // half-applied state between the push write and the ownership flag,
+        // so the disable waits for the state lock instead of racing it. Hold
+        // the lock, set the flag as if a push just completed, and confirm a
+        // concurrent cleanup stays blocked until the lock is released.
+        let state_guard = super::kitty_keyboard_state_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        kitty_keyboard_push_active().store(true, std::sync::atomic::Ordering::Release);
+
+        let cleanup = std::thread::spawn(|| {
+            // Buffer-backed so the blocked cleanup writes no bytes to the
+            // developer's terminal; the flag swap is the observable effect.
+            let mut sink = Vec::new();
+            super::disable_keyboard_enhancement_if_owned_to(&mut sink, false)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The cleanup is still blocked on the state lock we hold, so the flag
+        // must be untouched and the thread must not have returned yet.
+        assert!(!cleanup.is_finished());
+        assert!(kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
+
+        drop(state_guard);
+        assert!(cleanup.join().expect("cleanup thread"));
+        assert!(!kitty_keyboard_push_active().load(std::sync::atomic::Ordering::Acquire));
+
+        reset_keyboard_enhancement_ownership_for_test();
+    }
+
+    #[test]
+    fn tmux_keyboard_lifecycle_requests_and_resets_extended_keys() {
+        let mut output = Vec::new();
+        enable_keyboard_enhancement_to(&mut output, true).unwrap();
+        assert_eq!(output, b"\x1b[>4;2m\x1b[>7u");
+
+        output.clear();
+        reapply_keyboard_enhancement_to(&mut output, true).unwrap();
+        assert_eq!(output, b"\x1b[>4;2m\x1b[=7u");
+
+        output.clear();
+        disable_keyboard_enhancement_to(&mut output, true).unwrap();
+        assert_eq!(output, b"\x1b[>4;0m\x1b[<1u");
+    }
+
+    #[test]
+    fn outside_tmux_keyboard_lifecycle_keeps_kitty_protocol_only() {
+        let mut output = Vec::new();
+        enable_keyboard_enhancement_to(&mut output, false).unwrap();
+        assert_eq!(output, b"\x1b[>7u");
+
+        output.clear();
+        reapply_keyboard_enhancement_to(&mut output, false).unwrap();
+        assert_eq!(output, b"\x1b[=7u");
+
+        output.clear();
+        disable_keyboard_enhancement_to(&mut output, false).unwrap();
+        assert_eq!(output, b"\x1b[<1u");
+    }
+
+    #[test]
+    fn reapply_omits_keyboard_protocols_when_disabled() {
+        let mut output = Vec::new();
+        reapply_terminal_modes_to(&mut output, false, false, false).unwrap();
+        assert_eq!(output, b"\x1b[?2004h");
+    }
 
     #[test]
     fn reapply_omits_mouse_sequences_when_capture_is_disabled() {
@@ -216,9 +631,41 @@ mod terminal_mode_tests {
         assert!(output.contains("\x1b[?1000h"));
         assert!(output.contains("\x1b[="), "must set Kitty keyboard flags");
         assert!(
-            !output.contains("\x1b[>"),
+            !output.contains("\x1b[>7u"),
             "must not push the Kitty keyboard stack"
         );
+    }
+
+    #[test]
+    fn focus_reapply_preserves_other_modes_without_rearming_focus_reporting() {
+        for mouse_capture in [false, true] {
+            for keyboard_enhanced in [false, true] {
+                let mut output = Vec::new();
+                reapply_terminal_modes_after_focus_to(
+                    &mut output,
+                    mouse_capture,
+                    keyboard_enhanced,
+                )
+                .unwrap();
+
+                let output = String::from_utf8(output).unwrap();
+                assert!(output.starts_with("\x1b[?2004h"));
+                assert!(
+                    !output.contains("\x1b[?1004h"),
+                    "must not trigger a focus reply"
+                );
+                assert!(
+                    !output.contains("\x1b[?1004l"),
+                    "must keep focus reporting enabled"
+                );
+                assert_eq!(output.contains("\x1b[?1000h"), mouse_capture);
+                assert_eq!(output.contains("\x1b[=7u"), keyboard_enhanced);
+                assert!(
+                    !output.contains("\x1b[>7u"),
+                    "must not push the Kitty keyboard stack (tmux modifyOtherKeys is allowed)"
+                );
+            }
+        }
     }
 }
 
@@ -259,6 +706,13 @@ pub(crate) fn hash_rendered_image_signature_fields(
     hash_rendered_image_anchor(image.anchor.as_ref(), hasher);
 }
 
+#[derive(Debug, Clone)]
+pub struct JarvisCaption {
+    pub id: u64,
+    pub text: String,
+    pub score: Option<(f64, bool)>,
+}
+
 /// Trait for TUI state consumed by the shared renderer.
 ///
 /// This is a wide (114-method) presentation interface: the read-only surface the
@@ -268,6 +722,14 @@ pub(crate) fn hash_rendered_image_signature_fields(
 /// selection, onboarding, misc). See `docs/TUISTATE_TRAIT_DECOMPOSITION.md` for
 /// the incremental plan to split these into composable sub-traits.
 pub trait TuiState {
+    /// Bounded last frame while derived caches are released. Source transcripts
+    /// remain resident, but the renderer must not re-materialize them at idle.
+    fn hibernation_frame(&self) -> Option<&ratatui::buffer::Buffer> {
+        None
+    }
+    fn hibernation_notice(&self) -> Option<&str> {
+        None
+    }
     // ---- Transcript ----
     fn display_messages(&self) -> &[DisplayMessage];
     fn display_user_message_count(&self) -> usize;
@@ -295,6 +757,11 @@ pub trait TuiState {
     /// Version counter for display_messages (monotonic, increments on mutation)
     fn display_messages_version(&self) -> u64;
     fn streaming_text(&self) -> &str;
+    /// Content signature for the prepare cache. Views without tracked mutations
+    /// hash on demand so even same-length replacements invalidate correctly.
+    fn streaming_text_hash(&self) -> u64 {
+        ui::hash_text_for_cache(self.streaming_text())
+    }
     /// JSON payload for the pinned todo band rendered at the top of the chat
     /// viewport when `display.pin_todos` is enabled. `None` when the feature
     /// is off or the session has no todos.
@@ -305,16 +772,41 @@ pub trait TuiState {
     fn pinned_todos_expanded(&self) -> bool {
         false
     }
-    /// Running and recently completed background tasks rendered beneath pinned todos.
+    /// Live build telemetry displayed below the pinned todo band.
+    fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
+        None
+    }
+    /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
+    fn sync_wait_ratio_row(&self) -> Option<&sync_wait_ratio::SyncWaitRow> {
+        None
+    }
+    /// Running and recently completed background tasks for the session.
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
     }
 
     // ---- Input ----
+    /// Authentication input is never an AI prompt, including async exchanges.
+    fn login_input_hint(&self) -> Option<&'static str> {
+        None
+    }
+    /// Whether the active login prompt captures a secret (API key) that should be masked.
+    fn login_input_is_secret(&self) -> bool {
+        false
+    }
     fn input(&self) -> &str;
+    /// Whether the one-based composer image tag has a pending payload.
+    /// This does not acknowledge delivery to a provider.
+    fn input_image_attached(&self, _number: usize) -> bool {
+        false
+    }
     fn cursor_pos(&self) -> usize;
     fn is_processing(&self) -> bool;
     fn queued_messages(&self) -> &[String];
+    /// Slash/shell commands queued with Ctrl+Enter to run after the turn.
+    fn queued_commands(&self) -> &[String] {
+        &[]
+    }
     fn interleave_message(&self) -> Option<&str>;
     /// Messages sent as soft interrupt but not yet injected (shown in queue preview)
     fn pending_soft_interrupts(&self) -> &[String];
@@ -333,27 +825,17 @@ pub trait TuiState {
     fn terminal_clear_collapsed(&self) -> bool {
         false
     }
+    /// Content-coordinate reading position captured before a resize rewrapped
+    /// the transcript. The renderer resolves it against the frame it is drawing
+    /// so the anchored message stays under the reader.
+    fn pending_resize_anchor(&self) -> Option<jcode_tui_messages::ContentPos> {
+        None
+    }
     /// When older compacted history is being loaded in, this is the reader's
     /// captured distance (in wrapped lines) from the bottom of the transcript.
     /// The renderer uses it to keep the viewport anchored to the same content as
     /// older messages are prepended above, instead of snapping to the new top.
     fn pending_history_anchor_lines_from_bottom(&self) -> Option<usize> {
-        None
-    }
-    /// Whether the elastic overscroll status line (revealed by scrolling past
-    /// the bottom of the transcript) is currently shown.
-    fn chat_overscroll_active(&self) -> bool {
-        false
-    }
-    /// Whether the overscroll status line is pinned permanently visible by
-    /// config (`display.overscroll_status = "on"`). A pinned line is part of
-    /// the stable layout, unlike the transient elastic reveal.
-    fn chat_overscroll_pinned(&self) -> bool {
-        false
-    }
-    /// Seconds remaining in the overscroll dwell window, used to render the
-    /// `(overscroll x.x)` countdown. `None` when not shown.
-    fn chat_overscroll_remaining(&self) -> Option<f32> {
         None
     }
     /// Whether a mouse drag-selection is currently held at the top/bottom edge of
@@ -389,6 +871,11 @@ pub trait TuiState {
         &self,
         _provider: jcode_provider_core::ActiveProvider,
     ) -> Option<crate::auth::ActiveCredential> {
+        None
+    }
+
+    /// Session-bound OAuth account for the current provider, when known.
+    fn startup_oauth_account_label(&self) -> Option<String> {
         None
     }
 
@@ -430,6 +917,10 @@ pub trait TuiState {
     /// Progress of a currently-running batch tool call.
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress>;
     fn time_since_activity(&self) -> Option<Duration>;
+    /// Time elapsed since the last assistant response was completed, if any.
+    fn time_since_last_response(&self) -> Option<Duration> {
+        None
+    }
     /// Whether the client terminal currently has focus. Decorative animations and
     /// periodic idle redraws pause while unfocused so backgrounded windows/tabs do
     /// not burn CPU. Defaults to true for state impls that do not track focus.
@@ -455,7 +946,7 @@ pub trait TuiState {
     fn is_canary(&self) -> bool;
     /// Whether running in replay mode
     fn is_replay(&self) -> bool;
-    /// Diff display mode (off/inline/full-inline/pinned/file)
+    /// Diff display mode (off/inline/full-inline/file)
     fn diff_mode(&self) -> crate::config::DiffDisplayMode;
     /// Current session ID (if available)
     fn current_session_id(&self) -> Option<String>;
@@ -475,6 +966,18 @@ pub trait TuiState {
     fn connected_clients(&self) -> Option<usize>;
     /// Short-lived notice shown in the status line (e.g., model switch, toggle diff)
     fn status_notice(&self) -> Option<String>;
+    /// Built-in voice input status while recording or transcribing:
+    /// `(recording, text)`. Shown ahead of every other notice.
+    fn voice_input_status(&self) -> Option<(bool, String)> {
+        None
+    }
+    fn jarvis_transcript(&self) -> Option<&std::collections::VecDeque<crate::tui::JarvisCaption>> {
+        None
+    }
+    /// Voice input rendered in the composer instead of the status line.
+    fn voice_composer_preview(&self) -> Option<VoiceComposerPreview> {
+        None
+    }
     /// How long since the user last pressed a key, scrolled, or pasted, or
     /// `None` when they have not interacted yet.
     ///
@@ -504,6 +1007,15 @@ pub trait TuiState {
     /// Whether mouse-wheel smoothing has queued lines to animate.
     fn has_pending_mouse_scroll_animation(&self) -> bool {
         false
+    }
+    /// Whether the paced stream buffer still holds text that later ticks will
+    /// reveal. While streamed text sits on screen with no backlog (e.g. the
+    /// model is thinking or running a tool after emitting text), nothing in the
+    /// transcript changes per tick, so the animation cadence is pure waste.
+    /// Defaults to true so state impls that do not track a backlog keep the
+    /// conservative fast cadence.
+    fn stream_reveal_pending(&self) -> bool {
+        true
     }
     /// Optional configured keybinding label for external dictation.
     fn dictation_key_label(&self) -> Option<String>;
@@ -542,7 +1054,7 @@ pub trait TuiState {
     fn client_update_available(&self) -> bool;
     /// Whether a newer server binary is available (remote mode)
     fn server_update_available(&self) -> Option<bool>;
-    /// Get info widget data (todos, client count, etc.)
+    /// Get info widget data (runtime, client count, etc.)
     fn info_widget_data(&self) -> info_widget::InfoWidgetData;
 
     /// Whether the inline swarm gallery band should be shown above the chat.
@@ -553,6 +1065,10 @@ pub trait TuiState {
     /// Members to render in the inline swarm gallery band.
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         Vec::new()
+    }
+    /// Whether ownership-scoped gallery members exist, without requiring a list.
+    fn has_inline_swarm_members(&self) -> bool {
+        !self.inline_swarm_members().is_empty()
     }
     /// Members available for cards embedded beneath swarm spawn tool calls.
     ///
@@ -591,6 +1107,12 @@ pub trait TuiState {
     /// Render streaming text using incremental markdown renderer
     /// This is more efficient than re-rendering on every frame
     fn render_streaming_markdown(&self, width: usize) -> Vec<Line<'static>>;
+    /// `(generation, count)` of the leading lines of the last
+    /// `render_streaming_markdown` result that are unchanged for as long as
+    /// the generation is. `(0, 0)` when nothing is known to be stable.
+    fn streaming_markdown_stable_prefix(&self) -> (u64, usize) {
+        (0, 0)
+    }
     /// Whether centered mode is enabled
     fn centered_mode(&self) -> bool;
     /// Authentication status for all supported providers
@@ -625,11 +1147,19 @@ pub trait TuiState {
     fn diff_pane_scroll_x(&self) -> i32;
     /// Zoom percentage for image widgets rendered inside the side panel.
     fn side_panel_image_zoom_percent(&self) -> u8;
+    /// Image shown in the dismissible full-screen panel preview.
+    fn panel_image_preview(&self) -> Option<u64> {
+        None
+    }
     /// Whether the pinned diff pane is focused
     fn diff_pane_focus(&self) -> bool;
     /// Session-scoped side panel state managed by the side_panel tool
     // ---- Side panel ----
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot;
+    /// Whether the side panel replaces the transcript (fullscreen mode).
+    fn side_panel_fullscreen(&self) -> bool {
+        false
+    }
     /// Whether to pin read images to a side pane
     fn pin_images(&self) -> bool;
     /// Whether inline transcript images render expanded. When false, each
@@ -656,8 +1186,6 @@ pub trait TuiState {
     fn chat_native_scrollbar(&self) -> bool;
     /// Whether to show a native terminal scrollbar for the side panel
     fn side_panel_native_scrollbar(&self) -> bool;
-    /// Whether to wrap lines in the pinned diff pane
-    fn diff_line_wrap(&self) -> bool;
     /// Interactive inline UI state (picker-like flows shown above input)
     // ---- Inline ----
     fn inline_interactive_state(&self) -> Option<&InlineInteractiveState>;
@@ -680,6 +1208,10 @@ pub trait TuiState {
     fn model_status_overlay(&self) -> Option<(usize, &str)> {
         None
     }
+    /// Project commit log overlay (None = not showing)
+    fn commit_log_overlay(&self) -> Option<&app::CommitLogOverlay> {
+        None
+    }
     /// Session picker overlay for /resume command
     fn session_picker_overlay(&self) -> Option<&std::cell::RefCell<session_picker::SessionPicker>>;
     /// Login picker overlay for /login command
@@ -695,6 +1227,12 @@ pub trait TuiState {
     fn git_branch(&self) -> Option<String> {
         None
     }
+    /// Remote machine this session runs on (SSH host, cloud VM, or serverless
+    /// runtime), shown on the status line. Embedded views override it with
+    /// their own host.
+    fn remote_machine(&self) -> Option<String> {
+        ssh_remote_host().or_else(serverless_runtime_label)
+    }
     /// Monotonic clock for viewport animations
     fn now_millis(&self) -> u64;
     /// UI state for live copy badge highlighting / feedback
@@ -706,6 +1244,11 @@ pub trait TuiState {
     fn copy_selection_range(&self) -> Option<CopySelectionRange>;
     /// Persistent status for in-app copy selection mode.
     fn copy_selection_status(&self) -> Option<CopySelectionStatus>;
+
+    /// The composer follows the selection endpoint only during a mouse drag.
+    fn input_drag_scroll_offset(&self) -> Option<usize> {
+        None
+    }
     /// Whether the first-run onboarding empty state is being previewed in this session.
     // ---- Onboarding ----
     fn onboarding_preview_mode(&self) -> bool {
@@ -729,8 +1272,42 @@ pub trait TuiState {
     fn suggestion_prompts(&self) -> Vec<(String, String)>;
     /// Cache TTL status - shows whether the prompt cache is warm/cold based on idle time
     fn cache_ttl_status(&self) -> Option<CacheTtlInfo>;
+    /// Keep a reset offer visible briefly without rearming on usage refresh.
+    fn reset_hint_visible(&self, _key: &str) -> bool {
+        true
+    }
+    /// Read-only reset guidance for the active OpenAI OAuth account.
+    fn openai_reset_hint(&self) -> Option<String> {
+        // SSH sessions may use a different login on the remote host. Local
+        // cached credits cannot establish reset availability for that account.
+        if self.is_processing() || is_ssh_remote() {
+            return None;
+        }
+        let auth_method = self.info_widget_data().auth_method;
+        if auth_method != info_widget::AuthMethod::OpenAIOAuth {
+            return None;
+        }
+        let usage = crate::usage::get_openai_usage_sync();
+        let account_label = crate::auth::codex::active_account_label();
+        let hint = crate::tui::ui::input_ui::openai_reset_status_hint(
+            auth_method,
+            &usage,
+            account_label.as_deref(),
+        )?;
+        let credits = usage.openai_reset_credits.as_ref()?;
+        // Stable across polling and countdown changes. A different account or
+        // number of credits is a new offer worth showing again.
+        let key = format!("{:?}:{}", account_label, credits.available_count);
+        self.reset_hint_visible(&key).then_some(hint)
+    }
     /// Whether the notification line has content to show
     fn has_notification(&self) -> bool {
+        if self.voice_input_status().is_some() {
+            return true;
+        }
+        if self.openai_reset_hint().is_some() {
+            return true;
+        }
         if self.copy_selection_status().is_some() {
             return true;
         }
@@ -755,7 +1332,7 @@ pub trait TuiState {
                 return true;
             }
             if let Some(cache_info) = self.cache_ttl_status()
-                && (cache_info.is_cold || cache_info.expiring_soon())
+                && cache_info.expiry_notification_active()
             {
                 return true;
             }
@@ -786,13 +1363,15 @@ pub(crate) fn connection_type_icon(connection_type: Option<&str>) -> Option<&'st
 /// Cache TTL information for the current provider
 #[derive(Debug, Clone)]
 pub struct CacheTtlInfo {
-    /// Seconds until cache expires (0 = already expired)
+    /// Provider retention varies, so this countdown cannot establish a hit or expiry.
+    pub is_estimate: bool,
+    /// Seconds until the retention window ends (estimated for some providers)
     pub remaining_secs: u64,
     /// Total TTL for this provider in seconds
     pub ttl_secs: u64,
-    /// Whether the cache is expired (cold)
+    /// Whether the retention window elapsed, not proof of eviction for estimates
     pub is_cold: bool,
-    /// How long ago the cache went cold, in seconds (0 while warm)
+    /// How long ago the retention window ended, in seconds (0 before it ends)
     pub cold_for_secs: u64,
     /// Estimated cached tokens (from last response's input tokens)
     pub cached_tokens: Option<u64>,
@@ -840,7 +1419,13 @@ impl CacheTtlInfo {
     /// Whether the cache is warm but close enough to expiry that the
     /// countdown should be shown (and idle redraws kept alive).
     pub fn expiring_soon(&self) -> bool {
-        !self.is_cold && self.remaining_secs <= self.warn_window_secs()
+        !self.is_estimate && !self.is_cold && self.remaining_secs <= self.warn_window_secs()
+    }
+
+    /// Only known TTLs may drive proactive expiry UI. An estimate or minimum
+    /// lifetime says nothing about when the provider will actually evict cache.
+    pub fn expiry_notification_active(&self) -> bool {
+        !self.is_estimate && (self.is_cold || self.expiring_soon())
     }
 }
 
@@ -873,115 +1458,11 @@ impl KvCacheProblem {
     }
 }
 
-fn normalized_provider_matches(provider: &str, needle: &str) -> bool {
-    provider.trim().to_ascii_lowercase().contains(needle)
-}
-
-fn provider_stack_contains(provider: &str, upstream_provider: Option<&str>, needle: &str) -> bool {
-    let needle = &needle.to_ascii_lowercase();
-    normalized_provider_matches(provider, needle)
-        || upstream_provider
-            .map(|upstream| normalized_provider_matches(upstream, needle))
-            .unwrap_or(false)
-}
-
-fn provider_stack_contains_any(
-    provider: &str,
-    upstream_provider: Option<&str>,
-    needles: &[&str],
-) -> bool {
-    needles
-        .iter()
-        .any(|needle| provider_stack_contains(provider, upstream_provider, needle))
-}
-
-fn supports_reliable_zero_cache_read_warning(
-    provider: &str,
-    upstream_provider: Option<&str>,
-) -> bool {
-    if provider_stack_contains_any(
-        provider,
-        upstream_provider,
-        &["openai", "anthropic", "claude", "gemini", "google"],
-    ) {
-        return true;
-    }
-
-    // OpenRouter/Jcode-subscription routes can only be treated as reliable for zero-read
-    // warnings once the upstream provider identifies a known cache-reporting family.
-    // A bare OpenRouter route with cached_tokens=0 is not enough: some upstreams simply
-    // do not implement prompt caching, and warning on those would make the UI untrustworthy.
-    false
-}
-
-fn min_cacheable_input_tokens(provider: &str, upstream_provider: Option<&str>) -> u64 {
-    if provider_stack_contains_any(provider, upstream_provider, &["gemini", "google"]) {
-        // Be conservative for Gemini-style implicit caching. Several Gemini models have
-        // higher minimums than OpenAI/Anthropic; a higher UI threshold avoids warning on
-        // prompts that might legitimately be below the provider's cacheable size.
-        4_096
-    } else {
-        1_024
-    }
-}
-
-fn cache_expected_warm(cache_ttl: Option<&CacheTtlInfo>) -> bool {
-    cache_ttl.map(|info| !info.is_cold).unwrap_or(false)
-}
-
-/// Detect a KV/prompt-cache problem that is reliable enough to surface in the UI.
-///
-/// This intentionally does **not** warn merely because a cache-hit metric is absent. A warning
-/// requires all of the following:
-/// - a multi-turn conversation where cache reuse should be possible;
-/// - a prior completed turn still within the provider's expected cache TTL;
-/// - explicit provider telemetry showing either a cache rewrite without a read, or an explicit
-///   zero cache-read count from a known cache-reporting provider family;
-/// - enough input tokens to be cacheable for read-only providers.
-pub(crate) fn detect_kv_cache_problem(
-    provider: &str,
-    upstream_provider: Option<&str>,
-    user_turn_count: usize,
-    input_tokens: u64,
-    cache_read: Option<u64>,
-    cache_creation: Option<u64>,
-    cache_ttl: Option<&CacheTtlInfo>,
-) -> Option<KvCacheProblem> {
-    if user_turn_count <= 2 || !cache_expected_warm(cache_ttl) {
-        return None;
-    }
-
-    let cache_read_tokens = cache_read.unwrap_or(0);
-    let cache_creation_tokens = cache_creation.unwrap_or(0);
-
-    // Strongest signal: the provider explicitly says it created cache but read none.
-    if cache_creation_tokens > 0 && cache_read_tokens == 0 {
-        return Some(KvCacheProblem {
-            kind: KvCacheProblemKind::UnexpectedCacheCreation,
-            affected_tokens: Some(cache_creation_tokens),
-        });
-    }
-
-    // Read-only telemetry providers (OpenAI/Gemini and known OpenRouter upstreams) do not expose
-    // cache creation tokens. For those, an explicit zero read on a warm, cacheable conversation is
-    // the reliable signal. Absence of the metric is ignored.
-    if cache_read != Some(0) {
-        return None;
-    }
-
-    if !supports_reliable_zero_cache_read_warning(provider, upstream_provider) {
-        return None;
-    }
-
-    if input_tokens < min_cacheable_input_tokens(provider, upstream_provider) {
-        return None;
-    }
-
-    Some(KvCacheProblem {
-        kind: KvCacheProblemKind::ExpectedCacheReadMissing,
-        affected_tokens: Some(input_tokens),
-    })
-}
+#[path = "cache_diagnostics.rs"]
+mod cache_diagnostics;
+#[cfg(test)]
+use cache_diagnostics::cache_expected_warm;
+pub(crate) use cache_diagnostics::detect_kv_cache_problem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerKind {
@@ -991,6 +1472,19 @@ pub enum PickerKind {
     Usage,
 }
 
+/// Live voice input shown inside the composer: a waveform row above the
+/// prompt and the in-progress transcript as ghost text after the cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceComposerPreview {
+    pub recording: bool,
+    pub elapsed_secs: u64,
+    /// Recent RMS levels, oldest first.
+    pub levels: Vec<f32>,
+    pub live: String,
+    /// Trailing key hint, e.g. `Ctrl+Space send · Esc cancel`.
+    pub hint: String,
+}
+
 /// Render snapshot of the Ctrl+R reverse prompt-history search overlay.
 /// `matches` are single-line previews, newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -998,6 +1492,47 @@ pub struct PromptHistorySearchView {
     pub query: String,
     pub matches: Vec<String>,
     pub selected: usize,
+}
+
+/// Choice highlighted on the fresh-install login screen (when no importable
+/// external logins were found).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingLoginChoice {
+    OpenAi,
+    Claude,
+    ApiKey,
+    Skip,
+}
+
+impl OnboardingLoginChoice {
+    pub const ALL: [Self; 4] = [Self::OpenAi, Self::Claude, Self::ApiKey, Self::Skip];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Claude => "Claude",
+            Self::ApiKey => "API key",
+            Self::Skip => "Skip",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::OpenAi => Self::Claude,
+            Self::Claude => Self::ApiKey,
+            Self::ApiKey => Self::Skip,
+            Self::Skip => Self::OpenAi,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::OpenAi => Self::Skip,
+            Self::Claude => Self::OpenAi,
+            Self::ApiKey => Self::Claude,
+            Self::Skip => Self::ApiKey,
+        }
+    }
 }
 
 /// What the first-run onboarding welcome screen should render in its body,
@@ -1026,11 +1561,9 @@ pub enum OnboardingWelcomeKind {
         /// option.
         repair_agent_label: Option<String>,
     },
-    /// Ask the user whether to log in to OpenAI (no detected imports). A
-    /// highlightable Yes/No selector; `yes_highlighted` reflects the current
-    /// choice. Yes starts the OpenAI sign-in, No skips login and finishes
-    /// onboarding (the user can run `/login` later).
-    LoginOpenAi { yes_highlighted: bool },
+    /// Ask the user how they want to log in (no detected imports): OpenAI,
+    /// Claude, API key, or Skip.
+    LoginOpenAi { choice: OnboardingLoginChoice },
     /// "Continue where you left off in <cli>?" with a highlightable Yes/No
     /// selector and a live decision countdown (seconds remaining).
     ContinuePrompt {
@@ -1038,8 +1571,31 @@ pub enum OnboardingWelcomeKind {
         yes_highlighted: bool,
         seconds_left: u64,
     },
+    /// Turn on the serverless runtime by creating a Jcode account.
+    Serverless(ServerlessView),
     /// The starter prompt-suggestion cards (default).
     Suggestions,
+}
+
+/// Render snapshot of the serverless onboarding page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerlessView {
+    pub step: ServerlessViewStep,
+    /// (label, caption, is_skip) per choosable row.
+    pub options: Vec<(String, String, bool)>,
+    pub cursor: usize,
+    pub input: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub free_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerlessViewStep {
+    Choose,
+    EnterEmail,
+    EnterCode { email: String },
+    Browser,
 }
 
 /// Render-friendly snapshot of the single-screen login-import checkbox list.
@@ -1062,7 +1618,7 @@ pub struct LoginImportPrompt {
     pub summary_pill: ImportSummaryPill,
     /// `Some` while the telemetry settings sub-page is open, holding the
     /// highlighted choice.
-    pub telemetry: Option<TelemetryChoice>,
+    pub telemetry: Option<TelemetryPage>,
     /// Whether the environment (JCODE_NO_TELEMETRY / DO_NOT_TRACK) already
     /// forces telemetry off, so the sub-page should say so.
     pub telemetry_env_forced_off: bool,
@@ -1077,23 +1633,19 @@ pub struct LoginImportPrompt {
 pub enum ImportSummaryPill {
     /// Import everything we detected (default).
     Continue,
-    /// Sign in with a Jcode subscription instead of importing.
-    Subscription,
     /// Open the per-login checkbox list to import fewer logins.
     ImportLess,
     /// Open the telemetry settings sub-page.
     Telemetry,
 }
 
-/// The highlighted option on the telemetry settings sub-page.
+/// The telemetry settings sub-page: a Continue button (row 0) followed by one
+/// checkbox per [`crate::telemetry::TelemetryCategory`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TelemetryChoice {
-    /// Usage stats plus prompt/transcript content.
-    Everything,
-    /// Usage stats and crash reports only.
-    NoContent,
-    /// Nothing at all.
-    Nothing,
+pub struct TelemetryPage {
+    /// 0 = Continue, 1.. = category rows.
+    pub cursor: usize,
+    pub checked: [bool; 6],
 }
 
 /// One row in the login-import checkbox list.
@@ -1211,64 +1763,6 @@ impl PickerKind {
     pub fn uses_compact_navigation(&self) -> bool {
         self.schema().layout == InlineInteractiveLayout::Compact
     }
-
-    pub fn filter_text(&self, entry: &PickerEntry) -> String {
-        match self {
-            Self::Account => {
-                let provider = entry
-                    .active_option()
-                    .map(|option| option.provider.as_str())
-                    .unwrap_or("");
-                let state = entry.account_state_label().unwrap_or("");
-                format!("{} {} {}", entry.name, provider, state)
-            }
-            Self::Login => {
-                let auth_kind = entry
-                    .active_option()
-                    .map(|option| option.provider.as_str())
-                    .unwrap_or("");
-                let state = entry
-                    .active_option()
-                    .map(|option| option.api_method.as_str())
-                    .unwrap_or("");
-                let detail = entry
-                    .active_option()
-                    .map(|option| option.detail.as_str())
-                    .unwrap_or("");
-                format!("{} {} {} {}", entry.name, auth_kind, state, detail)
-            }
-            Self::Usage => {
-                let status = entry
-                    .active_option()
-                    .map(|option| option.provider.as_str())
-                    .unwrap_or("");
-                let window = entry
-                    .active_option()
-                    .map(|option| option.api_method.as_str())
-                    .unwrap_or("");
-                let detail = entry
-                    .active_option()
-                    .map(|option| option.detail.as_str())
-                    .unwrap_or("");
-                format!("{} {} {} {}", entry.name, status, window, detail)
-            }
-            Self::Model => {
-                let route = entry.active_option();
-                let provider = route.map(|option| option.provider.as_str()).unwrap_or("");
-                let method = route.map(|option| option.api_method.as_str()).unwrap_or("");
-                let detail = route.map(|option| option.detail.as_str()).unwrap_or("");
-                // Include the pretty name so a query like "opus 4.8" matches
-                // the row even though the underlying id is `claude-opus-4-8`.
-                let pretty =
-                    crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
-                        .unwrap_or_default();
-                format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
-                )
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1293,6 +1787,19 @@ pub enum PickerAction {
     Model,
     Account(AccountPickerAction),
     Login(crate::provider_catalog::LoginProviderDescriptor),
+    /// Prompt to paste any API key and auto-detect the provider from its prefix.
+    AutoApiKey,
+    /// Expand the collapsed `/login` starter list to show all remaining providers.
+    ExpandLoginProviders,
+    /// Native SSH actions never dispatch through laptop-local authentication.
+    RemoteLogin {
+        provider: &'static str,
+        import: bool,
+    },
+    /// Explicit remote import offer/consent, never a local authentication action.
+    RemoteImportDecision {
+        accept: bool,
+    },
     Logout(crate::provider_catalog::LoginProviderDescriptor),
     LogoutAll,
     Usage {
@@ -1345,78 +1852,6 @@ impl InlineInteractiveState {
             "total_estimate_bytes": entries_bytes + filtered_bytes + filter_bytes,
         })
     }
-}
-
-fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
-    match action {
-        PickerAction::Model
-        | PickerAction::AgentTarget(_)
-        | PickerAction::AgentModelChoice { .. }
-        | PickerAction::SubagentModelChoice { .. }
-        | PickerAction::LogoutAll => 0,
-        PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::Add { provider_id }) => provider_id.capacity(),
-        PickerAction::Account(AccountPickerAction::Replace { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::OpenCenter { provider_filter }) => {
-            provider_filter
-                .as_ref()
-                .map(|value| value.capacity())
-                .unwrap_or(0)
-        }
-        PickerAction::Login(descriptor) | PickerAction::Logout(descriptor) => {
-            descriptor.id.len()
-                + descriptor.display_name.len()
-                + descriptor
-                    .aliases
-                    .iter()
-                    .map(|value| value.len())
-                    .sum::<usize>()
-                + descriptor.menu_detail.len()
-        }
-        PickerAction::Usage {
-            id,
-            title,
-            subtitle,
-            detail_lines,
-            ..
-        } => {
-            id.capacity()
-                + title.capacity()
-                + subtitle.capacity()
-                + detail_lines
-                    .iter()
-                    .map(|value| value.capacity())
-                    .sum::<usize>()
-        }
-    }
-}
-
-fn estimate_picker_option_bytes(option: &PickerOption) -> usize {
-    option.provider.capacity() + option.api_method.capacity() + option.detail.capacity()
-}
-
-fn estimate_picker_entry_bytes(entry: &PickerEntry) -> usize {
-    entry.name.capacity()
-        + entry
-            .options
-            .iter()
-            .map(estimate_picker_option_bytes)
-            .sum::<usize>()
-        + estimate_picker_action_bytes(&entry.action)
-        + entry
-            .created_date
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
-        + entry
-            .effort
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
 }
 
 impl InlineInteractiveState {
@@ -1564,6 +1999,8 @@ pub struct PickerEntry {
     pub is_default: bool,
     pub is_favorite: bool,
     pub recommended: bool,
+    /// Model recommendation rank, or effective account priority in /account.
+    /// usize::MAX means no ranked account metadata (e.g. management actions).
     pub recommendation_rank: usize,
     pub usage_score: u32,
     pub old: bool,
@@ -1573,6 +2010,28 @@ pub struct PickerEntry {
 }
 
 impl PickerEntry {
+    pub fn account_pool_key(&self) -> Option<String> {
+        match &self.action {
+            PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => Some(
+                crate::auth::account_pool::account_key(provider_id, Some(label)),
+            ),
+            PickerAction::Login(provider)
+                if !matches!(
+                    provider.target,
+                    crate::provider_catalog::LoginProviderTarget::AutoImport
+                ) =>
+            {
+                Some(provider.id.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn account_priority(&self) -> Option<u32> {
+        self.account_pool_key()?;
+        u32::try_from(self.recommendation_rank).ok()
+    }
+
     pub fn active_option(&self) -> Option<&PickerOption> {
         self.options.get(self.selected_option)
     }
@@ -1608,10 +2067,95 @@ pub struct PickerOption {
     pub estimated_reference_cost_micros: Option<u64>,
 }
 
+/// An SSH-backed socket is not a shared-filesystem local daemon. Keep this
+/// distinct from `App::is_remote`, which also describes ordinary local clients.
+pub(crate) fn ssh_remote_host() -> Option<String> {
+    jcode_env::var("JCODE_SSH_REMOTE")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+}
+
+/// Label shown in the overscroll status line when this session is backed by
+/// a serverless runtime (e.g. `jcode --serverless`, `JCODE_SERVERLESS_RUNTIME`,
+/// or a `jcode-runtime-*` socket).
+pub(crate) fn serverless_runtime_label() -> Option<String> {
+    if let Ok(val) = jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
+                trimmed.to_string()
+            } else {
+                format!("serverless · {trimmed}")
+            });
+        }
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let has_serverless_flag = args.iter().any(|a| a == "--serverless");
+    let socket_arg = args
+        .iter()
+        .position(|a| a == "--socket")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .or_else(|| jcode_env::var("JCODE_SOCKET").ok());
+
+    if let Some(sock) = socket_arg.as_deref() {
+        let lower = sock.to_ascii_lowercase();
+        if let Some(rest) = lower.split("jcode-runtime-").nth(1) {
+            let name = rest.trim_end_matches(".sock").trim();
+            if !name.is_empty() {
+                return Some(format!("serverless · runtime-{name}"));
+            }
+            return Some("serverless".to_string());
+        }
+        if lower.contains("serverless") {
+            return Some("serverless".to_string());
+        }
+    }
+
+    if has_serverless_flag {
+        return Some("serverless".to_string());
+    }
+
+    None
+}
+
+// A submitted prompt is an explicit retry request, not an automatic retry.
+// The native SSH adapter consumes this once on the next socket connection.
+static USER_REQUESTED_SSH_RECONNECT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_immediate_ssh_reconnect() {
+    USER_REQUESTED_SSH_RECONNECT.store(true, Ordering::Release);
+}
+
+#[doc(hidden)]
+pub fn take_immediate_ssh_reconnect_request() -> bool {
+    USER_REQUESTED_SSH_RECONNECT.swap(false, Ordering::AcqRel)
+}
+
+pub(crate) fn is_ssh_remote() -> bool {
+    ssh_remote_host().is_some()
+}
+
 pub(crate) fn subscribe_metadata(
     remote_working_dir: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let working_dir = std::env::current_dir().ok();
+    if is_ssh_remote() {
+        // Never infer a remote project (or self-dev mode) from the laptop cwd.
+        return (
+            remote_working_dir.map(str::to_string),
+            jcode_selfdev_types::client_selfdev_requested().then_some(true),
+        );
+    }
+    let working_dir = std::env::current_dir().map_or_else(
+        |error| {
+            crate::logging::debug(&format!(
+                "Could not read working directory for session subscription: {error}"
+            ));
+            None
+        },
+        Some,
+    );
     resolve_subscribe_metadata(
         working_dir.as_deref(),
         remote_working_dir,
@@ -1728,261 +2272,4 @@ pub fn prewarm_focused_side_panel(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        CacheTtlInfo, KvCacheProblemKind, connection_type_icon, detect_kv_cache_problem,
-        keyboard_enhancement_flags, resolve_subscribe_metadata, scheduled_notification_text,
-    };
-    use crate::ambient::AmbientStatus;
-    use crate::tui::info_widget::AmbientWidgetData;
-    use crossterm::event::KeyboardEnhancementFlags;
-
-    fn warm_cache_ttl() -> CacheTtlInfo {
-        CacheTtlInfo {
-            remaining_secs: 240,
-            ttl_secs: 300,
-            is_cold: false,
-            cold_for_secs: 0,
-            cached_tokens: Some(12_000),
-        }
-    }
-
-    fn cold_cache_ttl() -> CacheTtlInfo {
-        CacheTtlInfo {
-            remaining_secs: 0,
-            ttl_secs: 300,
-            is_cold: true,
-            cold_for_secs: 90,
-            cached_tokens: Some(12_000),
-        }
-    }
-
-    #[test]
-    fn subscribe_metadata_prefers_remote_working_dir_override() {
-        let local_dir = std::path::Path::new("/client/project");
-        let (working_dir, selfdev) =
-            resolve_subscribe_metadata(Some(local_dir), Some("/server/project"), false);
-
-        assert_eq!(working_dir.as_deref(), Some("/server/project"));
-        assert_eq!(selfdev, None);
-    }
-
-    #[test]
-    fn subscribe_metadata_uses_client_cwd_without_override() {
-        let local_dir = std::path::Path::new("/client/project");
-        let (working_dir, _selfdev) = resolve_subscribe_metadata(Some(local_dir), None, false);
-
-        assert_eq!(working_dir.as_deref(), Some("/client/project"));
-    }
-
-    #[test]
-    fn format_compact_age_is_glanceable() {
-        use super::format_compact_age;
-        assert_eq!(format_compact_age(0), "0s");
-        assert_eq!(format_compact_age(45), "45s");
-        assert_eq!(format_compact_age(60), "1m");
-        assert_eq!(format_compact_age(3_660), "1h 1m");
-        assert_eq!(format_compact_age(7_200), "2h");
-        assert_eq!(format_compact_age(90_000), "1d 1h");
-        assert_eq!(format_compact_age(172_800), "2d");
-    }
-
-    #[test]
-    fn anthropic_cache_creation_on_turn_two_is_warmup_not_problem() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem(
-                "anthropic",
-                None,
-                2,
-                12_000,
-                Some(0),
-                Some(12_000),
-                Some(&ttl)
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn anthropic_cache_creation_without_read_on_warm_later_turn_is_problem() {
-        let ttl = warm_cache_ttl();
-        let problem = detect_kv_cache_problem(
-            "anthropic",
-            None,
-            3,
-            12_000,
-            Some(0),
-            Some(12_000),
-            Some(&ttl),
-        )
-        .expect("expected explicit cache creation without read to warn");
-        assert_eq!(problem.kind, KvCacheProblemKind::UnexpectedCacheCreation);
-        assert_eq!(problem.affected_tokens, Some(12_000));
-    }
-
-    #[test]
-    fn cache_read_suppresses_cache_creation_warning() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem(
-                "anthropic",
-                None,
-                3,
-                12_000,
-                Some(8_000),
-                Some(4_000),
-                Some(&ttl)
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn cold_cache_suppresses_cache_warning() {
-        let ttl = cold_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem(
-                "anthropic",
-                None,
-                3,
-                12_000,
-                Some(0),
-                Some(12_000),
-                Some(&ttl)
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn openai_explicit_zero_cache_read_on_warm_cacheable_turn_is_problem() {
-        let ttl = warm_cache_ttl();
-        let problem = detect_kv_cache_problem("openai", None, 3, 8_000, Some(0), None, Some(&ttl))
-            .expect("expected explicit zero cached tokens to warn");
-        assert_eq!(problem.kind, KvCacheProblemKind::ExpectedCacheReadMissing);
-        assert_eq!(problem.affected_tokens, Some(8_000));
-    }
-
-    #[test]
-    fn missing_cache_read_metric_is_not_a_warning() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem("openai", None, 3, 8_000, None, None, Some(&ttl)),
-            None
-        );
-    }
-
-    #[test]
-    fn read_only_warning_requires_cacheable_input_size() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem("openai", None, 3, 800, Some(0), None, Some(&ttl)),
-            None
-        );
-    }
-
-    #[test]
-    fn openrouter_zero_cache_read_requires_known_cache_capable_upstream() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem("openrouter", None, 3, 8_000, Some(0), None, Some(&ttl)),
-            None
-        );
-
-        let problem = detect_kv_cache_problem(
-            "openrouter",
-            Some("OpenAI"),
-            3,
-            8_000,
-            Some(0),
-            None,
-            Some(&ttl),
-        )
-        .expect("known OpenAI upstream should make explicit zero read actionable");
-        assert_eq!(problem.kind, KvCacheProblemKind::ExpectedCacheReadMissing);
-    }
-
-    #[test]
-    fn unsupported_provider_zero_cache_read_does_not_warn_even_if_metric_present() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem("copilot", None, 3, 8_000, Some(0), None, Some(&ttl)),
-            None
-        );
-    }
-
-    #[test]
-    fn gemini_zero_cache_read_uses_conservative_minimum() {
-        let ttl = warm_cache_ttl();
-        assert_eq!(
-            detect_kv_cache_problem("gemini", None, 3, 3_000, Some(0), None, Some(&ttl)),
-            None
-        );
-
-        let problem = detect_kv_cache_problem("gemini", None, 3, 5_000, Some(0), None, Some(&ttl))
-            .expect("large Gemini prompt with explicit zero cached content should warn");
-        assert_eq!(problem.kind, KvCacheProblemKind::ExpectedCacheReadMissing);
-    }
-
-    #[test]
-    fn connection_type_icon_uses_protocol_specific_icons() {
-        assert_eq!(connection_type_icon(Some("websocket")), Some("🔌"));
-        assert_eq!(connection_type_icon(Some("wss")), Some("🔌"));
-        assert_eq!(connection_type_icon(Some("https")), Some("🌐"));
-        assert_eq!(connection_type_icon(Some("https/sse")), Some("🌐"));
-        assert_eq!(connection_type_icon(Some("http")), Some("🌐"));
-        assert_eq!(connection_type_icon(Some("unknown")), None);
-        assert_eq!(connection_type_icon(None), None);
-    }
-
-    #[test]
-    fn connection_type_icons_avoid_vs16_sequences() {
-        // macOS window/tab title fonts ignore the VS16 emoji-presentation
-        // selector, so title icons must be single emoji-default codepoints.
-        for connection in ["websocket", "wss", "https", "https/sse", "http"] {
-            let icon = connection_type_icon(Some(connection)).unwrap();
-            assert_eq!(
-                icon.chars().count(),
-                1,
-                "connection icon for '{connection}' must be a single codepoint, got {icon:?}"
-            );
-            assert!(
-                !icon.contains('\u{FE0F}'),
-                "connection icon for '{connection}' must not need VS16, got {icon:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn scheduled_notification_text_uses_session_reminder_count_only() {
-        let info = AmbientWidgetData {
-            show_widget: false,
-            status: AmbientStatus::Disabled,
-            queue_count: 88,
-            next_queue_preview: Some("ambient backlog".to_string()),
-            reminder_count: 2,
-            next_reminder_preview: Some("follow up".to_string()),
-            last_run_ago: None,
-            last_summary: None,
-            next_wake: Some("in 0s".to_string()),
-            next_reminder_wake: Some("in 5m".to_string()),
-            budget_percent: None,
-        };
-
-        assert_eq!(
-            scheduled_notification_text(Some(&info)).as_deref(),
-            Some("⏰ next scheduled task in 5m · 2 queued")
-        );
-    }
-
-    #[test]
-    fn keyboard_enhancement_flags_avoid_report_all_keys_escape_mode() {
-        let flags = keyboard_enhancement_flags();
-
-        assert!(flags.contains(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-        assert!(flags.contains(KeyboardEnhancementFlags::REPORT_EVENT_TYPES));
-        assert!(flags.contains(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS));
-        assert!(!flags.contains(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES));
-    }
-}
+mod tests;

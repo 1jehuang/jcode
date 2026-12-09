@@ -23,6 +23,8 @@ impl Config {
 - Model prev: `{}`
 - Effort increase: `{}`
 - Effort decrease: `{}`
+- Speed increase: `{}`
+- Speed decrease: `{}`
 - Centered toggle: `{}`
 - Prompt up: `{}`
 - Prompt down: `{}`
@@ -45,7 +47,6 @@ impl Config {
 - Markdown spacing: {}
 - LaTeX rendering: {}
 - Pin images: {}
-- Diff line wrap: {}
 - Queue mode: {}
 - Auto server reload: {}
 - Mouse capture: {}
@@ -83,6 +84,7 @@ impl Config {
 - Disable base tools: {}
 - MCP tools: {}
 - MCP auto threshold: {} tokens
+- Codemode: {}
 
 **Provider:**
 - Default model: {}
@@ -98,11 +100,12 @@ impl Config {
 **Agent models:**
 - Swarm / subagent: {}
 - Swarm spawn mode: {}
+- Swarm root effort: {}
 - Spawn hook: {}
 - Review: {}
 - Judge: {}
-- Memory: {}
-- Memory sidecar: {}
+- Memory recall: Jev ({})
+- Memory extraction sidecar: {}
 - Ambient: {}
 
 **Gateway:**
@@ -142,6 +145,8 @@ impl Config {
             self.keybindings.model_switch_prev,
             self.keybindings.effort_increase,
             self.keybindings.effort_decrease,
+            self.keybindings.speed_increase,
+            self.keybindings.speed_decrease,
             self.keybindings.centered_toggle,
             self.keybindings.scroll_prompt_up,
             self.keybindings.scroll_prompt_down,
@@ -173,7 +178,6 @@ impl Config {
             self.display.markdown_spacing.label(),
             self.display.latex_rendering.as_str(),
             self.display.pin_images,
-            self.display.diff_line_wrap,
             self.display.queue_mode,
             self.display.auto_server_reload,
             self.display.mouse_capture,
@@ -248,6 +252,7 @@ impl Config {
             self.tools.disable_base_tools,
             self.tools.mcp_tools.as_str(),
             self.tools.mcp_tools_token_threshold,
+            self.tools.codemode,
             self.provider
                 .default_model
                 .as_deref()
@@ -280,6 +285,7 @@ impl Config {
                 .as_deref()
                 .unwrap_or("(inherit current session)"),
             self.agents.swarm_spawn_mode.as_str(),
+            self.agents.root_effort_for_swarm(),
             self.terminal
                 .spawn_hook
                 .as_deref()
@@ -292,10 +298,7 @@ impl Config {
                 .model
                 .as_deref()
                 .unwrap_or("(inherit current session)"),
-            self.agents
-                .memory_model
-                .as_deref()
-                .unwrap_or("(sidecar auto-select)"),
+            self.agents.memory_jev_provider,
             if self.agents.memory_sidecar_enabled {
                 "enabled"
             } else {
@@ -373,5 +376,31 @@ impl Config {
                 "disabled"
             },
         )
+    }
+}
+
+impl Config {
+    /// Keyboards the companion watches for global push-to-talk.
+    ///
+    /// `[dictation] global_devices` wins. When it is empty, the keyboards
+    /// already chosen in Jcode Desktop (`[desktop.voice] global_devices`) are
+    /// used, so push-to-talk keeps working while Desktop is closed.
+    pub fn global_voice_devices(&self) -> Vec<std::path::PathBuf> {
+        if !self.dictation.global_devices.is_empty() {
+            return self.dictation.global_devices.clone();
+        }
+        self.desktop
+            .as_ref()
+            .and_then(|desktop| desktop.get("voice"))
+            .and_then(|voice| voice.get("global_devices"))
+            .and_then(|devices| devices.as_array())
+            // Missing legacy desktop devices means there are no configured
+            // devices, not a configuration read or parse failure.
+            .into_iter()
+            .flatten()
+            .filter_map(|device| device.as_str())
+            .filter(|device| !device.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .collect()
     }
 }

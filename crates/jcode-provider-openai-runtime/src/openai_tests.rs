@@ -22,19 +22,19 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -50,7 +50,7 @@ impl Drop for EnvVarGuard {
     }
 }
 
-async fn test_persistent_ws_state() -> (PersistentWsState, tokio::task::JoinHandle<()>) {
+pub(super) async fn test_persistent_ws_state() -> (PersistentWsState, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind test websocket listener");
@@ -71,18 +71,28 @@ async fn test_persistent_ws_state() -> (PersistentWsState, tokio::task::JoinHand
         }
     });
 
-    let (client_ws, _) = connect_async(format!("ws://{}", addr))
+    let (client_ws, _) = connect_ws(format!("ws://{}", addr))
         .await
         .expect("connect websocket client");
     (
         PersistentWsState {
             ws_stream: client_ws,
+            identity: openai_websocket_prewarm::prewarm_identity(
+                &prewarm_test_credentials(),
+                None,
+                None,
+            ),
+            cache_key: None,
             last_response_id: "resp_test".to_string(),
             connected_at: Instant::now(),
             last_activity_at: Instant::now(),
             last_response_completed_at: Instant::now(),
             message_count: 1,
             last_input_item_count: 1,
+            last_response_output: Vec::new(),
+            last_input_item_hashes: persistent_ws_input_item_hashes(&[
+                serde_json::json!({"role":"user","content":"previous"}),
+            ]),
         },
         server,
     )
@@ -124,18 +134,28 @@ async fn test_persistent_ws_state_with_ping_notify() -> (
         }
     });
 
-    let (client_ws, _) = connect_async(format!("ws://{}", addr))
+    let (client_ws, _) = connect_ws(format!("ws://{}", addr))
         .await
         .expect("connect websocket client");
     (
         PersistentWsState {
             ws_stream: client_ws,
+            identity: openai_websocket_prewarm::prewarm_identity(
+                &prewarm_test_credentials(),
+                None,
+                None,
+            ),
+            cache_key: None,
             last_response_id: "resp_test".to_string(),
             connected_at: Instant::now(),
             last_activity_at: Instant::now(),
             last_response_completed_at: Instant::now(),
             message_count: 1,
             last_input_item_count: 1,
+            last_response_output: Vec::new(),
+            last_input_item_hashes: persistent_ws_input_item_hashes(&[
+                serde_json::json!({"role":"user","content":"previous"}),
+            ]),
         },
         server,
         ping_notify,
@@ -185,7 +205,7 @@ impl LiveOpenAITestEnv {
 }
 
 fn real_codex_auth_path() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = jcode_env::home_dir()?;
     let path = home.join(".codex").join("auth.json");
     path.exists().then_some(path)
 }
@@ -199,7 +219,7 @@ async fn live_openai_catalog() -> Result<Option<jcode_base::provider::OpenAIMode
         return Ok(None);
     }
 
-    let token = openai_access_token(&Arc::new(RwLock::new(creds))).await?;
+    let token = openai_access_token(None, &Arc::new(RwLock::new(creds))).await?;
     Ok(Some(
         jcode_base::provider::fetch_openai_model_catalog(&token).await?,
     ))
@@ -225,6 +245,7 @@ async fn live_openai_smoke(model: &str, sentinel: &str) -> Result<Option<String>
 include!("openai_tests/models_state.rs");
 include!("openai_tests/responses_input.rs");
 include!("openai_tests/transport_runtime.rs");
+include!("openai_tests/websocket_prewarm.rs");
 include!("openai_tests/payloads.rs");
 include!("openai_tests/parsing_tools.rs");
 
@@ -235,7 +256,7 @@ include!("openai_tests/parsing_tools.rs");
 #[test]
 fn openai_credential_mode_runtime_provider_identity_round_trips() {
     let _guard = jcode_base::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let previous = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
 
     jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", "openai");
     assert_eq!(
@@ -276,17 +297,19 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
 
     assert_eq!(
         provider.available_efforts(),
-        vec!["minimal", "medium", "max", "swarm", "swarm-deep"]
+        vec!["minimal", "medium", "max", "swarm"]
     );
     *provider.model.write().await = "gpt-5.6[1m]".to_string();
     assert_eq!(
         provider.available_efforts(),
-        vec!["minimal", "medium", "max", "swarm", "swarm-deep"],
+        vec!["minimal", "medium", "max", "swarm"],
         "long-context aliases must use the canonical model's catalog metadata"
     );
     *provider.model.write().await = "gpt-5.6".to_string();
     assert_eq!(
-        provider.api_reasoning_effort(Some("swarm")).as_deref(),
+        provider
+            .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
+            .as_deref(),
         Some("max")
     );
 
@@ -299,7 +322,9 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
             vec!["low".to_string(), "high".to_string(), "xhigh".to_string()],
         );
     assert_eq!(
-        provider.api_reasoning_effort(Some("swarm")).as_deref(),
+        provider
+            .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
+            .as_deref(),
         Some("xhigh"),
         "swarm must clamp to the active model's strongest advertised effort"
     );
@@ -346,3 +371,14 @@ fn catalog_credential_identity_survives_token_refresh_but_changes_accounts() {
         OpenAIProvider::catalog_credential_identity(&credentials("new", "refresh-b", None))
     );
 }
+
+include!("openai_tests/persistent_terminal.rs");
+include!("openai_tests/opaque_recovery.rs");
+
+include!("openai_tests/persistent_prefix.rs");
+include!("openai_tests/cache_affinity.rs");
+
+include!("openai_tests/persistent_cancellation.rs");
+
+include!("openai_tests/http_idle.rs");
+include!("openai_tests/overload_retry.rs");

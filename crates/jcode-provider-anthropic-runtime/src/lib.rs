@@ -14,6 +14,18 @@
 //!
 //! Uses the Anthropic Messages API directly without the Python SDK.
 //! This provides better control and eliminates the Python dependency.
+#![deny(unsafe_code)]
+
+#[cfg(test)]
+mod tenant_tests;
+
+mod reasoning_request;
+mod usage_recording;
+
+#[cfg(test)]
+mod tenant_native_tests;
+
+mod catalog;
 
 use jcode_base::auth;
 use jcode_base::auth::oauth;
@@ -49,7 +61,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
@@ -61,9 +73,9 @@ const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_URL_OAUTH: &str = "https://api.anthropic.com/v1/messages?beta=true";
 
 fn direct_api_url() -> String {
-    let base = std::env::var("JCODE_ANTHROPIC_API_BASE")
+    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
         .ok()
-        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .or_else(|| jcode_env::var("ANTHROPIC_BASE_URL").ok())
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
     match base {
@@ -74,7 +86,7 @@ fn direct_api_url() -> String {
 }
 
 fn configured_direct_headers() -> Result<HeaderMap> {
-    let Some(raw) = std::env::var("JCODE_ANTHROPIC_HEADERS")
+    let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
@@ -94,11 +106,11 @@ fn configured_direct_headers() -> Result<HeaderMap> {
 }
 
 fn direct_auth_mode() -> String {
-    std::env::var("JCODE_ANTHROPIC_AUTH")
+    jcode_env::var("JCODE_ANTHROPIC_AUTH")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
-            if std::env::var("ANTHROPIC_AUTH_TOKEN")
+            if jcode_env::var("ANTHROPIC_AUTH_TOKEN")
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty())
             {
@@ -114,6 +126,8 @@ fn direct_auth_mode() -> String {
 #[derive(Clone)]
 struct DirectTransportConfig {
     api_url: String,
+    oauth_api_url: Option<String>,
+    tenant: bool,
     headers: std::result::Result<HeaderMap, String>,
     auth_mode: String,
     auth_header: String,
@@ -123,16 +137,18 @@ impl DirectTransportConfig {
     fn from_env() -> Self {
         Self {
             api_url: direct_api_url(),
+            oauth_api_url: None,
+            tenant: false,
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
             auth_mode: direct_auth_mode(),
-            auth_header: std::env::var("JCODE_ANTHROPIC_AUTH_HEADER")
+            auth_header: jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
                 .unwrap_or_else(|_| "x-api-key".to_string()),
         }
     }
 }
 
 fn active_anthropic_profile_models() -> Option<Vec<String>> {
-    let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
+    let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
         return None;
     };
     let profile = jcode_base::config::config().providers.get(&profile_name)?;
@@ -367,38 +383,6 @@ async fn ensure_oauth_preflight(
         reqwest::header::HeaderValue::from_static("oauth-2025-04-20"),
     );
 
-    let mut all_ok = true;
-    all_ok &= record_oauth_preflight_result(
-        "bootstrap",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "bootstrap",
-            "https://api.anthropic.com/api/claude_cli/bootstrap",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "account settings",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "account settings",
-            "https://api.anthropic.com/api/oauth/account/settings",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "grove",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "grove",
-            "https://api.anthropic.com/api/claude_code_grove",
-        )
-        .await,
-    );
-
     let eval = OAuthEvalRequest {
         attributes: OAuthEvalAttributes {
             id: device_id.clone(),
@@ -413,24 +397,48 @@ async fn ensure_oauth_preflight(
             rate_limit_tier: "default_claude_ai".to_string(),
             first_token_time: 1_740_976_801_491,
             email: email_address,
-            app_version: "2.1.123".to_string(),
+            app_version: "2.1.280".to_string(),
         },
         forced_variations: Default::default(),
         forced_features: Vec::new(),
         url: String::new(),
     };
 
-    all_ok &= record_oauth_preflight_result(
-        "eval",
+    // These calls are nonessential bootstrap traffic. Run them concurrently so
+    // a slow or unreachable endpoint costs at most one per-request timeout
+    // instead of stacking four sequential timeouts before the real request.
+    let (bootstrap, settings, grove, eval_result) = tokio::join!(
+        oauth_preflight_get(
+            client,
+            &headers,
+            "bootstrap",
+            "https://api.anthropic.com/api/claude_cli/bootstrap",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "account settings",
+            "https://api.anthropic.com/api/oauth/account/settings",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "grove",
+            "https://api.anthropic.com/api/claude_code_grove",
+        ),
         oauth_preflight_post_json(
             client,
             &headers,
             "eval",
             "https://api.anthropic.com/api/eval/sdk-zAZezfDKGoZuXXKe",
             &eval,
-        )
-        .await,
+        ),
     );
+    let mut all_ok = true;
+    all_ok &= record_oauth_preflight_result("bootstrap", bootstrap);
+    all_ok &= record_oauth_preflight_result("account settings", settings);
+    all_ok &= record_oauth_preflight_result("grove", grove);
+    all_ok &= record_oauth_preflight_result("eval", eval_result);
 
     done_flag.store(true, Ordering::Relaxed);
     if all_ok {
@@ -448,6 +456,16 @@ const API_VERSION: &str = "2023-06-01";
 /// Maximum number of retries for transient errors
 const MAX_RETRIES: u32 = 3;
 
+/// Attempt budget for pure transport faults (connection reset, DNS failure,
+/// HTTP/2 stream error). A Wi-Fi roam or DHCP renewal takes several seconds to
+/// settle, so the ~3s that [`MAX_RETRIES`] covers can fall entirely inside one
+/// blip. Six attempts back off ~1s, 2s, 4s, 8s, 16s (~31s of waiting).
+const TRANSPORT_MAX_RETRIES: u32 = 6;
+
+/// Extended transport retries stop once this much time has passed since the
+/// first failure, so slow per-attempt timeouts cannot stall a turn for minutes.
+const TRANSPORT_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Base delay for exponential backoff (in milliseconds)
 const RETRY_BASE_DELAY_MS: u64 = 1000;
 
@@ -461,6 +479,7 @@ struct CachedCredentials {
 
 /// Direct Anthropic API provider
 pub struct AnthropicProvider {
+    tenant: Option<jcode_base::provider::external::TenantNativeProviderSpec>,
     client: Client,
     model: Arc<std::sync::RwLock<String>>,
     reasoning_effort: Arc<std::sync::RwLock<Option<String>>>,
@@ -468,6 +487,10 @@ pub struct AnthropicProvider {
     /// Cached OAuth credentials (None if using API key)
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
     credential_mode: Arc<RwLock<AnthropicCredentialMode>>,
+    oauth_account: std::sync::RwLock<Option<String>>,
+    /// Actual credential resolved for this runtime's latest request: unknown,
+    /// OAuth, or API key. Auto may fall back after a failed OAuth refresh.
+    request_credential: Arc<AtomicU8>,
     /// Explicit `JCODE_ANTHROPIC_MAX_TOKENS` override. When unset, the output
     /// budget is derived per model so newer generations are not clamped to the
     /// legacy 32K default.
@@ -516,7 +539,10 @@ impl AnthropicProvider {
         is_oauth: bool,
         selected_model: String,
     ) -> String {
-        if !is_oauth || !selected_model.to_ascii_lowercase().contains("fable") {
+        if self.tenant.is_some()
+            || !is_oauth
+            || !selected_model.to_ascii_lowercase().contains("fable")
+        {
             return selected_model;
         }
         let Ok(usage) = jcode_base::usage::fetch_usage_for_access_token(token).await else {
@@ -565,36 +591,63 @@ impl AnthropicProvider {
         self.set_credential_mode(mode)
     }
 
-    /// Fetch the live Anthropic model catalog using the resolved credential.
-    ///
-    /// Mirrors [`Provider::prefetch_models`] but returns the model ids to the
-    /// caller (rather than only persisting them) so the doctor can assert the
-    /// live `GET /v1/models` endpoint works and that the model under test is in
-    /// the live catalog.
-    pub async fn fetch_live_model_ids_for_doctor(&self) -> Result<Vec<String>> {
-        let (token, is_oauth) = self.get_access_token().await?;
-        if token.trim().is_empty() {
-            anyhow::bail!("resolved an empty Anthropic access token");
-        }
-        let catalog = if is_oauth {
-            jcode_base::provider::fetch_anthropic_model_catalog_oauth(&token).await?
+    /// Build a native Messages transport without consulting local credentials.
+    /// OAuth lifecycle is exclusively owned by the caller's auth proxy.
+    pub fn new_tenant(
+        spec: jcode_base::provider::external::TenantNativeProviderSpec,
+    ) -> Result<Self> {
+        spec.validate()?;
+        let endpoint = spec.endpoint.clone();
+        Ok(Self {
+            client: Client::new(),
+            model: Arc::new(std::sync::RwLock::new(spec.model.clone())),
+            reasoning_effort: Arc::new(std::sync::RwLock::new(None)),
+            service_tier: Arc::new(std::sync::RwLock::new(None)),
+            credentials: Arc::new(RwLock::new(None)),
+            credential_mode: Arc::new(RwLock::new(if spec.oauth {
+                AnthropicCredentialMode::OAuth
+            } else {
+                AnthropicCredentialMode::ApiKey
+            })),
+            oauth_account: std::sync::RwLock::new(None),
+            request_credential: Arc::new(AtomicU8::new(0)),
+            max_tokens_override: None,
+            oauth_session_id: Uuid::new_v4().to_string(),
+            oauth_preflight_done: Arc::new(AtomicBool::new(true)),
+            direct_transport: DirectTransportConfig {
+                api_url: endpoint.clone().unwrap_or_else(|| {
+                    if spec.oauth {
+                        API_URL_OAUTH.to_owned()
+                    } else {
+                        API_URL.to_owned()
+                    }
+                }),
+                oauth_api_url: endpoint,
+                tenant: true,
+                headers: Ok(HeaderMap::new()),
+                auth_mode: "header".to_owned(),
+                auth_header: "x-api-key".to_owned(),
+            },
+            profile_api_key: None,
+            profile_models: None,
+            tenant: Some(spec),
+        })
+    }
+
+    fn request_metadata(&self) -> ApiMetadata {
+        if let Some(spec) = &self.tenant {
+            ApiMetadata { user_id: json!({
+                "device_id": Uuid::new_v5(&Uuid::NAMESPACE_DNS, self.oauth_session_id.as_bytes()).simple().to_string(),
+                "account_uuid": spec.account_id.as_deref().unwrap_or("unknown-account"),
+                "session_id": self.oauth_session_id,
+            }).to_string() }
         } else {
-            jcode_base::provider::fetch_anthropic_model_catalog(&token).await?
-        };
-        // Persist so the rest of the process benefits from the warm catalog,
-        // exactly like the runtime's own prefetch.
-        jcode_base::provider::persist_anthropic_model_catalog(&catalog);
-        if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits.clone());
+            oauth_request_metadata(&self.oauth_session_id)
         }
-        if !catalog.available_models.is_empty() {
-            jcode_base::provider::populate_anthropic_models(catalog.available_models.clone());
-        }
-        Ok(catalog.available_models)
     }
 
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
+        let model = jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
             if Self::is_usage_exhausted() {
                 "claude-sonnet-4-6".to_string()
             } else {
@@ -603,13 +656,18 @@ impl AnthropicProvider {
         });
 
         // Trigger background usage fetch so extra_usage is known before first API call
-        let _ = tokio::runtime::Handle::try_current().map(|_| {
-            tokio::spawn(async {
-                let _ = jcode_base::usage::get().await;
-            })
-        });
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async {
+                    let _ = jcode_base::usage::get().await;
+                });
+            }
+            Err(error) => {
+                jcode_base::logging::debug(&format!("Anthropic usage prewarm deferred: {error}"))
+            }
+        }
 
-        let max_tokens_override = std::env::var("JCODE_ANTHROPIC_MAX_TOKENS")
+        let max_tokens_override = jcode_env::var("JCODE_ANTHROPIC_MAX_TOKENS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok());
         let reasoning_effort = jcode_base::config::config()
@@ -620,19 +678,22 @@ impl AnthropicProvider {
             .map(|effort| Self::store_effort_for_model(&model, &effort));
 
         let direct_transport = DirectTransportConfig::from_env();
-        let profile_api_key = std::env::var_os("JCODE_ANTHROPIC_API_BASE")
+        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
             .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
         let profile_models = active_anthropic_profile_models();
 
         Self {
+            tenant: None,
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(std::sync::RwLock::new(model)),
             reasoning_effort: Arc::new(std::sync::RwLock::new(reasoning_effort)),
             service_tier: Arc::new(std::sync::RwLock::new(None)),
+            oauth_account: std::sync::RwLock::new(None),
             credentials: Arc::new(RwLock::new(None)),
             credential_mode: Arc::new(RwLock::new(AnthropicCredentialMode::from_runtime_env(
                 jcode_provider_core::DualAuthProvider::Anthropic,
             ))),
+            request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override,
             oauth_session_id: Uuid::new_v4().to_string(),
             oauth_preflight_done: Arc::new(AtomicBool::new(false)),
@@ -643,6 +704,10 @@ impl AnthropicProvider {
     }
 
     fn direct_api_key(&self) -> Result<String> {
+        if let Some(spec) = &self.tenant {
+            anyhow::ensure!(!spec.oauth, "tenant credential is OAuth, not API key");
+            return Ok(spec.access_token.clone());
+        }
         match &self.profile_api_key {
             Some(Ok(key)) => Ok(key.clone()),
             Some(Err(err)) => anyhow::bail!(err.clone()),
@@ -692,11 +757,9 @@ impl AnthropicProvider {
         }
         match value.as_str() {
             "off" | "disabled" => Some("none".to_string()),
-            // `swarm` is a UI sentinel meaning "max effort + use the swarm tool".
+            // `swarm` is a UI sentinel meaning "configured root effort + use the swarm tool".
             // Stored verbatim; resolved to a real effort in `actual_effort_for_model`.
-            "none" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" | "swarm-deep" => {
-                Some(value)
-            }
+            "none" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" => Some(value),
             other => {
                 jcode_base::logging::info(&format!(
                     "Warning: Ignoring unsupported Anthropic reasoning effort '{}'; expected none|low|medium|high|xhigh|max.",
@@ -708,17 +771,13 @@ impl AnthropicProvider {
     }
 
     fn actual_effort_for_model(model: &str, effort: &str) -> String {
-        if jcode_base::prompt::is_swarm_effort(effort) {
-            // Swarm rungs sit above `max` on the ladder and mean "strongest
-            // reasoning the model supports", so cycling upward never lowers
-            // the wire effort.
-            if Self::model_supports_max_effort(model) {
-                "max".to_string()
-            } else if Self::model_supports_xhigh_effort(model) {
-                "xhigh".to_string()
-            } else {
-                "high".to_string()
-            }
+        let effort = jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
+        Self::resolved_effort_for_model(model, effort)
+    }
+
+    fn resolved_effort_for_model(model: &str, effort: &str) -> String {
+        if effort == "minimal" {
+            "low".to_string()
         } else if effort == "max" && !Self::model_supports_max_effort(model) {
             if Self::model_supports_xhigh_effort(model) {
                 "xhigh".to_string()
@@ -732,14 +791,12 @@ impl AnthropicProvider {
         }
     }
 
-    /// Like [`Self::actual_effort_for_model`], but preserves the swarm sentinels
-    /// (light `swarm` and `swarm-deep`) so the stored/UI value keeps reflecting
-    /// the chosen swarm mode. Used when persisting the user's choice; request
-    /// building resolves swarm to a real effort.
+    /// Like [`Self::actual_effort_for_model`], but preserves the `swarm`
+    /// sentinel so the stored/UI value keeps reflecting swarm mode. Used when
+    /// persisting the user's choice; request building resolves swarm to a real
+    /// effort.
     fn store_effort_for_model(model: &str, effort: &str) -> String {
-        if jcode_base::prompt::is_deep_swarm_effort(effort) {
-            jcode_base::prompt::SWARM_DEEP_EFFORT.to_string()
-        } else if jcode_base::prompt::is_swarm_effort(effort) {
+        if jcode_base::prompt::is_swarm_effort(effort) {
             jcode_base::prompt::SWARM_EFFORT.to_string()
         } else {
             Self::actual_effort_for_model(model, effort)
@@ -747,7 +804,8 @@ impl AnthropicProvider {
     }
 
     /// Default reasoning effort to apply when the user has *not* explicitly
-    /// configured one. Claude Opus 5 defaults to `low`: it is strong enough
+    /// configured one. Claude Opus 5.5 (jcode's default Claude model) defaults
+    /// to `medium`. Claude Opus 5 defaults to `low`: it is strong enough
     /// at low effort for day-to-day coding/agentic work, and users can cycle
     /// up when they want deeper reasoning. Older Claude Opus models are
     /// reasoning-heavy flagships, so we default them to `xhigh` where
@@ -837,12 +895,12 @@ impl AnthropicProvider {
     }
 
     fn manual_thinking_budget(effort: &str, max_tokens: u32) -> Option<u32> {
+        let effort = jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
         let desired = match effort {
-            "low" => 1_024,
+            "minimal" | "low" => 1_024,
             "medium" => 4_096,
             "high" => 8_192,
             "xhigh" | "max" => 16_384,
-            e if jcode_base::prompt::is_swarm_effort(e) => 16_384,
             _ => return None,
         };
         let budget = desired.min(max_tokens.saturating_sub(1));
@@ -857,7 +915,8 @@ impl AnthropicProvider {
         // `display.show_thinking` is a request to *see* the model's reasoning.
         // Anthropic only streams thinking summaries when a thinking request is
         // present, so opting into the display must also opt into generating it.
-        let show_thinking = jcode_base::config::config().display.show_thinking;
+        let show_thinking =
+            self.tenant.is_none() && jcode_base::config::config().display.show_thinking;
         self.build_reasoning_request_parts_inner(model, is_oauth, show_thinking)
     }
 
@@ -867,40 +926,68 @@ impl AnthropicProvider {
         is_oauth: bool,
         show_thinking: bool,
     ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
-        let effort = self.effort_for_model(model);
-        // An explicit "none" (user-configured or a model default) means
-        // reasoning was deliberately disabled, so it must also win over the
-        // `display.show_thinking` fallback below. `effort_for_model` returns
-        // Some("none") even when nothing is configured, so check the
-        // stored/default effort instead.
-        let effort_is_explicit_none = self
+        let effort = self
             .stored_reasoning_effort()
-            .or_else(|| Self::default_reasoning_effort_for_model(model))
-            .as_deref()
-            == Some("none");
-        let effort = effort.as_deref().filter(|effort| *effort != "none");
-        let show_thinking = show_thinking && !effort_is_explicit_none;
+            .or_else(|| Self::default_reasoning_effort_for_model(model));
+        let resolved = effort.as_deref().map(|effort| {
+            jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
+        });
+        self.build_reasoning_request_parts_with_effort(model, is_oauth, show_thinking, resolved)
+    }
+
+    fn build_reasoning_request_parts_with_effort(
+        &self,
+        model: &str,
+        is_oauth: bool,
+        show_thinking: bool,
+        resolved_effort: Option<&str>,
+    ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
+        Self::build_reasoning_request_parts_for_budget(
+            model,
+            is_oauth,
+            show_thinking,
+            resolved_effort,
+            self.max_tokens_for(model),
+        )
+    }
+
+    fn build_reasoning_request_parts_for_budget(
+        model: &str,
+        is_oauth: bool,
+        show_thinking: bool,
+        resolved_effort: Option<&str>,
+        max_tokens: u32,
+    ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
+        let always_on = jcode_provider_core::anthropic::anthropic_thinking_always_on(model);
+        // On always-on models `none` means the lowest supported effort, never
+        // disabled thinking. Keep progress summaries available even at low effort.
+        let resolved_effort = match resolved_effort {
+            Some("none") if always_on => Some("low"),
+            other => other,
+        };
+        let show_thinking = show_thinking && resolved_effort != Some("none");
+        let effort = resolved_effort
+            .filter(|effort| *effort != "none" && Self::model_supports_reasoning_effort(model));
 
         let output_config = effort
             .filter(|_| Self::model_supports_output_effort(model))
             .map(|effort| ApiOutputConfig {
-                effort: Self::actual_effort_for_model(model, effort),
+                effort: Self::resolved_effort_for_model(model, effort),
             });
 
         // When only the display toggle is on (no explicit effort), request
         // thinking without forcing `output_config`, so the model keeps its
         // default reasoning strength and only the thinking *display* is enabled.
         let thinking = if Self::model_supports_adaptive_thinking(model) {
-            (effort.is_some() || show_thinking).then_some(ApiThinking::Adaptive {
-                display: Some("summarized"),
-            })
+            (always_on || effort.is_some() || show_thinking)
+                .then(|| reasoning_request::adaptive_thinking(model))
         } else if Self::model_supports_manual_thinking(model) {
             // Manual-thinking models need a concrete budget. Use the configured
             // effort, or fall back to a minimal budget when only the display
             // toggle is on.
             effort
                 .or(show_thinking.then_some("low"))
-                .and_then(|effort| Self::manual_thinking_budget(effort, self.max_tokens_for(model)))
+                .and_then(|effort| Self::manual_thinking_budget(effort, max_tokens))
                 .map(|budget_tokens| ApiThinking::Enabled { budget_tokens })
         } else {
             None
@@ -921,6 +1008,19 @@ impl AnthropicProvider {
     /// Supports both OAuth tokens and direct API keys
     /// Automatically refreshes OAuth tokens when expired
     async fn get_access_token(&self) -> Result<(String, bool)> {
+        self.request_credential.store(0, Ordering::Release);
+        let result = self.resolve_access_token().await;
+        if let Ok((_, is_oauth)) = &result {
+            self.request_credential
+                .store(if *is_oauth { 1 } else { 2 }, Ordering::Release);
+        }
+        result
+    }
+
+    async fn resolve_access_token(&self) -> Result<(String, bool)> {
+        if let Some(spec) = &self.tenant {
+            return Ok((spec.access_token.clone(), spec.oauth));
+        }
         let mode = *self.credential_mode.read().await;
 
         // Explicit API-key mode: use the direct API key and surface an error if
@@ -954,7 +1054,51 @@ impl AnthropicProvider {
         self.get_oauth_access_token().await
     }
 
+    fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
+        match self.oauth_account_label() {
+            Some(label) => auth::claude::load_credentials_for_account(&label),
+            None => auth::claude::load_credentials(),
+        }
+    }
+
+    fn oauth_refresh_label(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
+        self.oauth_account_label()
+            .or_else(auth::claude::active_account_label)
+    }
+
+    fn catalog_scope_for_route(&self, oauth: bool) -> String {
+        if self.tenant.is_some() {
+            return format!("tenant-session::{}", self.oauth_session_id);
+        }
+        if oauth && let Some(label) = self.oauth_account_label() {
+            format!("oauth::{label}")
+        } else {
+            jcode_base::provider::anthropic_catalog_scope_for_route(oauth)
+        }
+    }
+
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
+        if let Some(spec) = &self.tenant {
+            anyhow::ensure!(spec.oauth, "tenant credential is API key, not OAuth");
+            return Ok((spec.access_token.clone(), true));
+        }
+        // A removed explicit account must fail closed, even with a fresh cache.
+        if let Some(label) = self.oauth_account_label() {
+            let mut cached = self.credentials.write().await;
+            let stored = auth::claude::load_credentials_for_account(&label)?;
+            if cached.as_ref().is_some_and(|old| {
+                old.access_token != stored.access_token
+                    || old.refresh_token != stored.refresh_token
+                    || old.expires_at != stored.expires_at
+            }) {
+                // /cloud imports happen in another process. Discard the old
+                // daemon snapshot and validate the newly stored account below.
+                *cached = None;
+            }
+        }
         // Check cached credentials
         {
             let cached = self.credentials.read().await;
@@ -968,8 +1112,9 @@ impl AnthropicProvider {
         }
 
         // Load fresh credentials or refresh expired ones
-        let fresh_creds =
-            auth::claude::load_credentials().context("Failed to load Claude credentials")?;
+        let fresh_creds = self
+            .load_oauth_credentials()
+            .context("Failed to load Claude credentials")?;
 
         if !fresh_creds.scopes.is_empty()
             && !oauth::claude_scopes_have_inference(&fresh_creds.scopes)
@@ -992,23 +1137,28 @@ impl AnthropicProvider {
                 "claude",
                 &fresh_creds.refresh_token,
             ) {
-                anyhow::bail!(
-                    "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token."
-                );
+                if fresh_creds.expires_at <= now {
+                    anyhow::bail!(
+                        "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token."
+                    );
+                }
+                // Rejection blocks refresh, not a still-live access token.
+                return Ok((fresh_creds.access_token, true));
             }
 
             jcode_base::logging::info(
                 "OAuth token expired or expiring soon, attempting refresh...",
             );
 
-            let active_label = auth::claude::active_account_label()
-                .unwrap_or_else(auth::claude::primary_account_label);
-            match oauth::refresh_claude_tokens_for_account(
-                &fresh_creds.refresh_token,
-                &active_label,
-            )
-            .await
-            {
+            let active_label = self.oauth_refresh_label();
+            let refreshed = match active_label.as_deref() {
+                Some(label) => {
+                    oauth::refresh_claude_tokens_for_account(&fresh_creds.refresh_token, label)
+                        .await
+                }
+                None => oauth::refresh_claude_tokens(&fresh_creds.refresh_token).await,
+            };
+            match refreshed {
                 Ok(refreshed) => {
                     jcode_base::logging::info("OAuth token refreshed successfully");
 
@@ -1053,13 +1203,15 @@ impl AnthropicProvider {
     }
 
     pub(crate) fn set_credential_mode(&self, mode: AnthropicCredentialMode) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant credential mode is immutable");
         match mode {
             AnthropicCredentialMode::Auto => {}
             AnthropicCredentialMode::ApiKey => {
                 load_anthropic_api_key()?;
             }
             AnthropicCredentialMode::OAuth => {
-                auth::claude::load_credentials().context("Failed to load Claude credentials")?;
+                self.load_oauth_credentials()
+                    .context("Failed to load Claude credentials")?;
             }
         }
         let mut mode_guard = self.credential_mode.try_write().map_err(|_| {
@@ -1068,6 +1220,7 @@ impl AnthropicProvider {
             )
         })?;
         *mode_guard = mode;
+        self.request_credential.store(0, Ordering::Release);
         drop(mode_guard);
         if let Ok(mut cached) = self.credentials.try_write() {
             *cached = None;
@@ -1096,8 +1249,51 @@ impl AnthropicProvider {
 
     /// Convert our Message type to Anthropic API format
     /// Also repairs dangling tool_uses by injecting synthetic tool_results
-    fn format_messages(&self, messages: &[Message], is_oauth: bool) -> Vec<ApiMessage> {
-        jcode_provider_anthropic::format_messages(messages, is_oauth)
+    #[cfg(test)]
+    fn format_messages(
+        &self,
+        messages: &[Message],
+        is_oauth: bool,
+        api_tools: &[ApiTool],
+    ) -> Vec<ApiMessage> {
+        jcode_provider_anthropic::format_messages_with_tools(messages, is_oauth, api_tools)
+    }
+
+    /// Format messages, replaying stored server tool blocks verbatim when the
+    /// matching server tool is attached to this request (`native_replay`).
+    fn format_messages_native(
+        &self,
+        messages: &[Message],
+        is_oauth: bool,
+        api_tools: &[ApiTool],
+        native_replay: bool,
+    ) -> Vec<ApiMessage> {
+        jcode_provider_anthropic::format_messages_with_native(
+            messages,
+            is_oauth,
+            api_tools,
+            native_replay,
+        )
+    }
+
+    fn server_tools_for_request(&self, first_party: bool, tools: &[ToolDefinition]) -> Vec<Value> {
+        if self.tenant.is_some() {
+            if !native_web_search::session_offers_websearch(tools) {
+                return Vec::new();
+            }
+            native_web_search::server_tools_with_config(
+                &jcode_base::config::WebSearchConfig::default(),
+                first_party,
+            )
+        } else {
+            native_web_search::server_tools_for_request(first_party, tools)
+        }
+    }
+
+    /// True when requests go to Anthropic's own Messages API rather than a
+    /// custom gateway, which may not implement server tools.
+    fn first_party_api(&self) -> bool {
+        self.tenant.is_some() || self.direct_transport.api_url == API_URL
     }
 
     /// Convert our ContentBlock to Anthropic API format
@@ -1130,8 +1326,32 @@ fn log_anthropic_canonical_input(
     is_oauth: bool,
     split_prompt: bool,
 ) {
+    let payload = anthropic_canonical_payload(request);
+    let message_items = payload["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let system_value = payload.get("system").filter(|value| !value.is_null());
+    let tools_value = payload.get("tools").filter(|value| !value.is_null());
+
+    jcode_provider_core::fingerprint::log_provider_canonical_input(
+        "anthropic",
+        model,
+        format,
+        &payload,
+        message_items,
+        system_value,
+        tools_value,
+        request.tools.as_ref().map(|tools| tools.len()),
+        &[
+            ("oauth", is_oauth.to_string()),
+            ("split_prompt", split_prompt.to_string()),
+        ],
+    );
+}
+
+fn anthropic_canonical_payload(request: &ApiRequest) -> Value {
     let messages_value = serde_json::to_value(&request.messages).unwrap_or(Value::Null);
-    let message_items = messages_value.as_array().cloned().unwrap_or_default();
     let system_value = request
         .system
         .as_ref()
@@ -1140,31 +1360,79 @@ fn log_anthropic_canonical_input(
         .tools
         .as_ref()
         .and_then(|tools| serde_json::to_value(tools).ok());
-    let payload = json!({
+    let mut payload = json!({
         "model": &request.model,
         "max_tokens": request.max_tokens,
-        "system": system_value.as_ref(),
-        "messages": messages_value,
-        "tools": tools_value.as_ref(),
         "thinking": &request.thinking,
         "output_config": &request.output_config,
         "temperature": request.temperature,
     });
 
-    jcode_provider_core::fingerprint::log_provider_canonical_input(
-        "anthropic",
-        model,
-        format,
-        &payload,
-        &message_items,
-        system_value.as_ref(),
-        tools_value.as_ref(),
-        request.tools.as_ref().map(|tools| tools.len()),
-        &[
-            ("oauth", is_oauth.to_string()),
-            ("split_prompt", split_prompt.to_string()),
-        ],
-    );
+    let Value::Object(object) = &mut payload else {
+        return Value::Null;
+    };
+    object.insert("messages".into(), messages_value);
+    object.insert("system".into(), system_value.unwrap_or(Value::Null));
+    object.insert("tools".into(), tools_value.unwrap_or(Value::Null));
+    payload
+}
+
+#[cfg(test)]
+mod canonical_input_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_payload_preserves_schema_hash_and_nulls() {
+        for present in [false, true] {
+            let request = ApiRequest {
+                model: "fixture-model".into(),
+                max_tokens: 100,
+                system: present.then(|| jcode_provider_anthropic::ApiSystem::Blocks(vec![])),
+                messages: vec![ApiMessage {
+                    role: "user".into(),
+                    content: vec![ApiContentBlock::Text {
+                        text: "hello 雪".into(),
+                        cache_control: None,
+                    }],
+                }],
+                tools: present.then(Vec::new),
+                metadata: None,
+                thinking: None,
+                output_config: None,
+                temperature: Some(0.5),
+                service_tier: None,
+                stream: true,
+            };
+            let messages = serde_json::to_value(&request.messages).unwrap();
+            let system = request
+                .system
+                .as_ref()
+                .map(|v| serde_json::to_value(v).unwrap());
+            let tools = request
+                .tools
+                .as_ref()
+                .map(|v| serde_json::to_value(v).unwrap());
+            let legacy = json!({"model": request.model, "max_tokens": request.max_tokens,
+                "system": system, "messages": messages, "tools": tools,
+                "thinking": request.thinking, "output_config": request.output_config,
+                "temperature": request.temperature});
+            let payload = anthropic_canonical_payload(&request);
+            assert_eq!(payload, legacy);
+            assert_eq!(
+                serde_json::to_vec(&payload).unwrap(),
+                serde_json::to_vec(&legacy).unwrap()
+            );
+            assert_eq!(
+                jcode_provider_core::fingerprint::stable_hash_json(&payload),
+                jcode_provider_core::fingerprint::stable_hash_json(&legacy)
+            );
+            assert_eq!(payload["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(payload["system"].is_null(), !present);
+            assert_eq!(payload["tools"].is_null(), !present);
+            assert_eq!(request.tools.as_ref().map(Vec::len), present.then_some(0));
+            assert_eq!(payload.as_object().unwrap().len(), 8);
+        }
+    }
 }
 
 #[async_trait]
@@ -1177,7 +1445,7 @@ impl Provider for AnthropicProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
-        if is_oauth {
+        if is_oauth && self.tenant.is_none() {
             ensure_oauth_preflight(
                 &self.client,
                 &token,
@@ -1197,8 +1465,16 @@ impl Provider for AnthropicProvider {
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
-        let api_messages = self.format_messages(messages, is_oauth);
-        let api_tools = self.format_tools(tools, is_oauth);
+        let server_tools = self.server_tools_for_request(
+            // OAuth always targets api.anthropic.com, regardless of a gateway
+            // base URL configured for API-key use.
+            is_oauth || self.first_party_api(),
+            tools,
+        );
+        let tools = native_web_search::without_local_websearch(tools, &server_tools);
+        let api_tools = self.format_tools(&tools, is_oauth);
+        let api_messages =
+            self.format_messages_native(messages, is_oauth, &api_tools, !server_tools.is_empty());
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);
 
@@ -1207,13 +1483,9 @@ impl Provider for AnthropicProvider {
             max_tokens: self.max_tokens_for(&model),
             system: build_system_param(system, is_oauth),
             messages: format_messages_with_identity(api_messages, is_oauth),
-            tools: if api_tools.is_empty() {
-                None
-            } else {
-                Some(api_tools)
-            },
+            tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
             metadata: if is_oauth {
-                Some(oauth_request_metadata(&self.oauth_session_id))
+                Some(self.request_metadata())
             } else {
                 None
             },
@@ -1237,9 +1509,11 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
+        let oauth_account_label = self.oauth_refresh_label();
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
+        let retry_settings = reasoning_request::RetrySettings::from_provider(self);
 
         // Spawn task to handle streaming with retry logic.
         // This includes forced OAuth refresh on auth failures.
@@ -1260,10 +1534,12 @@ impl Provider for AnthropicProvider {
                 request,
                 tx,
                 credentials,
+                oauth_account_label,
                 model,
                 oauth_session_id,
                 model_state,
                 direct_transport,
+                retry_settings,
             )
             .await;
         });
@@ -1280,6 +1556,91 @@ impl Provider for AnthropicProvider {
 
     fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
         self.credential_mode_snapshot()
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        use jcode_provider_core::ResolvedCredential;
+        match self.credential_mode_snapshot() {
+            AnthropicCredentialMode::OAuth => Some(ResolvedCredential::Oauth),
+            AnthropicCredentialMode::ApiKey => Some(ResolvedCredential::ApiKey),
+            AnthropicCredentialMode::Auto => {
+                match self.request_credential.load(Ordering::Acquire) {
+                    1 => Some(ResolvedCredential::Oauth),
+                    2 => Some(ResolvedCredential::ApiKey),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
+        if let Some(label) = label {
+            auth::claude::load_credentials_for_account(label)?;
+        }
+        let mut cached = self.credentials.try_write().map_err(|_| {
+            anyhow::anyhow!("Cannot change Claude account while credentials are in use")
+        })?;
+        *self
+            .oauth_account
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = label.map(str::to_owned);
+        *cached = None;
+        self.request_credential.store(0, Ordering::Release);
+        self.oauth_preflight_done.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.oauth_account
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn active_oauth_account_email(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
+        if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
+        {
+            return None;
+        }
+        let cached = match self.credentials.try_read() {
+            Ok(cached) => cached,
+            Err(error) => {
+                jcode_base::logging::debug(&format!(
+                    "Anthropic account identity deferred while credentials are in use: {error}"
+                ));
+                return None;
+            }
+        };
+        let accounts = match auth::claude::list_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                jcode_base::logging::warn(&format!(
+                    "Cannot read Anthropic OAuth account identities: {error:#}"
+                ));
+                return None;
+            }
+        };
+        let Some(cached) = cached.as_ref() else {
+            // Binding an account clears the token cache until the next request.
+            // The explicit binding still names the exact account that will
+            // serve, so a just-switched route can show its identity at once.
+            // An unbound runtime stays unknown: never guess the global account.
+            let label = self.oauth_account_label()?;
+            return accounts
+                .into_iter()
+                .find(|account| account.label == label)
+                .and_then(|account| account.email);
+        };
+        accounts.into_iter().find_map(|account| {
+            let matches = (!cached.access_token.is_empty()
+                && account.access == cached.access_token)
+                || (!cached.refresh_token.is_empty() && account.refresh == cached.refresh_token);
+            matches.then_some(account.email).flatten()
+        })
     }
 
     fn set_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> Result<()> {
@@ -1300,10 +1661,11 @@ impl Provider for AnthropicProvider {
         } else {
             model
         };
-        if !self
-            .profile_models
-            .as_ref()
-            .is_some_and(|models| models.iter().any(|configured| configured == model))
+        if self.tenant.is_none()
+            && !self
+                .profile_models
+                .as_ref()
+                .is_some_and(|models| models.iter().any(|configured| configured == model))
             && !jcode_base::provider::known_anthropic_model_ids()
                 .iter()
                 .any(|known| known == model)
@@ -1335,8 +1697,12 @@ impl Provider for AnthropicProvider {
     }
 
     fn available_models_for_switching(&self) -> Vec<String> {
-        jcode_base::provider::cached_anthropic_model_ids()
-            .unwrap_or_else(jcode_base::provider::known_anthropic_model_ids)
+        if self.tenant.is_some() {
+            return vec![self.model()];
+        }
+        // Include both routes for model resolution. The picker reads each
+        // route's scoped snapshot and never copies these IDs across routes.
+        jcode_base::provider::known_anthropic_model_ids()
     }
 
     fn available_models_display(&self) -> Vec<String> {
@@ -1369,11 +1735,10 @@ impl Provider for AnthropicProvider {
                     | "xhigh"
                     | "max"
                     | "swarm"
-                    | "swarm-deep"
             )
         {
             anyhow::bail!(
-                "Unsupported Anthropic reasoning effort '{}'; expected none|low|medium|high|xhigh|max|swarm|swarm-deep",
+                "Unsupported Anthropic reasoning effort '{}'; expected none|low|medium|high|xhigh|max|swarm",
                 effort
             );
         }
@@ -1403,19 +1768,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        let model = self.model();
-        if !Self::model_supports_reasoning_effort(&model) {
-            return vec![];
-        }
-        let mut efforts = vec!["none", "low", "medium", "high"];
-        if Self::model_supports_xhigh_effort(&model) {
-            efforts.push("xhigh");
-        }
-        if Self::model_supports_max_effort(&model) {
-            efforts.push("max");
-        }
-        efforts.extend(["swarm", "swarm-deep"]);
-        efforts
+        jcode_provider_core::anthropic_selectable_efforts(&self.model())
     }
 
     fn service_tier(&self) -> Option<String> {
@@ -1451,53 +1804,21 @@ impl Provider for AnthropicProvider {
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        if self.direct_transport.api_url != API_URL {
-            // Named Anthropic-compatible profiles use their configured static
-            // model list. Never send gateway credentials to Anthropic's
-            // official hard-coded model-catalog endpoint.
-            return Ok(());
-        }
-        let (token, is_oauth) = self.get_access_token().await?;
-        if token.trim().is_empty() {
-            return Ok(());
-        }
+        self.refresh_catalogs(false).await
+    }
 
-        let catalog = if is_oauth {
-            match jcode_base::provider::fetch_anthropic_model_catalog_oauth(&token).await {
-                Ok(catalog) => Ok(catalog),
-                Err(err) if is_oauth_catalog_auth_error(&err.to_string()) => {
-                    jcode_base::logging::info(
-                        "Anthropic OAuth model catalog auth failed; forcing token refresh and retrying...",
-                    );
-                    let refreshed_token =
-                        force_refresh_oauth_token(Arc::clone(&self.credentials)).await?;
-                    jcode_base::provider::fetch_anthropic_model_catalog_oauth(&refreshed_token)
-                        .await
-                }
-                Err(err) => Err(err),
-            }
-        } else {
-            jcode_base::provider::fetch_anthropic_model_catalog(&token).await
-        };
-        let catalog = match catalog {
-            Ok(catalog) => catalog,
-            Err(err) => {
-                let credential_label = if is_oauth { "OAuth" } else { "API key" };
-                jcode_base::logging::warn(&format!(
-                    "Anthropic {credential_label} model catalog refresh failed; keeping fallback list: {}",
-                    err
-                ));
-                return Ok(());
-            }
-        };
-        jcode_base::provider::persist_anthropic_model_catalog(&catalog);
-        if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits);
-        }
-        if !catalog.available_models.is_empty() {
-            jcode_base::provider::populate_anthropic_models(catalog.available_models);
-        }
-        Ok(())
+    async fn refresh_model_catalog(
+        &self,
+    ) -> Result<jcode_provider_core::ModelCatalogRefreshSummary> {
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        self.refresh_catalogs(true).await?;
+        Ok(jcode_provider_core::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
     }
 
     fn name(&self) -> &'static str {
@@ -1505,6 +1826,13 @@ impl Provider for AnthropicProvider {
     }
 
     fn context_window(&self) -> usize {
+        if self.tenant.is_some() {
+            return jcode_provider_core::context_limit_for_model_with_provider(
+                &self.model(),
+                Some("claude"),
+            )
+            .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT);
+        }
         context_window::resolve(&self.model())
     }
 
@@ -1512,8 +1840,16 @@ impl Provider for AnthropicProvider {
         true
     }
 
+    fn supports_deferred_tools(&self) -> bool {
+        // Deferred loading and `tool_reference` are first-party Messages API
+        // features. Custom gateways (JCODE_ANTHROPIC_API_URL) may proxy a
+        // different backend that rejects the fields, so keep them eager there.
+        self.tenant.is_some() || self.direct_transport.api_url == API_URL
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            tenant: self.tenant.clone(),
             client: self.client.clone(),
             model: Arc::new(std::sync::RwLock::new(
                 self.model
@@ -1524,7 +1860,9 @@ impl Provider for AnthropicProvider {
             reasoning_effort: Arc::new(std::sync::RwLock::new(self.stored_reasoning_effort())),
             service_tier: Arc::new(std::sync::RwLock::new(self.service_tier())),
             credentials: Arc::new(RwLock::new(None)),
-            credential_mode: Arc::clone(&self.credential_mode),
+            oauth_account: std::sync::RwLock::new(self.oauth_account_label()),
+            credential_mode: Arc::new(RwLock::new(self.credential_mode_snapshot())),
+            request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override: self.max_tokens_override,
             oauth_session_id: self.oauth_session_id.clone(),
             oauth_preflight_done: Arc::new(AtomicBool::new(
@@ -1537,6 +1875,7 @@ impl Provider for AnthropicProvider {
     }
 
     async fn invalidate_credentials(&self) {
+        self.request_credential.store(0, Ordering::Release);
         let mut cached = self.credentials.write().await;
         *cached = None;
     }
@@ -1556,7 +1895,7 @@ impl Provider for AnthropicProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
-        if is_oauth {
+        if is_oauth && self.tenant.is_none() {
             ensure_oauth_preflight(
                 &self.client,
                 &token,
@@ -1576,8 +1915,16 @@ impl Provider for AnthropicProvider {
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
-        let api_messages = self.format_messages(messages, is_oauth);
-        let api_tools = self.format_tools(tools, is_oauth);
+        let server_tools = self.server_tools_for_request(
+            // OAuth always targets api.anthropic.com, regardless of a gateway
+            // base URL configured for API-key use.
+            is_oauth || self.first_party_api(),
+            tools,
+        );
+        let tools = native_web_search::without_local_websearch(tools, &server_tools);
+        let api_tools = self.format_tools(&tools, is_oauth);
+        let api_messages =
+            self.format_messages_native(messages, is_oauth, &api_tools, !server_tools.is_empty());
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);
 
@@ -1586,13 +1933,9 @@ impl Provider for AnthropicProvider {
             max_tokens: self.max_tokens_for(&model),
             system: build_system_param_split(system_static, system_dynamic, is_oauth),
             messages: format_messages_with_identity(api_messages, is_oauth),
-            tools: if api_tools.is_empty() {
-                None
-            } else {
-                Some(api_tools)
-            },
+            tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
             metadata: if is_oauth {
-                Some(oauth_request_metadata(&self.oauth_session_id))
+                Some(self.request_metadata())
             } else {
                 None
             },
@@ -1616,9 +1959,11 @@ impl Provider for AnthropicProvider {
         // Clone what we need for the async task
         let client = self.client.clone();
         let credentials = Arc::clone(&self.credentials);
+        let oauth_account_label = self.oauth_refresh_label();
         let oauth_session_id = self.oauth_session_id.clone();
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
+        let retry_settings = reasoning_request::RetrySettings::from_provider(self);
 
         // Spawn task to handle streaming with retry logic
         tokio::spawn(async move {
@@ -1638,10 +1983,12 @@ impl Provider for AnthropicProvider {
                 request,
                 tx,
                 credentials,
+                oauth_account_label,
                 model,
                 oauth_session_id,
                 model_state,
                 direct_transport,
+                retry_settings,
             )
             .await;
         });
@@ -1650,280 +1997,12 @@ impl Provider for AnthropicProvider {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "stream retry helper needs auth/session/runtime knobs together and is kept local for clarity"
-)]
-async fn run_stream_with_retries(
-    client: Client,
-    initial_token: String,
-    is_oauth: bool,
-    mut request: ApiRequest,
-    tx: mpsc::Sender<Result<StreamEvent>>,
-    credentials: Arc<RwLock<Option<CachedCredentials>>>,
-    model_name: String,
-    oauth_session_id: String,
-    model_state: Arc<std::sync::RwLock<String>>,
-    direct_transport: DirectTransportConfig,
-) {
-    let mut token = initial_token;
-    let mut last_error = None;
-    let mut next_retry_delay = None;
-    let mut attempted_forced_refresh = false;
-    let original_model = model_name.clone();
-    let mut model_name = model_name;
-    // Track every model id we have already attempted so a retired/renamed
-    // model only falls back to genuinely new candidates.
-    let mut tried_models: Vec<String> = vec![original_model.clone()];
-
-    for attempt in 0..MAX_RETRIES {
-        if attempt > 0 {
-            // Exponential backoff with jitter: ~1s, ~2s, ~4s
-            let delay = jcode_provider_core::retry_after::retry_delay(
-                attempt,
-                RETRY_BASE_DELAY_MS,
-                next_retry_delay.take(),
-            );
-            let _ = tx
-                .send(Ok(StreamEvent::ConnectionPhase {
-                    phase: jcode_message_types::ConnectionPhase::Retrying {
-                        attempt: attempt + 1,
-                        max: MAX_RETRIES,
-                    },
-                }))
-                .await;
-            tokio::time::sleep(delay).await;
-            jcode_base::logging::info(&format!(
-                "Retrying Anthropic API request (attempt {}/{})",
-                attempt + 1,
-                MAX_RETRIES
-            ));
-        }
-
-        // Track whether this attempt streams replay-visible output so a
-        // mid-stream transport fault can roll the partial output back on the
-        // consumer before the retry replays the response from the top.
-        let (attempt_tx, attempt_guard) =
-            jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
-
-        // Retries use a fresh unpooled client: the fault that broke attempt N
-        // (e.g. TLS BadRecordMac from a corrupting middlebox) may also have
-        // poisoned other idle pooled connections opened through the same path,
-        // so reusing the shared pool can fail identically. A fresh client
-        // guarantees a brand-new TCP+TLS connection.
-        let attempt_client = if attempt == 0 {
-            client.clone()
-        } else {
-            jcode_provider_core::fresh_transport_client()
-        };
-
-        match stream_response(
-            attempt_client,
-            token.clone(),
-            is_oauth,
-            request.clone(),
-            attempt_tx,
-            &model_name,
-            &oauth_session_id,
-            &direct_transport,
-        )
-        .await
-        {
-            Ok(()) => {
-                let _ = attempt_guard.finish().await;
-                return; // Success
-            }
-            Err(e) => {
-                let saw_output = attempt_guard.finish().await;
-                // Use the full anyhow source chain ({:#}) rather than just the top
-                // context. The underlying cause (e.g. the HTTP/2 "stream error" or
-                // a connection reset) lives deeper than "Failed to send request to
-                // Anthropic API", and the retry classifier needs to see it.
-                let error_str = format!("{e:#}").to_lowercase();
-
-                // OAuth auth failures: force refresh and retry once immediately.
-                if is_oauth && is_oauth_auth_error(&error_str) && !attempted_forced_refresh {
-                    attempted_forced_refresh = true;
-                    jcode_base::logging::info(
-                        "Anthropic OAuth authentication failed, forcing token refresh...",
-                    );
-                    let _ = tx
-                        .send(Ok(StreamEvent::ConnectionPhase {
-                            phase: jcode_message_types::ConnectionPhase::Authenticating,
-                        }))
-                        .await;
-                    match force_refresh_oauth_token(Arc::clone(&credentials)).await {
-                        Ok(refreshed_token) => {
-                            jcode_base::logging::info(
-                                "Forced OAuth token refresh succeeded, retrying request.",
-                            );
-                            token = refreshed_token;
-                            last_error = Some(e);
-                            continue;
-                        }
-                        Err(refresh_err) => {
-                            let _ = tx
-                                .send(Err(anyhow::anyhow!(
-                                    "{}\n\nAutomatic Claude OAuth refresh failed: {}\nRun `jcode login --provider claude` (preferred) or `claude`, then retry.",
-                                    e,
-                                    refresh_err
-                                )))
-                                .await;
-                            return;
-                        }
-                    }
-                }
-
-                // Model not found (e.g. a retired or renamed model id): the
-                // server rejects the request up front with a 404 before any
-                // output streams. Transparently fall back to the *best* available
-                // model so the in-flight request still completes instead of
-                // hard-failing, and persist the switch so later turns reuse the
-                // working model. The fallback honors any server "Please use X"
-                // recommendation, then the curated flagship-first quality order,
-                // and never downgrades to a cheaper tier when a stronger model is
-                // available (see `anthropic_fallback_model`).
-                if is_model_not_found_error(&error_str)
-                    && !saw_output
-                    && let Some(fallback) = anthropic_fallback_model(&tried_models, &error_str)
-                {
-                    jcode_base::logging::warn(&format!(
-                        "Anthropic model '{}' is not available ({}); retrying with fallback '{}'",
-                        model_name, e, fallback
-                    ));
-                    // Surface the substitution so the user is not silently moved
-                    // to a different model than they selected.
-                    let _ = tx
-                        .send(Ok(StreamEvent::StatusDetail {
-                            detail: format!(
-                                "⚠ '{}' is unavailable; falling back to '{}'",
-                                strip_1m_suffix(&model_name),
-                                strip_1m_suffix(&fallback)
-                            ),
-                        }))
-                        .await;
-                    request.model = strip_1m_suffix(&fallback).to_string();
-                    *model_state
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = fallback.clone();
-                    tried_models.push(fallback.clone());
-                    model_name = fallback;
-                    last_error = Some(e);
-                    continue;
-                }
-
-                // Anthropic OAuth can reject Fable with a model-scoped weekly
-                // quota error before the usage cache observes the exhausted
-                // window. This is terminal for Fable, not a transient 429.
-                if is_oauth
-                    && !saw_output
-                    && is_fable_scoped_limit_error(&model_name, &error_str)
-                    && let Some(fallback) =
-                        AnthropicProvider::best_available_opus_model(&model_name)
-                {
-                    jcode_base::logging::warn(&format!(
-                        "Anthropic Fable weekly quota is exhausted ({}); retrying with '{}'",
-                        e, fallback
-                    ));
-                    let _ = tx
-                        .send(Ok(StreamEvent::StatusDetail {
-                            detail: format!(
-                                "⚠ '{}' weekly limit reached; switching to '{}'",
-                                strip_1m_suffix(&model_name),
-                                strip_1m_suffix(&fallback)
-                            ),
-                        }))
-                        .await;
-                    request.model = strip_1m_suffix(&fallback).to_string();
-                    *model_state
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = fallback.clone();
-                    tried_models.push(fallback.clone());
-                    model_name = fallback;
-                    last_error = Some(e);
-                    continue;
-                }
-
-                // Reasoning request rejected (e.g. a model listed with effort or
-                // thinking capabilities that the live API does not actually
-                // accept: "adaptive thinking is not supported on this model" or
-                // "This model does not support the effort parameter."). Self-heal
-                // once by stripping the reasoning fields (and restoring an OAuth
-                // temperature, which we omit only because thinking was active)
-                // and retrying, so a stale capability table degrades gracefully
-                // instead of hard-failing.
-                if (request.thinking.is_some() || request.output_config.is_some())
-                    && !saw_output
-                    && is_reasoning_unsupported_error(&error_str)
-                {
-                    jcode_base::logging::warn(&format!(
-                        "Anthropic model '{}' rejected the reasoning request ({}); retrying without thinking/effort",
-                        model_name, e
-                    ));
-                    request.thinking = None;
-                    request.output_config = None;
-                    if is_oauth {
-                        request.temperature = Some(1.0);
-                    }
-                    last_error = Some(e);
-                    continue;
-                }
-
-                // Check if this is a transient/retryable error
-                if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
-                    if saw_output {
-                        // The fault hit mid-stream after partial output reached
-                        // the consumer. Tell it to discard the partial attempt
-                        // so the retried response replays cleanly instead of
-                        // duplicating.
-                        jcode_base::logging::warn(&format!(
-                            "Transient error after partial output; rolling back partial attempt and retrying: {}",
-                            e
-                        ));
-                        let _ = tx
-                            .send(Ok(StreamEvent::RetryRollback {
-                                attempt: attempt + 2,
-                                max: MAX_RETRIES,
-                            }))
-                            .await;
-                    } else {
-                        jcode_base::logging::info(&format!("Transient error, will retry: {}", e));
-                    }
-                    next_retry_delay = jcode_provider_core::retry_after::retry_after_from_error(&e);
-                    last_error = Some(e);
-                    continue;
-                }
-
-                // Non-retryable or final attempt
-                if is_oauth && is_oauth_auth_error(&error_str) {
-                    let _ = tx
-                        .send(Err(anyhow::anyhow!(
-                            "{}\n\nClaude OAuth authentication failed. Run `jcode login --provider claude` (preferred) or `claude`, then retry.",
-                            e
-                        )))
-                        .await;
-                } else {
-                    let _ = tx.send(Err(e)).await;
-                }
-                return;
-            }
-        }
-    }
-
-    // All retries exhausted
-    if let Some(e) = last_error {
-        let _ = tx
-            .send(Err(anyhow::anyhow!(
-                "Failed after {} retries: {}",
-                MAX_RETRIES,
-                e
-            )))
-            .await;
-    }
-}
-
+#[path = "lib_stream_retries.rs"]
+mod stream_retries;
+use stream_retries::*;
 async fn force_refresh_oauth_token(
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
+    account_label: &Option<String>,
 ) -> Result<String> {
     let refresh_from_cache = {
         let cached = credentials.read().await;
@@ -1936,23 +2015,27 @@ async fn force_refresh_oauth_token(
     let refresh_token = if let Some(token) = refresh_from_cache {
         token
     } else {
-        let loaded = auth::claude::load_credentials()
-            .context("Failed to load Claude credentials for forced refresh")?;
+        let loaded = match account_label.as_deref() {
+            Some(label) => auth::claude::load_credentials_for_account(label),
+            None => auth::claude::load_credentials(),
+        }
+        .context("Failed to load Claude credentials for forced refresh")?;
         if loaded.refresh_token.is_empty() {
             anyhow::bail!("No refresh token available in Claude credentials");
         }
         loaded.refresh_token
     };
 
-    let active_label =
-        auth::claude::active_account_label().unwrap_or_else(auth::claude::primary_account_label);
-    let refreshed =
-        match oauth::refresh_claude_tokens_for_account(&refresh_token, &active_label).await {
-            Ok(refreshed) => refreshed,
-            Err(err) => {
-                anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
-            }
-        };
+    let result = match account_label.as_deref() {
+        Some(label) => oauth::refresh_claude_tokens_for_account(&refresh_token, label).await,
+        None => oauth::refresh_claude_tokens(&refresh_token).await,
+    };
+    let refreshed = match result {
+        Ok(refreshed) => refreshed,
+        Err(err) => {
+            anyhow::bail!("OAuth refresh endpoint rejected the refresh token: {err:#}");
+        }
+    };
 
     {
         let mut cached = credentials.write().await;
@@ -1975,18 +2058,22 @@ async fn stream_response(
     client: Client,
     token: String,
     is_oauth: bool,
-    request: ApiRequest,
+    request: &ApiRequest,
     tx: mpsc::Sender<Result<StreamEvent>>,
     model_name: &str,
     oauth_session_id: &str,
     direct_transport: &DirectTransportConfig,
+    compression_mode: jcode_provider_core::request_compression::CompressionMode,
+    response_accepted: &mut bool,
+    usage_label: Option<&str>,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
-    if std::env::var("JCODE_ANTHROPIC_DEBUG")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-        && let Ok(json) = serde_json::to_string_pretty(&request)
+    if !direct_transport.tenant
+        && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+        && let Ok(json) = serde_json::to_string_pretty(request)
     {
         jcode_base::logging::info(&format!("Anthropic request payload:\n{}", json));
     }
@@ -2000,10 +2087,19 @@ async fn stream_response(
     let connect_start = std::time::Instant::now();
     let stream_idle_timeout = jcode_base::provider::stream_idle_timeout();
     // Build request with appropriate auth headers
-    let url = if is_oauth {
+    let url = if direct_transport.tenant {
+        direct_transport.api_url.as_str()
+    } else if is_oauth {
         API_URL_OAUTH
     } else {
         direct_transport.api_url.as_str()
+    };
+    // Local HTTP regressions exercise the real OAuth retry loop without
+    // permitting a production environment override of the OAuth endpoint.
+    let url = if is_oauth {
+        direct_transport.oauth_api_url.as_deref().unwrap_or(url)
+    } else {
+        url
     };
 
     let mut req = client.post(url);
@@ -2015,17 +2111,14 @@ async fn stream_response(
                 .map_err(anyhow::Error::msg)?,
         );
     }
-    req = req
-        .header("anthropic-version", API_VERSION)
-        .header("content-type", "application/json")
-        .header(
-            "accept",
-            if is_oauth {
-                "application/json"
-            } else {
-                "text/event-stream"
-            },
-        );
+    req = req.header("anthropic-version", API_VERSION).header(
+        "accept",
+        if is_oauth {
+            "application/json"
+        } else {
+            "text/event-stream"
+        },
+    );
 
     if is_oauth {
         // OAuth tokens require:
@@ -2037,6 +2130,7 @@ async fn stream_response(
             oauth_beta_headers(model_name),
             request.thinking.is_some(),
         );
+        let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         req = apply_oauth_attribution_headers(
             req.header("Authorization", format!("Bearer {}", token))
                 .header("User-Agent", CLAUDE_CLI_USER_AGENT)
@@ -2053,6 +2147,7 @@ async fn stream_response(
         };
         let beta_header =
             anthropic_beta_header_with_thinking(beta_header, request.thinking.is_some());
+        let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         req = match direct_transport.auth_mode.as_str() {
             "none" => req,
             "bearer" => req.header("Authorization", format!("Bearer {token}")),
@@ -2068,12 +2163,14 @@ async fn stream_response(
         req = req.header("anthropic-beta", beta_header);
     }
 
+    let req =
+        jcode_provider_core::request_compression::json_body(req, url, request, compression_mode)?;
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
-        req.json(&request),
+        req,
         stream_idle_timeout,
     )
     .await
-    .context("Failed to send request to Anthropic API")?;
+    .context(stream_retries::AnthropicSendFailure)?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     jcode_base::logging::info(&format!(
@@ -2082,16 +2179,38 @@ async fn stream_response(
         response.status()
     ));
 
+    if !direct_transport.tenant
+        && is_oauth
+        && (response.status().is_success() || response.status().as_u16() == 429)
+    {
+        // Model responses already return real subscription limits, including
+        // quota walls. Keep those visible even when usage lookups are throttled.
+        // Recording them avoids a separate, heavily throttled usage lookup
+        // while the account is active. Never attribute API-key quotas here.
+        let headers = response.headers().clone();
+        let label = usage_label.map(str::to_owned);
+        let quota_token = token.clone();
+        tokio::task::spawn_blocking(move || {
+            jcode_base::usage::record_anthropic_response_limits(
+                &quota_token,
+                label.as_deref(),
+                &headers,
+            );
+        });
+    }
     if !response.status().is_success() {
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!("Anthropic API error ({}): {}", status, error_text),
             retry_after,
         ));
     }
 
+    *response_accepted = true;
     let _ = tx
         .send(Ok(StreamEvent::ConnectionPhase {
             phase: ConnectionPhase::WaitingForResponse,
@@ -2101,6 +2220,7 @@ async fn stream_response(
     // Parse SSE stream
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
+    let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
     let mut sse_state = SseStreamState {
         requested_model_base,
         ..SseStreamState::default()
@@ -2124,12 +2244,16 @@ async fn stream_response(
                 );
             }
         };
-        let chunk_str = String::from_utf8_lossy(&chunk);
-        buffer.push_str(&chunk_str);
+        buffer.push_str(&utf8.decode(&chunk));
 
         // Process complete SSE events
         while let Some(event) = parse_sse_event(&mut buffer) {
             let events = process_sse_event(&event, &mut sse_state, is_oauth);
+            if event.event_type == "message_stop" {
+                usage_recording::record(usage_label, &request.model, &sse_state).await;
+                usage_recording::send_final_usage(&tx, &sse_state).await;
+                return Ok(());
+            }
             for stream_event in events {
                 if let StreamEvent::Error { ref message, .. } = stream_event
                     && is_retryable_error(&message.to_lowercase())
@@ -2143,245 +2267,12 @@ async fn stream_response(
         }
     }
 
-    // Send final token usage if we have it
-    if sse_state.input_tokens.is_some() || sse_state.output_tokens.is_some() {
-        // Log cache usage for debugging
-        if sse_state.cache_read_input_tokens.is_some()
-            || sse_state.cache_creation_input_tokens.is_some()
-        {
-            jcode_base::logging::info(&format!(
-                "Prompt cache: read={:?} created={:?}",
-                sse_state.cache_read_input_tokens, sse_state.cache_creation_input_tokens
-            ));
-        }
-        let _ = tx
-            .send(Ok(StreamEvent::TokenUsage {
-                input_tokens: sse_state.input_tokens,
-                output_tokens: sse_state.output_tokens,
-                cache_read_input_tokens: sse_state.cache_read_input_tokens,
-                cache_creation_input_tokens: sse_state.cache_creation_input_tokens,
-            }))
-            .await;
-    }
-
+    usage_recording::send_final_usage(&tx, &sse_state).await;
     Ok(())
 }
 
-/// Check if an error is transient and should be retried
-fn is_retryable_error(error_str: &str) -> bool {
-    jcode_provider_core::is_transient_transport_error(error_str)
-        // Server errors (5xx)
-        || error_str.contains("500 internal server error")
-        || error_str.contains("502 bad gateway")
-        || error_str.contains("503 service unavailable")
-        || error_str.contains("504 gateway timeout")
-        || error_str.contains("overloaded")
-        // Rate limiting (429)
-        || error_str.contains("429 too many requests")
-        || error_str.contains("rate limit")
-        || error_str.contains("rate_limit")
-        // API-level server errors (SSE error events)
-        || error_str.contains("api_error")
-        || error_str.contains("internal server error")
-}
-
-fn is_fable_scoped_limit_error(model: &str, error: &str) -> bool {
-    let model = strip_1m_suffix(model).to_ascii_lowercase();
-    if !model.contains("fable") {
-        return false;
-    }
-    let error = error.to_ascii_lowercase();
-    let is_limit = error.contains("rate_limit")
-        || error.contains("rate limit")
-        || error.contains("usage_limit")
-        || error.contains("usage limit");
-    let is_scoped = error.contains("fable")
-        || error.contains("weekly")
-        || error.contains("week limit")
-        || error.contains("7-day")
-        || error.contains("7 day");
-    is_limit && is_scoped
-}
-
-/// Detect an Anthropic "model not found" rejection.
-///
-/// Anthropic returns HTTP 404 with `"type":"not_found_error"` when a model id
-/// has been retired or renamed (e.g. `claude-fable-5` after it was folded into
-/// Opus 4.8). The message text varies, so match on the stable structural
-/// markers. `error_str` is expected to already be lowercased.
-fn is_model_not_found_error(error_str: &str) -> bool {
-    let mentions_model = error_str.contains("model");
-    let is_not_found = error_str.contains("not_found_error")
-        || error_str.contains("404 not found")
-        || error_str.contains("(404 ");
-    is_not_found
-        && (mentions_model
-            || error_str.contains("is not available")
-            || error_str.contains("please use"))
-}
-
-/// Detect an Anthropic rejection of an explicit reasoning request.
-///
-/// Some models are listed with reasoning capabilities in `GET /v1/models` but
-/// the live Messages API still rejects them with a 400 `invalid_request_error`:
-///
-/// - an adaptive `thinking` block -> "adaptive thinking is not supported on
-///   this model"
-/// - an `output_config` effort -> "This model does not support the effort
-///   parameter."
-///
-/// (e.g. `claude-fable-5`). When we hit either we can self-heal by dropping the
-/// offending reasoning fields and retrying, rather than hard-failing the turn.
-/// `error_str` is expected to already be lowercased.
-fn is_reasoning_unsupported_error(error_str: &str) -> bool {
-    let is_bad_request =
-        error_str.contains("invalid_request_error") || error_str.contains("400 bad request");
-    let mentions_reasoning_field = error_str.contains("thinking")
-        || error_str.contains("effort")
-        || error_str.contains("output_config");
-    let mentions_unsupported =
-        error_str.contains("not supported") || error_str.contains("does not support");
-    is_bad_request && mentions_reasoning_field && mentions_unsupported
-}
-
-/// Models that have been retired and must never be chosen as a fallback target
-/// (the server 404s them, so picking one just loops). Matched as a substring of
-/// the normalized id so dated variants are covered too. `claude-fable` was
-/// briefly on this list while retired, but the model is live again.
-const RETIRED_ANTHROPIC_MODEL_MARKERS: &[&str] = &["claude-mythos"];
-
-fn anthropic_model_is_retired(model: &str) -> bool {
-    let normalized = AnthropicProvider::normalized_model_key(model);
-    RETIRED_ANTHROPIC_MODEL_MARKERS
-        .iter()
-        .any(|marker| normalized.contains(marker))
-}
-
-/// Quality rank for an Anthropic model id: lower is better. Uses the curated
-/// flagship-first `ALL_CLAUDE_MODELS` order (Opus > Sonnet > Haiku > older), so
-/// fallback never silently downgrades to a cheaper tier when a stronger model is
-/// available. Unknown/uncurated ids sort after every curated one but before
-/// retired models, which sort last.
-fn anthropic_model_quality_rank(model: &str) -> usize {
-    if anthropic_model_is_retired(model) {
-        return usize::MAX;
-    }
-    let normalized = jcode_provider_core::model_id::strip_date_suffix(
-        &jcode_provider_core::model_id::canonical(model),
-    )
-    .to_string();
-    jcode_provider_core::ALL_CLAUDE_MODELS
-        .iter()
-        .position(|candidate| {
-            jcode_provider_core::model_id::strip_date_suffix(
-                &jcode_provider_core::model_id::canonical(candidate),
-            ) == normalized
-        })
-        // Curated models keep their position; unknown-but-not-retired models sort
-        // just after the curated list so they only win when nothing curated is
-        // available.
-        .unwrap_or(jcode_provider_core::ALL_CLAUDE_MODELS.len())
-}
-
-/// Parse a server-recommended replacement model from a 404 body, e.g.
-/// "Claude Fable 5 is not available. Please use Opus 4.8." -> the catalog id
-/// `claude-opus-4-8`. Returns the best matching known catalog id, if any.
-/// `error_str` is expected to already be lowercased.
-fn anthropic_recommended_model_from_error(error_str: &str) -> Option<String> {
-    // Look for the phrase after "please use" / "use " and try to match it against
-    // the known catalog by collapsing it to a comparable token form. The server
-    // phrases the recommendation in prose ("Opus 4.8"), so compare on the digits
-    // and family word rather than exact ids.
-    let hint = error_str
-        .split("please use")
-        .nth(1)
-        .or_else(|| error_str.split("use ").nth(1))?;
-    // Take up to the next sentence boundary.
-    let hint = hint.split(['.', '!', '\n']).next().unwrap_or(hint).trim();
-    if hint.is_empty() {
-        return None;
-    }
-    // Reduce the hint to alphanumeric tokens (e.g. "opus", "4", "8").
-    let hint_tokens: Vec<String> = hint
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_ascii_lowercase())
-        .collect();
-    if hint_tokens.is_empty() {
-        return None;
-    }
-    // Score each known catalog model by how many hint tokens it contains.
-    jcode_base::provider::known_anthropic_model_ids()
-        .into_iter()
-        .filter(|candidate| !anthropic_model_is_retired(candidate))
-        .map(|candidate| {
-            let key = AnthropicProvider::normalized_model_key(&candidate);
-            // The catalog id uses hyphenated digits ("claude-opus-4-8"), so the
-            // hint tokens ["opus","4","8"] should all appear.
-            let score = hint_tokens
-                .iter()
-                .filter(|token| key.contains(token.as_str()))
-                .count();
-            (candidate, score)
-        })
-        // Require at least the family word plus one version digit to match so we
-        // do not pick an arbitrary model from a single shared token.
-        .filter(|(_, score)| *score >= 2)
-        .max_by_key(|(_, score)| *score)
-        .map(|(candidate, _)| candidate)
-}
-
-/// Pick the next Anthropic model to try after a "model not found" failure.
-///
-/// Strategy (most authoritative first):
-///   1. Honor any server "Please use X" recommendation parsed from the error.
-///   2. Otherwise pick the highest-quality untried model from the curated
-///      flagship-first catalog, skipping retired families so we never downgrade
-///      to a cheaper tier (e.g. Haiku) while a stronger model is available.
-///
-/// Returns `None` once every viable candidate is exhausted so the caller can
-/// surface the original error.
-fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Option<String> {
-    let already_tried = |candidate: &str| {
-        tried.iter().any(|model| {
-            AnthropicProvider::normalized_model_key(model)
-                == AnthropicProvider::normalized_model_key(candidate)
-        })
-    };
-
-    // 1. Server recommendation wins when it points at an untried, non-retired
-    //    model.
-    if let Some(recommended) = anthropic_recommended_model_from_error(error_str)
-        && !already_tried(&recommended)
-        && !anthropic_model_is_retired(&recommended)
-    {
-        return Some(recommended);
-    }
-
-    // 2. Best available by curated quality order, skipping retired and tried.
-    jcode_base::provider::known_anthropic_model_ids()
-        .into_iter()
-        .filter(|candidate| !already_tried(candidate) && !anthropic_model_is_retired(candidate))
-        .min_by_key(|candidate| anthropic_model_quality_rank(candidate))
-}
-
-fn is_oauth_auth_error(error_str: &str) -> bool {
-    error_str.contains("oauth token has expired")
-        || error_str.contains("token has expired")
-        || error_str.contains("authentication_error")
-        || error_str.contains("invalid token")
-        || error_str.contains("invalid_grant")
-        || error_str.contains("does not meet scope requirement")
-        || ((error_str.contains("401 unauthorized") || error_str.contains("403 forbidden"))
-            && (error_str.contains("oauth") || error_str.contains("token")))
-}
-
-fn is_oauth_catalog_auth_error(error_str: &str) -> bool {
-    let lower = error_str.to_ascii_lowercase();
-    lower.contains("401 unauthorized")
-        || lower.contains("403 forbidden")
-        || is_oauth_auth_error(&lower)
-}
+mod error_classification;
+use error_classification::*;
 
 fn anthropic_beta_header_with_thinking(base: &str, thinking_enabled: bool) -> String {
     if thinking_enabled && !base.contains("interleaved-thinking-2025-05-14") {
@@ -2432,11 +2323,19 @@ struct SseEvent {
 #[derive(Default)]
 struct SseStreamState {
     current_tool_use: Option<ToolUseAccumulator>,
+    /// Server tool block (`server_tool_use`) being streamed. Its input arrives
+    /// as `input_json_delta` like a client tool, but the provider runs it, so it
+    /// is emitted as a provider-native item instead of a jcode tool call.
+    current_server_block: Option<native_web_search::ServerBlockAccumulator>,
     current_thinking_block: bool,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
+    served_model: Option<String>,
+    service_tier: Option<String>,
+    cache_creation_5m: Option<u64>,
+    cache_creation_1h: Option<u64>,
     /// Lowercased base id of the model we asked for, so `message_start` can flag
     /// a silent server-side substitution (e.g. an unavailable id aliased to a
     /// different model). Empty when unknown (e.g. in unit tests).
@@ -2445,178 +2344,9 @@ struct SseStreamState {
     warned_model_substitution: bool,
 }
 
-/// Process an SSE event and return StreamEvents if applicable
-fn process_sse_event(
-    event: &SseEvent,
-    state: &mut SseStreamState,
-    is_oauth: bool,
-) -> Vec<StreamEvent> {
-    let mut events = Vec::new();
-
-    match event.event_type.as_str() {
-        "message_start" => {
-            // Extract usage from message_start (includes cache info)
-            if let Ok(parsed) = serde_json::from_str::<MessageStartEvent>(&event.data) {
-                // The server echoes the model that actually served the request.
-                // Log it so we can confirm there was no silent server-side
-                // substitution (and surface it under JCODE_LOG_SERVED_MODEL).
-                if let Some(served) = parsed.message.model.as_deref() {
-                    jcode_base::logging::info(&format!("Anthropic served model={}", served));
-                    if std::env::var("JCODE_LOG_SERVED_MODEL").is_ok() {
-                        eprintln!("[anthropic] served model={served}");
-                    }
-                    // Anthropic can silently alias an unavailable/retired model
-                    // id to a different model (observed: claude-fable-5 ->
-                    // claude-haiku-4-5). That is a correctness hazard: the user
-                    // believes they are on the requested flagship. Warn loudly
-                    // once per stream when the served base id differs.
-                    let served_base = strip_1m_suffix(served).to_ascii_lowercase();
-                    if !state.requested_model_base.is_empty()
-                        && !state.warned_model_substitution
-                        && served_base != state.requested_model_base
-                    {
-                        state.warned_model_substitution = true;
-                        jcode_base::logging::warn(&format!(
-                            "Anthropic served a DIFFERENT model than requested: requested '{}', served '{}'. The requested model is likely unavailable and is being substituted server-side.",
-                            state.requested_model_base, served_base
-                        ));
-                        events.push(StreamEvent::StatusDetail {
-                            detail: format!(
-                                "⚠ Anthropic served '{}' instead of requested '{}' (requested model unavailable)",
-                                served_base, state.requested_model_base
-                            ),
-                        });
-                    }
-                }
-                if let Some(usage) = parsed.message.usage {
-                    state.input_tokens = usage.input_tokens.map(|t| t as u64);
-                    state.cache_read_input_tokens = usage.cache_read_input_tokens.map(|t| t as u64);
-                    state.cache_creation_input_tokens =
-                        usage.cache_creation_input_tokens.map(|t| t as u64);
-                    if let Some(tier) = usage.service_tier.as_deref() {
-                        jcode_base::logging::info(&format!(
-                            "Anthropic granted service_tier={}",
-                            tier
-                        ));
-                        if std::env::var("JCODE_LOG_SERVICE_TIER").is_ok() {
-                            eprintln!("[anthropic] granted service_tier={tier}");
-                        }
-                    }
-                }
-            }
-        }
-        "content_block_start" => {
-            if let Ok(parsed) = serde_json::from_str::<ContentBlockStartEvent>(&event.data) {
-                match parsed.content_block {
-                    ApiContentBlockStart::Text { .. } => {
-                        // Text block starting - nothing to emit yet
-                    }
-                    ApiContentBlockStart::Thinking { _thinking, .. } => {
-                        state.current_thinking_block = true;
-                        events.push(StreamEvent::ThinkingStart);
-                        if !_thinking.is_empty() {
-                            events.push(StreamEvent::ThinkingDelta(_thinking));
-                        }
-                    }
-                    ApiContentBlockStart::RedactedThinking { .. } => {
-                        state.current_thinking_block = true;
-                        events.push(StreamEvent::ThinkingStart);
-                    }
-                    ApiContentBlockStart::ToolUse { id, name } => {
-                        let mapped_name = if is_oauth {
-                            map_tool_name_from_oauth(&name)
-                        } else {
-                            name.clone()
-                        };
-                        // Start accumulating tool use
-                        state.current_tool_use = Some(ToolUseAccumulator {
-                            input_json: String::new(),
-                        });
-                        events.push(StreamEvent::ToolUseStart {
-                            id,
-                            name: mapped_name,
-                        });
-                    }
-                    ApiContentBlockStart::Unknown => {
-                        // Newer/unsupported block type. Parsing succeeded, so
-                        // the rest of the stream stays intact; there is simply
-                        // nothing for this build to surface.
-                        jcode_base::logging::warn(
-                            "Anthropic stream sent an unrecognized content_block_start type; ignoring the block",
-                        );
-                    }
-                }
-            }
-        }
-        "content_block_delta" => {
-            if let Ok(parsed) = serde_json::from_str::<ContentBlockDeltaEvent>(&event.data) {
-                match parsed.delta {
-                    ApiDelta::Text { text } => {
-                        events.push(StreamEvent::TextDelta(text));
-                    }
-                    ApiDelta::InputJson { partial_json } => {
-                        if let Some(tool) = state.current_tool_use.as_mut() {
-                            tool.input_json.push_str(&partial_json);
-                        }
-                        events.push(StreamEvent::ToolInputDelta(partial_json));
-                    }
-                    ApiDelta::Thinking { thinking } => {
-                        events.push(StreamEvent::ThinkingDelta(thinking));
-                    }
-                    ApiDelta::Signature { signature } => {
-                        events.push(StreamEvent::ThinkingSignatureDelta(signature));
-                    }
-                }
-            }
-        }
-        "content_block_stop" => {
-            // If we were accumulating a tool_use, it's complete now
-            if state.current_tool_use.take().is_some() {
-                events.push(StreamEvent::ToolUseEnd);
-            } else if state.current_thinking_block {
-                state.current_thinking_block = false;
-                events.push(StreamEvent::ThinkingEnd);
-            }
-        }
-        "message_delta" => {
-            if let Ok(parsed) = serde_json::from_str::<MessageDeltaEvent>(&event.data) {
-                if let Some(usage) = parsed.usage {
-                    state.output_tokens = usage.output_tokens.map(|t| t as u64);
-                }
-                if let Some(stop_reason) = parsed.delta.stop_reason {
-                    events.push(StreamEvent::MessageEnd {
-                        stop_reason: Some(stop_reason),
-                    });
-                }
-            }
-        }
-        "message_stop" => {
-            // Final message stop - we may have already sent MessageEnd via message_delta
-        }
-        "ping" => {
-            // Keepalive. Surface it as a phase event instead of swallowing it:
-            // during silent reasoning phases (adaptive thinking with hidden or
-            // summarized display) pings can be the only upstream traffic, and
-            // downstream consumers (the TUI stall guard) need to see *some*
-            // event to know the stream is alive (issue #451).
-            events.push(StreamEvent::ConnectionPhase {
-                phase: jcode_message_types::ConnectionPhase::Streaming,
-            });
-        }
-        "error" => {
-            jcode_base::logging::error(&format!("Anthropic stream error: {}", event.data));
-            events.push(StreamEvent::Error {
-                message: event.data.clone(),
-                retry_after_secs: None,
-            });
-        }
-        _ => {
-            // Unknown event type, ignore
-        }
-    }
-
-    events
-}
+#[path = "sse_event_processing.rs"]
+mod sse_event_processing;
+use sse_event_processing::process_sse_event;
 
 // ============================================================================
 // API Types
@@ -2655,8 +2385,47 @@ use sse_types::{
 };
 
 mod context_window;
+mod native_web_search;
+#[cfg(test)]
+mod native_web_search_sse_tests;
 
 #[cfg(test)]
 #[allow(clippy::await_holding_lock)]
 #[path = "anthropic_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "late_tool_result_tests.rs"]
+mod late_tool_result_tests;
+
+#[cfg(test)]
+mod account_failover_tests;
+
+#[cfg(test)]
+mod account_binding_tests;
+
+#[cfg(test)]
+mod sse_utf8_chunk_tests {
+    use super::parse_sse_event;
+
+    /// Regression for #2087: a multibyte character split across transport
+    /// chunks must not decode to U+FFFD.
+    #[test]
+    fn multibyte_char_split_across_chunks_decodes_cleanly() {
+        let payload = "event: content_block_delta\ndata: {\"text\":\"你好世界\"}\n\n";
+        let bytes = payload.as_bytes();
+        let split = payload.find('你').unwrap() + 1; // inside the 3-byte char
+        let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
+        let mut buffer = String::new();
+        for chunk in [
+            &bytes[..split],
+            &bytes[split..split + 3],
+            &bytes[split + 3..],
+        ] {
+            buffer.push_str(&utf8.decode(chunk));
+        }
+        let event = parse_sse_event(&mut buffer).expect("complete event");
+        assert!(!event.data.contains('\u{FFFD}'));
+        assert!(event.data.contains("你好世界"));
+    }
+}

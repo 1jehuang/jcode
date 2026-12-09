@@ -1,3 +1,4 @@
+#![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::{EventStream, ModelRoute, Provider};
@@ -7,7 +8,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex as StdMutex, MutexGuard as StdMutexGuard, OnceLock};
+use std::sync::{Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
 async fn recv_final_catalog_notification(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> String {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -34,6 +35,9 @@ async fn recv_final_catalog_notification(rx: &mut mpsc::UnboundedReceiver<Server
     .await
     .expect("expected final auth catalog notification")
 }
+
+#[path = "provider_control_tests/account_invalidation.rs"]
+mod account_invalidation;
 
 #[test]
 fn compact_auth_catalog_activity_reports_changed_and_unchanged_in_two_lines() {
@@ -89,6 +93,155 @@ struct AuthChangeMockState {
 
 struct AuthChangeMockProvider {
     state: Arc<AuthChangeMockState>,
+}
+
+struct PinnedAccountSwitchProvider {
+    route: StdRwLock<crate::provider::RouteSelection>,
+}
+
+#[async_trait]
+impl Provider for PinnedAccountSwitchProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        panic!("account switch must not send a model request")
+    }
+
+    fn name(&self) -> &str {
+        "OpenAI"
+    }
+    fn model(&self) -> String {
+        self.route.read().unwrap().model.clone()
+    }
+    fn set_route_selection(
+        &self,
+        selection: &crate::provider::RouteSelection,
+    ) -> anyhow::Result<()> {
+        if selection.account_label() == Some("missing") {
+            anyhow::bail!("No saved account named missing");
+        }
+        *self.route.write().unwrap() = selection.clone();
+        Ok(())
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        self.route
+            .read()
+            .unwrap()
+            .account_label()
+            .map(str::to_owned)
+    }
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        Some(jcode_provider_core::ResolvedCredential::Oauth)
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            route: StdRwLock::new(self.route.read().unwrap().clone()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn account_switch_rebinds_pinned_session_and_acknowledges_same_model_identity() {
+    let _guard = EnvGuard::save(&[]);
+    let provider: Arc<dyn Provider> = Arc::new(PinnedAccountSwitchProvider {
+        route: StdRwLock::new(crate::provider::RouteSelection {
+            model: "arbitrary-future-model".into(),
+            runtime_key: jcode_provider_core::RuntimeKey::OpenAIOAuth,
+            api_method: "openai-oauth@first".into(),
+            provider_label: "OpenAI".into(),
+            detail: String::new(),
+        }),
+    });
+    let mut session_agent = Agent::new(provider, Registry::empty());
+    session_agent.persist_session_now().unwrap();
+    let agent = Arc::new(Mutex::new(session_agent));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for label in ["second", "third", "first"] {
+        spawn_account_switch_refresh(81, "openai", label.into(), Arc::clone(&agent), tx.clone());
+        let mut acknowledged = false;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    ServerEvent::ModelChanged {
+                        id: 81,
+                        model,
+                        provider_oauth_account_label,
+                        error,
+                        ..
+                    } => {
+                        assert_eq!(model, "arbitrary-future-model");
+                        assert_eq!(provider_oauth_account_label.as_deref(), Some(label));
+                        assert!(error.is_none());
+                        acknowledged = true;
+                    }
+                    ServerEvent::Done { id: 81 } => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            acknowledged,
+            "a same-model account switch needs an identity acknowledgement"
+        );
+        let agent = agent.lock().await;
+        assert_eq!(
+            agent.provider_handle().oauth_account_label().as_deref(),
+            Some(label)
+        );
+        assert_eq!(
+            agent.session_route_api_method().as_deref(),
+            Some(format!("openai-oauth@{label}").as_str())
+        );
+        let saved = crate::session::Session::load(agent.session_id()).unwrap();
+        assert_eq!(saved.route_api_method, agent.session_route_api_method());
+    }
+    let mut agent = agent.lock().await;
+    apply_account_switch(82, "openai", "missing", &mut agent, &tx);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerEvent::ModelChanged {
+            id: 82,
+            error: Some(_),
+            ..
+        })
+    ));
+    assert_eq!(
+        agent.provider_handle().oauth_account_label().as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        agent.session_route_api_method().as_deref(),
+        Some("openai-oauth@first")
+    );
+}
+
+#[tokio::test]
+async fn account_switch_cross_provider_uses_target_oauth_catalog() {
+    let _guard = EnvGuard::save(&[]);
+    let provider = Arc::new(AuthChangeMockProvider::new());
+    *provider.state.routes_override.write().unwrap() = Some(vec![ModelRoute {
+        model: "future-target-model".into(),
+        provider: "Claude".into(),
+        api_method: "claude-oauth@work".into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+    }]);
+    let agent = Agent::new(provider, Registry::empty());
+    let selection = account_switch_selection(&agent, "anthropic", "personal").unwrap();
+    assert_eq!(selection.model, "future-target-model");
+    assert_eq!(selection.api_method, "claude-oauth@personal");
+    assert_eq!(
+        selection.runtime_key,
+        jcode_provider_core::RuntimeKey::ClaudeOAuth
+    );
 }
 
 impl AuthChangeMockProvider {
@@ -196,6 +349,7 @@ impl Provider for AuthChangeMockProvider {
                 api_method: api_method.clone(),
                 available: true,
                 detail: String::new(),
+                usage: None,
                 cheapness: None,
             })
             .collect()
@@ -260,7 +414,7 @@ impl EnvGuard {
         }
         let saved = all_keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in &all_keys {
             crate::env::remove_var(key);
@@ -295,10 +449,10 @@ async fn notify_auth_changed_emits_available_models_updated_after_provider_updat
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "test-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("test-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     handle_notify_auth_changed(
@@ -383,10 +537,10 @@ async fn notify_auth_changed_finishes_when_provider_work_finishes_without_deboun
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "timed-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("timed-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let started = std::time::Instant::now();
@@ -431,10 +585,10 @@ async fn newer_auth_refresh_supersedes_older_final_completion_for_the_same_sessi
     let provider: Arc<dyn Provider> = Arc::new(provider_impl);
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "overlap-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("overlap-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (first_tx, mut first_rx) = mpsc::unbounded_channel();
     let (second_tx, mut second_rx) = mpsc::unbounded_channel();
 
@@ -498,10 +652,10 @@ async fn notify_auth_changed_defers_busy_session_refresh_until_idle() {
     let current_session_id = { current_agent.lock().await.session_id().to_string() };
     let busy_agent = Arc::new(Mutex::new(Agent::new(busy_provider, registry)));
     let busy_guard = busy_agent.lock().await;
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "busy-session".to_string(),
-        Arc::clone(&busy_agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("busy-session".to_string(), Arc::clone(&busy_agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     handle_notify_auth_changed(
@@ -576,10 +730,10 @@ async fn notify_auth_changed_with_azure_hint_applies_runtime_model_without_compl
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "test-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("test-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     handle_notify_auth_changed(
@@ -630,11 +784,11 @@ async fn notify_auth_changed_with_azure_hint_applies_runtime_model_without_compl
             .any(|model| model == "azure-deployment")
     );
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("azure-openai")
     );
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
         Ok("openrouter")
     );
     assert_eq!(
@@ -670,27 +824,27 @@ fn cerebras_auth_hint_applies_openai_compatible_runtime_profile() {
     let default_model = activation.activated_model.as_deref();
     assert_eq!(default_model, Some("gpt-oss-120b"));
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("openai-compatible")
     );
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
         Ok("openrouter")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
         Ok("https://api.cerebras.ai/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
         Ok("CEREBRAS_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
         Ok("cerebras.env")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("cerebras")
     );
     assert_eq!(
@@ -723,10 +877,10 @@ async fn notify_auth_changed_typed_cerebras_event_controls_user_visible_catalog_
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "test-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("test-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let mut auth = crate::protocol::AuthChanged::new("cerebras");
@@ -775,7 +929,7 @@ async fn notify_auth_changed_typed_cerebras_event_controls_user_visible_catalog_
     );
     assert_eq!(final_message.lines().count(), 2);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("cerebras")
     );
 }
@@ -807,10 +961,10 @@ async fn notify_auth_changed_switches_from_stale_model_to_matching_provider_rout
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "test-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("test-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let mut auth = crate::protocol::AuthChanged::new("cerebras");
@@ -876,6 +1030,7 @@ async fn onboarding_auth_refresh_prefers_global_gpt_5_6_route_over_fable() {
             api_method: "claude-oauth".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         },
         ModelRoute {
@@ -884,6 +1039,7 @@ async fn onboarding_auth_refresh_prefers_global_gpt_5_6_route_over_fable() {
             api_method: "openai-api-key".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         },
         ModelRoute {
@@ -892,13 +1048,16 @@ async fn onboarding_auth_refresh_prefers_global_gpt_5_6_route_over_fable() {
             api_method: "openai-api-key".to_string(),
             available: true,
             detail: String::new(),
+            usage: None,
             cheapness: None,
         },
     ]);
     let provider: Arc<dyn Provider> = provider;
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::new()));
+    let sessions: SessionAgents = Arc::new(
+        crate::server::session_manager::SessionManager::from_agents(HashMap::new()),
+    );
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     handle_notify_auth_changed(
@@ -956,10 +1115,10 @@ async fn notify_auth_changed_does_not_override_manual_model_selected_during_refr
     let registry = Registry::empty();
     let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
     let session_id = { agent.lock().await.session_id().to_string() };
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-        "test-session".to_string(),
-        Arc::clone(&agent),
-    )])));
+    let sessions: SessionAgents =
+        Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([("test-session".to_string(), Arc::clone(&agent))]),
+        ));
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let mut auth = crate::protocol::AuthChanged::new("cerebras");
@@ -1023,201 +1182,8 @@ async fn notify_auth_changed_does_not_override_manual_model_selected_during_refr
     );
 }
 
-#[derive(Clone, Copy)]
-struct AuthModelE2eScenario {
-    name: &'static str,
-    manual_pick_after_first_snapshot: Option<&'static str>,
-    prompt_immediately_after_model_pick: bool,
-    expected_first_prompt_model: &'static str,
-}
-
-#[tokio::test]
-async fn auth_model_first_prompt_e2e_state_space_is_bounded_by_selection_source() {
-    let scenarios = [
-        AuthModelE2eScenario {
-            name: "auth auto-selects matching route when user does not intervene",
-            manual_pick_after_first_snapshot: None,
-            prompt_immediately_after_model_pick: false,
-            expected_first_prompt_model: "logged-in-model",
-        },
-        AuthModelE2eScenario {
-            name: "manual picker selection during auth refresh wins first prompt",
-            manual_pick_after_first_snapshot: Some("user-picked-model"),
-            prompt_immediately_after_model_pick: true,
-            expected_first_prompt_model: "user-picked-model",
-        },
-    ];
-
-    for scenario in scenarios {
-        let _guard = EnvGuard::save(&[
-            "JCODE_OPENROUTER_API_BASE",
-            "JCODE_OPENROUTER_API_KEY_NAME",
-            "JCODE_OPENROUTER_ENV_FILE",
-            "JCODE_OPENROUTER_CACHE_NAMESPACE",
-            "JCODE_OPENROUTER_PROVIDER_FEATURES",
-            "JCODE_OPENROUTER_TRANSPORT_STATE",
-            "JCODE_OPENROUTER_MODEL_CATALOG",
-            "JCODE_OPENROUTER_AUTH_HEADER",
-            "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
-            "JCODE_OPENROUTER_MODEL",
-            "JCODE_RUNTIME_PROVIDER",
-            "JCODE_ACTIVE_PROVIDER",
-            "JCODE_INITIAL_PROVIDER_EXPLICIT",
-        ]);
-
-        crate::bus::reset_models_updated_publish_state_for_tests();
-        let provider_concrete = Arc::new(AuthChangeMockProvider::new());
-        provider_concrete
-            .state
-            .auth_refresh_delay_ms
-            .store(80, Ordering::Release);
-        *provider_concrete.state.selected_model.write().unwrap() = Some("stale-model".to_string());
-        *provider_concrete.state.route_provider.write().unwrap() = "Cerebras".to_string();
-        *provider_concrete.state.route_api_method.write().unwrap() =
-            "openai-compatible:cerebras".to_string();
-        *provider_concrete
-            .state
-            .expose_selected_model_in_routes
-            .write()
-            .unwrap() = false;
-        let provider: Arc<dyn Provider> = provider_concrete.clone();
-        let registry = Registry::empty();
-        let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
-        let session_id = { agent.lock().await.session_id().to_string() };
-        let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([(
-            format!("test-session-{}", scenario.name),
-            Arc::clone(&agent),
-        )])));
-        let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
-
-        let mut auth = crate::protocol::AuthChanged::new("cerebras");
-        auth.credential_source = Some(crate::protocol::AuthCredentialSource::ApiKeyFile);
-        auth.auth_method = Some(crate::protocol::AuthMethod::RemoteTuiPasteApiKey);
-        auth.expected_runtime = Some(crate::protocol::RuntimeProviderKey::new(
-            "openai-compatible",
-        ));
-        auth.expected_catalog_namespace = Some(crate::protocol::CatalogNamespace::new("cerebras"));
-
-        handle_notify_auth_changed(
-            148,
-            None,
-            Some(auth),
-            false,
-            &provider,
-            &provider,
-            &sessions,
-            session_id.as_str(),
-            &agent,
-            &client_event_tx,
-        )
-        .await;
-
-        assert!(
-            matches!(
-                client_event_rx.recv().await,
-                Some(ServerEvent::Done { id: 148 })
-            ),
-            "{}: expected auth Done",
-            scenario.name
-        );
-
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if matches!(
-                    client_event_rx.recv().await,
-                    Some(ServerEvent::AvailableModelsUpdated { .. })
-                ) {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{}: expected immediate auth model snapshot", scenario.name));
-
-        let mut first_prompt_output = None;
-        if let Some(model) = scenario.manual_pick_after_first_snapshot {
-            handle_set_model(248, model.to_string(), &agent, &client_event_tx).await;
-            loop {
-                match client_event_rx.recv().await {
-                    Some(ServerEvent::ModelChanged {
-                        id: 248,
-                        model: changed,
-                        error,
-                        ..
-                    }) => {
-                        assert_eq!(error, None, "{}: manual model switch failed", scenario.name);
-                        assert_eq!(
-                            changed, model,
-                            "{}: manual model switch mismatch",
-                            scenario.name
-                        );
-                        break;
-                    }
-                    Some(_) => continue,
-                    None => panic!("{}: model switch channel closed", scenario.name),
-                }
-            }
-
-            if scenario.prompt_immediately_after_model_pick {
-                let agent_for_prompt = Arc::clone(&agent);
-                let scenario_name = scenario.name;
-                first_prompt_output = Some(
-                    tokio::time::timeout(std::time::Duration::from_secs(2), async move {
-                        let mut agent_guard = agent_for_prompt.lock().await;
-                        agent_guard
-                            .run_once_capture("first prompt immediately after model selection")
-                            .await
-                    })
-                    .await
-                    .unwrap_or_else(|_| panic!("{}: first prompt stalled", scenario_name))
-                    .unwrap_or_else(|error| {
-                        panic!("{}: first prompt failed: {error:?}", scenario_name)
-                    }),
-                );
-            }
-        }
-
-        let final_message = recv_final_catalog_notification(&mut client_event_rx).await;
-        assert!(
-            final_message.contains(&format!(
-                "**Model ready:** `{}`",
-                scenario.expected_first_prompt_model
-            )),
-            "{}: final activity selected wrong model: {}",
-            scenario.name,
-            final_message
-        );
-
-        let first_prompt_output = if let Some(output) = first_prompt_output {
-            output
-        } else {
-            let mut agent_guard = agent.lock().await;
-            agent_guard
-                .run_once_capture("first prompt after auth/model selection")
-                .await
-                .unwrap_or_else(|error| panic!("{}: first prompt failed: {error:?}", scenario.name))
-        };
-        assert!(
-            first_prompt_output.contains("ok"),
-            "{}: fake provider response not observed: {}",
-            scenario.name,
-            first_prompt_output
-        );
-        let completed_models = provider_concrete
-            .state
-            .complete_models
-            .lock()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            completed_models.last().map(String::as_str),
-            Some(scenario.expected_first_prompt_model),
-            "{}: first provider request used wrong model; all completions: {:?}",
-            scenario.name,
-            completed_models
-        );
-    }
-}
+#[path = "provider_control_tests/auth_selection.rs"]
+mod auth_selection;
 
 #[tokio::test]
 async fn notify_auth_changed_switches_only_current_session_model() {
@@ -1258,10 +1224,12 @@ async fn notify_auth_changed_switches_only_current_session_model() {
     )));
     let current_session_id = { current_agent.lock().await.session_id().to_string() };
     let peer_agent = Arc::new(Mutex::new(Agent::new(peer_provider, registry)));
-    let sessions: SessionAgents = Arc::new(RwLock::new(HashMap::from([
-        ("current-session".to_string(), Arc::clone(&current_agent)),
-        ("peer-session".to_string(), Arc::clone(&peer_agent)),
-    ])));
+    let sessions: SessionAgents = Arc::new(
+        crate::server::session_manager::SessionManager::from_agents(HashMap::from([
+            ("current-session".to_string(), Arc::clone(&current_agent)),
+            ("peer-session".to_string(), Arc::clone(&peer_agent)),
+        ])),
+    );
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
     let mut auth = crate::protocol::AuthChanged::new("groq");
@@ -1338,56 +1306,5 @@ async fn notify_auth_changed_switches_only_current_session_model() {
     );
 }
 
-#[tokio::test]
-async fn refresh_models_emits_available_models_updated_after_prefetch() {
-    crate::bus::reset_models_updated_publish_state_for_tests();
-    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
-    let registry = Registry::empty();
-    let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), registry)));
-    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
-
-    handle_refresh_models(7, &provider, &agent, &client_event_tx).await;
-
-    let mut saw_done = false;
-    let mut saw_models = None;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let event = tokio::time::timeout(remaining, client_event_rx.recv())
-            .await
-            .expect("receive server event before timeout");
-        match event.expect("channel open") {
-            ServerEvent::Done { id } => {
-                assert_eq!(id, 7);
-                saw_done = true;
-            }
-            ServerEvent::AvailableModelsUpdated {
-                provider_name,
-                provider_model,
-                available_models,
-                available_model_routes,
-            } => {
-                saw_models = Some((
-                    provider_name,
-                    provider_model,
-                    available_models,
-                    available_model_routes,
-                ));
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    assert!(saw_done, "expected immediate Done ack");
-    let (provider_name, provider_model, available_models, available_model_routes) =
-        saw_models.expect("expected AvailableModelsUpdated event");
-    assert_eq!(provider_name.as_deref(), Some("mock-auth"));
-    assert_eq!(provider_model.as_deref(), Some("logged-out-model"));
-    assert_eq!(available_models, vec!["logged-out-model".to_string()]);
-    assert!(available_model_routes.iter().any(|route| {
-        route.model == "logged-out-model"
-            && route.provider == "MockAuth"
-            && route.api_method == "mock-auth"
-    }));
-}
+#[path = "provider_control_tests/model_catalog.rs"]
+mod model_catalog;

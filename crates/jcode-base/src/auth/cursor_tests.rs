@@ -96,9 +96,9 @@ fn load_key_multiple_lines() {
 #[test]
 fn has_cursor_api_key_from_env() {
     let key = "CURSOR_API_KEY";
-    let guard = std::env::var(key).ok();
+    let guard = jcode_env::var(key).ok();
     crate::env::set_var(key, "env_test_key");
-    let result = std::env::var(key).unwrap();
+    let result = jcode_env::var(key).unwrap();
     assert_eq!(result, "env_test_key");
     match guard {
         Some(v) => crate::env::set_var(key, v),
@@ -109,12 +109,12 @@ fn has_cursor_api_key_from_env() {
 #[test]
 fn cursor_auth_file_path_respects_jcode_home() {
     // Regression: on Linux the auth.json path previously used
-    // `dirs::config_dir()` directly, ignoring JCODE_HOME. That leaked the real
+    // `jcode_env::config_dir()` directly, ignoring JCODE_HOME. That leaked the real
     // `~/.config/cursor/auth.json` into the onboarding sandbox, so a
     // fresh-install sandbox showed only Cursor as importable while every other
     // provider correctly looked under `$JCODE_HOME/external/...`.
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -137,8 +137,8 @@ fn cursor_auth_file_path_respects_jcode_home() {
 fn cursor_auth_file_path_does_not_escape_jcode_home_on_windows() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().unwrap();
-    let old_home = std::env::var_os("JCODE_HOME");
-    let old_appdata = std::env::var_os("APPDATA");
+    let old_home = jcode_env::var_os("JCODE_HOME");
+    let old_appdata = jcode_env::var_os("APPDATA");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var("APPDATA", r"C:\real-user-profile");
 
@@ -162,7 +162,7 @@ fn cursor_auth_file_path_does_not_escape_jcode_home_on_windows() {
 #[test]
 fn cursor_vscdb_paths_respect_jcode_home() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -191,7 +191,7 @@ fn load_access_token_from_auth_file_does_not_change_external_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -277,24 +277,17 @@ fn load_key_from_file(path: &PathBuf) -> Result<String> {
 /// Helper: create a mock state.vscdb with the given key/value pairs.
 fn create_mock_vscdb(dir: &std::path::Path, entries: &[(&str, &str)]) -> PathBuf {
     let db_path = dir.join("state.vscdb");
-    let status = std::process::Command::new("sqlite3")
-        .arg(&db_path)
-        .arg("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")
-        .status()
-        .expect("sqlite3 must be installed for these tests");
-    assert!(status.success(), "Failed to create mock vscdb");
-
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    connection
+        .execute_batch("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")
+        .unwrap();
     for (key, value) in entries {
-        let sql = format!(
-            "INSERT INTO ItemTable (key, value) VALUES ('{}', '{}');",
-            key, value
-        );
-        let status = std::process::Command::new("sqlite3")
-            .arg(&db_path)
-            .arg(&sql)
-            .status()
+        connection
+            .execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                (key, value),
+            )
             .unwrap();
-        assert!(status.success(), "Failed to insert into mock vscdb");
     }
     db_path
 }
@@ -384,12 +377,11 @@ fn vscdb_multiple_keys() {
 fn vscdb_wrong_table_name() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("state.vscdb");
-    let status = std::process::Command::new("sqlite3")
-        .arg(&db_path)
-        .arg("CREATE TABLE WrongTable (key TEXT, value BLOB);")
-        .status()
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    connection
+        .execute_batch("CREATE TABLE WrongTable (key TEXT, value BLOB);")
         .unwrap();
-    assert!(status.success());
+    drop(connection);
     let result = read_vscdb_key(&db_path, "cursorAuth/accessToken");
     assert!(result.is_err());
 }

@@ -28,6 +28,23 @@ test("ndjson decoder reassembles frames split across chunks", () => {
   ]);
 });
 
+test("ndjson decoder preserves UTF-8 across every byte split", () => {
+  const frame = { v: 1, ev: "text_delta", text: "你好🙂" };
+  const bytes = Buffer.from(JSON.stringify(frame) + "\n");
+  for (let split = 1; split < bytes.length; split++) {
+    const decoder = new NdjsonDecoder();
+    assert.deepEqual(decoder.push(bytes.subarray(0, split)), []);
+    assert.deepEqual(decoder.push(bytes.subarray(split)), [frame], `split at byte ${split}`);
+  }
+});
+
+test("ndjson decoder keeps byte and string chunks in order", () => {
+  const decoder = new NdjsonDecoder();
+  assert.deepEqual(decoder.push(Buffer.concat([Buffer.from('{"text":"'), Buffer.from([0xe4])])), []);
+  assert.deepEqual(decoder.push('!"}\n'), [{ text: "\uFFFD!" }]);
+  assert.deepEqual(decoder.push(Buffer.from('{"text":"好"}\n')), [{ text: "好" }]);
+});
+
 test("handshake records server identity and capabilities", async () => {
   const server = await startMockHarness();
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
@@ -83,7 +100,7 @@ test("error frames reject as HarnessError", async () => {
   await server.close();
 });
 
-test("run() collects a full turn and auto-approves permissions", async () => {
+test("run() collects a full turn and auto-approves permissions", async (t) => {
   const server = await startMockHarness({
     onRequest(request, send) {
       if (request.req === "send_message") {
@@ -119,16 +136,128 @@ test("run() collects a full turn and auto-approves permissions", async () => {
       }
     },
   });
+  t.after(() => server.close());
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
   const turn = await client.run("s1", "hi", { autoApprove: true });
   assert.equal(turn.text, "hello world");
   assert.equal(turn.reasoning, "think");
   assert.deepEqual(turn.toolCalls, [
     { callId: "c1", name: "bash", output: "ok", error: undefined },
   ]);
-  assert.deepEqual(turn.usage, { input: 10, output: 4, cacheReadInput: undefined });
-  client.close();
-  await server.close();
+  assert.deepEqual(turn.usage, {
+    input: 10, output: 4, cacheReadInput: undefined, effectiveBudget: undefined,
+  });
+});
+
+test("softInterrupt preserves images and the legacy text-only wire shape", async () => {
+  const received: any[] = [];
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      received.push(request);
+      send({ v: 1, reply_to: request.id, ev: "ok" });
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    await client.softInterruptWithImages("s1", "look", [["image/png", "aW1hZ2U="]], true);
+    await client.softInterrupt("s1", "text only");
+    assert.deepEqual(received.map(({ v, id, ...request }) => request), [
+      {
+        req: "soft_interrupt", session_id: "s1", content: "look",
+        images: [["image/png", "aW1hZ2U="]], urgent: true,
+      },
+      { req: "soft_interrupt", session_id: "s1", content: "text only", urgent: false },
+    ]);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("run() includes the effective context budget from token usage", async (t) => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "send_message") return;
+      send({ v: 1, reply_to: request.id, ev: "ok" });
+      send({ v: 1, ev: "message_accepted", session_id: "s1" });
+      send({ v: 1, ev: "token_usage", session_id: "s1", input: 10, output: 4,
+        cache_read_input: 5, effective_budget: 90_000 });
+      send({ v: 1, ev: "turn_done", session_id: "s1" });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const turn = await client.run("s1", "hi");
+  assert.deepEqual(turn.usage, {
+    input: 10, output: 4, cacheReadInput: 5, effectiveBudget: 90_000,
+  });
+});
+
+test("soft interrupt ids: tag, cancel by id, and background result", async () => {
+  const received: any[] = [];
+  const server = await startMockHarness({
+    capabilities: ["soft_interrupt_ids", "background_tool_result"],
+    onRequest(request, send) {
+      received.push(request);
+      if (request.req === "cancel_soft_interrupts" && request.client_ids) {
+        send({
+          v: 1, reply_to: request.id, ev: "soft_interrupts_cancelled",
+          cancelled: request.client_ids.filter((id: string) => id !== "f1"),
+          not_queued: request.client_ids.filter((id: string) => id === "f1"),
+        });
+      } else if (request.req === "background_tool") {
+        send({
+          v: 1, reply_to: request.id, ev: "background_tool_result",
+          moved: true, tool_call_id: "call_1", tool_name: "bash",
+        });
+      } else {
+        send({ v: 1, reply_to: request.id, ev: "ok" });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    assert.ok(client.supports("soft_interrupt_ids"));
+    await client.softInterruptWithId("s1", "steer", { clientId: "f1" });
+    assert.deepEqual(
+      await client.cancelSoftInterruptsById("s1", ["f1", "f2"]),
+      { cancelled: ["f2"], notQueued: ["f1"] },
+    );
+    assert.equal(await client.cancelSoftInterrupt("s1", "f1"), false);
+    assert.equal(await client.cancelSoftInterrupt("s1", "f2"), true);
+    assert.deepEqual(await client.backgroundToolResult("s1"), {
+      moved: true, toolCallId: "call_1", toolName: "bash",
+    });
+    await client.cancelSoftInterrupts("s1");
+    const { v, id, ...first } = received[0];
+    assert.deepEqual(first, {
+      req: "soft_interrupt", session_id: "s1", content: "steer", urgent: false, client_id: "f1",
+    });
+    const clearAll = received.at(-1);
+    assert.equal(clearAll.req, "cancel_soft_interrupts");
+    assert.equal(clearAll.client_ids, undefined);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("backgroundToolResult degrades to moved:false against an older bridge", async () => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      send({ v: 1, reply_to: request.id, ev: "ok" });
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    assert.deepEqual(await client.backgroundToolResult("s1"), { moved: false });
+    await client.backgroundTool("s1");
+  } finally {
+    client.close();
+    await server.close();
+  }
 });
 
 test("sendMessage supports context-only options and waits for request completion", async () => {
@@ -341,6 +470,9 @@ test("GA methods send stable request shapes and map typed replies", async () => 
         case "clear_api_key":
           reply({ ev: "credential_updated", provider: "jcode", configured: false });
           break;
+        case "notify_auth_changed":
+          reply({ ev: "ok" });
+          break;
         case "read_file":
           reply({
             ev: "file_content",
@@ -391,6 +523,7 @@ test("GA methods send stable request shapes and map typed replies", async () => 
 
     await client.setApiKey("gemini-api", "secret");
     await client.clearApiKey("jcode");
+    await client.notifyAuthChanged("openai");
     assert.deepEqual(await client.readFile("s1", "src/a.ts", 5), {
       path: "src/a.ts",
       content: "hello",
@@ -574,6 +707,117 @@ test("globalEvents explicitly rejects custom transports", async () => {
     );
   } finally {
     await client.close();
+    await server.close();
+  }
+});
+
+test("session recovery events are typed, buffered, and filtered by session", async () => {
+  const server = await startMockHarness();
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  const stream = client.events("mine");
+  const all = client.events();
+  try {
+    for (const session_id of ["other", "mine"]) {
+      server.broadcast({ v: 1, ev: "session_recovery", session_id,
+        continuation_message: "continue task", reconnect_notice: "reconnected" });
+    }
+    const event = (await stream.next()).value;
+    assert.equal(event?.ev, "session_recovery");
+    if (event?.ev === "session_recovery") {
+      assert.equal(event.session_id, "mine");
+      assert.equal(event.continuation_message, "continue task");
+      assert.equal(event.reconnect_notice, "reconnected");
+    }
+    for (const expected of ["other", "mine"]) {
+      const event = (await all.next()).value;
+      assert.ok(event?.ev === "session_recovery");
+      assert.equal(event.session_id, expected);
+    }
+  } finally {
+    await stream.return();
+    await all.return();
+    client.close();
+    await server.close();
+  }
+});
+
+test("sendSystemReminder writes hidden content without waiting for acceptance", async () => {
+  const requests: any[] = [];
+  const server = await startMockHarness({ onRequest(request) { requests.push(request); } });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    await client.sendSystemReminder("mine", "continue task");
+    await waitFor(() => requests.length === 1);
+    assert.equal(requests[0].req, "send_message");
+    assert.equal(requests[0].session_id, "mine");
+    assert.equal(requests[0].content, "");
+    assert.equal(requests[0].system_reminder, "continue task");
+    assert.notEqual(requests[0].no_reply, true);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("sendMessageWithReminder sends visible content with a hidden per-turn reminder", async () => {
+  const requests: any[] = [];
+  const server = await startMockHarness({ onRequest(request) { requests.push(request); } });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    await client.sendMessageWithReminder("mine", "hello", [], "  be brief  ", { waitForAccept: false });
+    await client.sendMessageWithReminder("mine", "plain", [], "   ", { waitForAccept: false });
+    await waitFor(() => requests.length === 2);
+    assert.equal(requests[0].content, "hello");
+    assert.equal(requests[0].system_reminder, "be brief");
+    assert.equal(requests[1].content, "plain");
+    assert.equal("system_reminder" in requests[1], false);
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+
+test("run retains an abnormal stop without leaking another session's reason", async () => {
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req === "send_message") {
+        send({ v: 1, reply_to: request.id, ev: "ok" });
+        send({ v: 1, ev: "message_accepted", session_id: "s1" });
+        send({ v: 1, ev: "turn_stopped", session_id: "other", reason: "crash", message: "Other session" });
+        send({ v: 1, ev: "turn_stopped", session_id: "s1", reason: "interrupted", message: "Cancelled by user" });
+        send({ v: 1, ev: "turn_done", session_id: "s1" });
+      }
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    const result = await client.run("s1", "hello");
+    assert.equal(result.stopReason, "interrupted");
+    assert.equal(result.stopMessage, "Cancelled by user");
+  } finally {
+    client.close();
+    await server.close();
+  }
+});
+test("setContextCap returns effective budget and supports zero/null clearing", async () => {
+  const seen: unknown[] = [];
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "set_context_cap") return;
+      seen.push(request.max_context_tokens);
+      send({ v: 1, reply_to: request.id, ev: "context_cap_changed", session_id: request.session_id,
+        max_context_tokens: request.max_context_tokens || null, effective_budget: 90_000 });
+    },
+  });
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  try {
+    for (const cap of [100_000, 0, null]) assert.equal(await client.setContextCap("s1", cap), 90_000);
+    assert.deepEqual(seen, [100_000, 0, null]);
+    for (const cap of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(() => client.setContextCap("s1", cap), RangeError);
+    }
+  } finally {
+    client.close();
     await server.close();
   }
 });

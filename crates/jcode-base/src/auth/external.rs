@@ -129,10 +129,19 @@ pub fn has_any_unconsented_external_auth() -> bool {
 }
 
 pub fn unconsented_sources() -> Vec<ExternalAuthSource> {
+    detected_sources()
+        .into_iter()
+        .filter(|source| !source_allowed(*source))
+        .collect()
+}
+
+/// Every shared auth file on this machine that holds a login jcode can use,
+/// whether or not jcode already trusts it.
+pub fn detected_sources() -> Vec<ExternalAuthSource> {
     SOURCES
         .into_iter()
         .filter(|source| source.path().map(|path| path.exists()).unwrap_or(false))
-        .filter(|source| !source_allowed(*source) && source_has_supported_auth(*source))
+        .filter(|source| source_has_supported_auth(*source))
         .collect()
 }
 
@@ -151,11 +160,8 @@ pub fn source_provider_labels(source: ExternalAuthSource) -> Vec<&'static str> {
     {
         labels.push("Gemini");
     }
-    if source_contains_oauth_provider(source, &["google-antigravity", "antigravity"])
-        .unwrap_or(false)
-    {
-        labels.push("Antigravity");
-    }
+    // Antigravity authentication belongs exclusively to the official agy CLI.
+    // Existing imported tokens are left untouched but are not offered as logins.
     if source_contains_oauth_provider(source, &["github-copilot", "copilot"]).unwrap_or(false) {
         labels.push("GitHub Copilot");
     }
@@ -243,6 +249,27 @@ pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["anthropic", "claude"])
 }
 
+pub fn source_has_anthropic_oauth(source: ExternalAuthSource) -> bool {
+    source_contains_oauth_provider(source, &["anthropic", "claude"]).unwrap_or(false)
+}
+
+pub fn source_api_key_envs(source: ExternalAuthSource) -> Vec<&'static str> {
+    let Ok(auth) = load_auth_map(source) else {
+        return Vec::new();
+    };
+    SUPPORTED_API_KEY_ENVS
+        .iter()
+        .copied()
+        .filter(|env_key| {
+            provider_keys_for_env(env_key).iter().any(|provider_key| {
+                auth.get(*provider_key)
+                    .and_then(|entry| extract_api_key(source, entry))
+                    .is_some_and(|key| !key.trim().is_empty())
+            })
+        })
+        .collect()
+}
+
 pub fn source_allowed(source: ExternalAuthSource) -> bool {
     let Ok(path) = source.path() else {
         return false;
@@ -317,8 +344,6 @@ fn source_has_supported_auth(source: ExternalAuthSource) -> bool {
                 "google-gemini-cli",
                 "gemini-cli",
                 "gemini",
-                "google-antigravity",
-                "antigravity",
                 "github-copilot",
                 "copilot",
             ],
@@ -328,9 +353,13 @@ fn source_has_supported_auth(source: ExternalAuthSource) -> bool {
 
 fn source_contains_supported_api_key(source: ExternalAuthSource) -> Result<bool> {
     let auth = load_auth_map(source)?;
-    Ok(auth
-        .values()
-        .any(|entry| extract_api_key(source, entry).is_some()))
+    Ok(SUPPORTED_API_KEY_ENVS.iter().any(|env_key| {
+        provider_keys_for_env(env_key).iter().any(|provider_key| {
+            auth.get(*provider_key)
+                .and_then(|entry| extract_api_key(source, entry))
+                .is_some_and(|key| !key.trim().is_empty())
+        })
+    }))
 }
 
 fn source_contains_oauth_provider(
@@ -506,7 +535,7 @@ fn resolve_pi_api_key_value(raw: &str) -> Option<String> {
         return None;
     }
 
-    if let Ok(value) = std::env::var(raw) {
+    if let Ok(value) = jcode_env::var(raw) {
         let value = value.trim();
         if !value.is_empty() {
             return Some(value.to_string());
@@ -595,6 +624,45 @@ fn hermes_expires_at_ms(object: &serde_json::Map<String, Value>) -> Option<i64> 
     None
 }
 
+const SUPPORTED_API_KEY_ENVS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "MISTRAL_API_KEY",
+    "GROQ_API_KEY",
+    "CEREBRAS_API_KEY",
+    "BELVEDIR_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "CONIFER_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "ZHIPU_API_KEY",
+    "ZAI_API_KEY",
+    "OPENCODE_API_KEY",
+    "OPENCODE_GO_API_KEY",
+    "HF_TOKEN",
+    "KIMI_API_KEY",
+    "MINIMAX_API_KEY",
+    "MINIMAX_CN_API_KEY",
+    "NEBIUS_API_KEY",
+    "SCALEWAY_API_KEY",
+    "STACKIT_API_KEY",
+    "TOGETHER_API_KEY",
+    "DEEPINFRA_API_KEY",
+    "FIREWORKS_API_KEY",
+    "NOVITA_API_KEY",
+    "CHUTES_API_KEY",
+    "BASETEN_API_KEY",
+    "CORTECS_API_KEY",
+    "COMTEGRA_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "FIRMWARE_API_KEY",
+    "MOONSHOT_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "BAILIAN_CODING_PLAN_API_KEY",
+];
+
 fn provider_keys_for_env(env_key: &str) -> &'static [&'static str] {
     match env_key {
         "ANTHROPIC_API_KEY" => &["anthropic", "claude"],
@@ -622,6 +690,7 @@ fn provider_keys_for_env(env_key: &str) -> &'static [&'static str] {
         "TOGETHER_API_KEY" => &["togetherai", "together-ai", "together"],
         "DEEPINFRA_API_KEY" => &["deepinfra"],
         "FIREWORKS_API_KEY" => &["fireworks"],
+        "NOVITA_API_KEY" => &["novita", "novita-ai", "novita.ai"],
         "CHUTES_API_KEY" => &["chutes"],
         "BASETEN_API_KEY" => &["baseten"],
         "CORTECS_API_KEY" => &["cortecs"],

@@ -16,24 +16,20 @@ fn parse_diff_mode_name_maps_known_aliases() {
         parse_diff_mode_name("full"),
         Some(DiffDisplayMode::FullInline)
     );
-    assert_eq!(
-        parse_diff_mode_name("pinned"),
-        Some(DiffDisplayMode::Pinned)
-    );
     assert_eq!(parse_diff_mode_name("file"), Some(DiffDisplayMode::File));
 }
 
 #[test]
 fn parse_diff_mode_name_is_case_insensitive_and_trims() {
     use crate::config::DiffDisplayMode;
-    assert_eq!(
-        parse_diff_mode_name("  PINNED "),
-        Some(DiffDisplayMode::Pinned)
-    );
+    assert_eq!(parse_diff_mode_name("  FILE "), Some(DiffDisplayMode::File));
 }
 
 #[test]
 fn parse_diff_mode_name_rejects_unknown() {
+    for removed in ["pinned", "pin", "pane", "  PINNED "] {
+        assert_eq!(parse_diff_mode_name(removed), None);
+    }
     assert_eq!(parse_diff_mode_name("sidebyside"), None);
     assert_eq!(parse_diff_mode_name(""), None);
 }
@@ -119,6 +115,16 @@ fn transient_server_error_remains_retryable_for_auto_poke() {
     use super::is_non_retryable_auto_poke_error;
     let err = "OpenAI-compatible chat request failed\n  status: 503 Service Unavailable";
     assert!(!is_non_retryable_auto_poke_error(err));
+}
+
+#[test]
+fn rejected_refresh_token_is_non_retryable_for_auto_poke() {
+    assert!(super::is_non_retryable_auto_poke_error(
+        "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token."
+    ));
+    assert!(!super::is_non_retryable_auto_poke_error(
+        "Claude token refresh failed: 503 Service Unavailable"
+    ));
 }
 
 #[test]
@@ -359,4 +365,63 @@ mod colors {
             "/colorscheme must not be claimed by /colors"
         );
     }
+}
+
+#[test]
+fn cache_extend_saves_preference_and_reset_survives_reload() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => crate::env::set_var("JCODE_HOME", value),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+            crate::config::Config::invalidate_cache();
+        }
+    }
+    let _restore = Restore(previous);
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+    let mut app = crate::tui::app::tests::create_test_app();
+    for (command, expected) in [
+        ("/cache 5m", false),
+        ("/cache extend", true),
+        ("/cache extend", true),
+        ("/cache 5m", false),
+    ] {
+        assert!(crate::tui::app::commands_dispatch::dispatch_local_command(
+            &mut app, command
+        ));
+        crate::config::Config::invalidate_cache();
+        assert_eq!(
+            crate::config::Config::load()
+                .provider
+                .anthropic_cache_ttl_1h,
+            expected
+        );
+        assert!(
+            app.display_messages
+                .last()
+                .unwrap()
+                .content
+                .contains("Saved Anthropic cache TTL")
+        );
+    }
+    let path = crate::config::Config::path().unwrap();
+    std::fs::write(&path, "[broken").unwrap();
+    assert!(crate::tui::app::commands_dispatch::dispatch_local_command(
+        &mut app,
+        "/cache extend"
+    ));
+    assert!(
+        app.display_messages
+            .last()
+            .unwrap()
+            .content
+            .contains("Could not save cache preference")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
 }

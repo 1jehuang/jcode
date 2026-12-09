@@ -17,7 +17,16 @@ publish = false
 name = "jcode_tui"
 path = "src/lib.rs"
 
+[[bin]]
+name = "replay_frames"
+path = "src/bin/replay_frames.rs"
+required-features = ["dev-bins"]
+
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
+jcode-companion = { path = "../jcode-companion" }
+clap = { version = "4", features = ["derive"], optional = true }
 # Application core (server, agent, provider, auth, session, tool, config, ...).
 # Re-exported via `pub use jcode_app_core::*` in lib.rs. default-features=false
 # so this crate (and ultimately the root crate) controls app-core's features.
@@ -42,7 +51,6 @@ anyhow = "1"
 libc = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
-dirs = "5"
 similar = "2"
 tempfile = "3"
 open = "5"
@@ -61,6 +69,7 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 unicode-width = "0.2"
+unicode-segmentation = "1"
 
 # Presentation-layer workspace crates
 jcode-build-meta = { path = "../jcode-build-meta" }
@@ -84,15 +93,17 @@ terminal-colorsaurus = "1.0"
 jcode-tui-permissions = { path = "../jcode-tui-permissions" }
 jcode-tui-tool-display = { path = "../jcode-tui-tool-display" }
 jcode-tui-usage-overlay = { path = "../jcode-tui-usage-overlay" }
-jcode-terminal-image = { path = "../jcode-terminal-image" }
+jcode-terminal-image = { path = "../jcode-terminal-image", features = ["display"] }
+jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }
+jcode-voice = { path = "../jcode-voice" }
 jcode-productivity-core = { path = "../jcode-productivity-core" }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
 
 [features]
-default = ["pdf", "embeddings", "bedrock"]
+default = ["pdf", "bedrock"]
 # Exposes bench-only debug helpers (e.g. debug_copy_selection_text_for_bench)
 # consumed by the dev `tui_bench` binary in the root crate.
-dev-bins = []
+dev-bins = ["dep:clap"]
 # Forwarded to app-core (and onward to jcode-base) so the root crate's feature
 # set fully controls the optional stacks.
 jemalloc = ["jcode-app-core/jemalloc"]
@@ -114,3 +125,13 @@ jcode-app-core = { path = "../jcode-app-core", default-features = false, feature
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.7"
+
+# Built-in voice input (/voice, Ctrl+Space). macOS and Windows capture natively
+# through CoreAudio / WASAPI (system frameworks, like Jcode Desktop). Linux uses
+# an external recorder (pw-record, parecord, arecord, ...) so release builds
+# need no ALSA development headers.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+jcode-voice = { path = "../jcode-voice", features = ["voice-capture"] }
+
+[lints]
+workspace = true

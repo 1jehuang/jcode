@@ -168,7 +168,9 @@ fn create_tool_error_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend
                 id: "tool_1".to_string(),
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "cat /root/secret"}),
-                intent: None, thought_signature: None, },
+                intent: None,
+                thought_signature: None,
+            },
         ),
     ];
     app.bump_display_messages_version();
@@ -195,7 +197,9 @@ fn create_tool_failed_output_copy_test_app()
                 id: "tool_1".to_string(),
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "cat /root/secret"}),
-                intent: None, thought_signature: None, },
+                intent: None,
+                thought_signature: None,
+            },
         ),
     ];
     app.bump_display_messages_version();
@@ -295,7 +299,7 @@ impl Drop for CapturedClipboard {
 /// ignore the suite. Correctness assertions stay always-on; opt into the timing
 /// ones with `JCODE_TEST_PERF_ASSERTIONS=1` on an idle machine (refs #592).
 fn perf_assertions_enabled() -> bool {
-    std::env::var("JCODE_TEST_PERF_ASSERTIONS")
+    jcode_env::var("JCODE_TEST_PERF_ASSERTIONS")
         .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
 }
 
@@ -323,6 +327,44 @@ fn render_and_snap(
         .draw(|f| crate::tui::ui::draw(f, app))
         .expect("draw failed");
     buffer_to_text(terminal)
+}
+
+#[test]
+fn test_blockquote_paragraph_border_is_continuous_in_terminal_cells() {
+    let _lock = scroll_render_test_lock();
+    let (mut app, mut terminal) = create_blockquote_copy_test_app();
+    app.diagram_mode = crate::config::DiagramDisplayMode::None;
+    app.diagram_pane_enabled = false;
+    app.display_messages[1].content =
+        "Draft only:\n\n> Hello,\n>\n> A quoted paragraph.\n>\n> Thanks,\n> Someone\n\nOutside the quote."
+            .to_string();
+    app.bump_display_messages_version();
+    let screen = render_and_snap(&app, &mut terminal);
+    let rows: Vec<_> = screen.lines().collect();
+    let start = rows
+        .iter()
+        .position(|line| line.contains("│ Hello,"))
+        .unwrap();
+    let end = rows
+        .iter()
+        .position(|line| line.contains("│ Someone"))
+        .unwrap();
+    let gutter_x = rows[start].chars().position(|ch| ch == '│').unwrap();
+    assert_eq!(end - start, 5, "paragraph spacing changed:\n{screen}");
+    let buffer = terminal.backend().buffer();
+    for y in start..=end {
+        assert_eq!(
+            buffer[(gutter_x as u16, y as u16)].symbol(),
+            "│",
+            "gap on row {y}:\n{screen}"
+        );
+    }
+    assert_eq!(buffer[(gutter_x as u16, (start - 1) as u16)].symbol(), " ");
+    assert_eq!(buffer[(gutter_x as u16, (end + 1) as u16)].symbol(), " ");
+    eprintln!(
+        "Verified six continuous quote-border cells, including two paragraph separators:\n{}",
+        rows[start..=end].join("\n")
+    );
 }
 
 #[test]
@@ -471,8 +513,14 @@ fn test_chat_mouse_scroll_requests_immediate_redraw_during_streaming() {
         modifiers: KeyModifiers::empty(),
     });
 
-    assert!(app.auto_scroll_paused, "scroll state should update immediately");
-    assert_ne!(app.scroll_offset, 0, "scroll offset should change immediately");
+    assert!(
+        app.auto_scroll_paused,
+        "scroll state should update immediately"
+    );
+    assert_ne!(
+        app.scroll_offset, 0,
+        "scroll offset should change immediately"
+    );
     assert!(
         !scroll_only,
         "chat mouse wheel scrolls should request immediate redraw while streaming"
@@ -666,15 +714,17 @@ fn test_file_activity_scroll_reproduces_trailing_ghost_after_native_scroll_like_
         app.scroll_offset += 1;
         clean = render_and_snap(&app, &mut terminal);
     }
-    assert!(
-        !clean.contains('Z'),
-        "ghost marker must not be present before injection:\n{clean}"
-    );
     let target_row = clean
         .lines()
         .position(|line| line.contains("read lines"))
         .unwrap_or_else(|| panic!("expected file activity line to be visible, got:\n{clean}"));
     let target_line = clean.lines().nth(target_row).expect("target line text");
+    // Check only the injected row: the header and status line show the cwd and
+    // the session name, either of which can contain a 'Z'.
+    assert!(
+        !target_line.contains('Z'),
+        "ghost marker must not be present before injection:\n{clean}"
+    );
     let trail_start = target_line
         .find("read lines 1-9")
         .expect("expected file activity suffix")
@@ -695,7 +745,10 @@ fn test_file_activity_scroll_reproduces_trailing_ghost_after_native_scroll_like_
     let scrolled = render_and_snap(&app, &mut terminal);
 
     assert!(
-        scrolled.contains('Z'),
+        scrolled
+            .lines()
+            .nth(target_row)
+            .is_some_and(|line| line.contains('Z')),
         "expected an injected ghost marker to remain after scroll-like repaint:\n{scrolled}"
     );
 }
@@ -743,15 +796,15 @@ fn test_local_typing_snaps_rendered_viewport_to_bottom_in_one_frame() {
     let (mut app, mut terminal) = create_scroll_test_app(50, 12, 0, 32);
     let _ = render_and_snap(&app, &mut terminal);
     let max_scroll = crate::tui::ui::last_max_scroll();
-    assert!(max_scroll > 8, "expected a long transcript, got {max_scroll}");
+    assert!(
+        max_scroll > 8,
+        "expected a long transcript, got {max_scroll}"
+    );
 
     app.auto_scroll_paused = true;
     app.scroll_offset = max_scroll - 8;
     let _ = render_and_snap(&app, &mut terminal);
-    assert_eq!(
-        crate::tui::ui::last_resolved_chat_scroll(),
-        max_scroll - 8
-    );
+    assert_eq!(crate::tui::ui::last_resolved_chat_scroll(), max_scroll - 8);
 
     app.handle_key(KeyCode::Char('x'), KeyModifiers::empty())
         .unwrap();
@@ -836,15 +889,28 @@ fn test_local_alt_s_toggles_typing_scroll_lock() {
 }
 
 #[test]
-fn test_local_alt_m_toggles_side_panel_visibility() {
+fn test_local_alt_m_cycles_side_panel_split_fullscreen_hidden() {
     let mut app = create_test_app();
     app.side_panel = test_side_panel_snapshot("plan", "Plan");
     app.last_side_panel_focus_id = Some("plan".to_string());
 
     app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
         .unwrap();
+    assert!(app.side_panel_fullscreen);
+    assert_eq!(app.side_panel.focused_page_id.as_deref(), Some("plan"));
+    assert_eq!(
+        app.status_notice(),
+        Some("Side panel: Plan (fullscreen)".to_string())
+    );
+
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
+        .unwrap();
+    assert!(!app.side_panel_fullscreen);
     assert_eq!(app.side_panel.focused_page_id, None);
-    assert_eq!(app.status_notice(), Some("Side panel: OFF".to_string()));
+    assert_eq!(
+        app.status_notice(),
+        Some(crate::tui::ui::SIDE_PANEL_DISMISSED_HINT.to_string())
+    );
 
     app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
         .unwrap();
@@ -860,6 +926,8 @@ fn test_local_alt_m_hidden_side_panel_stays_hidden_across_snapshot_update() {
 
     app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
         .unwrap();
+    app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
+        .unwrap();
     assert_eq!(app.side_panel.focused_page_id, None);
 
     app.set_side_panel_snapshot(test_side_panel_snapshot("plan", "Updated plan"));
@@ -869,11 +937,14 @@ fn test_local_alt_m_hidden_side_panel_stays_hidden_across_snapshot_update() {
     app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
         .unwrap();
     assert_eq!(app.side_panel.focused_page_id.as_deref(), Some("plan"));
-    assert_eq!(app.status_notice(), Some("Side panel: Updated plan".to_string()));
+    assert_eq!(
+        app.status_notice(),
+        Some("Side panel: Updated plan".to_string())
+    );
 }
 
 #[test]
-fn test_local_alt_m_falls_back_to_diagram_pane_when_side_panel_is_empty() {
+fn test_local_alt_m_does_not_toggle_diagram_pane_when_side_panel_is_empty() {
     let mut app = create_test_app();
     app.side_panel = crate::side_panel::SidePanelSnapshot::default();
     app.diagram_pane_enabled = true;
@@ -881,8 +952,31 @@ fn test_local_alt_m_falls_back_to_diagram_pane_when_side_panel_is_empty() {
     app.handle_key(KeyCode::Char('m'), KeyModifiers::ALT)
         .unwrap();
 
+    assert!(app.diagram_pane_enabled);
+    assert!(
+        app.status_notice()
+            .is_some_and(|notice| notice.starts_with("Side panel: no pages")),
+        "notice: {:?}",
+        app.status_notice()
+    );
+}
+
+#[test]
+fn test_local_alt_shift_m_toggles_diagram_pane() {
+    let mut app = create_test_app();
+    app.side_panel = crate::side_panel::SidePanelSnapshot::default();
+    app.diagram_pane_enabled = true;
+
+    app.handle_key(KeyCode::Char('M'), KeyModifiers::ALT | KeyModifiers::SHIFT)
+        .unwrap();
     assert!(!app.diagram_pane_enabled);
     assert_eq!(app.status_notice(), Some("Diagram pane: OFF".to_string()));
+
+    // Legacy terminals send uppercase with only ALT.
+    app.handle_key(KeyCode::Char('M'), KeyModifiers::ALT)
+        .unwrap();
+    assert!(app.diagram_pane_enabled);
+    assert_eq!(app.status_notice(), Some("Diagram pane: ON".to_string()));
 }
 
 #[test]
@@ -893,13 +987,15 @@ fn test_images_do_not_drive_side_panel_visibility() {
     let mut app = create_test_app();
     app.is_remote = true;
     app.side_panel = crate::side_panel::SidePanelSnapshot::default();
-    app.remote_side_pane_images.push(crate::session::RenderedImage {
-        media_type: "image/png".to_string(),
-        data: "image-data".to_string(),
-        label: Some("preview.png".to_string()),
-        source: crate::session::RenderedImageSource::UserInput,
-        anchor: None,
-    });
+    app.remote_side_pane_images
+        .push(crate::session::RenderedImage {
+            history_message_index: None,
+            media_type: "image/png".to_string(),
+            data: "image-data".to_string(),
+            label: Some("preview.png".to_string()),
+            source: crate::session::RenderedImageSource::UserInput,
+            anchor: None,
+        });
 
     // Auto-hide bookkeeping is now a no-op for images.
     assert!(!app.update_pinned_images_auto_hide());
@@ -908,7 +1004,7 @@ fn test_images_do_not_drive_side_panel_visibility() {
 }
 
 #[test]
-fn test_remote_alt_m_toggles_side_panel_visibility() {
+fn test_remote_alt_m_cycles_side_panel_split_fullscreen_hidden() {
     let mut app = create_test_app();
     app.side_panel = test_side_panel_snapshot("plan", "Plan");
     app.last_side_panel_focus_id = Some("plan".to_string());
@@ -918,8 +1014,19 @@ fn test_remote_alt_m_toggles_side_panel_visibility() {
 
     rt.block_on(app.handle_remote_key(KeyCode::Char('m'), KeyModifiers::ALT, &mut remote))
         .unwrap();
+    assert!(app.side_panel_fullscreen);
+    assert_eq!(
+        app.status_notice(),
+        Some("Side panel: Plan (fullscreen)".to_string())
+    );
+
+    rt.block_on(app.handle_remote_key(KeyCode::Char('m'), KeyModifiers::ALT, &mut remote))
+        .unwrap();
     assert_eq!(app.side_panel.focused_page_id, None);
-    assert_eq!(app.status_notice(), Some("Side panel: OFF".to_string()));
+    assert_eq!(
+        app.status_notice(),
+        Some(crate::tui::ui::SIDE_PANEL_DISMISSED_HINT.to_string())
+    );
 
     rt.block_on(app.handle_remote_key(KeyCode::Char('m'), KeyModifiers::ALT, &mut remote))
         .unwrap();
@@ -1164,55 +1271,134 @@ fn test_ctrl_digit_side_panel_preset_in_app() {
 }
 
 #[test]
-fn test_chat_overscroll_reveals_status_line_then_rebounds() {
+fn renderer_publishes_the_prepared_frame_as_geometry() {
     let _lock = scroll_render_test_lock();
+    let (app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
+    render_and_snap(&app, &mut terminal);
 
-    let (mut app, mut terminal) = create_scroll_test_app(80, 14, 0, 36);
-
-    // Give the app some context so the overscroll line has a percentage to show.
-    app.context_info = crate::prompt::ContextInfo {
-        total_chars: 40_000,
-        ..Default::default()
-    };
-    app.context_limit = 200_000;
-
-    // Pinned to the bottom: no overscroll line yet. (The idle status line now
-    // renders its own short ▰▱ context bar, so the overscroll-specific
-    // affordance to assert on is the `(overscroll x.x)` countdown, not the
-    // glyphs alone.)
-    let pinned = render_and_snap(&app, &mut terminal);
-    assert!(!app.chat_overscroll_active(), "should start without overscroll");
-    assert!(
-        !pinned.contains("(overscroll"),
-        "overscroll countdown should be hidden while pinned: {pinned:?}"
+    // The retained frame *is* the published geometry: its total must agree with
+    // the scalar the rest of the code reads, and its section ranges must tile
+    // the wrapped row vector with no gaps so an anchor can index into it.
+    let frame = crate::tui::ui::last_chat_frame().expect("frame published after a render");
+    assert_eq!(
+        frame.total_wrapped_lines(),
+        crate::tui::ui::last_total_wrapped_lines()
     );
+    let mut next_start = 0;
+    for section in &frame.sections {
+        assert_eq!(
+            section.line_start, next_start,
+            "section ranges must be contiguous"
+        );
+        next_start += section.prepared.wrapped_lines.len();
+    }
+    assert_eq!(next_start, frame.total_wrapped_lines());
 
-    // Scroll down at the bottom => overscroll registered, line revealed.
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 10,
-        row: 5,
-        modifiers: KeyModifiers::empty(),
-    });
-    assert!(
-        app.chat_overscroll_active(),
-        "overscroll should be active after scrolling down at the bottom"
+    // A narrower window re-lays the frame out: same handle, new ranges.
+    let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+    render_and_snap(&app, &mut narrow);
+    let narrow_frame = crate::tui::ui::last_chat_frame().expect("frame published after a render");
+    assert_eq!(
+        narrow_frame.total_wrapped_lines(),
+        crate::tui::ui::last_total_wrapped_lines()
     );
-    let revealed = render_and_snap(&app, &mut terminal);
     assert!(
-        revealed.contains("(overscroll"),
-        "overscroll status line should show the countdown affordance: {revealed:?}"
-    );
-
-    // Scrolling up cancels the overscroll line immediately.
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: 10,
-        row: 5,
-        modifiers: KeyModifiers::empty(),
-    });
-    assert!(
-        !app.chat_overscroll_active(),
-        "scrolling up should cancel the overscroll line"
+        narrow_frame.total_wrapped_lines() > frame.total_wrapped_lines(),
+        "narrowing must wrap into more rows: {} vs {}",
+        narrow_frame.total_wrapped_lines(),
+        frame.total_wrapped_lines()
     );
 }
+
+#[test]
+fn retained_frame_row_matches_the_rendered_screen() {
+    // Integration check across the draw boundary: a consumer outside `draw`
+    // resolves a row index against the retained frame, so that row has to be
+    // what is actually rendered at the top of the chat viewport.
+    let _lock = scroll_render_test_lock();
+    let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
+    app.auto_scroll_paused = false;
+    render_and_snap(&app, &mut terminal);
+    app.scroll_up(20);
+    render_and_snap(&app, &mut terminal);
+
+    let scroll = crate::tui::ui::last_resolved_chat_scroll();
+    assert!(scroll > 0, "fixture must be scrolled into history");
+    let frame = crate::tui::ui::last_chat_frame().expect("frame published after a render");
+    let top_row = frame
+        .wrapped_plain_line(scroll)
+        .expect("resolved row is in range")
+        .trim()
+        .to_string();
+
+    let area = crate::tui::ui::last_layout_snapshot()
+        .expect("layout snapshot")
+        .messages_area;
+    let first_chat_line = buffer_to_text(&terminal)
+        .lines()
+        .skip(area.y as usize)
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    assert!(!top_row.is_empty(), "frame row must carry text");
+    assert_eq!(
+        first_chat_line, top_row,
+        "the retained frame's row must be the line rendered at the top of the viewport"
+    );
+}
+
+/// Real App: the session status line is always pinned as the last row, with
+/// a pink model, and scrolling (up or down, at the bottom or not) never hides
+/// it or shows an elastic countdown.
+#[test]
+fn status_line_is_always_pinned_with_pink_model_on_real_app() {
+    let _lock = scroll_render_test_lock();
+    for width in [120u16, 60] {
+        let (mut app, mut terminal) = create_scroll_test_app(width, 30, 0, 36);
+        let pink = ratatui::style::Color::Rgb(255, 135, 200);
+        let last_row_pink_cells = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>| {
+            let buf = terminal.backend().buffer();
+            let y = buf.area.height - 1;
+            (0..buf.area.width)
+                .filter(|&x| buf[(x, y)].fg == pink && buf[(x, y)].symbol().trim() != "")
+                .count()
+        };
+
+        let at_rest = render_and_snap(&app, &mut terminal);
+        assert!(!at_rest.contains("(overscroll"), "w={width}: {at_rest}");
+        assert!(
+            last_row_pink_cells(&terminal) >= 3,
+            "pinned pink model at rest (w={width}): {at_rest}"
+        );
+
+        for kind in [
+            MouseEventKind::ScrollDown,
+            MouseEventKind::ScrollUp,
+            MouseEventKind::ScrollDown,
+        ] {
+            app.handle_mouse_event(MouseEvent {
+                kind,
+                column: 10,
+                row: 5,
+                modifiers: KeyModifiers::empty(),
+            });
+            let frame = render_and_snap(&app, &mut terminal);
+            assert!(!frame.contains("(overscroll"), "w={width}: {frame}");
+            assert!(
+                last_row_pink_cells(&terminal) >= 3,
+                "status line stays pinned after {kind:?} (w={width}): {frame}"
+            );
+        }
+    }
+}
+
+/// Real App: files the agent edited through transcript tool calls (relative
+/// and absolute, edit and apply_patch) resolve against the session working
+/// directory and are the ones the Changes widget marks.
+#[cfg(test)]
+#[path = "part_01/git_widgets.rs"]
+mod git_widgets;
+#[path = "part_01/status_notice.rs"]
+mod status_notice;

@@ -54,8 +54,7 @@ impl AuthTestTarget {
     #[allow(deprecated)]
     fn from_provider_choice(choice: &super::provider_init::ProviderChoice) -> Option<Self> {
         match choice {
-            super::provider_init::ProviderChoice::Claude
-            | super::provider_init::ProviderChoice::ClaudeSubprocess => Some(Self::Claude),
+            super::provider_init::ProviderChoice::Claude => Some(Self::Claude),
             super::provider_init::ProviderChoice::Openai => Some(Self::Openai),
             super::provider_init::ProviderChoice::Gemini => Some(Self::Gemini),
             super::provider_init::ProviderChoice::Antigravity => Some(Self::Antigravity),
@@ -107,17 +106,10 @@ impl AuthTestTarget {
                     .display()
                     .to_string(),
             ]),
-            Self::Antigravity => Ok(vec![
-                crate::auth::antigravity::tokens_path()?
-                    .display()
-                    .to_string(),
-                crate::storage::user_home_path(".local/share/opencode/auth.json")?
-                    .display()
-                    .to_string(),
-                crate::storage::user_home_path(".pi/agent/auth.json")?
-                    .display()
-                    .to_string(),
-            ]),
+            Self::Antigravity => Ok(crate::auth::antigravity::official_cli_path()
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect()),
             Self::Google => Ok(vec![
                 crate::auth::google::credentials_path()?
                     .display()
@@ -142,7 +134,7 @@ impl AuthTestTarget {
                     .to_string(),
             ]),
             Self::Cursor => Ok(vec![
-                dirs::config_dir()
+                jcode_env::config_dir()
                     .ok_or_else(|| anyhow::anyhow!("No config directory found"))?
                     .join("jcode")
                     .join("cursor.env")

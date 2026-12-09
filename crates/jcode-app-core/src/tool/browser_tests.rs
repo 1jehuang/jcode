@@ -1,4 +1,165 @@
+#![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
+
+#[test]
+fn open_defaults_to_new_tab_unless_targeted_or_explicitly_reused() {
+    for (tab_id, new_tab, expected) in [
+        (None, None, true),
+        (Some(7), None, false),
+        (None, Some(false), false),
+        (Some(7), Some(true), true),
+    ] {
+        let input = BrowserInput {
+            action: "open".into(),
+            url: Some("https://example.com".into()),
+            tab_id,
+            new_tab,
+            ..Default::default()
+        };
+        let (_, params, _) = bridge_request("open", &input).unwrap();
+        assert_eq!(params["newTab"], expected);
+    }
+}
+
+#[test]
+fn fresh_handoff_replaces_stale_tab_window_and_frame() {
+    let mut input = BrowserInput {
+        tab_id: Some(7),
+        window_id: Some(8),
+        frame_id: Some(9),
+        all_frames: Some(true),
+        new_tab: Some(true),
+        ..Default::default()
+    };
+    bind_created_handoff_tab(&mut input, Some(&json!({"tabId": 42, "windowId": 43}))).unwrap();
+    assert_eq!(input.tab_id, Some(42));
+    assert_eq!(input.window_id, Some(43));
+    assert_eq!(input.frame_id, Some(0));
+    assert_eq!(input.all_frames, Some(false));
+    assert_eq!(input.new_tab, Some(false));
+}
+
+#[test]
+fn fresh_handoff_never_falls_back_to_old_tab_on_invalid_response() {
+    for result in [None, Some(json!({})), Some(json!({"tabId": "42"}))] {
+        let mut input = BrowserInput {
+            tab_id: Some(7),
+            ..Default::default()
+        };
+        assert!(bind_created_handoff_tab(&mut input, result.as_ref()).is_err());
+    }
+}
+
+struct FreshTabProvider;
+
+#[async_trait]
+impl BrowserProvider for FreshTabProvider {
+    fn id(&self) -> &'static str {
+        "test"
+    }
+    fn supported_browsers(&self) -> &'static [&'static str] {
+        &["auto"]
+    }
+    async fn status(&self, _: &ToolContext) -> Result<ToolOutput> {
+        unreachable!()
+    }
+    async fn setup(&self) -> Result<ToolOutput> {
+        unreachable!()
+    }
+    async fn ensure_ready(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+    async fn execute(
+        &self,
+        action: &str,
+        input: &BrowserInput,
+        _: &ToolContext,
+    ) -> Result<ToolOutput> {
+        assert_eq!(action, "new_tab");
+        assert_eq!(input.url.as_deref(), Some("https://example.com"));
+        assert_eq!(input.tab_id, None);
+        assert_eq!(input.frame_id, None);
+        Ok(ToolOutput::new("created").with_metadata(json!({"tabId": 42, "windowId": 43})))
+    }
+}
+
+#[tokio::test]
+async fn handoff_creates_and_binds_fresh_tab_in_one_call() {
+    let ctx = ToolContext {
+        session_id: "fresh-tab-test".into(),
+        message_id: "m".into(),
+        tool_call_id: "t".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    };
+    for (tab_id, new_tab, expected) in [
+        (Some(7), Some(true), 42),
+        (None, None, 42),
+        (Some(7), None, 7),
+    ] {
+        let mut input = BrowserInput {
+            action: "handoff".into(),
+            goal: Some("Read the page".into()),
+            url: Some("https://example.com".into()),
+            tab_id,
+            new_tab,
+            frame_id: Some(9),
+            ..Default::default()
+        };
+        prepare_handoff_tab(&FreshTabProvider, &mut input, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(input.tab_id, Some(expected));
+    }
+    let mut invalid = BrowserInput {
+        new_tab: Some(true),
+        ..Default::default()
+    };
+    assert!(
+        prepare_handoff_tab(&FreshTabProvider, &mut invalid, &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        recover_slow_navigation(
+            &json!({"newTab": true, "tabId": 7, "url": "https://example.com"}),
+            None,
+            &ctx,
+        )
+        .await
+        .is_none()
+    );
+}
+
+#[test]
+fn best_effort_bridge_diagnostics_never_persist_page_payloads() {
+    let secret = "https://private.example/?token=secret-token page text and script contents";
+    let bridge = anyhow::anyhow!(secret.to_string()).context("getContent failed");
+    let transport = anyhow::Error::new(std::io::Error::other(secret))
+        .context(format!("getActiveTab failed: {secret}"));
+    let json = anyhow::Error::new(
+        serde_json::from_str::<Value>("not json with secret-token").unwrap_err(),
+    )
+    .context(secret);
+    for error in [bridge, transport, json] {
+        let diagnostic = browser_error_diagnostic(&error);
+        assert!(!diagnostic.contains("secret-token"), "{diagnostic}");
+        assert!(!diagnostic.contains("private.example"), "{diagnostic}");
+        assert!(!diagnostic.contains("page text"), "{diagnostic}");
+        assert!(!diagnostic.contains("script contents"), "{diagnostic}");
+        assert!(diagnostic.contains("failure") || diagnostic.contains("failed"));
+    }
+}
+
+#[cfg(unix)]
+#[path = "browser_session_tests.rs"]
+mod browser_session_tests;
+
+#[cfg(unix)]
+#[path = "browser_user_browser_tests.rs"]
+mod browser_user_browser_tests;
 
 #[test]
 fn press_script_uses_selector_when_present() {
@@ -45,6 +206,7 @@ fn snapshot_maps_to_annotated_get_content() {
         path: None,
         fields: None,
         scroll_to: None,
+        ..Default::default()
     };
 
     let (action, params, _) = bridge_request("snapshot", &input).unwrap();
@@ -87,6 +249,7 @@ fn eval_maps_script_and_page_world() {
         path: None,
         fields: None,
         scroll_to: None,
+        ..Default::default()
     };
 
     let (action, params, _) = bridge_request("eval", &input).unwrap();
@@ -127,12 +290,32 @@ fn interactables_maps_to_bridge_action() {
         path: None,
         fields: None,
         scroll_to: None,
+        ..Default::default()
     };
 
     let (action, params, _) = bridge_request("interactables", &input).unwrap();
     assert_eq!(action, "getInteractables");
     assert_eq!(params["tabId"], 9);
     assert_eq!(params["selector"], "main");
+}
+
+#[test]
+fn model_definition_size_budget() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let _disabled = HandoffEnvGuard::set("JCODE_BROWSER_HANDOFF_DISABLED", "1");
+    let tool = BrowserTool::new();
+    let definition = json!({
+        "name": tool.name(),
+        "description": tool.description(),
+        "parameters": tool.parameters_schema(),
+    })
+    .to_string();
+    println!("BROWSER_DEFINITION={definition}");
+    assert!(
+        definition.len() < 1_400,
+        "browser definition: {} bytes",
+        definition.len()
+    );
 }
 
 #[test]
@@ -149,17 +332,14 @@ fn schema_exposes_advanced_browser_fields() {
     assert!(props.contains_key("frame_id"));
     assert!(props.contains_key("selector"));
     assert!(props.contains_key("text"));
-    assert!(props.contains_key("contains"));
     assert!(props.contains_key("script"));
     assert!(props.contains_key("key"));
     assert!(props.contains_key("x"));
     assert!(props.contains_key("y"));
-    assert!(props.contains_key("format"));
     assert!(props.contains_key("wait"));
     assert!(props.contains_key("new_tab"));
     assert!(props.contains_key("timeout_ms"));
     assert!(props.contains_key("path"));
-    assert!(props.contains_key("fields"));
     assert!(props.contains_key("provider_action"));
     assert!(props.contains_key("params"));
     assert!(props.contains_key("all_frames"));
@@ -167,26 +347,88 @@ fn schema_exposes_advanced_browser_fields() {
     assert!(props.contains_key("clear"));
     assert!(props.contains_key("submit"));
     assert!(props.contains_key("page_world"));
-    assert!(props.contains_key("position"));
-    assert!(props.contains_key("behavior"));
-    assert!(props.contains_key("scroll_to"));
+    for field in [
+        "contains",
+        "format",
+        "fields",
+        "position",
+        "behavior",
+        "scroll_to",
+    ] {
+        assert!(!props.contains_key(field), "redundant field: {field}");
+    }
+    let actions = props["action"]["enum"].as_array().unwrap();
+    for action in [
+        "get_content",
+        "interactables",
+        "fill_form",
+        "select",
+        "wait",
+        "scroll",
+    ] {
+        assert!(
+            !actions.contains(&json!(action)),
+            "redundant action: {action}"
+        );
+    }
+    for action in [
+        "eval",
+        "snapshot",
+        "click",
+        "type",
+        "press",
+        "upload",
+        "screenshot",
+    ] {
+        assert!(actions.contains(&json!(action)), "missing action: {action}");
+    }
 }
 
 #[test]
-fn resolve_provider_accepts_auto_and_firefox() {
-    assert!(resolve_provider(Some("auto")).is_ok());
-    assert!(resolve_provider(Some("firefox")).is_ok());
+fn resolve_provider_accepts_every_supported_browser() {
+    for browser in [
+        "auto", "firefox", "chrome", "chromium", "edge", "brave", "safari",
+    ] {
+        assert!(resolve_provider(Some(browser)).is_ok(), "{browser}");
+    }
 }
 
 #[test]
-fn resolve_provider_rejects_unsupported_browser() {
-    let err = resolve_provider(Some("chrome"))
+fn resolve_provider_rejects_unknown_browser() {
+    let err = resolve_provider(Some("netscape"))
         .err()
-        .expect("chrome should not resolve yet");
+        .expect("unknown browsers must not resolve");
+    assert!(err.to_string().contains("Unknown browser 'netscape'"));
+}
+
+#[test]
+fn explicit_browser_request_refuses_a_different_connected_browser() {
+    let status = jcode_base::browser::BrowserStatus {
+        backend: "firefox_agent_bridge",
+        browser: "chrome",
+        detected_via: "requested explicitly",
+        connected_browser: Some("firefox".into()),
+        setup_complete: true,
+        binary_installed: true,
+        responding: true,
+        compatible: true,
+        missing_actions: vec![],
+        ready: true,
+    };
+    let err = ready_in_requested_browser(&status, BrowserKind::Chrome, true)
+        .expect_err("explicit chrome must not silently drive firefox");
     assert!(
         err.to_string()
-            .contains("not wired into the built-in browser tool")
+            .contains("connected to Firefox, not Google Chrome")
     );
+    // Auto mode drives whichever browser owns the bridge.
+    assert!(ready_in_requested_browser(&status, BrowserKind::Chrome, false).is_ok());
+    // Chromium-family browsers share one extension build.
+    let edge = jcode_base::browser::BrowserStatus {
+        connected_browser: Some("edge".into()),
+        ..status
+    };
+    assert!(ready_in_requested_browser(&edge, BrowserKind::Chrome, true).is_ok());
 }
 
 #[test]
@@ -211,8 +453,39 @@ fn prepend_setup_message_preserves_images_and_metadata() {
 fn description_tells_models_to_check_status_before_setup() {
     let tool = BrowserTool::new();
     let description = tool.description();
-    assert!(description.contains("action='status'"));
+    assert!(description.contains("Check status first"));
     assert!(description.contains("setup only if not ready"));
+}
+
+#[test]
+fn hidden_dom_helpers_remain_compatible_with_existing_callers() {
+    for (input, expected) in [
+        (
+            json!({"action":"get_content", "format":"title"}),
+            "getContent",
+        ),
+        (json!({"action":"interactables"}), "getInteractables"),
+        (
+            json!({"action":"fill_form", "fields":[{"selector":"#name", "value":"test"}]}),
+            "fillForm",
+        ),
+        (
+            json!({"action":"select", "selector":"#choice", "text":"one"}),
+            "fillForm",
+        ),
+        (
+            json!({"action":"wait", "contains":"ready", "timeout_ms":100}),
+            "waitFor",
+        ),
+        (
+            json!({"action":"scroll", "scroll_to":{"y":100}, "behavior":"instant"}),
+            "scroll",
+        ),
+    ] {
+        let input: BrowserInput = serde_json::from_value(input).unwrap();
+        let (action, _, _) = bridge_request(&input.action, &input).unwrap();
+        assert_eq!(action, expected, "{}", input.action);
+    }
 }
 
 #[cfg(unix)]
@@ -221,12 +494,14 @@ async fn readiness_does_not_trust_a_stale_setup_marker() {
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = jcode_base::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_autolaunch = std::env::var_os("JCODE_BROWSER_AUTOLAUNCH");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_autolaunch = jcode_env::var_os("JCODE_BROWSER_AUTOLAUNCH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
-    // Keep the test hermetic: never launch a real Firefox from here.
+    let prev_auto_update = jcode_env::var_os("JCODE_BROWSER_AUTO_UPDATE");
+    // Keep the test hermetic: never launch a real Firefox or query GitHub.
     jcode_base::env::set_var("JCODE_BROWSER_AUTOLAUNCH", "0");
+    jcode_base::env::set_var("JCODE_BROWSER_AUTO_UPDATE", "0");
 
     let browser_dir = temp.path().join("browser");
     std::fs::create_dir_all(&browser_dir).expect("create browser dir");
@@ -240,7 +515,9 @@ async fn readiness_does_not_trust_a_stale_setup_marker() {
     std::fs::write(browser_dir.join("firefox-agent-bridge-host"), "host").expect("write fake host");
     std::fs::write(browser_dir.join(".setup-complete"), "complete").expect("write setup marker");
 
-    let error = ensure_firefox_ready()
+    // Pin the target so the test does not depend on this machine's browsers.
+    let target = jcode_base::browser::resolve_target_browser(Some("firefox")).expect("firefox");
+    let error = ensure_firefox_ready(&target, false)
         .await
         .expect_err("stale setup marker must not bypass live readiness");
     let message = error.to_string();
@@ -261,4 +538,164 @@ async fn readiness_does_not_trust_a_stale_setup_marker() {
     } else {
         jcode_base::env::remove_var("JCODE_BROWSER_AUTOLAUNCH");
     }
+    match prev_auto_update {
+        Some(v) => jcode_base::env::set_var("JCODE_BROWSER_AUTO_UPDATE", v),
+        None => jcode_base::env::remove_var("JCODE_BROWSER_AUTO_UPDATE"),
+    }
 }
+
+#[test]
+fn ordinary_click_preserves_existing_bridge_dispatch() {
+    let input = BrowserInput {
+        action: "click".into(),
+        selector: Some("#next".into()),
+        ..Default::default()
+    };
+    let (_, params, _) = bridge_request("click", &input).unwrap();
+    assert!(params.get("dispatchEvents").is_none());
+}
+
+pub(super) struct HandoffEnvGuard(&'static str, Option<std::ffi::OsString>);
+
+impl HandoffEnvGuard {
+    pub(super) fn set(key: &'static str, value: &str) -> Self {
+        let previous = jcode_env::var_os(key);
+        jcode_base::env::set_var(key, value);
+        Self(key, previous)
+    }
+}
+
+impl Drop for HandoffEnvGuard {
+    fn drop(&mut self) {
+        match &self.1 {
+            Some(value) => jcode_base::env::set_var(self.0, value),
+            None => jcode_base::env::remove_var(self.0),
+        }
+    }
+}
+
+#[test]
+fn handoff_schema_keeps_eval_primary_and_bounds_inputs() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let _enabled = HandoffEnvGuard::set("JCODE_BROWSER_HANDOFF", "1");
+    let _disabled = HandoffEnvGuard::set("JCODE_BROWSER_HANDOFF_DISABLED", "0");
+    let tool = BrowserTool::new();
+    assert!(
+        tool.description()
+            .contains("Use eval as the primary interaction method")
+    );
+    let schema = tool.parameters_schema();
+    assert!(schema["properties"]["action"].get("description").is_none());
+    assert_eq!(schema["properties"]["max_steps"]["default"], 40);
+    assert_eq!(schema["properties"]["max_steps"]["maximum"], 100);
+    assert_eq!(schema["properties"]["confidence_threshold"]["default"], 0.8);
+    for key in ["goal", "context", "candidates", "text_values"] {
+        assert!(schema["properties"].get(key).is_some());
+    }
+}
+
+#[tokio::test]
+async fn handoff_disabled_switch_removes_schema_and_rejects_execution_before_provider_setup() {
+    const KEY: &str = "JCODE_BROWSER_HANDOFF_DISABLED";
+    struct RestoreEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => jcode_base::env::set_var(KEY, value),
+                None => jcode_base::env::remove_var(KEY),
+            }
+        }
+    }
+
+    let _guard = jcode_base::storage::lock_test_env();
+    let _restore = RestoreEnv(jcode_env::var_os(KEY));
+    let _enabled = HandoffEnvGuard::set("JCODE_BROWSER_HANDOFF", "1");
+    let tool = BrowserTool::new();
+    for (enabled, value) in [
+        ("0", None),
+        ("false", Some("0")),
+        ("1", None),
+        ("true", Some("0")),
+        ("1", Some("1")),
+    ] {
+        jcode_base::env::set_var("JCODE_BROWSER_HANDOFF", enabled);
+        match value {
+            Some(value) => jcode_base::env::set_var(KEY, value),
+            None => jcode_base::env::remove_var(KEY),
+        }
+        let disabled = value == Some("1") || matches!(enabled, "0" | "false");
+        assert_eq!(browser_handoff_disabled(), disabled);
+        let schema = tool.parameters_schema();
+        let properties = &schema["properties"];
+        let actions = properties["action"]["enum"].as_array().unwrap();
+        assert_eq!(actions.contains(&json!("handoff")), !disabled);
+        for action in ["status", "setup", "open", "click", "eval"] {
+            assert!(actions.contains(&json!(action)));
+        }
+        for key in [
+            "goal",
+            "context",
+            "max_steps",
+            "confidence_threshold",
+            "text_values",
+            "candidates",
+        ] {
+            assert_eq!(properties.get(key).is_some(), !disabled, "{key}");
+        }
+        assert!(tool.description().contains("Use eval"));
+        assert_eq!(tool.description().contains("handoff"), !disabled);
+        assert!(!schema.to_string().to_lowercase().contains("disabled"));
+        for action in [
+            "get_content",
+            "interactables",
+            "fill_form",
+            "select",
+            "wait",
+            "scroll",
+        ] {
+            assert!(!actions.contains(&json!(action)), "{action}");
+        }
+        let ctx = ToolContext {
+            session_id: "browser-disable-test".into(),
+            message_id: "m".into(),
+            tool_call_id: "t".into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: super::super::ToolExecutionMode::Direct,
+        };
+        // An unknown browser makes the enabled branch hermetic. In the
+        // disabled branch the guard must fire before even resolving a provider.
+        let err = tool
+            .execute(json!({"action":"handoff", "browser":"netscape"}), ctx)
+            .await
+            .expect_err("request must fail without browser side effects");
+        if disabled {
+            assert!(err.to_string().contains("JCODE_BROWSER_HANDOFF_DISABLED=1"));
+        } else {
+            assert!(err.to_string().contains("Unknown browser 'netscape'"));
+        }
+    }
+}
+
+#[test]
+fn nested_scroll_uses_container_delta_without_escaping_scope() {
+    let input: BrowserInput = serde_json::from_value(json!({
+        "action":"scroll","selector":"#sections","y":600,"tab_id":7,"frame_id":0,"all_frames":false
+    }))
+    .unwrap();
+    let (action, params, _) = bridge_request("scroll", &input).unwrap();
+    assert_eq!(action, "evaluate");
+    assert_eq!(params["tabId"], 7);
+    assert_eq!(params["frameId"], 0);
+    assert_eq!(params["allFrames"], false);
+    let script = params["script"].as_str().unwrap();
+    assert!(script.contains("element.scrollBy"));
+    assert!(script.contains("top:600"));
+    assert!(script.contains("return {scrolled:true"));
+}
+
+// #1743 live acceptance (ignored by default; see the module docs).
+#[cfg(unix)]
+#[path = "browser_live_1743_tests.rs"]
+mod browser_live_1743_tests;

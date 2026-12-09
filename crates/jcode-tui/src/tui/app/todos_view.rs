@@ -12,7 +12,114 @@ const TODOS_VIEW_TITLE: &str = "Todos";
 /// Display-message role used by the inline chat todo card.
 const TODO_CARD_ROLE: &str = "todos";
 
+#[path = "todos_remote_cache.rs"]
+pub(super) mod remote_cache;
+
 impl App {
+    fn current_todo_state(
+        &self,
+    ) -> std::sync::Arc<(
+        Vec<TodoItem>,
+        crate::todo::TodoPlan,
+        Vec<crate::todo::TodoGoal>,
+    )> {
+        // A session-bound remote snapshot can arrive before History. SSH still
+        // never reads local todo files, including for the requested resume id.
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            let payload = self
+                .remote_todos_payload
+                .as_ref()
+                .filter(|(id, _)| Some(id.as_str()) == session_id)
+                .map(|(_, payload)| payload.as_str());
+            return remote_cache::load(&self.remote_todos_cache, payload);
+        }
+        std::sync::Arc::new((
+            load_current_session_todos(session_id),
+            load_current_session_plan(session_id),
+            load_current_session_goals(session_id),
+        ))
+    }
+
+    pub(super) fn remote_todos_refresh_due(&mut self) -> bool {
+        // Any client that renders from a server snapshot must keep polling it.
+        // A local resume seeds `remote_todos_payload` before History, and from
+        // then on `current_todo_state` ignores disk. Without polling, the card
+        // froze at the resume snapshot while the stored plan kept advancing.
+        if !(crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some())
+            || !(self.todos_view_enabled
+                || self.latest_todo_card_index().is_some()
+                || crate::config::config().display.pin_todos)
+            || self
+                .remote_todos_requested_at
+                .is_some_and(|at| at.elapsed() < self.remote_todos_poll_interval())
+        {
+            return false;
+        }
+        self.remote_todos_requested_at = Some(Instant::now());
+        true
+    }
+
+    /// Todos only change while a turn runs (the todo tool) or through an
+    /// explicit command, both of which clear `remote_todos_requested_at` for an
+    /// immediate refresh. An idle session therefore needs only a slow safety
+    /// poll: a 2s poll from every open window kept the shared server and each
+    /// client waking for nothing.
+    ///
+    /// The fast poll during a turn exists to show changes made by something
+    /// other than this session's own todo tool, such as a swarm worker. Nobody
+    /// sees that in an unfocused window, and gaining focus refreshes at once,
+    /// so a background turn polls slowly too.
+    fn remote_todos_poll_interval(&self) -> std::time::Duration {
+        // A server that pushes every change needs no poll at all. A request
+        // is still sent when `remote_todos_requested_at` is cleared (focus,
+        // the todo tool, attach), and this long interval only catches a push
+        // that was somehow lost.
+        if self.remote_todos_pushed {
+            return std::time::Duration::from_secs(600);
+        }
+        if self.is_processing() && self.client_focused {
+            std::time::Duration::from_secs(2)
+        } else {
+            std::time::Duration::from_secs(30)
+        }
+    }
+
+    /// Ask for a fresh remote todo snapshot on the next tick.
+    pub(super) fn request_remote_todos_refresh_soon(&mut self) {
+        self.remote_todos_requested_at = None;
+    }
+
+    /// Store a server todo snapshot. Returns true when it differs from the one
+    /// already held, which is the only case that needs a repaint.
+    ///
+    /// The safety poll answers with the same snapshot nearly every time.
+    /// Treating each answer as a change cost a full frame per poll in every
+    /// open window: measured 2.4 such frames a second across the clients of
+    /// one machine, all repainting an unchanged todo list.
+    pub(super) fn receive_remote_todos(&mut self, session_id: String, payload: String) -> bool {
+        let expected = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if expected != Some(session_id.as_str()) {
+            return false;
+        }
+        if self
+            .remote_todos_payload
+            .as_ref()
+            .is_some_and(|(held_session, held)| *held_session == session_id && *held == payload)
+        {
+            return false;
+        }
+        self.remote_todos_payload = Some((session_id, payload));
+        self.refresh_todo_card_if_needed();
+        self.refresh_todos_view_now();
+        self.refresh_pinned_todos_now();
+        true
+    }
+
     pub(super) fn todos_view_enabled(&self) -> bool {
         self.todos_view_enabled
     }
@@ -41,12 +148,13 @@ impl App {
     /// transcript keeps at most one card so repeated toggles don't stack.
     pub(super) fn show_todo_card(&mut self) {
         let session_id = self.active_client_session_id().map(str::to_string);
-        let todos = load_current_session_todos(session_id.as_deref());
-        let goals = load_current_session_goals(session_id.as_deref());
-        let plan = load_current_session_plan(session_id.as_deref());
-        let content = todo_card_payload_json(&todos, &plan, &goals);
+        let state = self.current_todo_state();
+        let (todos, plan, goals) = &*state;
+        let tasks = self.todo_card_background_tasks(todos);
+        let content = with_background_tasks(todo_card_payload_json(todos, plan, goals), &tasks);
         self.todo_card_rendered_hash =
-            hash_todos_payload(session_id.as_deref(), &todos, &plan, &goals);
+            hash_todos_payload(session_id.as_deref(), todos, plan, goals)
+                ^ hash_background_tasks(&tasks);
 
         if let Some(idx) = self.latest_todo_card_index() {
             if idx + 1 == self.display_messages.len() {
@@ -66,15 +174,16 @@ impl App {
             return false;
         };
         let session_id = self.active_client_session_id().map(str::to_string);
-        let todos = load_current_session_todos(session_id.as_deref());
-        let goals = load_current_session_goals(session_id.as_deref());
-        let plan = load_current_session_plan(session_id.as_deref());
-        let next_hash = hash_todos_payload(session_id.as_deref(), &todos, &plan, &goals);
+        let state = self.current_todo_state();
+        let (todos, plan, goals) = &*state;
+        let tasks = self.todo_card_background_tasks(todos);
+        let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
+            ^ hash_background_tasks(&tasks);
         if next_hash == self.todo_card_rendered_hash {
             return false;
         }
         self.todo_card_rendered_hash = next_hash;
-        let content = todo_card_payload_json(&todos, &plan, &goals);
+        let content = with_background_tasks(todo_card_payload_json(todos, plan, goals), &tasks);
         self.replace_display_message_content(idx, content)
     }
 
@@ -82,6 +191,11 @@ impl App {
     /// (`display.pin_todos`). Returns true when the payload changed and the
     /// viewport should redraw. Disk reads are throttled to once per second.
     pub(super) fn refresh_pinned_todos_if_needed(&mut self) -> bool {
+        // Replay state comes exclusively from historical events or explicit
+        // snapshots. Today's file must never replace a historical pinned card.
+        if self.is_replay {
+            return false;
+        }
         if !crate::config::config().display.pin_todos {
             if self.pinned_todos_payload.is_some() {
                 self.pinned_todos_payload = None;
@@ -98,7 +212,8 @@ impl App {
         }
         self.pinned_todos_checked_at = Some(Instant::now());
         let session_id = self.active_client_session_id().map(str::to_string);
-        let todos = load_current_session_todos(session_id.as_deref());
+        let state = self.current_todo_state();
+        let (todos, plan, goals) = &*state;
         if todos.is_empty() {
             if self.pinned_todos_payload.is_some() {
                 self.pinned_todos_payload = None;
@@ -107,15 +222,94 @@ impl App {
             }
             return false;
         }
-        let goals = load_current_session_goals(session_id.as_deref());
-        let plan = load_current_session_plan(session_id.as_deref());
-        let next_hash = hash_todos_payload(session_id.as_deref(), &todos, &plan, &goals);
+        let agents = self.todo_card_agents(todos);
+        let tasks = self.todo_card_background_tasks(todos);
+        let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
+            ^ hash_todo_card_agents(&agents)
+            ^ hash_background_tasks(&tasks);
         if next_hash == self.pinned_todos_rendered_hash && self.pinned_todos_payload.is_some() {
             return false;
         }
         self.pinned_todos_rendered_hash = next_hash;
-        self.pinned_todos_payload = Some(todo_card_payload_json(&todos, &plan, &goals));
+        self.pinned_todos_payload = Some(with_background_tasks(
+            todo_card_payload_json_with_agents(todos, plan, goals, &agents),
+            &tasks,
+        ));
         true
+    }
+
+    pub(super) fn todo_card_background_tasks(
+        &self,
+        todos: &[TodoItem],
+    ) -> Vec<crate::tui::ui::TodoCardBackgroundTask> {
+        let mut tasks = Vec::new();
+        for todo in todos {
+            if !crate::todo::is_incomplete_todo(todo) {
+                continue;
+            }
+            for id in &todo.waiting_on {
+                if tasks
+                    .iter()
+                    .any(|task: &crate::tui::ui::TodoCardBackgroundTask| &task.task_id == id)
+                {
+                    continue;
+                }
+                if self.running_todo_await_dependency(id) {
+                    tasks.push(crate::tui::ui::TodoCardBackgroundTask {
+                        task_id: id.clone(),
+                        label: "Swarm await".into(),
+                        percent: None,
+                    });
+                    continue;
+                }
+                let Some(status) = self.running_todo_background_dependency(id) else {
+                    continue;
+                };
+                let row = self
+                    .background_task_rows_ref()
+                    .iter()
+                    .find(|row| &row.task_id == id);
+                tasks.push(crate::tui::ui::TodoCardBackgroundTask {
+                    task_id: id.clone(),
+                    label: row
+                        .map(|row| row.label.clone())
+                        .or(status.display_name)
+                        .unwrap_or(status.tool_name),
+                    percent: row
+                        .and_then(|row| row.percent)
+                        .or_else(|| status.progress.and_then(|progress| progress.percent)),
+                });
+            }
+        }
+        tasks
+    }
+
+    /// Swarm workers referenced by `assigned_to` on any todo, snapshotted from
+    /// the live member list the client already receives.
+    fn todo_card_agents(&self, todos: &[TodoItem]) -> Vec<crate::tui::ui::TodoCardAgent> {
+        if todos.iter().all(|todo| todo.assigned_to.is_none()) {
+            return Vec::new();
+        }
+        self.remote_swarm_members
+            .iter()
+            .map(|member| {
+                let mut agent = crate::tui::ui::TodoCardAgent::from_member(member);
+                agent.shortcut = self.swarm_agent_shortcut_digit(&member.session_id);
+                if jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    && let Some(received_at) = self.remote_swarm_members_received_at
+                {
+                    advance_todo_agent_elapsed(&mut agent, received_at.elapsed());
+                }
+                agent
+            })
+            .filter(|agent| {
+                todos.iter().any(|todo| {
+                    todo.assigned_to.as_deref().is_some_and(|assigned| {
+                        assigned == agent.session_id || agent.name.as_deref() == Some(assigned)
+                    })
+                })
+            })
+            .collect()
     }
 
     /// The pinned-band renderer that reads this is landing separately, so the
@@ -133,6 +327,10 @@ impl App {
     }
 
     pub(super) fn set_todos_view_enabled(&mut self, enabled: bool, focus: bool) {
+        if enabled && focus {
+            self.side_panel_user_hidden = false;
+            self.side_panel_explicit_hidden = false;
+        }
         self.todos_view_enabled = enabled;
         if enabled {
             self.refresh_todos_view_cache(true);
@@ -225,15 +423,14 @@ impl App {
 
     fn refresh_todos_view_cache(&mut self, force: bool) -> bool {
         let session_id = self.active_client_session_id();
-        let todos = load_current_session_todos(session_id);
-        let goals = load_current_session_goals(session_id);
-        let plan = load_current_session_plan(session_id);
-        let next_hash = hash_todos_payload(session_id, &todos, &plan, &goals);
+        let state = self.current_todo_state();
+        let (todos, plan, goals) = &*state;
+        let next_hash = hash_todos_payload(session_id, todos, plan, goals);
         if !force && self.todos_view_rendered_hash == next_hash {
             return false;
         }
 
-        self.todos_view_markdown = build_todos_view_markdown(session_id, &todos, &plan, &goals);
+        self.todos_view_markdown = build_todos_view_markdown(session_id, todos, plan, goals);
         self.todos_view_updated_at_ms = now_ms();
         self.todos_view_rendered_hash = next_hash;
         true
@@ -245,6 +442,7 @@ impl App {
             title: TODOS_VIEW_TITLE.to_string(),
             file_path: "todos://current-session".to_string(),
             format: SidePanelPageFormat::Markdown,
+            pdf_data: None,
             source: SidePanelPageSource::Ephemeral,
             content: if self.todos_view_markdown.trim().is_empty() {
                 todos_view_placeholder_markdown()
@@ -274,9 +472,9 @@ pub(super) fn todos_view_status_message(app: &App) -> String {
 }
 
 pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
-    let arg = if trimmed == "/todo" {
+    let arg = if matches!(trimmed, "/todo" | "/todos") {
         ""
-    } else if let Some(rest) = trimmed.strip_prefix("/todos") {
+    } else if let Some(rest) = trimmed.strip_prefix("/todos ") {
         rest.trim()
     } else {
         return false;
@@ -362,11 +560,33 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
+/// Pinned-todo-band payload for any session, read from disk. Used by the
+/// `/resume` preview so it shows the same band as the live chat. `None` when the
+/// session has no todos.
+pub(crate) fn pinned_todos_payload_for_session(session_id: &str) -> Option<String> {
+    let todos = load_current_session_todos(Some(session_id));
+    if todos.is_empty() {
+        return None;
+    }
+    let goals = load_current_session_goals(Some(session_id));
+    let plan = load_current_session_plan(Some(session_id));
+    Some(todo_card_payload_json(&todos, &plan, &goals))
+}
+
 fn load_current_session_todos(session_id: Option<&str>) -> Vec<TodoItem> {
     let Some(session_id) = session_id else {
         return Vec::new();
     };
-    crate::todo::load_todos(session_id).unwrap_or_default()
+    visible_todos(crate::todo::load_todos(session_id).unwrap_or_else(|error| {
+        crate::logging::debug(&format!("Could not load current todos: {error}"));
+        Vec::new()
+    }))
+}
+
+// Project live lists without rewriting old snapshots or replay events.
+fn visible_todos(mut items: Vec<TodoItem>) -> Vec<TodoItem> {
+    items.retain(|item| !crate::todo::todo_status_is_cancelled(&item.status));
+    items
 }
 
 fn load_current_session_goals(session_id: Option<&str>) -> Vec<crate::todo::TodoGoal> {
@@ -388,19 +608,114 @@ fn todo_card_payload_json(
     plan: &crate::todo::TodoPlan,
     goals: &[crate::todo::TodoGoal],
 ) -> String {
-    serde_json::to_string(&serde_json::json!({
+    todo_card_payload_json_with_agents(todos, plan, goals, &[])
+}
+
+fn with_background_tasks(
+    content: String,
+    tasks: &[crate::tui::ui::TodoCardBackgroundTask],
+) -> String {
+    let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&content) else {
+        return content;
+    };
+    match serde_json::to_value(tasks) {
+        Ok(tasks) => payload["background_tasks"] = tasks,
+        Err(error) => {
+            crate::logging::warn(&format!("Cannot encode todo background tasks: {error}"));
+            return content;
+        }
+    }
+    payload.to_string()
+}
+
+fn hash_background_tasks(tasks: &[crate::tui::ui::TodoCardBackgroundTask]) -> u64 {
+    if tasks.is_empty() {
+        return 0;
+    }
+    let mut hasher = DefaultHasher::new();
+    match serde_json::to_string(tasks) {
+        Ok(serialized) => serialized.hash(&mut hasher),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot fingerprint todo background tasks: {error}"
+            ));
+            // Avoid mistaking a failed encoding for an empty task list.
+            tasks.len().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn todo_card_payload_json_with_agents(
+    todos: &[TodoItem],
+    plan: &crate::todo::TodoPlan,
+    goals: &[crate::todo::TodoGoal],
+    agents: &[crate::tui::ui::TodoCardAgent],
+) -> String {
+    let mut payload = serde_json::json!({
         "todos": todos,
         "plan": plan,
         "goals": goals,
-    }))
-    .unwrap_or_else(|_| r#"{"todos":[],"goals":[]}"#.to_string())
+    });
+    if !agents.is_empty() {
+        match serde_json::to_value(agents) {
+            Ok(agents) => payload["agents"] = agents,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot encode todo agents: {error}"));
+            }
+        }
+    }
+    serde_json::to_string(&payload).unwrap_or_else(|_| r#"{"todos":[],"goals":[]}"#.to_string())
+}
+
+fn advance_todo_agent_elapsed(
+    agent: &mut crate::tui::ui::TodoCardAgent,
+    elapsed: std::time::Duration,
+) {
+    if let Some(live) = &mut agent.live_status {
+        live.elapsed_ms = live
+            .elapsed_ms
+            .saturating_add(elapsed.as_millis().min(u64::MAX as u128) as u64);
+    }
+    for age in [
+        &mut agent.age_secs,
+        &mut agent.activity_age_secs,
+        &mut agent.wait_age_secs,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *age = age.saturating_add(elapsed.as_secs());
+    }
+}
+
+fn hash_todo_card_agents(agents: &[crate::tui::ui::TodoCardAgent]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for agent in agents {
+        agent.session_id.hash(&mut hasher);
+        agent.shortcut.hash(&mut hasher);
+        agent.status.hash(&mut hasher);
+        agent.activity.hash(&mut hasher);
+        agent.todo_statuses.hash(&mut hasher);
+        agent.wait_reason.hash(&mut hasher);
+        // The wire snapshot is small and includes every visible status field.
+        serde_json::to_string(&agent.live_status)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        // Hash every displayed age, including quiet activity and scoped waits.
+        for age in [agent.age_secs, agent.activity_age_secs, agent.wait_age_secs] {
+            age.map(|age| if age < 60 { age } else { age / 60 * 60 })
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn build_todos_view_markdown(
     _session_id: Option<&str>,
     todos: &[TodoItem],
     _plan: &crate::todo::TodoPlan,
-    _goals: &[crate::todo::TodoGoal],
+    goals: &[crate::todo::TodoGoal],
 ) -> String {
     if todos.is_empty() {
         return "# Todos\n\nNo todos saved yet for this session.\n".to_string();
@@ -439,6 +754,17 @@ fn build_todos_view_markdown(
             String::new()
         },
     );
+
+    for goal in goals {
+        let mut states = Vec::new();
+        if let Some(state) = goal.delivery_state {
+            states.push(format!("Delivery {}", state.as_str()));
+        }
+        if !states.is_empty() {
+            let group = goal.group.as_deref().unwrap_or("Goal");
+            markdown.push_str(&format!("\n{group}: {}\n", states.join(" · ")));
+        }
+    }
 
     let sections = [
         ("in_progress", "In progress"),
@@ -483,11 +809,25 @@ fn format_todo_compact_markdown(todo: &TodoItem) -> String {
         .filter(|group| !group.is_empty())
         .map(|group| format!(" _({group})_"))
         .unwrap_or_default();
+    let blocker_detail = if crate::todo::todo_requires_user_auth(todo) {
+        match todo.requires_user_auth.as_ref() {
+            Some(blocker) => format!("\n  ✋ **Needs your login**: {}\n", blocker.reason),
+            None => {
+                crate::logging::warn("Todo requires user authorization without a reason");
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
     format!(
-        "- {} {}{}\n",
-        status_badge(&todo.status, !todo.blocked_by.is_empty()),
-        todo.content,
-        group
+        "- {} {}{group}{blocker_detail}\n",
+        if crate::todo::todo_requires_user_auth(todo) {
+            "✋"
+        } else {
+            status_badge(&todo.status, !todo.blocked_by.is_empty())
+        },
+        todo.content
     )
 }
 
@@ -503,7 +843,7 @@ fn sorted_todos_for_status<'a>(todos: &'a [TodoItem], status: &str) -> Vec<&'a T
 }
 
 fn status_badge(status: &str, blocked: bool) -> &'static str {
-    if blocked && status != "completed" {
+    if blocked && !matches!(status, "completed" | "cancelled") {
         return "[blocked]";
     }
     match status {
@@ -536,10 +876,18 @@ fn hash_todos_payload(
         todo.status.hash(&mut hasher);
         todo.priority.hash(&mut hasher);
         todo.group.hash(&mut hasher);
+        todo.lane_after.hash(&mut hasher);
         todo.confidence.hash(&mut hasher);
         todo.completion_confidence.hash(&mut hasher);
         todo.blocked_by.hash(&mut hasher);
+        todo.requires_user_auth
+            .as_ref()
+            .map(|auth| &auth.reason)
+            .hash(&mut hasher);
+        todo.waiting_on.hash(&mut hasher);
+        todo.waiting_reason.hash(&mut hasher);
         todo.assigned_to.hash(&mut hasher);
+        todo.stage.hash(&mut hasher);
     }
     plan.user_intention.hash(&mut hasher);
     plan.understands_user_intent.hash(&mut hasher);
@@ -551,8 +899,10 @@ fn hash_todos_payload(
         goal.feedback_loop_coverage.hash(&mut hasher);
         goal.feedback_loop_traceability.hash(&mut hasher);
         goal.delivery_state.hash(&mut hasher);
+        goal.verification_state.hash(&mut hasher);
         goal.difficulty.hash(&mut hasher);
         goal.autonomy.hash(&mut hasher);
+        goal.cannot_complete.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -569,199 +919,5 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Plan-level intent used by the view tests.
-    fn plan() -> crate::todo::TodoPlan {
-        crate::todo::TodoPlan {
-            user_intention: Some("make navigation feel immediate".to_string()),
-            understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(96)),
-            ..Default::default()
-        }
-    }
-
-    fn todo(
-        id: &str,
-        content: &str,
-        status: &str,
-        priority: &str,
-        confidence: Option<u8>,
-        completion_confidence: Option<u8>,
-    ) -> TodoItem {
-        TodoItem {
-            id: id.to_string(),
-            content: content.to_string(),
-            status: status.to_string(),
-            priority: priority.to_string(),
-            group: None,
-            confidence: confidence.map(crate::todo::ConfidenceState::from_legacy_score),
-            completion_confidence: completion_confidence
-                .map(crate::todo::ConfidenceState::from_legacy_score),
-            confidence_history: Vec::new(),
-            blocked_by: Vec::new(),
-            assigned_to: None,
-        }
-    }
-
-    #[test]
-    fn todos_view_markdown_keeps_status_but_omits_internal_metadata() {
-        let todos = vec![
-            todo(
-                "todo-1",
-                "Validate confidence side panel",
-                "in_progress",
-                "high",
-                Some(80),
-                None,
-            ),
-            todo(
-                "todo-2",
-                "Finish completed item",
-                "completed",
-                "medium",
-                Some(70),
-                Some(95),
-            ),
-        ];
-
-        let markdown = build_todos_view_markdown(Some("session_test"), &todos, &plan(), &[]);
-
-        assert!(markdown.contains("**1/2 completed** (50%) · 1 doing · 0 pending"));
-        assert!(markdown.contains("- [doing] Validate confidence side panel"));
-        assert!(markdown.contains("- [done] Finish completed item"));
-        assert!(!markdown.contains("  - confidence:"));
-        assert!(!markdown.contains("completion confidence:"));
-        assert!(!markdown.contains("Session ID"));
-        assert!(markdown.contains("Use `/todos` for full details."));
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_confidence_changes() {
-        let mut todos = vec![todo(
-            "todo-1",
-            "Track confidence hash",
-            "pending",
-            "high",
-            Some(80),
-            None,
-        )];
-        let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
-        todos[0].confidence = Some(crate::todo::ConfidenceState::Validated);
-        let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
-
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn todos_view_markdown_is_bounded_and_keeps_group_context() {
-        let mut grouped_a = todo(
-            "g1",
-            "Cut frame allocs",
-            "in_progress",
-            "high",
-            Some(80),
-            None,
-        );
-        grouped_a.group = Some("optimize rendering".to_string());
-        let mut grouped_b = todo(
-            "g2",
-            "Batch draw calls",
-            "completed",
-            "medium",
-            Some(70),
-            Some(90),
-        );
-        grouped_b.group = Some("optimize rendering".to_string());
-        let mut other = todo("o1", "Fix scrollback", "pending", "low", Some(60), None);
-        other.group = Some("scrollback".to_string());
-        let ungrouped = todo("u1", "Misc cleanup", "pending", "low", Some(60), None);
-
-        let mut todos = vec![grouped_a, grouped_b, other, ungrouped];
-        for index in 0..8 {
-            todos.push(todo(
-                &format!("extra-{index}"),
-                &format!("Extra item {index}"),
-                "pending",
-                "low",
-                Some(60),
-                None,
-            ));
-        }
-        let markdown = build_todos_view_markdown(
-            Some("session_test"),
-            &todos,
-            &plan(),
-            &[crate::todo::TodoGoal {
-                group: Some("optimize rendering".to_string()),
-                closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(90)),
-                feedback_loop: Some(
-                    "run the frame benchmark and compare p95 frame time".to_string(),
-                ),
-                feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
-                feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-                delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(85)),
-                ..Default::default()
-            }],
-        );
-
-        assert!(markdown.contains("_(optimize rendering)_"), "{markdown}");
-        assert!(!markdown.contains("Feedback loop:"), "{markdown}");
-        assert!(markdown.contains("_… and 4 more._"), "{markdown}");
-        assert_eq!(markdown.matches("- [").count(), 8, "{markdown}");
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_group_changes() {
-        let mut todos = vec![todo("g", "Group hash", "pending", "high", Some(80), None)];
-        let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
-        todos[0].group = Some("rendering".to_string());
-        let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_goals_change() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(80), None)];
-        let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &[]);
-        let goals = vec![crate::todo::TodoGoal {
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(30)),
-            ..Default::default()
-        }];
-        let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &goals);
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_feedback_loop_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(80), None)];
-        let mut goals = vec![crate::todo::TodoGoal {
-            feedback_loop: Some("run test A".to_string()),
-            ..Default::default()
-        }];
-        let before = hash_todos_payload(Some("session_test"), &todos, &plan(), &goals);
-        goals[0].feedback_loop = Some("run test B".to_string());
-        let after = hash_todos_payload(Some("session_test"), &todos, &plan(), &goals);
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_user_intention_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(80), None)];
-        let mut current = plan();
-        let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
-        current.user_intention = Some("increase clarity".to_string());
-        let after = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn todos_view_hash_changes_when_intent_understanding_changes() {
-        let todos = vec![todo("g", "Goal hash", "pending", "high", Some(80), None)];
-        let mut current = plan();
-        let before = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
-        current.understands_user_intent = Some(crate::todo::IntentUnderstanding::Complete);
-        let after = hash_todos_payload(Some("session_test"), &todos, &current, &[]);
-        assert_ne!(before, after);
-    }
-}
+#[path = "todos_view_tests.rs"]
+mod tests;

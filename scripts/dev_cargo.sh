@@ -1,14 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-cd "$repo_root"
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 # `selfdev test` installs a shell-level `cargo` shim so raw `cargo test/check`
 # commands receive this wrapper's memory, linker, feature, and toolchain policy.
 # Exporting this recursion guard makes the final `cargo` invocation below bypass
 # that shim and resolve the real Cargo binary.
 export JCODE_IN_DEV_CARGO=1
+
+# Agent builds routinely saturate every core. At equal priority they starve
+# interactive UI threads (Jcode Desktop measured 100-260 ms input latency
+# during parallel test builds). Lower this build's priority once, inherited by
+# Cargo and every rustc child. Set JCODE_CARGO_NICE=0 to opt out.
+if [[ -z "${JCODE_CARGO_NICED:-}" ]]; then
+  export JCODE_CARGO_NICED=1
+  renice -n "${JCODE_CARGO_NICE:-10}" -p $$ >/dev/null 2>&1 || true
+fi
+
+# The exported BashTool shim survives `cd` and child shells. Do not redirect
+# Cargo back here when the caller has moved to a different checkout. Compare
+# physical paths so entering this checkout through a symlink still works.
+case "$(pwd -P)" in
+  "$repo_root"|"$repo_root"/*) cd "$repo_root" ;;
+  *) exec cargo "$@" ;;
+esac
+
+# Self-dev builds launched by the daemon may not carry JCODE_SESSION_ID.
+# Explicitly ask the installed justrust Cargo shim to apply hosted routing,
+# while preserving caller opt-outs and nested-run recursion protection.
+export JUSTRUST_CARGO_ROUTE="${JUSTRUST_CARGO_ROUTE:-1}"
 
 # shellcheck source=scripts/remote_config.sh
 source "$repo_root/scripts/remote_config.sh"
@@ -525,6 +546,24 @@ select_build_jobs() {
 # reintroduce per-build churn; the publish guard validates dirty builds via the
 # source fingerprint / mtime path instead of the embedded flag.
 export_git_build_metadata() {
+  # Hosted snapshots have no Git history. Describe against the package's base
+  # tag so build.rs can recover exactly the same commit offset remotely.
+  if [[ -z "${JCODE_BUILD_GIT_TAG+x}" ]] && command -v git >/dev/null 2>&1; then
+    local base_version description
+    base_version="$(awk '/^\[package\]/{package=1; next} /^\[/{package=0} package && /^version *=/{gsub(/"/, "", $3); print $3; exit}' "$repo_root/Cargo.toml")"
+    if [[ -n "$base_version" ]] && description="$(git -C "$repo_root" describe --tags --long --match "v${base_version}" HEAD 2>/dev/null)"; then
+      export JCODE_BUILD_GIT_TAG="$description"
+    fi
+  fi
+  # Hosted source snapshots do not include .git. Forward the history alongside
+  # the identity metadata so /changelog is populated in hosted self-dev builds.
+  # Preserve explicit caller overrides, including an intentionally empty one.
+  if [[ -z "${JCODE_BUILD_CHANGELOG_RAW+x}" ]] && command -v git >/dev/null 2>&1; then
+    local changelog
+    if changelog="$(git -C "$repo_root" log -700 --format='%h|%ct|%D|%s' 2>/dev/null)"; then
+      export JCODE_BUILD_CHANGELOG_RAW="$changelog"
+    fi
+  fi
   # Respect any value the caller already set (e.g. release/CI pipelines).
   if [[ -n "${JCODE_BUILD_GIT_HASH:-}" ]]; then
     git_meta_status="external:${JCODE_BUILD_GIT_HASH}"
@@ -586,115 +625,57 @@ maybe_configure_low_memory_selfdev() {
   log "using low-memory selfdev overrides (${selfdev_low_memory_status#enabled:})"
 }
 
-# Enable rustc's parallel front-end (`-Zthreads`) for iterative dev/selfdev/test
-# builds. The jcode monoliths (jcode-base/app-core/tui) are ~80% single-threaded
-# front-end (type-check + borrow-check + monomorphization collection); at
-# opt-level 0 that front-end, not codegen, dominates wall time. The parallel
-# front-end is a nightly-only `-Z` flag, so this is gated on a nightly toolchain
-# being available and only applies to the unoptimized iteration profiles.
+# Enable rustc's parallel front-end (`-Zthreads`) for the unoptimized
+# iteration profiles (dev/selfdev/test). The jcode monoliths spend most of an
+# opt-level 0 compile in the single-threaded front-end (type/borrow checking),
+# so extra front-end threads are the highest-leverage compile-time lever.
 #
-# Measured on this repo (Intel Ultra 7, 8 logical cores, selfdev profile):
-#   jcode-base clean recompile  25.3s -> 12.7s   (-Zthreads=4)
-#   base-edit full-chain rebuild  ~16s -> ~10s
-# Cranelift was tried too and was *slower* here (16.5s) because the bottleneck is
-# the front-end, not codegen, so we deliberately do not enable it.
+# Measured on a 16-thread Intel Core Ultra X9 388H, full re-check of one crate:
+#   jcode-base      29.3s -> 8.8s   (-Zthreads=8, +0.08 GiB RSS)
+#   jcode-app-core  25.7s -> 8.9s   (-Zthreads=8, +0.2 GiB RSS)
+#
+# This is applied through Cargo's RUSTC_WRAPPER
+# (scripts/rustc-parallel-frontend), not RUSTFLAGS or RUSTC_WORKSPACE_WRAPPER:
+#   - only local crates (sources outside CARGO_HOME) get the flag, so registry
+#     and git dependency artifacts are untouched;
+#   - RUSTC_WRAPPER is not hashed into crate metadata or fingerprints, so raw
+#     `cargo` (rust-analyzer, CI) and wrapped builds share the same artifacts;
+#   - it works on the stable toolchain (the wrapper sets RUSTC_BOOTSTRAP=1 for
+#     those rustc invocations only), so no nightly install is required;
+#   - optimized compiles (release/release-lto/publish) are passed through.
+# Keep it stable between builds: rustc's incremental cache is keyed on the
+# flags, so flipping it recompiles the affected crates once.
 #
 # Controls:
-#   JCODE_PARALLEL_FRONTEND=auto|0|1   (default auto)
-#   JCODE_FRONTEND_THREADS=<n>         (default 4; diminishing returns past 4)
-#   JCODE_DEV_TOOLCHAIN=<name>         (default: nightly when present)
+#   JCODE_PARALLEL_FRONTEND=auto|0     (default auto = on for dev/selfdev/test)
+#   JCODE_FRONTEND_THREADS=<n>         (default min(8, CPUs))
 parallel_frontend_status="disabled"
-parallel_frontend_toolchain=""
-
-dev_nightly_toolchain() {
-  # Prefer an explicit override, else a `+toolchain` already on the argv, else
-  # the first installed nightly toolchain.
-  if [[ -n "${JCODE_DEV_TOOLCHAIN:-}" ]]; then
-    printf '%s\n' "$JCODE_DEV_TOOLCHAIN"
-    return 0
-  fi
-  local tc
-  tc=$(rustup toolchain list 2>/dev/null | awk '/^nightly/ {print $1; exit}')
-  tc=${tc%% *}
-  [[ -n "$tc" ]] && printf '%s\n' "$tc"
-  return 0
-}
 
 configure_parallel_frontend() {
-  local requested="${JCODE_PARALLEL_FRONTEND:-auto}"
-  local forced="false"
-  case "$requested" in
-    0|false|no|off)
-      parallel_frontend_status="disabled-by-env"
-      return 0
-      ;;
-    1|true|yes|on|force) forced="true" ;;
-    auto) ;;
-    *)
-      parallel_frontend_status="disabled-bad-env:${requested}"
-      return 0
-      ;;
-  esac
-
-  # Only worth it for the unoptimized iteration profiles where the front-end is
-  # the bottleneck; release/release-lto keep their own (codegen-bound) path.
-  #
-  # By default (`auto`) we restrict to the `selfdev` profile: it builds into the
-  # isolated `target/selfdev` dir that only this script + `selfdev build` use, so
-  # adding `-Zthreads` to RUSTFLAGS (which changes cargo's unit fingerprint)
-  # cannot thrash rust-analyzer's `target/debug` cache. Forcing the flag on
-  # (`JCODE_PARALLEL_FRONTEND=1`) opts dev/test in too, accepting that potential
-  # cache contention.
   local profile
   profile=$(selected_profile "$@")
   case "$profile" in
-    selfdev) ;;
-    dev|test)
-      if [[ "$forced" != "true" ]]; then
-        parallel_frontend_status="skipped-profile-shared-target:${profile}"
-        return 0
-      fi
-      ;;
+    dev|selfdev|test) ;;
     *)
       parallel_frontend_status="skipped-profile:${profile}"
       return 0
       ;;
   esac
 
-  # If the caller already pinned a toolchain via `cargo +foo`, don't override it.
-  for arg in "$@"; do
-    case "$arg" in
-      +*)
-        parallel_frontend_status="skipped-explicit-toolchain:${arg}"
-        return 0
-        ;;
-    esac
-  done
-
-  command -v rustup >/dev/null 2>&1 || {
-    parallel_frontend_status="skipped-no-rustup"
-    return 0
-  }
-  local tc
-  tc=$(dev_nightly_toolchain)
-  if [[ -z "$tc" ]]; then
-    parallel_frontend_status="skipped-no-nightly"
-    return 0
-  fi
-  # Confirm the toolchain actually resolves (installed, not just configured).
-  if ! rustup run "$tc" rustc --version >/dev/null 2>&1; then
-    parallel_frontend_status="skipped-nightly-unavailable:${tc}"
+  if [[ -n "${RUSTC_WRAPPER:-}" ]]; then
+    parallel_frontend_status="skipped-external-rustc-wrapper:${RUSTC_WRAPPER}"
     return 0
   fi
 
-  local threads="${JCODE_FRONTEND_THREADS:-4}"
-  [[ "$threads" =~ ^[0-9]+$ && "$threads" -ge 1 ]] || threads=4
-
-  parallel_frontend_toolchain="$tc"
-  export RUSTUP_TOOLCHAIN="$tc"
-  append_rustflags "-Zthreads=${threads}"
-  parallel_frontend_status="enabled:${tc}:threads=${threads}"
-  log "using parallel rustc front-end (${tc}, -Zthreads=${threads})"
+  export RUSTC_WRAPPER="$repo_root/scripts/rustc-parallel-frontend"
+  case "${JCODE_PARALLEL_FRONTEND:-auto}" in
+    0|false|no|off)
+      parallel_frontend_status="disabled-by-env:wrapper-passthrough"
+      return 0
+      ;;
+  esac
+  parallel_frontend_status="enabled:rustc-wrapper:threads=${JCODE_FRONTEND_THREADS:-auto}"
+  log "using parallel rustc front-end for local crates (-Zthreads=${JCODE_FRONTEND_THREADS:-auto})"
 }
 
 configure_linux_linker() {
@@ -1023,6 +1004,31 @@ run_local_cargo() {
     return "$status"
   fi
 
+  if [[ "${JUSTRUST_REMOTE:-}" == "force" ]]; then
+    local attempt=1
+    local max_attempts=2
+    local err_file
+    err_file=$(mktemp "${TMPDIR:-/tmp}/jcode-dev-cargo-remote.XXXXXX")
+    while true; do
+      local status=0
+      cargo "${cargo_argv[@]}" 2> >(tee "$err_file" >&2) || status=$?
+      if [[ "$status" -eq 0 ]]; then
+        rm -f "$err_file"
+        return 0
+      fi
+      if [[ "$attempt" -lt "$max_attempts" ]] && grep -qE \
+        'did not acknowledge the sync|another connection changed the source mirror|Resolving timed out|cannot open an ssh session|connection to the remote machine was lost|rsync: connection unexpectedly closed' \
+        "$err_file" 2>/dev/null; then
+        log "transient hosted justrust error; retrying once (attempt $((attempt + 1))/$max_attempts)..."
+        attempt=$((attempt + 1))
+        sleep 2
+        continue
+      fi
+      rm -f "$err_file"
+      return "$status"
+    done
+  fi
+
   cargo "${cargo_argv[@]}"
 }
 
@@ -1111,6 +1117,18 @@ while IFS= read -r -d '' arg; do
 done < <(build_cargo_argv "$@")
 
 start_rust_action_log
+
+# Self-dev builds compile the whole jcode binary, which saturates every core
+# for minutes and drains a laptop battery. When `cargo` is the justrust proxy
+# and the caller has not picked a route, force them onto hosted build
+# machines; justrust brings the optimized binary back into target/selfdev.
+# Opt out with JUSTRUST_REMOTE=off JUSTRUST_LOCAL_REASON=<why>.
+if [[ -z "${JUSTRUST_REMOTE:-}" && "${cargo_argv[0]:-}" == "build" ]] \
+  && [[ " ${cargo_argv[*]} " == *" --profile selfdev "* || " ${cargo_argv[*]} " == *" --profile=selfdev "* ]] \
+  && command -v justrust >/dev/null 2>&1; then
+  export JUSTRUST_REMOTE=force JUSTRUST_REMOTE_REQUIRED=1
+  log "selfdev build: routing to hosted justrust (JUSTRUST_REMOTE=force)"
+fi
 
 if [[ "${JCODE_REMOTE_CARGO:-0}" == "1" ]]; then
   if remote_cargo_preflight; then

@@ -1,0 +1,542 @@
+//! Durable live-turn execution, crash recovery, and transcript persistence.
+
+use super::*;
+use anyhow::{Context, bail};
+
+#[cfg(test)]
+#[path = "turns_tests.rs"]
+mod tests;
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub(super) struct StoredTranscript {
+    pub(super) turns: Vec<StoredTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context: Option<TurnContext>,
+    /// The client's view omits tool rounds executed inside the gateway. Match
+    /// this baseline before extending authoritative native history next turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) relay_history: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredTurn {
+    pub(super) prompt: String,
+    pub(super) response: String,
+}
+
+fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
+    let rel = format!("sessions/{session_id}.json");
+    match ctx.store.read_scoped(&rel) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("decode stored transcript"),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(StoredTranscript::default())
+        }
+        Err(error) => Err(error).context("read stored transcript"),
+    }
+}
+
+fn store_checkpoint(ctx: &TenantContext, checkpoint: &TurnCheckpoint) -> Result<()> {
+    let rel = format!("sessions/{}.checkpoint.json", checkpoint.session_id);
+    ctx.store
+        .write_scoped(rel, &serde_json::to_vec(checkpoint)?)
+        .context("persist turn checkpoint")?;
+    Ok(())
+}
+
+fn store_result(
+    ctx: &TenantContext,
+    checkpoint: &TurnCheckpoint,
+    mut transcript: StoredTranscript,
+    result: TurnResult,
+) -> Result<super::session_usage::CompletedTurn> {
+    transcript.relay_history = checkpoint.context.as_ref().map(|context| {
+        let mut history = context.history.clone();
+        history.push(context.current_message.clone().unwrap_or_else(|| {
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": checkpoint.prompt}],
+            })
+        }));
+        history.push(serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": result.response}],
+        }));
+        history
+    });
+    transcript.context = result.context;
+    transcript.turns.push(StoredTurn {
+        prompt: checkpoint.prompt.clone(),
+        response: result.response,
+    });
+    let rel = format!("sessions/{}.json", checkpoint.session_id);
+    ctx.store
+        .write_scoped(rel, &serde_json::to_vec(&transcript)?)
+        .context("persist turn transcript")?;
+    // Only clear a checkpoint after the result is durable. A failed recovery
+    // must remain discoverable on the next startup rather than disappear.
+    store_checkpoint(
+        ctx,
+        &TurnCheckpoint {
+            in_flight: false,
+            updated_at_unix_s: now_unix_s(),
+            ..checkpoint.clone()
+        },
+    )?;
+    Ok(super::session_usage::CompletedTurn {
+        tenant: ctx.tenant_id.as_key().to_owned(),
+        session: checkpoint.session_id.clone(),
+        provider: checkpoint.provider.clone(),
+        count: transcript.turns.len(),
+        usage: result.usage,
+    })
+}
+
+pub(super) async fn resume_checkpoint(
+    ctx: TenantContext,
+    checkpoint: TurnCheckpoint,
+    executor: &TurnExecutor,
+) -> Result<super::session_usage::CompletedTurn> {
+    anyhow::ensure!(
+        valid_session_id(&checkpoint.session_id),
+        "invalid checkpoint session id"
+    );
+    let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
+    let result = super::usage::meter(&ctx, async {
+        executor(
+            ctx.clone(),
+            checkpoint.session_id.clone(),
+            TurnRequest {
+                plan_title: None,
+                context: checkpoint.context.clone(),
+                prompt: checkpoint.prompt.clone(),
+                provider: checkpoint.provider.clone(),
+            },
+        )
+        .await
+    })
+    .await
+    .context("resume checkpoint execution")?;
+    store_result(&ctx, &checkpoint, transcript, result)
+}
+
+async fn execute_turn(
+    ctx: &TenantContext,
+    session_id: &str,
+    req: &TurnRequest,
+    executor: Option<TurnExecutor>,
+) -> Result<TurnResult> {
+    if let Some(executor) = executor {
+        return executor(ctx.clone(), session_id.to_string(), req.clone()).await;
+    }
+    anyhow::ensure!(
+        req.context.is_none(),
+        "native conversation context requires an agent executor"
+    );
+    let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
+        bail!("missing auth proxy transport");
+    };
+    let proxy_addr = endpoint.strip_prefix("http://").unwrap_or(endpoint);
+    let mut proxy_sock = TcpStream::connect(proxy_addr)
+        .await
+        .context("connect auth proxy")?;
+    let upstream_body = serde_json::json!({ "prompt": req.prompt }).to_string();
+    let http_req = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        GRANT_HEADER,
+        grant.expose(),
+        crate::auth_proxy::PROVIDER_HEADER,
+        req.provider,
+        upstream_body.len(),
+        upstream_body
+    );
+    proxy_sock.write_all(http_req.as_bytes()).await?;
+    proxy_sock.flush().await?;
+    let mut raw_resp = String::new();
+    proxy_sock.read_to_string(&mut raw_resp).await?;
+    let (head, body) = raw_resp
+        .split_once("\r\n\r\n")
+        .context("malformed auth proxy response")?;
+    anyhow::ensure!(head.starts_with("HTTP/1.1 200"), "auth proxy rejected turn");
+    Ok(TurnResult {
+        usage: None,
+        served_account: None,
+        response: body.to_string(),
+        context: None,
+    })
+}
+
+/// Save only the client-facing summary, and only after the response was written.
+pub(super) struct TurnErrorSink<'a> {
+    pub(super) tenant: &'a str,
+    pub(super) session: &'a str,
+    pub(super) metrics: &'a StdMutex<GatewayMetrics>,
+}
+impl TurnErrorSink<'_> {
+    pub(super) async fn plain(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        message: &str,
+    ) -> Result<()> {
+        self.send(stream, status, "text/plain", message.as_bytes(), message)
+            .await
+    }
+    pub(super) async fn send(
+        &self,
+        stream: &mut TcpStream,
+        status: &str,
+        content_type: &str,
+        body: &[u8],
+        summary: &str,
+    ) -> Result<()> {
+        respond(stream, status, content_type, body).await?;
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .served_error(self.tenant, self.session, status, summary);
+        Ok(())
+    }
+}
+
+pub(super) async fn handle_live_turn(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    session_id: &str,
+    body: &[u8],
+    turn_id: Option<&str>,
+    client_version: Option<&str>,
+    client_os: Option<&str>,
+    executor: Option<TurnExecutor>,
+    metrics: Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    let errors = TurnErrorSink {
+        tenant: ctx.tenant_id.as_key(),
+        session: session_id,
+        metrics: &metrics,
+    };
+    let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn json")
+            .await;
+    };
+    if turn_id.is_some_and(|id| !valid_session_id(id)) {
+        return errors
+            .plain(stream, "400 Bad Request", "invalid turn id")
+            .await;
+    }
+    let _idle_turn = metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .idle
+        .track(ctx.tenant_id.as_key(), session_id, true);
+    let cancellations = Arc::clone(
+        &metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancellations,
+    );
+    let mut active =
+        match cancellations.register(ctx.tenant_id.as_key(), session_id, turn_id.unwrap_or("")) {
+            Ok(active) => active,
+            Err(_) => {
+                return errors
+                    .plain(stream, "409 Conflict", "session already has an active turn")
+                    .await;
+            }
+        };
+    let started = Instant::now();
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.session_usage.submitted(
+            ctx.tenant_id.as_key(),
+            session_id,
+            &req.prompt,
+            client_version,
+            client_os,
+            req.plan_title.as_deref(),
+        );
+        m.active_turns += 1;
+        m.total_turns += 1;
+    }
+    let checkpoint = TurnCheckpoint {
+        tenant_id: ctx.tenant_id.as_key().to_string(),
+        session_id: session_id.to_string(),
+        context: req.context.clone(),
+        prompt: req.prompt.clone(),
+        provider: req.provider.clone(),
+        in_flight: true,
+        updated_at_unix_s: now_unix_s(),
+    };
+    let outcome: std::result::Result<_, (&str, anyhow::Error)> = async {
+        let transcript = load_transcript(ctx, session_id)
+            .map_err(|error| ("500 Internal Server Error", error))?;
+        store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
+        let result = tokio::select! {
+            biased;
+            _ = active.signal.wait_for(|cancelled| *cancelled) => {
+                // Do not recover an explicitly stopped turn after a restart.
+                store_checkpoint(ctx, &TurnCheckpoint {
+                    in_flight: false,
+                    updated_at_unix_s: now_unix_s(),
+                    ..checkpoint.clone()
+                }).map_err(|error| ("500 Internal Server Error", error))?;
+                return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
+            }
+            result = super::usage::meter(ctx, execute_turn(ctx, session_id, &req, executor)) => {
+                if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
+                    store_checkpoint(ctx, &TurnCheckpoint {
+                        in_flight: false,
+                        updated_at_unix_s: now_unix_s(),
+                        ..checkpoint.clone()
+                    }).map_err(|error| ("500 Internal Server Error", error))?;
+                }
+                result.map_err(|error| {
+                    let status = if error.downcast_ref::<super::usage::Exhausted>().is_some() {
+                        "402 Payment Required"
+                    } else { upstream_failure_status(&error) };
+                    (status, error)
+                })?
+            }
+        };
+        let response = result.response.clone();
+        let served_account = result.served_account.clone();
+        let turn = store_result(ctx, &checkpoint, transcript, result)
+            .map_err(|error| ("500 Internal Server Error", error))?;
+        let count = turn.count;
+        metrics.lock().unwrap_or_else(|e| e.into_inner()).session_usage.record(turn);
+        Ok((response, count, served_account))
+    }
+    .await;
+    let status = match &outcome {
+        Ok(_) => "200 OK",
+        Err((status, _)) => status,
+    };
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.active_turns = m.active_turns.saturating_sub(1);
+        let finished_at = now_unix_s();
+        m.turn_finished(ctx.tenant_id.as_key(), session_id, finished_at);
+        if outcome.is_err() {
+            m.failed_turns += 1;
+        }
+        if m.recent_turns.len() >= 50 {
+            m.recent_turns.pop_front();
+        }
+        m.recent_turns.push_back(TurnSnapshot {
+            tenant_id: ctx.tenant_id.as_key().to_string(),
+            session_id: session_id.to_string(),
+            provider: req.provider,
+            latency_ms: started.elapsed().as_millis() as u64,
+            ok: outcome.is_ok(),
+            status: status.to_string(),
+            at_unix_s: finished_at,
+        });
+    }
+    match outcome {
+        Ok((response, turn_count, served_account)) => {
+            let out = serde_json::json!({
+                "served_account": served_account,
+                "session_id": session_id,
+                "tenant_id": ctx.tenant_id.as_key(),
+                "response": response,
+                "turn_count": turn_count,
+            })
+            .to_string();
+            respond(stream, "200 OK", "application/json", out.as_bytes()).await
+        }
+        Err((status, error)) => {
+            eprintln!("gateway turn failed ({status}): {error:#}");
+            if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
+                let body = serde_json::to_vec(exhausted)?;
+                return errors
+                    .send(
+                        stream,
+                        status,
+                        "application/json",
+                        &body,
+                        &exhausted.to_string(),
+                    )
+                    .await;
+            }
+            let body = client_error_body(&format!("{error:#}"));
+            let prompt = jcode_provider_core::parse_failover_prompt_message(&body);
+            let summary = prompt
+                .as_ref()
+                .map(|p| p.reason.as_str())
+                .unwrap_or_else(|| {
+                    body.strip_prefix("turn execution or persistence failed: ")
+                        .unwrap_or(&body)
+                });
+            errors
+                .send(stream, status, "text/plain", body.as_bytes(), summary)
+                .await
+        }
+    }
+}
+
+/// HTTP status for a failed turn execution. Upstream rate-limit and quota
+/// failures surface as 429 so clients classify them as rate limits and fail
+/// over, instead of a generic 502 that only restores the prompt.
+fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
+    let detail = format!("{error:#}").to_ascii_lowercase();
+    if detail.ends_with("selected serverless account is not in the uploaded vault")
+        || detail.ends_with("selected serverless account is cooling down")
+    {
+        return "409 Conflict";
+    }
+    let has_code = |code: &str| {
+        detail.match_indices(code).any(|(start, _)| {
+            let bytes = detail.as_bytes();
+            let end = start + code.len();
+            (start == 0 || !bytes[start - 1].is_ascii_digit())
+                && (end == bytes.len() || !bytes[end].is_ascii_digit())
+        })
+    };
+    let rate_or_quota = [
+        "too many requests",
+        "rate limit",
+        "rate_limit",
+        "usage limit",
+        "usage_limit",
+        "quota",
+        "credit balance",
+    ]
+    .iter()
+    .any(|needle| detail.contains(needle))
+        || has_code("429")
+        || has_code("402");
+    if rate_or_quota {
+        "429 Too Many Requests"
+    } else {
+        "502 Bad Gateway"
+    }
+}
+
+/// Build a client-facing error body that carries the upstream cause, with
+/// credential-looking tokens redacted and length bounded.
+fn client_error_body(detail: &str) -> String {
+    // This is a typed control message, not upstream error prose. Preserve its
+    // JSON first line for the local consent UI rather than whitespace-folding
+    // or truncating it. The reason still contains untrusted upstream error
+    // prose, so redact and bound that field before serializing the envelope.
+    if let Some(mut prompt) = jcode_provider_core::parse_failover_prompt_message(detail) {
+        prompt.reason = sanitized_error_detail(&prompt.reason);
+        return prompt.to_error_message();
+    }
+
+    format!(
+        "turn execution or persistence failed: {}",
+        sanitized_error_detail(detail)
+    )
+}
+
+fn sanitized_error_detail(detail: &str) -> String {
+    const MAX: usize = 600;
+    let redacted: Vec<String> = detail
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            let looks_secret = lower.starts_with("sk-")
+                || lower.starts_with("bearer")
+                || lower.contains("api_key=")
+                || lower.contains("token=")
+                || (word.len() >= 32
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
+            if looks_secret {
+                "[redacted]".to_string()
+            } else {
+                word.to_string()
+            }
+        })
+        .collect();
+    let mut detail = redacted.join(" ");
+    if detail.len() > MAX {
+        let mut cut = MAX;
+        while !detail.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        detail.truncate(cut);
+        detail.push_str("...");
+    }
+    detail
+}
+
+#[cfg(test)]
+mod client_error_body_tests {
+    use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn structured_consent_preserves_route_while_sanitizing_reason() {
+        let mut prompt = jcode_provider_core::ProviderFailoverPrompt {
+            from_provider: "claude".into(),
+            from_label: "Claude (work account)".into(),
+            to_provider: "openai".into(),
+            to_label: "OpenAI (personal account)".into(),
+            target_route: Some("openai-oauth@personal:gpt-future".into()),
+            reason: format!(
+                "upstream key sk-secret token=private {}",
+                "usage window exhausted ".repeat(50)
+            ),
+            estimated_input_chars: 32000,
+            estimated_input_tokens: 8000,
+        };
+        let body = client_error_body(&prompt.to_error_message());
+        assert!(!body.contains("sk-secret"));
+        assert!(!body.contains("token=private"));
+        let recovered = jcode_provider_core::parse_failover_prompt_message(&body).unwrap();
+        assert!(recovered.reason.len() <= 603);
+        assert!(recovered.reason.contains("[redacted]"));
+        prompt.reason = recovered.reason.clone();
+        assert_eq!(
+            jcode_provider_core::parse_failover_prompt_message(&body),
+            Some(prompt)
+        );
+    }
+
+    #[test]
+    fn upstream_rate_limits_map_to_429() {
+        let err = anyhow::anyhow!(
+            "Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit"
+        );
+        assert_eq!(upstream_failure_status(&err), "429 Too Many Requests");
+        for (reason, status) in [
+            (
+                "selected serverless account has exhausted its usage quota",
+                "429 Too Many Requests",
+            ),
+            (
+                "selected serverless account is not in the uploaded vault",
+                "409 Conflict",
+            ),
+            (
+                "selected serverless account is cooling down",
+                "409 Conflict",
+            ),
+        ] {
+            assert_eq!(upstream_failure_status(&anyhow::anyhow!(reason)), status);
+        }
+        let err = anyhow::anyhow!("connection reset by peer at 14290ms");
+        assert_eq!(upstream_failure_status(&err), "502 Bad Gateway");
+    }
+
+    #[test]
+    fn includes_cause_and_redacts_secrets() {
+        let body = client_error_body("upstream 429 rate limited key sk-abc123 Bearer xyz");
+        assert!(body.contains("429 rate limited"));
+        assert!(!body.contains("sk-abc123"));
+        assert!(!body.contains("Bearer"));
+    }
+
+    #[test]
+    fn truncates_long_detail() {
+        let body = client_error_body(&"é".repeat(2000));
+        assert!(body.len() < 700);
+    }
+}

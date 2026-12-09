@@ -1,7 +1,8 @@
 use super::{
-    build_resume_command, effort_display_label, extract_bracketed_system_message,
-    format_countdown_until, gather_ambient_info_inner, inferred_reasoning_efforts,
-    partition_queued_messages, resume_invocation_args, resumed_window_title,
+    build_resume_command, effort_display_label, effort_display_label_with_root,
+    extract_bracketed_system_message, format_countdown_until, gather_ambient_info_inner,
+    inferred_reasoning_efforts, local_resume_invocation_args, partition_queued_messages,
+    resume_invocation_args, resumed_window_title,
 };
 use crate::ambient::{AmbientManager, Priority, ScheduleRequest, ScheduleTarget};
 use crate::terminal_launch::{detected_resume_terminal, shell_command};
@@ -15,13 +16,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_value(key: &'static str, value: &str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
@@ -74,15 +75,7 @@ fn inferred_reasoning_efforts_use_provider_specific_order_and_max_semantics() {
     assert_eq!(
         inferred_reasoning_efforts(Some("openai"), Some("gpt-5.4")),
         vec![
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "swarm",
-            "swarm-deep"
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm"
         ],
         "OpenAI exposes max as a real Responses API effort level"
     );
@@ -93,83 +86,57 @@ fn inferred_reasoning_efforts_use_provider_specific_order_and_max_semantics() {
     );
     assert_eq!(
         inferred_reasoning_efforts(Some("anthropic"), Some("claude-sonnet-4-6")),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "low", "medium", "high", "max", "swarm"]
     );
     assert_eq!(
         inferred_reasoning_efforts(Some("anthropic"), Some("claude-opus-4-7")),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "low", "medium", "high", "xhigh", "max", "swarm"]
     );
     assert_eq!(
         inferred_reasoning_efforts(Some("openrouter"), Some("anthropic/claude-sonnet-4.6")),
-        vec![
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "swarm",
-            "swarm-deep"
-        ]
+        vec!["none", "minimal", "low", "medium", "high", "xhigh", "swarm"]
     );
     assert_eq!(
         inferred_reasoning_efforts(Some("openrouter"), Some("deepseek/deepseek-r1")),
-        vec![
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "swarm",
-            "swarm-deep"
-        ],
+        vec!["none", "minimal", "low", "medium", "high", "xhigh", "swarm"],
         "OpenRouter uses unified reasoning where max is only an alias, not a cycle level"
     );
     assert_eq!(
         inferred_reasoning_efforts(Some("deepseek"), Some("deepseek-v4-pro")),
-        vec![
-            "none",
-            "low",
-            "medium",
-            "high",
-            "max",
-            "swarm",
-            "swarm-deep"
-        ],
+        vec!["none", "low", "medium", "high", "max", "swarm"],
         "DeepSeek direct keeps max as a real provider level"
     );
     assert!(inferred_reasoning_efforts(Some("ollama"), Some("llama3")).is_empty());
 }
 
 #[test]
-fn swarm_effort_display_labels_are_marked_beta() {
+fn swarm_effort_display_labels_use_configured_root_and_preserve_modes() {
+    for (level, title) in [
+        ("none", "None"),
+        ("minimal", "Minimal"),
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "xHigh"),
+        ("max", "Max"),
+    ] {
+        assert_eq!(
+            effort_display_label_with_root("swarm", Some(level)),
+            format!("Swarm ({title} + parallel agents) [Beta]")
+        );
+        assert_eq!(effort_display_label_with_root("high", Some(level)), "High");
+    }
+}
+
+#[test]
+fn swarm_effort_display_labels_default_to_low() {
     assert_eq!(
-        effort_display_label("swarm"),
-        "Swarm (light fan-out) [Beta]"
+        effort_display_label_with_root("swarm", None),
+        "Swarm (Low + parallel agents) [Beta]"
     );
-    assert_eq!(
-        effort_display_label("swarm-deep"),
-        "Swarm Deep (Max + task graph) [Beta]"
-    );
+    assert_eq!(effort_display_label("swarm-deep"), "swarm-deep");
     assert_eq!(effort_display_label("high"), "High");
+    assert_eq!(effort_display_label("future"), "future");
 }
 
 #[cfg(unix)]
@@ -272,7 +239,7 @@ fn resume_invocation_reaches_the_launcher_and_reports_success() {
 
 #[test]
 fn resume_invocation_args_includes_socket_when_present() {
-    let args = resume_invocation_args("ses_123", Some("/tmp/jcode-test.sock"));
+    let args = local_resume_invocation_args("ses_123", Some("/tmp/jcode-test.sock"), true);
     assert_eq!(
         args,
         vec![
@@ -287,26 +254,37 @@ fn resume_invocation_args_includes_socket_when_present() {
 
 #[test]
 fn resume_invocation_args_omits_blank_socket() {
-    let args = resume_invocation_args("ses_123", Some("   "));
+    let args = local_resume_invocation_args("ses_123", Some("   "), true);
     assert_eq!(
         args,
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            "ses_123".to_string()
+            "ses_123".to_string(),
+            "--serverless".to_string()
         ]
     );
+}
+
+#[test]
+fn fork_of_local_session_stays_local() {
+    for socket in [None, Some("/tmp/jcode-test.sock")] {
+        let args = local_resume_invocation_args("ses_local", socket, false);
+        assert!(args.iter().any(|a| a == "--no-serverless"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--serverless"), "{args:?}");
+    }
 }
 
 /// Pin JCODE_HOME to a tempdir containing a `builds/current/jcode` binary so
 /// `launch_client_executable()` resolves deterministically, independent of
 /// whether the developer machine has a published local build channel and of
 /// other tests mutating JCODE_HOME in parallel. Returns the guards that keep
-/// the environment pinned for the duration of the test.
+/// the environment pinned for the duration of the test. Restore the environment
+/// before releasing the lock (tuple fields drop in declaration order).
 fn pinned_resume_test_home() -> (
-    std::sync::MutexGuard<'static, ()>,
-    tempfile::TempDir,
     EnvVarGuard,
+    tempfile::TempDir,
+    std::sync::MutexGuard<'static, ()>,
 ) {
     let env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
@@ -314,12 +292,13 @@ fn pinned_resume_test_home() -> (
     std::fs::create_dir_all(&current).expect("create builds/current");
     std::fs::write(current.join("jcode"), b"#!/bin/sh\n").expect("write fake jcode binary");
     let home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    (env_lock, temp, home)
+    (home, temp, env_lock)
 }
 
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::ClaudeCodeSession {
             session_id: "claude-session-123".to_string(),
@@ -337,7 +316,8 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_claude_code_session_id("claude-session-123")
+            crate::import::imported_claude_code_session_id("claude-session-123"),
+            "--no-serverless".to_string()
         ]
     );
     assert!(title.contains("Claude Code"));
@@ -347,6 +327,7 @@ fn build_resume_command_uses_imported_jcode_session_for_claude_code() {
 #[test]
 fn build_resume_command_uses_imported_jcode_session_for_codex() {
     let _pinned = pinned_resume_test_home();
+    let _runtime = EnvVarGuard::set_value("JCODE_SERVERLESS_RUNTIME", "1");
     let (program, args, title) = build_resume_command(
         &ResumeTarget::CodexSession {
             session_id: "codex-session-123".to_string(),
@@ -364,7 +345,8 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
         vec![
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
-            crate::import::imported_codex_session_id("codex-session-123")
+            crate::import::imported_codex_session_id("codex-session-123"),
+            "--serverless".to_string()
         ]
     );
     assert!(title.contains("Codex"));

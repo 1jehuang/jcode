@@ -1,4 +1,5 @@
 use super::*;
+use crate::browser_detect::BrowserKind;
 
 #[test]
 fn test_is_browser_command() {
@@ -59,6 +60,8 @@ fn test_should_prompt_extension_install_only_before_setup_complete() {
     let incomplete = BrowserStatus {
         backend: "firefox_agent_bridge",
         browser: "firefox",
+        detected_via: "test",
+        connected_browser: None,
         setup_complete: false,
         binary_installed: true,
         responding: false,
@@ -92,6 +95,8 @@ fn test_should_attempt_firefox_launch_only_when_firefox_closed_and_bridge_silent
     let installed_but_silent = BrowserStatus {
         backend: "firefox_agent_bridge",
         browser: "firefox",
+        detected_via: "test",
+        connected_browser: None,
         setup_complete: true,
         binary_installed: true,
         responding: false,
@@ -132,10 +137,150 @@ fn test_should_attempt_firefox_launch_only_when_firefox_closed_and_bridge_silent
     assert!(!should_attempt_firefox_launch(&ready, false));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn exited_firefox_process_does_not_block_browser_autolaunch() {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // A real Linux process, not a saved /proc fixture: keep it alive until the
+    // parent closes stdin, then leave it unreaped to reproduce the cold start.
+    let mut child = jcode_env::command("/bin/sh")
+        .args([
+            "-c",
+            "printf firefox > /proc/self/comm; printf ready; read line || true",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn Firefox-named test process");
+    let pid = child.id();
+    let mut ready = [0; 5];
+    child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+    let live_matches = linux_browser_process_matches(BrowserKind::Firefox, pid);
+    let other_browser_matches = linux_browser_process_matches(BrowserKind::Chrome, pid);
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while platform::is_process_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+    let zombie_matches = linux_browser_process_matches(BrowserKind::Firefox, pid);
+    let status = child.wait().expect("reap Firefox-named test process");
+
+    assert!(status.success());
+    assert_eq!(ready, *b"ready");
+    assert!(live_matches, "a live browser must still be detected");
+    assert!(!other_browser_matches);
+    assert_eq!(comm.trim(), "firefox", "zombie still has its browser name");
+    assert!(!zombie_matches, "an exited browser cannot serve the bridge");
+    assert!(should_attempt_firefox_launch(
+        &status_fixture(true, true, false),
+        zombie_matches,
+    ));
+    assert!(!linux_browser_process_matches(BrowserKind::Firefox, pid));
+}
+
+#[cfg(target_os = "linux")]
+struct BrowserLaunchTestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+#[cfg(target_os = "linux")]
+impl BrowserLaunchTestEnv {
+    fn set(values: &[(&'static str, &std::path::Path)]) -> Self {
+        let previous = values
+            .iter()
+            .map(|(key, value)| {
+                let old = jcode_env::var_os(key);
+                crate::env::set_var(key, value);
+                (*key, old)
+            })
+            .collect();
+        Self(previous)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for BrowserLaunchTestEnv {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            if let Some(value) = value {
+                crate::env::set_var(key, value);
+            } else {
+                crate::env::remove_var(key);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn browser_launch_and_extension_install_use_firefox_not_file_associations() {
+    let _guard = crate::storage::lock_test_env();
+    for executable in ["firefox", "firefox-esr", "flatpak"] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("jcode home");
+        let _env =
+            BrowserLaunchTestEnv::set(&[("JCODE_HOME", home.as_path()), ("PATH", temp.path())]);
+        std::fs::create_dir_all(browser_dir()).unwrap();
+        std::fs::write(xpi_path(), "test extension").unwrap();
+        let calls = temp.path().join("calls");
+        write_executable(
+            &temp.path().join(executable),
+            &format!(
+                "#!/bin/sh\nprintf 'firefox:<%s>:argc=%s\\n' \"$*\" \"$#\" >> '{}'\n",
+                calls.display()
+            ),
+        );
+        write_executable(
+            &temp.path().join("xdg-open"),
+            &format!(
+                "#!/bin/sh\nprintf 'WRONG OPENER\\n' >> '{}'\n",
+                calls.display()
+            ),
+        );
+        assert!(launch_browser_detached(BrowserKind::Firefox, None));
+        let message = install_extension().await.unwrap();
+        let url = url::Url::from_file_path(xpi_path()).unwrap();
+        let (expected_launch, expected_install) = if executable == "flatpak" {
+            (
+                "firefox:<run org.mozilla.firefox>:argc=2\n",
+                format!("firefox:<run org.mozilla.firefox {url}>:argc=3\n"),
+            )
+        } else {
+            ("firefox:<>:argc=0\n", format!("firefox:<{url}>:argc=1\n"))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let recorded = loop {
+            let recorded = std::fs::read_to_string(&calls).unwrap_or_default();
+            if recorded.lines().count() >= 2 || std::time::Instant::now() >= deadline {
+                break recorded;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        assert!(recorded.contains(expected_launch), "{recorded}");
+        assert!(recorded.contains(&expected_install), "{recorded}");
+        assert!(!recorded.contains("WRONG OPENER"), "{recorded}");
+        assert!(message.contains("Opened Firefox"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn extension_install_reports_missing_firefox_instead_of_claiming_success() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = BrowserLaunchTestEnv::set(&[("JCODE_HOME", temp.path()), ("PATH", temp.path())]);
+    std::fs::create_dir_all(browser_dir()).unwrap();
+    std::fs::write(xpi_path(), "test extension").unwrap();
+    let error = install_extension().await.unwrap_err();
+    assert!(error.to_string().contains("Could not launch Firefox"));
+}
+
 #[test]
 fn setup_complete_requires_native_host_binary() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -166,7 +311,7 @@ async fn test_inspect_browser_status_without_binary() {
     let _guard = crate::storage::lock_test_env();
     let status = inspect_browser_status().await.unwrap();
     assert_eq!(status.backend, "firefox_agent_bridge");
-    assert_eq!(status.browser, "firefox");
+    assert!(BrowserKind::parse(status.browser).is_some());
     if !browser_binary_path().exists() {
         assert!(!status.binary_installed);
         assert!(!status.ready);
@@ -180,7 +325,7 @@ async fn test_ensure_browser_ready_noninteractive_without_binary() {
     let _guard = crate::storage::lock_test_env();
     let status = ensure_browser_ready_noninteractive().await.unwrap();
     assert_eq!(status.backend, "firefox_agent_bridge");
-    assert_eq!(status.browser, "firefox");
+    assert!(BrowserKind::parse(status.browser).is_some());
     if !browser_binary_path().exists() {
         assert!(!status.binary_installed);
         assert!(!status.ready);
@@ -195,7 +340,7 @@ fn ensure_browser_session_fails_fast_when_session_process_exits_immediately() {
     use std::time::{Duration, Instant};
 
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -233,7 +378,7 @@ fn ensure_browser_session_does_not_pass_unsupported_bind_window_flag() {
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
@@ -292,13 +437,15 @@ fn write_executable(path: &std::path::Path, script: &str) {
 async fn hanging_browser_cli_times_out_instead_of_blocking_forever() {
     let temp = tempfile::tempdir().expect("temp dir");
     let bin = temp.path().join("browser");
-    // Stands in for a CLI waiting on a bridge that will never answer.
-    write_executable(&bin, "#!/bin/sh\nsleep 600\n");
+    // Stands in for a CLI waiting on a bridge that will never answer. `exec` keeps it one
+    // process: kill_on_drop kills only the direct child, so a forked sleep outlived the test.
+    write_executable(&bin, "#!/bin/sh\nexec sleep 600\n");
 
     let started = std::time::Instant::now();
-    let result = run_browser_cli_capped(&bin, &["ping"], std::time::Duration::from_millis(300))
-        .await
-        .expect("capped call should not error");
+    let result =
+        run_browser_cli_capped(&bin, &["ping"], std::time::Duration::from_millis(300), None)
+            .await
+            .expect("capped call should not error");
     let elapsed = started.elapsed();
 
     assert!(result.is_none(), "a hanging CLI must report a timeout");
@@ -315,7 +462,7 @@ async fn responsive_browser_cli_still_returns_its_output() {
     let bin = temp.path().join("browser");
     write_executable(&bin, "#!/bin/sh\necho pong\n");
 
-    let output = run_browser_cli_capped(&bin, &["ping"], std::time::Duration::from_secs(5))
+    let output = run_browser_cli_capped(&bin, &["ping"], std::time::Duration::from_secs(5), None)
         .await
         .expect("capped call should not error")
         .expect("a responsive CLI must not report a timeout");
@@ -328,6 +475,8 @@ fn status_fixture(setup_complete: bool, binary_installed: bool, responding: bool
     BrowserStatus {
         backend: "test",
         browser: "firefox",
+        detected_via: "test",
+        connected_browser: None,
         setup_complete,
         binary_installed,
         responding,
@@ -367,4 +516,321 @@ fn completed_setup_without_the_binary_does_not_prompt() {
     assert!(!should_prompt_extension_install(&status_fixture(
         true, false, false
     )));
+}
+
+#[test]
+fn chromium_native_host_manifest_allows_the_stable_extension_origin() {
+    let manifest = native_host_manifest_json(BrowserKind::Chrome, "/opt/host");
+    assert_eq!(manifest["name"], "firefox_agent_bridge");
+    assert_eq!(manifest["path"], "/opt/host");
+    assert_eq!(
+        manifest["allowed_origins"][0],
+        "chrome-extension://ijifgeepmnbalajhfjnpbnobfobflfkk/"
+    );
+    assert!(manifest.get("allowed_extensions").is_none());
+
+    let firefox = native_host_manifest_json(BrowserKind::Firefox, "/opt/host");
+    assert!(firefox.get("allowed_origins").is_none());
+    assert!(
+        firefox["allowed_extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "browser-agent-bridge@1jehuang.github.io")
+    );
+}
+
+#[test]
+fn stale_firefox_manifest_is_not_valid_for_chrome() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = temp.path().join("host");
+    std::fs::write(&host, "x").unwrap();
+    let firefox = native_host_manifest_json(BrowserKind::Firefox, &host.to_string_lossy());
+    assert!(native_host_manifest_is_valid(
+        BrowserKind::Firefox,
+        &firefox
+    ));
+    assert!(!native_host_manifest_is_valid(
+        BrowserKind::Chrome,
+        &firefox
+    ));
+    let chrome = native_host_manifest_json(BrowserKind::Chrome, &host.to_string_lossy());
+    assert!(native_host_manifest_is_valid(BrowserKind::Edge, &chrome));
+    let missing_host = native_host_manifest_json(BrowserKind::Chrome, "/definitely/missing/host");
+    assert!(!native_host_manifest_is_valid(
+        BrowserKind::Chrome,
+        &missing_host
+    ));
+}
+
+#[test]
+fn ping_reports_are_matched_by_browser_family() {
+    let chrome = serde_json::json!({"pong": true, "browser": "chrome"});
+    assert!(ping_matches(&chrome, BrowserKind::Chrome));
+    assert!(ping_matches(&chrome, BrowserKind::Brave));
+    assert!(!ping_matches(&chrome, BrowserKind::Firefox));
+    // Pre-0.10 extensions do not report a browser and only exist for Firefox.
+    let legacy = serde_json::json!({"pong": true});
+    assert!(ping_matches(&legacy, BrowserKind::Firefox));
+    assert!(!ping_matches(&legacy, BrowserKind::Safari));
+}
+
+#[test]
+fn extract_zip_unpacks_deflate_and_rejects_traversal() {
+    use std::io::Write;
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(data).unwrap();
+            let compressed = enc.finish().unwrap();
+            let offset = out.len() as u32;
+            let crc = 0u32; // extractor does not verify CRCs
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&compressed);
+            central
+                .extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 12]);
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let zip = build_zip(&[
+        ("manifest.json", b"{\"manifest_version\":3}"),
+        ("icons/a.png", b"png"),
+    ]);
+    extract_zip(&zip, temp.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("manifest.json")).unwrap(),
+        "{\"manifest_version\":3}"
+    );
+    assert_eq!(
+        std::fs::read(temp.path().join("icons/a.png")).unwrap(),
+        b"png"
+    );
+
+    let evil = build_zip(&[("../escape.txt", b"x")]);
+    assert!(extract_zip(&evil, &temp.path().join("sub")).is_err());
+    assert!(!temp.path().join("escape.txt").exists());
+}
+
+#[test]
+fn session_daemon_name_includes_the_target_browser() {
+    use super::browser_session::session_name_for;
+    assert_eq!(session_name_for("session_fox_1", None), "session_fox_1");
+    assert_eq!(
+        session_name_for("session_fox_1", Some("chrome")),
+        "session_fox_1-chrome"
+    );
+    assert_ne!(
+        session_name_for("s", Some("chrome")),
+        session_name_for("s", Some("firefox"))
+    );
+}
+
+#[test]
+fn extra_native_host_dirs_come_from_a_path_list() {
+    assert!(extra_native_messaging_dirs(None).is_empty());
+    let joined =
+        std::env::join_paths(["/a/NativeMessagingHosts", "/b/NativeMessagingHosts"]).unwrap();
+    assert_eq!(
+        extra_native_messaging_dirs(Some(&joined)),
+        vec![
+            PathBuf::from("/a/NativeMessagingHosts"),
+            PathBuf::from("/b/NativeMessagingHosts")
+        ]
+    );
+}
+
+/// Each browser's native host takes its own port (#1720); jcode must tell the
+/// bridge CLI which browser's host to use.
+#[cfg(unix)]
+#[tokio::test]
+async fn bridge_cli_is_pointed_at_the_target_browsers_host() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("FAB_BROWSER");
+    crate::env::remove_var("FAB_BROWSER");
+    let temp = tempfile::tempdir().expect("temp dir");
+    let bin = temp.path().join("browser");
+    write_executable(&bin, "#!/bin/sh\necho \"target=$FAB_BROWSER\"\n");
+
+    let run = |kind| {
+        let bin = bin.clone();
+        async move {
+            let out =
+                run_browser_cli_capped(&bin, &["ping"], std::time::Duration::from_secs(5), kind)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
+    assert_eq!(run(Some(BrowserKind::Chrome)).await, "target=chrome");
+    assert_eq!(run(Some(BrowserKind::Firefox)).await, "target=firefox");
+    assert_eq!(run(None).await, "target=");
+
+    // A user-chosen FAB_BROWSER (e.g. a fork jcode does not know) wins.
+    crate::env::set_var("FAB_BROWSER", "helium");
+    assert_eq!(run(Some(BrowserKind::Chrome)).await, "target=helium");
+    match prev {
+        Some(v) => crate::env::set_var("FAB_BROWSER", v),
+        None => crate::env::remove_var("FAB_BROWSER"),
+    }
+}
+
+#[test]
+fn bridge_updates_only_to_strictly_newer_releases() {
+    use super::browser_update::is_newer_release;
+    assert!(is_newer_release(Some("v0.10.0"), "v0.10.1"));
+    assert!(is_newer_release(Some("v0.9.9"), "v0.10.0"));
+    assert!(!is_newer_release(Some("v0.10.1"), "v0.10.1"));
+    assert!(!is_newer_release(Some("v0.10.1"), "v0.10.0"));
+    // Installs from before jcode recorded a version update once.
+    assert!(is_newer_release(None, "v0.10.1"));
+    assert!(is_newer_release(Some("garbage"), "v0.10.1"));
+    // A malformed latest tag never triggers a download.
+    assert!(!is_newer_release(None, "nightly"));
+}
+
+#[test]
+fn bridge_update_check_is_throttled() {
+    use super::browser_update::check_due;
+    let now = std::time::SystemTime::now();
+    let hour = std::time::Duration::from_secs(60 * 60);
+    assert!(check_due(None, now));
+    assert!(!check_due(Some(now - hour), now));
+    assert!(check_due(Some(now - 7 * hour), now));
+    // A clock that moved backwards must not block checks forever.
+    assert!(check_due(Some(now + hour), now));
+}
+
+#[test]
+fn bridge_update_is_skipped_until_the_bridge_is_installed() {
+    let _guard = crate::storage::lock_test_env();
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let temp = tempfile::TempDir::new().expect("create temp dir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // No network call happens: first-time installs stay an explicit setup.
+    let update = rt
+        .block_on(update_bridge_if_newer(BrowserKind::Firefox, true))
+        .unwrap();
+    assert_eq!(update, BridgeUpdate::Skipped);
+    assert_eq!(installed_bridge_version(), None);
+    match prev_home {
+        Some(v) => crate::env::set_var("JCODE_HOME", v),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+}
+
+/// After an update only hosts still running the replaced binary are stopped;
+/// a host the reloaded extension already started from the new file survives.
+#[cfg(target_os = "linux")]
+#[test]
+fn update_stops_only_hosts_running_the_replaced_binary() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let host = temp.path().join("firefox-agent-bridge-host");
+    let sleep = std::path::Path::new("/bin/sleep");
+    std::fs::copy(sleep, &host).expect("copy sleep");
+    let mut old = jcode_env::command(&host)
+        .arg("30")
+        .spawn()
+        .expect("old host");
+    // Replace the binary the way the updater does (rename over it).
+    let staged = temp.path().join(".staged");
+    std::fs::copy(sleep, &staged).expect("stage");
+    std::fs::rename(&staged, &host).expect("replace");
+    let mut new = jcode_env::command(&host)
+        .arg("30")
+        .spawn()
+        .expect("new host");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    super::browser_update::stop_hosts_running(&host);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let old_exited = old.try_wait().expect("poll old").is_some();
+    let new_running = new.try_wait().expect("poll new").is_none();
+    let _ = new.kill();
+    let _ = new.wait();
+    let _ = old.kill();
+    let _ = old.wait();
+    assert!(
+        old_exited,
+        "host running the replaced binary must be stopped"
+    );
+    assert!(new_running, "host running the new binary must be kept");
+}
+
+// #1743: readiness probes ran in the user's focused tab before every action.
+#[test]
+fn current_extensions_skip_the_per_action_probes() {
+    let ping = |v: &str| serde_json::json!({"pong": true, "extensionVersion": v});
+    assert!(ping_reports_current_extension(&ping("0.10.1")));
+    assert!(ping_reports_current_extension(&ping("1.0.0")));
+    assert!(!ping_reports_current_extension(&ping("0.9.7")));
+    assert!(!ping_reports_current_extension(
+        &serde_json::json!({"pong": true})
+    ));
+}
+
+#[test]
+fn capability_probes_do_not_move_the_users_page() {
+    for (action, params) in REQUIRED_BRIDGE_ACTION_PROBES {
+        let params: serde_json::Value = serde_json::from_str(params).unwrap();
+        if *action == "scroll" {
+            assert!(params.get("position").is_none(), "{params}");
+            assert!(params["selector"].as_str().unwrap().contains("jcode"));
+        }
+    }
+}
+
+#[test]
+fn stale_session_errors_are_recognized() {
+    assert!(is_stale_session_target_error("No tab with id: 1251116074."));
+    assert!(is_stale_session_target_error(
+        "Error: No active tab found in window 1251116073"
+    ));
+    assert!(!is_stale_session_target_error("Element not found: #save"));
+}
+
+// #1743: with Chrome requested, a ping answered by the Firefox host must not
+// count as Chrome being ready.
+#[test]
+fn a_bridge_answered_by_another_browser_is_not_the_requested_one() {
+    let mut status = status_fixture(true, true, true);
+    status.connected_browser = Some("firefox".into());
+    assert!(!status_answered_by(&status, BrowserKind::Chrome));
+    assert!(status_answered_by(&status, BrowserKind::Firefox));
+    status.connected_browser = Some("chrome".into());
+    assert!(
+        status_answered_by(&status, BrowserKind::Brave),
+        "same Chromium family"
+    );
 }

@@ -1,3 +1,11 @@
+#[path = "state_ui_messages_tool_durations.rs"]
+mod tool_durations;
+use tool_durations::carry_over_tool_durations;
+
+use super::state_ui_history_marker::parse_compacted_history_marker;
+#[path = "state_ui_messages_compacted_history.rs"]
+mod compacted_history;
+
 use super::state_ui_storage::{
     compact_display_message_tool_data, compact_display_messages_for_storage,
 };
@@ -7,8 +15,11 @@ use std::time::{Duration, Instant};
 
 const COMPACTED_HISTORY_CHUNK_MESSAGES: usize = 64;
 const COMPACTED_HISTORY_LOAD_SCROLL_THRESHOLD: usize = 2;
-const COMPACTED_HISTORY_MARKER_PREFIX: &str = "Earlier conversation compacted - ";
 const OVERNIGHT_CARD_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+#[path = "state_ui_reminder_tests.rs"]
+mod reminder_tests;
 
 fn display_message_from_stored_message(
     message: &crate::session::StoredMessage,
@@ -17,12 +28,26 @@ fn display_message_from_stored_message(
     if text.trim().is_empty() {
         return None;
     }
-    if is_background_task_lifecycle_message(&text) {
-        return None;
+    if matches!(message.role, Role::User) && is_background_task_lifecycle_message(&text) {
+        return Some(DisplayMessage::background_task(text));
+    }
+    if !matches!(message.role, Role::Assistant)
+        && let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(&text)
+    {
+        return Some(swarm);
     }
     match message.display_role {
+        Some(crate::session::StoredDisplayRole::JarvisUser) => {
+            Some(DisplayMessage::jarvis_user(text))
+        }
+        Some(crate::session::StoredDisplayRole::FileActivity) => {
+            super::remote_notifications::typed_file_activity_display_message(&text)
+                .or_else(|| Some(DisplayMessage::system(text)))
+        }
         Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
-        Some(crate::session::StoredDisplayRole::BackgroundTask) => None,
+        Some(crate::session::StoredDisplayRole::BackgroundTask) => {
+            Some(DisplayMessage::background_task(text))
+        }
         None => match message.role {
             Role::User => {
                 if crate::session::is_scheduled_task_message(message) {
@@ -54,6 +79,15 @@ fn is_background_task_lifecycle_message(content: &str) -> bool {
         || content.starts_with("**Background task stalled**")
 }
 
+/// A tool row for a provider-executed tool (hosted web search), which streams
+/// mid-response as part of the current attempt rather than after it.
+pub(super) fn is_attempt_provider_native_row(message: &DisplayMessage) -> bool {
+    message.role == "tool"
+        && message.tool_data.as_ref().is_some_and(|tool| {
+            crate::message::provider_native::is_provider_native_tool_id(&tool.id)
+        })
+}
+
 fn stored_message_visible_text(message: &crate::session::StoredMessage) -> String {
     let mut parts = Vec::new();
     for block in &message.content {
@@ -77,29 +111,53 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
             ContentBlock::Image { media_type, .. } => {
                 parts.push(format!("[image:{}]", media_type));
             }
-            ContentBlock::OpenAICompaction { .. } => {}
+            ContentBlock::OpenAICompaction { .. }
+            | ContentBlock::ToolReference { .. }
+            | ContentBlock::ProviderNative { .. } => {}
         }
     }
     parts.join("\n\n")
 }
 
 impl App {
+    /// Keep explicit provider overload notices in chat, while transport details
+    /// remain transient. Check the current turn to deduplicate replayed notices
+    /// even after another detail has replaced the status label.
+    pub(super) fn apply_status_detail(&mut self, detail: String) {
+        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
+        if detail.starts_with(OVERLOAD_PREFIX)
+            && !self
+                .display_messages
+                .iter()
+                .rev()
+                .take_while(|message| message.role != "user")
+                .any(|message| {
+                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
+                })
+        {
+            self.push_display_message(DisplayMessage::system(detail.clone()));
+        }
+        self.status_detail = Some(detail);
+    }
+
     pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+        message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
-            return;
+            if matches!(message.role.as_str(), "user" | "system") {
+                message.role = "background_task".to_string();
+            } else if message.role != "background_task" && message.role != "assistant" {
+                return;
+            }
+        }
+        if message.role == "tool" && message.duration_secs.is_none() {
+            message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
         }
         compact_display_message_tool_data(&mut message);
-        // A trailing Ctrl+L spacer only exists to keep the screen clear while
-        // idle. The moment real content arrives, drop it so the transcript
-        // stays contiguous instead of keeping a screenful of blank rows
-        // embedded in the scrollback.
-        if message.role != "spacer"
-            && self
-                .display_messages
-                .last()
-                .is_some_and(|last| last.role == "spacer")
-        {
-            self.display_messages.pop();
+        // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
+        // The renderer packs only the content after it while following the tail,
+        // so sending a prompt does not restore the pre-clear conversation.
+        if self.try_collapse_reload_notice(&message) {
+            return;
         }
         if self.try_coalesce_repeated_display_message(&message) {
             return;
@@ -109,7 +167,12 @@ impl App {
         // RetryRollback can remove exactly the current attempt's committed
         // output. Any non-assistant message (user/tool/system) is a fence: it
         // proves earlier assistant messages belong to completed work.
+        // Provider-native tool rows (hosted web search) are emitted mid-stream
+        // by the same attempt, so they count as attempt output, not a fence.
         if message.role == "assistant" {
+            self.last_response_at = Some(std::time::SystemTime::now());
+        }
+        if message.role == "assistant" || is_attempt_provider_native_row(&message) {
             self.attempt_committed_assistant_messages += 1;
         } else {
             self.attempt_committed_assistant_messages = 0;
@@ -127,7 +190,21 @@ impl App {
     }
 
     pub(super) fn replace_display_messages(&mut self, mut messages: Vec<DisplayMessage>) {
-        messages.retain(|message| !is_background_task_lifecycle_message(&message.content));
+        messages.retain_mut(|message| {
+            message.normalize_jarvis_role();
+            if !is_background_task_lifecycle_message(&message.content) {
+                return true;
+            }
+            if matches!(message.role.as_str(), "user" | "system") {
+                message.role = "background_task".to_string();
+            }
+            matches!(message.role.as_str(), "background_task" | "assistant")
+        });
+        for message in &mut messages {
+            if message.role == "tool" && message.duration_secs.is_none() {
+                message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
+            }
+        }
         compact_display_messages_for_storage(&mut messages);
         self.display_messages = messages;
         self.attempt_committed_assistant_messages = 0;
@@ -166,6 +243,18 @@ impl App {
         }
     }
 
+    pub(super) fn set_latest_tool_duration(&mut self, tool_call_id: &str, seconds: f32) {
+        if let Some(message) = self.display_messages.iter_mut().rev().find(|message| {
+            message
+                .tool_data
+                .as_ref()
+                .is_some_and(|tool| tool.id == tool_call_id)
+        }) {
+            message.duration_secs = Some(seconds);
+            self.bump_display_messages_version();
+        }
+    }
+
     pub(super) fn replace_latest_tool_display_message(
         &mut self,
         tool_call_id: &str,
@@ -195,10 +284,106 @@ impl App {
         &self.background_task_rows
     }
 
+    /// Todos awaiting user authorization and live waits suppress automatic
+    /// continuations, as does a goal declared impossible to complete.
+    /// Disk state survives a TUI reload and overrides stale retained UI rows.
+    pub(super) fn todo_is_paused_for_auto_followup(&self, todo: &crate::todo::TodoItem) -> bool {
+        let session_id = self
+            .remote_session_id
+            .as_deref()
+            .unwrap_or(&self.session.id);
+        crate::todo::todo_requires_user_auth(todo)
+            || todo.assigned_to.as_deref().is_some_and(|assigned| {
+                assigned != session_id
+                    && self.remote_swarm_members.iter().any(|member| {
+                        member.session_id == assigned
+                            && jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+            })
+            || crate::todo::todo_goal_cannot_complete(
+                todo,
+                &crate::todo::load_goals(session_id).unwrap_or_default(),
+            )
+            || crate::todo::todo_waits_on_running_task(todo, |task_id| {
+                self.running_todo_await_dependency(task_id)
+                    || self.running_todo_background_dependency(task_id).is_some()
+            })
+    }
+
+    pub(super) fn running_todo_await_dependency(&self, task_id: &str) -> bool {
+        let session_id = self
+            .remote_session_id
+            .as_deref()
+            .unwrap_or(&self.session.id);
+        crate::todo::await_dependency::running(&crate::storage::runtime_dir(), task_id, session_id)
+    }
+
+    pub(super) fn running_todo_background_dependency(
+        &self,
+        task_id: &str,
+    ) -> Option<crate::background::TaskStatusFile> {
+        let session_id = self
+            .remote_session_id
+            .as_deref()
+            .unwrap_or(&self.session.id);
+        if std::path::Path::new(task_id)
+            .file_name()
+            .and_then(|s| s.to_str())
+            != Some(task_id)
+        {
+            return None;
+        }
+        if self.background_task_rows.iter().any(|row| {
+            row.task_id == task_id && row.status != crate::tui::BackgroundTaskRowStatus::Running
+        }) {
+            return None;
+        }
+        let bytes = match std::fs::read(crate::background::global().status_path_for(task_id)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Cannot read background dependency status: {error}"
+                ));
+                return None;
+            }
+        };
+        let status: crate::background::TaskStatusFile = match serde_json::from_slice(&bytes) {
+            Ok(status) => status,
+            Err(error) => {
+                crate::logging::warn(&format!("Invalid background dependency status: {error}"));
+                return None;
+            }
+        };
+        // UI rows are history, not proof that an owner survived a crash.
+        let owner = if status.detached {
+            status.pid
+        } else {
+            status.owner_pid.or(status.pid)
+        };
+        if owner.is_none_or(|pid| {
+            pid == 0 || pid > i32::MAX as u32 || !crate::platform::is_process_running(pid)
+        }) {
+            return None;
+        }
+        (status.task_id == task_id
+            && status.session_id == session_id
+            && status.status == crate::bus::BackgroundTaskStatus::Running)
+            .then_some(status)
+    }
+
+    pub(super) fn all_open_todos_are_paused(&self) -> bool {
+        let open = super::commands::incomplete_poke_todos(self);
+        !open.is_empty()
+            && open
+                .iter()
+                .all(|todo| self.todo_is_paused_for_auto_followup(todo))
+    }
+
     fn retain_latest_background_tasks(&mut self) {
-        const MAX_PINNED_BACKGROUND_TASKS: usize = 2;
-        if self.background_task_rows.len() > MAX_PINNED_BACKGROUND_TASKS {
-            let stale = self.background_task_rows.len() - MAX_PINNED_BACKGROUND_TASKS;
+        const MAX_TRACKED_BACKGROUND_TASKS: usize = 8;
+        if self.background_task_rows.len() > MAX_TRACKED_BACKGROUND_TASKS {
+            let stale = self.background_task_rows.len() - MAX_TRACKED_BACKGROUND_TASKS;
             self.background_task_rows.drain(..stale);
         }
     }
@@ -300,7 +485,7 @@ impl App {
     }
 
     /// Successful tasks are useful as short-lived confirmation, but should not
-    /// permanently consume the pinned todo band's limited space. Failures stay
+    /// permanently consume the background widget's limited space. Failures stay
     /// until acted on, and running tasks always stay visible.
     pub(super) fn prune_irrelevant_background_tasks(&mut self) -> bool {
         const COMPLETED_TASK_VISIBILITY: std::time::Duration = std::time::Duration::from_secs(12);
@@ -336,6 +521,9 @@ impl App {
     }
 
     pub(super) fn maybe_refresh_overnight_display_card(&mut self) -> bool {
+        if crate::tui::is_ssh_remote() {
+            return false;
+        }
         let now = Instant::now();
         if self
             .last_overnight_card_refresh
@@ -392,6 +580,20 @@ impl App {
         true
     }
 
+    /// Move a live status message (such as a progress checklist) to the end of
+    /// the transcript so it stays next to the composer while later output
+    /// arrives. Returns the message's new index.
+    pub(super) fn move_display_message_to_end(&mut self, idx: usize) -> usize {
+        let last = self.display_messages.len().saturating_sub(1);
+        if idx >= last {
+            return idx;
+        }
+        let message = self.display_messages.remove(idx);
+        self.display_messages.push(message);
+        self.bump_display_messages_version();
+        last
+    }
+
     pub(super) fn remove_display_message(&mut self, idx: usize) -> Option<DisplayMessage> {
         if idx < self.display_messages.len() {
             let removed = self.display_messages.remove(idx);
@@ -432,6 +634,32 @@ impl App {
                 .title
                 .as_deref()
                 .is_some_and(|title| title == "Reload" || title.starts_with("Reload: "))
+    }
+
+    /// Reconnect/reload produces several back-to-back status notices
+    /// ("Reconnected successfully", "Reload complete - continuing",
+    /// "Server reloaded; resuming interrupted work"). Keep only one line:
+    /// drop a redundant later notice, or replace a plain UI notice with the
+    /// more informative resume directive. Returns true if `message` was handled.
+    fn try_collapse_reload_notice(&mut self, message: &DisplayMessage) -> bool {
+        let Some(new_rank) = reload_notice_rank(message) else {
+            return false;
+        };
+        let Some(last) = self.display_messages.last() else {
+            return false;
+        };
+        let Some(last_rank) = reload_notice_rank(last) else {
+            return false;
+        };
+        if new_rank <= last_rank {
+            return true;
+        }
+        if last_rank == 1 {
+            // Plain UI-only notice: swap it for the resume directive.
+            self.display_messages.pop();
+            self.bump_display_messages_version();
+        }
+        false
     }
 
     fn try_coalesce_repeated_display_message(&mut self, message: &DisplayMessage) -> bool {
@@ -506,6 +734,7 @@ impl App {
         // block started so a stale offset can't slice the new stream.
         self.reasoning_block_start = None;
         self.turn_reasoning_traces.clear();
+        self.last_response_at = None;
         if !self.display_messages.is_empty() {
             self.display_messages.clear();
             self.bump_display_messages_version();
@@ -567,50 +796,6 @@ impl App {
         self.set_status_notice("View cleared (context kept)");
     }
 
-    pub(super) fn apply_compacted_history_window(
-        &mut self,
-        mut messages: Vec<DisplayMessage>,
-        images: Vec<crate::session::RenderedImage>,
-        total_messages: usize,
-        visible_messages: usize,
-        remaining_messages: usize,
-        hidden_user_prompts: usize,
-    ) {
-        compact_display_messages_for_storage(&mut messages);
-        self.display_messages = messages;
-        self.remote_side_pane_images = images;
-        self.invalidate_side_pane_images_signature();
-        self.compacted_history_lazy = CompactedHistoryLazyState {
-            total_messages,
-            visible_messages,
-            remaining_messages,
-            hidden_user_prompts,
-            pending_request_visible: None,
-        };
-        self.auto_scroll_paused = true;
-        // Older messages are prepended above the current view. If the reader had
-        // an anchor captured (they scrolled up to trigger this load), leave the
-        // scroll position for the next render to resolve so the content under
-        // them stays put instead of teleporting to the new absolute top. Only
-        // fall back to the top when there is no anchor to honor.
-        if self.pending_history_anchor.is_none() {
-            self.scroll_offset = 0;
-        }
-        self.bump_display_messages_version();
-        self.note_runtime_memory_event_force(
-            "compacted_history_loaded",
-            "display_history_lazy_window",
-        );
-        if remaining_messages > 0 {
-            self.set_status_notice(format!(
-                "Loaded {} compacted messages · {} older hidden",
-                visible_messages, remaining_messages
-            ));
-        } else if total_messages > 0 {
-            self.set_status_notice(format!("Loaded all {} compacted messages", total_messages));
-        }
-    }
-
     /// Number of wrapped lines from the top of the chat viewport that should be
     /// treated as the "near the top" zone that proactively loads older history.
     /// Prefetching roughly one viewport ahead means scrolling up keeps flowing
@@ -647,6 +832,10 @@ impl App {
         // render map it back to an absolute offset against the larger total.
         let scroll = self.scroll_offset.min(total);
         let lines_from_bottom = total.saturating_sub(scroll).saturating_add(overshoot);
+        // A prepend shifts content ordinals, so a resize anchor captured against
+        // the pre-prepend frame can no longer be trusted to name the same
+        // message. Drop it; this prepend anchor is authoritative.
+        self.pending_resize_anchor = None;
         self.pending_history_anchor = Some(super::HistoryScrollAnchor {
             lines_from_bottom,
             base_total: total,
@@ -673,11 +862,77 @@ impl App {
         changed
     }
 
+    /// Capture the reader's position in content coordinates before a resize
+    /// rewraps the transcript. Only meaningful while parked in history; while
+    /// following the tail the resize snaps to the new bottom instead.
+    pub(super) fn capture_resize_anchor(&mut self) {
+        if !self.auto_scroll_paused {
+            return;
+        }
+        // A prepend anchor may be pending here, and this capture is still the
+        // right one: a content position is width-independent, while the prepend
+        // anchor's row distance is only meaningful at the width it was captured
+        // at. So this anchor takes precedence while it exists, and the prepend
+        // anchor adopts the resolved row afterwards. The prepend anchor still
+        // wins when it is captured *after* this one (see
+        // `capture_history_anchor`), which is what stops a prepended duplicate
+        // from being misnamed.
+        //
+        // ponytail: if the prepended history is still in flight (a remote load)
+        // and contains a message identical to the anchored one, this ordinal can
+        // name the older copy until messages get a stable identity.
+        let Some(frame) = crate::tui::ui::last_chat_frame() else {
+            return;
+        };
+        // The row actually on screen, not the stored index (which may exceed
+        // the scrollable range after an earlier widen).
+        let row = crate::tui::ui::last_resolved_chat_scroll();
+        let Some(target) = jcode_tui_messages::content_pos_at_row(&frame, row) else {
+            return;
+        };
+        let captured_width = crate::tui::ui::last_layout_snapshot()
+            .map(|layout| layout.messages_area.width)
+            .unwrap_or(0);
+        self.pending_resize_anchor = Some(super::PendingResizeAnchor {
+            target,
+            captured_width,
+            captured_scroll: row,
+        });
+    }
+
+    /// Adopt the row the renderer resolved from a pending resize anchor, once a
+    /// frame laid out against the new geometry has rendered. Returns true when
+    /// the scroll position changed.
+    pub(super) fn reconcile_resize_anchor(&mut self) -> bool {
+        let Some(pending) = self.pending_resize_anchor else {
+            return false;
+        };
+        let width = crate::tui::ui::last_layout_snapshot()
+            .map(|layout| layout.messages_area.width)
+            .unwrap_or(0);
+        let resolved = crate::tui::ui::last_resolved_chat_scroll();
+        // Wait until a frame has been laid out against the new geometry: either
+        // the viewport width moved off the captured one, or the resolved row
+        // already differs from the row captured. Both readings are stale until
+        // that frame exists, so resolving early would adopt the old position.
+        if width == pending.captured_width && resolved == pending.captured_scroll {
+            return false;
+        }
+        self.pending_resize_anchor = None;
+        let changed = self.scroll_offset != resolved;
+        self.scroll_offset = resolved;
+        self.auto_scroll_paused = true;
+        changed
+    }
+
     pub(super) fn maybe_queue_compacted_history_load(&mut self) {
         self.maybe_queue_compacted_history_load_with_overshoot(0);
     }
 
     pub(super) fn maybe_queue_compacted_history_load_with_overshoot(&mut self, overshoot: usize) {
+        if self.recent_history_paging.request.is_some() {
+            return;
+        }
         if !self.auto_scroll_paused {
             return;
         }
@@ -716,7 +971,7 @@ impl App {
         if self.is_remote {
             self.compacted_history_lazy.pending_request_visible = Some(next_visible);
             self.set_status_notice(format!(
-                "Loading older compacted history… {} of {}",
+                "Loading older history… {} of {}",
                 next_visible, self.compacted_history_lazy.total_messages
             ));
         } else {
@@ -724,8 +979,132 @@ impl App {
         }
     }
 
+    /// The expanded prompt history (Alt+E) lists the last few prompts above
+    /// the viewport. A lazily loaded transcript may hold only one or two of
+    /// them, which makes the toggle look dead, so pull older history in until
+    /// the list is full. Returns true when a load was started.
+    pub(super) fn maybe_backfill_expanded_prompt_history(&mut self) -> bool {
+        const MAX_LOADS_PER_TOGGLE: u8 = 8;
+        if !crate::tui::ui::viewport::prompt_history_expanded()
+            || self.compacted_history_lazy.remaining_messages == 0
+            || self
+                .compacted_history_lazy
+                .pending_request_visible
+                .is_some()
+            || self.recent_history_paging.request.is_some()
+            || self.pending_history_anchor.is_some()
+            || self.prompt_history_backfill.1 >= MAX_LOADS_PER_TOGGLE
+        {
+            return false;
+        }
+        // Wait for a frame that includes the previous load before asking again.
+        let total = crate::tui::ui::last_total_wrapped_lines();
+        if self.prompt_history_backfill.0 == Some(total) {
+            return false;
+        }
+        let scroll = crate::tui::ui::last_resolved_chat_scroll();
+        let offscreen_prompts = crate::tui::ui::last_chat_frame().map_or(0, |frame| {
+            frame
+                .wrapped_user_prompt_starts
+                .partition_point(|line| *line < scroll)
+        });
+        if offscreen_prompts >= crate::tui::ui::viewport::EXPANDED_PROMPT_PREVIEW_COUNT {
+            return false;
+        }
+        let next_visible = self
+            .compacted_history_lazy
+            .visible_messages
+            .saturating_add(COMPACTED_HISTORY_CHUNK_MESSAGES)
+            .min(self.compacted_history_lazy.total_messages);
+        if next_visible <= self.compacted_history_lazy.visible_messages {
+            return false;
+        }
+        self.prompt_history_backfill = (Some(total), self.prompt_history_backfill.1 + 1);
+        if self.auto_scroll_paused {
+            self.capture_history_anchor(0);
+        }
+        if self.is_remote {
+            self.compacted_history_lazy.pending_request_visible = Some(next_visible);
+        } else {
+            self.apply_local_compacted_history_window(next_visible);
+        }
+        true
+    }
+
     pub(super) fn take_pending_compacted_history_load(&mut self) -> Option<usize> {
+        if self
+            .recent_history_paging
+            .retry_at
+            .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return None;
+        }
+        self.recent_history_paging.retry_at = None;
         self.compacted_history_lazy.pending_request_visible.take()
+    }
+
+    pub(super) fn recent_history_window_active(&self) -> bool {
+        self.display_messages.first().is_some_and(|message| {
+            message.role == "system"
+                && message
+                    .content
+                    .starts_with(crate::protocol::RECENT_HISTORY_MARKER_PREFIX)
+        })
+    }
+
+    /// A response computed before a live append or rewind must not discard it.
+    /// Retry against the new generation while retaining the viewport anchor.
+    pub(super) fn accept_recent_history_response(&mut self, id: u64) -> bool {
+        let Some((expected, version, visible)) = self.recent_history_paging.request else {
+            return !self.recent_history_window_active();
+        };
+        if id != expected {
+            return false;
+        }
+        self.recent_history_paging.request = None;
+        if version != self.display_messages_version {
+            if self.recent_history_window_active() {
+                self.restore_pending_compacted_history_load(visible);
+                self.recent_history_paging.retry_at =
+                    Some(Instant::now() + Duration::from_millis(250));
+            }
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn recent_history_page_contains_visible_tail(
+        &mut self,
+        messages: &mut [DisplayMessage],
+        visible: usize,
+    ) -> bool {
+        if !self.recent_history_window_active() {
+            return true;
+        }
+        compact_display_messages_for_storage(messages);
+        // A busy agent may supply a persisted snapshot. Generation fencing
+        // alone cannot detect a snapshot already stale when we sent the request.
+        // Require its real transcript tail to include the rows on screen, while
+        // ignoring local status notices which are never part of server history.
+        let meaningful = |role: &str| matches!(role, "user" | "assistant" | "tool");
+        let current: Vec<_> = self
+            .display_messages
+            .iter()
+            .filter(|m| meaningful(&m.role))
+            .collect();
+        let incoming: Vec<_> = messages.iter().filter(|m| meaningful(&m.role)).collect();
+        let matches = current.is_empty()
+            || incoming.windows(current.len()).any(|window| {
+                window
+                    .iter()
+                    .zip(&current)
+                    .all(|(new, old)| new.role == old.role && new.content == old.content)
+            });
+        if !matches {
+            self.restore_pending_compacted_history_load(visible);
+            self.recent_history_paging.retry_at = Some(Instant::now() + Duration::from_millis(250));
+        }
+        matches
     }
 
     /// Whether there are older compacted-history messages not yet loaded into the
@@ -749,11 +1128,31 @@ impl App {
             .first()
             .and_then(parse_compacted_history_marker)
             .unwrap_or_default();
-        // The marker text does not encode how many prompts are hidden, so derive
-        // it from the session render info when a compacted window is in effect.
-        // This keeps prompt numbering absolute (the first visible prompt keeps
-        // its real turn number).
-        if lazy.remaining_messages > 0 || lazy.total_messages > 0 {
+        let marker_hidden_prompts = self
+            .display_messages
+            .first()
+            .filter(|message| parse_compacted_history_marker(message).is_some())
+            .and_then(|message| {
+                message
+                    .content
+                    .rsplit_once(" Hidden user prompts: ")
+                    .and_then(|(_, count)| count.strip_suffix('.'))
+                    .and_then(|count| match count.parse::<usize>() {
+                        Ok(count) => Some(count),
+                        Err(error) => {
+                            crate::logging::warn(&format!(
+                                "Invalid compacted-history hidden prompt count: {error}"
+                            ));
+                            None
+                        }
+                    })
+            });
+        // New servers include the authoritative offset. A remote startup stub
+        // has no transcript, and a retained local snapshot may be stale.
+        // Derive it locally only for legacy markers without that metadata.
+        if let Some(hidden) = marker_hidden_prompts {
+            lazy.hidden_user_prompts = hidden;
+        } else if lazy.remaining_messages > 0 || lazy.total_messages > 0 {
             let visible = if lazy.remaining_messages == 0 {
                 usize::MAX
             } else {
@@ -802,59 +1201,23 @@ impl App {
     }
 }
 
-fn parse_compacted_history_marker(message: &DisplayMessage) -> Option<CompactedHistoryLazyState> {
-    if message.role != "system" {
+/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
+fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
+    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
         return None;
     }
-    let rest = message
-        .content
-        .strip_prefix(COMPACTED_HISTORY_MARKER_PREFIX)?;
-
-    if let Some(rest) = rest.strip_prefix("showing all ") {
-        let (total, _) = parse_leading_usize(rest)?;
-        return Some(CompactedHistoryLazyState {
-            total_messages: total,
-            visible_messages: total,
-            remaining_messages: 0,
-            hidden_user_prompts: 0,
-            pending_request_visible: None,
-        });
+    let content = message.content.as_str();
+    if content.starts_with("✓ Reconnected successfully")
+        || content.starts_with("Reload complete - continuing")
+    {
+        return Some(1);
     }
-
-    let (first, after_first) = parse_leading_usize(rest)?;
-    if after_first.starts_with(" older historical messages hidden. Showing ") {
-        let showing = after_first.strip_prefix(" older historical messages hidden. Showing ")?;
-        let (visible, after_visible) = parse_leading_usize(showing)?;
-        let after_visible = after_visible.strip_prefix(" of ")?;
-        let (total, _) = parse_leading_usize(after_visible)?;
-        return Some(CompactedHistoryLazyState {
-            total_messages: total,
-            visible_messages: visible,
-            remaining_messages: first,
-            hidden_user_prompts: 0,
-            pending_request_visible: None,
-        });
+    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
+    if content.starts_with("[auto] Your session was interrupted by a server reload")
+        || stripped.starts_with("Reload succeeded (")
+        || stripped.starts_with("Reload complete.")
+    {
+        return Some(2);
     }
-
-    if after_first.starts_with(" historical messages hidden") {
-        return Some(CompactedHistoryLazyState {
-            total_messages: first,
-            visible_messages: 0,
-            remaining_messages: first,
-            hidden_user_prompts: 0,
-            pending_request_visible: None,
-        });
-    }
-
     None
-}
-
-fn parse_leading_usize(text: &str) -> Option<(usize, &str)> {
-    let end = text
-        .char_indices()
-        .take_while(|(_, ch)| ch.is_ascii_digit())
-        .map(|(idx, ch)| idx + ch.len_utf8())
-        .last()?;
-    let value = text[..end].parse().ok()?;
-    Some((value, &text[end..]))
 }

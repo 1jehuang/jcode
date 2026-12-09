@@ -152,20 +152,20 @@ fn test_push_display_message_coalesces_repeated_single_line_system_messages() {
     let mut app = create_test_app();
 
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
     let before = app.display_messages_version;
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
 
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(
         app.display_messages()[0].content,
-        "✓ Reconnected successfully. [×3]"
+        "✓ Model catalog refreshed. [×3]"
     );
     assert_ne!(app.display_messages_version, before);
 }
@@ -267,6 +267,7 @@ fn test_handle_remote_disconnect_retryable_pending_schedules_retry() {
     app.status = ProcessingStatus::Streaming;
     app.current_message_id = Some(7);
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "retry me".to_string(),
         images: vec![],
         is_system: true,
@@ -327,7 +328,7 @@ fn test_handle_server_event_compaction_shows_completion_message_in_remote_mode()
     assert_eq!(last.role, "system");
     assert_eq!(
         last.content,
-        "📦 Context compacted (semantic) - older messages were summarized to stay within the context window.\n\nTook 1.5s · before ~12,345 tokens · now ~4,321 tokens (2.2% of window) · saved ~8,024 tokens · summarized 24 messages · summary 987 chars · kept 10 recent messages live"
+        "📦 Compacted (semantic): ~12,345 tokens (6.2%) → ~4,321 tokens (2.2%)"
     );
 }
 
@@ -381,6 +382,7 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolInput {
+            id: None,
             delta: r#"{"url":"https://example.com/a","intent":"Fetch page A"}"#.to_string(),
         },
         &mut remote,
@@ -403,6 +405,7 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolInput {
+            id: None,
             delta: r#"{"url":"https://example.com/b","intent":"Fetch page B"}"#.to_string(),
         },
         &mut remote,
@@ -463,4 +466,216 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
         tool_b.input.get("url").and_then(|v| v.as_str()),
         Some("https://example.com/b")
     );
+}
+
+#[test]
+fn test_keyed_tool_inputs_interleave_in_remote_events() {
+    use crate::protocol::ServerEvent;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    for event in [
+        ServerEvent::ToolStart {
+            id: "a".into(),
+            name: "read".into(),
+        },
+        ServerEvent::ToolInput {
+            id: Some("a".into()),
+            delta: r#"{"file_path":"a","intent":"Read "#.into(),
+        },
+        ServerEvent::ToolStart {
+            id: "b".into(),
+            name: "read".into(),
+        },
+        ServerEvent::ToolInput {
+            id: Some("b".into()),
+            delta: r#"{"file_path":"b","intent":"Read B"}"#.into(),
+        },
+        ServerEvent::ToolInput {
+            id: Some("a".into()),
+            delta: r#"A"}"#.into(),
+        },
+        ServerEvent::ToolExec {
+            id: "a".into(),
+            name: "read".into(),
+        },
+        ServerEvent::ToolExec {
+            id: "b".into(),
+            name: "read".into(),
+        },
+    ] {
+        app.handle_server_event(event, &mut remote);
+    }
+    for (id, intent) in [("a", "Read A"), ("b", "Read B")] {
+        let tool = app
+            .streaming_tool_calls
+            .iter()
+            .find(|tool| tool.id == id)
+            .unwrap();
+        assert_eq!(tool.input["file_path"], id);
+        assert_eq!(tool.intent.as_deref(), Some(intent));
+    }
+}
+
+/// Send the events the server emits for one provider-native web search row.
+fn send_native_search_row(
+    app: &mut App,
+    remote: &mut crate::tui::backend::RemoteConnection,
+    id: &str,
+    query: &str,
+) {
+    use crate::protocol::ServerEvent;
+    app.handle_server_event(
+        ServerEvent::ToolStart {
+            id: id.to_string(),
+            name: "web_search".to_string(),
+        },
+        remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ToolInput {
+            id: Some(id.to_string()),
+            delta: format!(r#"{{"query":"{query}"}}"#),
+        },
+        remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ToolExec {
+            id: id.to_string(),
+            name: "web_search".to_string(),
+        },
+        remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ToolDone {
+            id: id.to_string(),
+            name: "web_search".to_string(),
+            output: "1. Rust\n   https://www.rust-lang.org/".to_string(),
+            error: None,
+        },
+        remote,
+    );
+}
+
+fn native_search_rows(app: &App) -> usize {
+    app.display_messages()
+        .iter()
+        .filter(|dm| {
+            dm.tool_data
+                .as_ref()
+                .is_some_and(|td| td.name == "web_search")
+        })
+        .count()
+}
+
+#[test]
+fn test_retry_rollback_discards_native_search_rows_from_aborted_attempt() {
+    // A hosted web search completes mid-response. If the stream then fails and
+    // the server retries from the top, the retry is a fresh sample with new
+    // srvtoolu_ ids, so the aborted attempt's row must be rolled back too or
+    // the transcript shows the search twice.
+    use crate::protocol::ServerEvent;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    // A completed local tool from earlier in the turn is a fence the rollback
+    // must never cross.
+    app.handle_server_event(
+        ServerEvent::ToolStart {
+            id: "toolu_earlier".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ToolDone {
+            id: "toolu_earlier".to_string(),
+            name: "bash".to_string(),
+            output: "ok".to_string(),
+            error: None,
+        },
+        &mut remote,
+    );
+    let baseline = app.display_messages().len();
+
+    // Attempt 1: text, native search, more text, then a transport fault.
+    app.handle_server_event(
+        ServerEvent::TextDelta {
+            text: "Let me search. ".to_string(),
+        },
+        &mut remote,
+    );
+    send_native_search_row(&mut app, &mut remote, "srvtoolu_attempt1", "rust");
+    app.handle_server_event(
+        ServerEvent::TextDelta {
+            text: "Partial answer".to_string(),
+        },
+        &mut remote,
+    );
+    assert_eq!(native_search_rows(&app), 1);
+    app.handle_server_event(ServerEvent::RetryRollback { attempt: 1, max: 3 }, &mut remote);
+
+    assert_eq!(
+        native_search_rows(&app),
+        0,
+        "aborted attempt's native search row must be rolled back"
+    );
+    assert_eq!(app.display_messages().len(), baseline);
+    assert!(
+        app.display_messages().iter().any(|dm| dm
+            .tool_data
+            .as_ref()
+            .is_some_and(|td| td.id == "toolu_earlier")),
+        "rollback must not remove completed local tool rows"
+    );
+
+    // Attempt 2 replays with a fresh id: exactly one row remains.
+    app.handle_server_event(
+        ServerEvent::TextDelta {
+            text: "Let me search. ".to_string(),
+        },
+        &mut remote,
+    );
+    send_native_search_row(&mut app, &mut remote, "srvtoolu_attempt2", "rust");
+    assert_eq!(native_search_rows(&app), 1);
+}
+
+#[test]
+fn test_native_search_rows_from_completed_attempt_survive_later_rollback() {
+    // Native rows belong to the attempt that produced them. Once a local tool
+    // result fences them off, a rollback of a later attempt must keep them.
+    use crate::protocol::ServerEvent;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    send_native_search_row(&mut app, &mut remote, "srvtoolu_done", "rust");
+    app.handle_server_event(
+        ServerEvent::ToolStart {
+            id: "toolu_bash".to_string(),
+            name: "bash".to_string(),
+        },
+        &mut remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ToolDone {
+            id: "toolu_bash".to_string(),
+            name: "bash".to_string(),
+            output: "ok".to_string(),
+            error: None,
+        },
+        &mut remote,
+    );
+    app.handle_server_event(
+        ServerEvent::TextDelta {
+            text: "next attempt text".to_string(),
+        },
+        &mut remote,
+    );
+    app.handle_server_event(ServerEvent::RetryRollback { attempt: 1, max: 3 }, &mut remote);
+    assert_eq!(native_search_rows(&app), 1);
 }

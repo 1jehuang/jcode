@@ -18,6 +18,7 @@
 //! This model is extracted from the *working* TUI markdown renderer
 //! (`jcode-tui-markdown`); that renderer remains authoritative until this core
 //! reaches parity, after which front-ends migrate onto it.
+#![deny(unsafe_code)]
 
 pub mod markdown;
 pub mod math;
@@ -26,14 +27,14 @@ pub mod preprocess;
 pub mod reasoning;
 pub mod wrap;
 
-pub use markdown::parse_markdown;
+pub use markdown::{MarkdownParseOptions, parse_markdown, parse_markdown_with_options};
 pub use math::{render_display_latex, render_inline_latex};
 pub use model::{
     Alignment, Block, BlockKind, Document, FillRole, StyleRole, StyledLine, StyledSpan, TextAttrs,
 };
 pub use preprocess::{escape_currency_dollars, normalize_latex_math};
 pub use reasoning::{
-    REASONING_SENTINEL, reasoning_line_markup, reasoning_partial_markup,
+    REASONING_SENTINEL, reasoning_line_content, reasoning_line_markup, reasoning_partial_markup,
     reasoning_summary_line_markup,
 };
 pub use wrap::{ColumnWidth, WidthMeasure, wrap_line, wrap_lines};

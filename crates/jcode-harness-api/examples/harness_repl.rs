@@ -35,7 +35,7 @@ fn main() {
 }
 
 fn default_socket_path() -> String {
-    let home = std::env::var("HOME").expect("HOME not set");
+    let home = jcode_env::var("HOME").expect("HOME not set");
     format!("{home}/.jcode/jcode-api.sock")
 }
 
@@ -44,7 +44,12 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
     print_event(&hello);
 
     client
-        .send(ApiRequest::CreateSession { working_dir: None })
+        .send(ApiRequest::CreateSession {
+            working_dir: None,
+            system_prompt: None,
+            tool_allowlist: None,
+            read_only: false,
+        })
         .expect("create session");
     let session_id = loop {
         let frame = client.recv().expect("recv");
@@ -59,6 +64,7 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
             session_id: session_id.clone(),
             content: message.to_string(),
             images: vec![],
+            system_reminder: None,
             no_reply: false,
         })
         .expect("send message");
@@ -66,7 +72,7 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
     loop {
         let frame = client.recv().expect("recv");
         print_event(&frame);
-        if matches!(&frame.event, ApiEvent::TurnDone { session_id: s } if *s == session_id) {
+        if matches!(&frame.event, ApiEvent::TurnDone { session_id: s, .. } if *s == session_id) {
             break;
         }
         if matches!(frame.event, ApiEvent::Error { .. }) {
@@ -116,6 +122,11 @@ fn run_demo() {
                     id,
                     ApiEvent::Attached {
                         session: jcode_harness_api::SessionInfo {
+                            edit_stats: None,
+                            user_connected: false,
+                            parent_session_id: None,
+                            agent_label: None,
+                            swarm_status: None,
                             session_id: "demo-1".into(),
                             working_dir: None,
                             title: Some("demo".into()),
@@ -126,18 +137,23 @@ fn run_demo() {
                             last_active_at_ms: None,
                             archived: false,
                             archived_at_ms: None,
+                            save_label: None,
                         },
                     },
                 )),
                 "send_message" => {
                     for word in ["Hello ", "from ", "the ", "demo ", "server.\n"] {
                         reply(&ServerFrame::event(ApiEvent::TextDelta {
+                            message_id: None,
                             session_id: "demo-1".into(),
                             text: word.into(),
                         }));
                     }
                     reply(&ServerFrame::event(ApiEvent::TurnDone {
                         session_id: "demo-1".into(),
+                        success: None,
+                        stop_reason: None,
+                        pending_soft_interrupts: None,
                     }));
                     return;
                 }

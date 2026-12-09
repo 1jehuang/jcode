@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn header_invalidation_discards_composed_account_quota_frames() {
+    let prepared = Arc::new(PreparedChatFrame::from_single(Arc::new(
+        empty_prepared_messages(),
+    )));
+    let key = FullPrepCacheKey {
+        width: 120,
+        height: 40,
+        diff_mode: crate::config::DiffDisplayMode::Off,
+        messages_version: 0,
+        diagram_mode: crate::config::DiagramDisplayMode::Pinned,
+        centered: false,
+        compact_thinking: false,
+        mermaid_aspect_bucket: None,
+        is_processing: false,
+        streaming_text_len: 0,
+        streaming_text_hash: 0,
+        batch_progress_hash: 0,
+        inline_images_signature: (0, 0),
+        inline_images_visible: true,
+        expanded_images_version: 0,
+        swarm_members_signature: 0,
+        latex_rendering: crate::config::LatexRenderingMode::default(),
+        show_link_urls: false,
+        last_response_age_label: None,
+    };
+    {
+        let mut cache = full_prep_cache().lock().unwrap();
+        cache.insert(key.clone(), prepared);
+        assert!(cache.get_exact(&key).is_some());
+    }
+    *header_prep_cache().lock().unwrap() = Some(HeaderPrepCacheState {
+        signature: 42,
+        built_at: Instant::now(),
+        prepared: Arc::new(empty_prepared_messages()),
+    });
+    invalidate_header_prep_cache();
+    assert!(header_prep_cache().lock().unwrap().is_none());
+    let mut cache = full_prep_cache().lock().unwrap();
+    assert!(cache.get_exact(&key).is_none());
+    assert!(cache.oversized_entries.is_empty());
+}
+
+#[test]
 fn centered_mode_centers_unstructured_messages_and_preserves_structured_left_blocks() {
     for role in ["user", "assistant", "meta", "usage", "error", "memory"] {
         assert_eq!(
@@ -51,6 +94,130 @@ fn prepare_body_preserves_multiline_user_prompt_lines() {
     );
     assert_eq!(user_line_indices, vec![0]);
     assert_eq!(line_copy_offsets, vec![3, 3, 3, 3]);
+}
+
+/// A wrapped row re-seeds its prefix: list items repeat their hanging indent
+/// (`• ` / `1. ` as spaces), blockquotes repeat their `│ ` gutter. Those columns
+/// are display-only, so the rows must still tile the raw line exactly and each
+/// continuation row must skip the prefix. Regression test for drag-to-copy
+/// returning shifted text on wrapped rows.
+#[test]
+fn wrapped_row_map_tiles_raw_line_and_skips_repeated_prefix() {
+    let cases = [
+        "- item one that is long enough to wrap several times over so we can see the hanging indent behaviour clearly and check the copy mapping once more",
+        "> quoted text that is long enough to wrap several times over so we can see the repeated gutter behaviour clearly and check the copy mapping once more",
+    ];
+    for case in cases {
+        let rendered = crate::tui::markdown::render_markdown_with_width(case, Some(40));
+        let line = rendered
+            .into_iter()
+            .find(|line| line.width() > 40)
+            .unwrap_or_else(|| panic!("case should render a line wider than 40: {case:?}"));
+        let raw_width = unicode_width::UnicodeWidthStr::width(ui::line_plain_text(&line).as_str());
+
+        let prepared = wrap_lines_with_map(vec![line], &[], &[], &[], &[], &[], 40, &[], &[], &[]);
+        let maps = prepared.wrapped_line_map.as_ref();
+
+        assert!(maps.len() > 1, "case should wrap at width 40: {case:?}");
+        assert_eq!(maps.first().expect("first row").start_col, 0, "{case:?}");
+        assert_eq!(
+            maps.last().expect("last row").end_col,
+            raw_width,
+            "last row must reach the end of the raw line: {case:?}"
+        );
+        for pair in maps.windows(2) {
+            assert_eq!(
+                pair[0].end_col, pair[1].start_col,
+                "rows must tile the raw line without drift: {case:?}"
+            );
+        }
+        for (row, offset) in prepared.wrapped_copy_offsets.iter().enumerate() {
+            if row == 0 {
+                assert_eq!(*offset, 0, "row 0 copies from the raw line start: {case:?}");
+            } else {
+                assert!(
+                    *offset > 0,
+                    "row {row} must skip the repeated prefix: {case:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Every wrapped row must copy its visible content, without prefix drift.
+#[test]
+fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
+    fn check(prepared: &PreparedMessages) {
+        assert!(prepared.wrapped_lines.len() > 2);
+        for (row, map) in prepared.wrapped_line_map.iter().enumerate() {
+            let displayed = &prepared.wrapped_plain_lines[row];
+            let offset = prepared.wrapped_copy_offsets[row];
+            let visible = ui::display_col_slice(
+                displayed,
+                offset,
+                unicode_width::UnicodeWidthStr::width(displayed.as_str()),
+            );
+            let copied = ui::display_col_slice(
+                &prepared.raw_plain_lines[map.raw_line],
+                map.start_col,
+                map.end_col,
+            );
+            assert_eq!(copied, visible, "row {row}, map {map:?}, offset {offset}");
+        }
+    }
+
+    let text = "alpha bravo charlie delta echo foxtrot golf hotel india juliet ".repeat(8);
+    for width in [40, 80, 120] {
+        for prefix in ["1. ", "- ", "> "] {
+            let markdown = format!("{prefix}{text}");
+            let line = markdown::render_markdown_with_width(&markdown, Some(width as usize))
+                .into_iter()
+                .find(|line| line.width() > width as usize)
+                .expect("long source line");
+            check(&wrap_lines(vec![line.clone()], &[], &[], &[], width));
+            check(&wrap_lines_with_map(
+                vec![line],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                width,
+                &[],
+                &[],
+                &[],
+            ));
+        }
+
+        let mut lines = Vec::new();
+        let mut raws = Vec::new();
+        let mut maps = Vec::new();
+        let mut offsets = Vec::new();
+        let mut users = Vec::new();
+        push_user_prompt_lines(
+            &mut lines,
+            &mut raws,
+            &mut maps,
+            &mut offsets,
+            &mut users,
+            1,
+            user_color(),
+            &text,
+            ratatui::layout::Alignment::Left,
+        );
+        check(&wrap_lines_with_map(
+            lines,
+            &raws,
+            &maps,
+            &offsets,
+            &users,
+            &[],
+            width,
+            &[],
+            &[],
+            &[],
+        ));
+    }
 }
 
 /// Regression coverage for issue #344: loading older compacted history above
@@ -139,4 +306,61 @@ fn header_cache_ttl_is_not_sized_to_the_frame_rate() {
          render-loop cadence; user-visible changes are covered by the \
          signature, so the TTL should only bound slow background drift"
     );
+}
+
+#[test]
+fn wrapping_a_streaming_reply_in_two_parts_matches_wrapping_it_whole() {
+    let text = concat!(
+        "## Heading\n\n",
+        "A first paragraph that is long enough to wrap across several rows of a narrow pane, ",
+        "with **bold** words and `code` in it.\n\n",
+        "- a list item that also wraps onto a continuation row with a hanging indent\n",
+        "- second item\n\n",
+        "```rust\nfn main() { println!(\"a line of code long enough to need wrapping too\"); }\n```\n\n",
+        "A closing paragraph, again long enough that it wraps onto more than one row here.\n",
+    );
+    for width in [20u16, 34, 80] {
+        let md_lines = markdown::render_markdown_with_width(text, Some(width as usize - 4));
+        for prefix_blank in [false, true] {
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            if prefix_blank {
+                lines.push(Line::from(""));
+            }
+            lines.extend(md_lines.iter().cloned());
+            let whole = wrap_lines(lines.clone(), &[], &[], &[], width);
+            for split in 1..lines.len() {
+                let mut head = lines.clone();
+                let tail = head.split_off(split);
+                let joined = append_wrapped_tail(
+                    &wrap_lines(head, &[], &[], &[], width),
+                    wrap_lines(tail, &[], &[], &[], width),
+                );
+                let context = format!("width {width}, prefix_blank {prefix_blank}, split {split}");
+                assert_eq!(joined.wrapped_lines, whole.wrapped_lines, "{context}");
+                assert_eq!(
+                    joined.wrapped_plain_lines, whole.wrapped_plain_lines,
+                    "{context}"
+                );
+                assert_eq!(
+                    joined.wrapped_copy_offsets, whole.wrapped_copy_offsets,
+                    "{context}"
+                );
+                assert_eq!(joined.raw_plain_lines, whole.raw_plain_lines, "{context}");
+                let map = |prepared: &PreparedMessages| {
+                    prepared
+                        .wrapped_line_map
+                        .iter()
+                        .map(|m| (m.raw_line, m.start_col, m.end_col))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(map(&joined), map(&whole), "{context}");
+                assert_eq!(
+                    joined.image_regions.len(),
+                    whole.image_regions.len(),
+                    "{context}"
+                );
+                assert!(joined.wrapped_user_indices.is_empty() && joined.copy_targets.is_empty());
+            }
+        }
+    }
 }

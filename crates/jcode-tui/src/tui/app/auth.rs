@@ -1,13 +1,22 @@
+#[path = "auth_subscription_status.rs"]
+mod subscription_status;
+
 #[path = "auth_account_commands.rs"]
 mod auth_account_commands;
 #[path = "auth_account_picker.rs"]
 mod auth_account_picker;
+#[path = "auth/auth_muse.rs"]
+pub(super) mod auth_muse;
+#[path = "auth_progress.rs"]
+pub(crate) mod auth_progress;
+/// Attempt-scoped Muse event helpers shared with the remote event forwarder.
+pub(super) use auth_muse as auth_muse_helpers;
 #[path = "auth_types.rs"]
 mod auth_types;
 pub(crate) use self::auth_account_commands::{
     account_command_from_picker, execute_account_command_local, execute_account_command_remote,
-    handle_account_command_remote, handle_auth_command, resolve_account_provider_descriptor,
-    save_openai_fast_setting_local,
+    handle_account_command_remote, handle_auth_command, handle_ssh_usage_command_remote,
+    resolve_account_provider_descriptor, save_openai_fast_setting_local,
 };
 pub(super) use self::auth_types::{AccountCommand, PendingAccountInput, PendingLogin};
 
@@ -15,8 +24,66 @@ use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::sync::Arc;
 
+fn saved_account_route_selection(
+    provider_id: &str,
+    label: &str,
+    current_provider: &str,
+    current_model: &str,
+    configured_default: Option<&str>,
+) -> anyhow::Result<crate::provider::RouteSelection> {
+    if !matches!(provider_id, "claude" | "openai") {
+        anyhow::bail!("Saved OAuth accounts are not supported for provider {provider_id}");
+    }
+    let (runtime_key, provider_label, method) = if provider_id == "claude" {
+        (
+            crate::provider::RuntimeKey::ClaudeOAuth,
+            "Claude",
+            "claude-oauth",
+        )
+    } else {
+        (
+            crate::provider::RuntimeKey::OpenAIOAuth,
+            "OpenAI",
+            "openai-oauth",
+        )
+    };
+    let same_provider = current_provider.eq_ignore_ascii_case(provider_label)
+        || (provider_id == "claude" && current_provider.eq_ignore_ascii_case("anthropic"));
+    let configured_model = configured_default
+        .and_then(|spec| {
+            jcode_provider_core::selection::explicit_model_provider_prefix(spec.trim())
+        })
+        .filter(|(provider, _, _)| {
+            matches!(
+                (provider_id, provider),
+                ("claude", jcode_provider_core::ActiveProvider::Claude)
+                    | ("openai", jcode_provider_core::ActiveProvider::OpenAI)
+            )
+        })
+        .map(|(_, _, model)| model.trim())
+        .filter(|model| !model.is_empty());
+    let model = if same_provider && !current_model.trim().is_empty() {
+        current_model
+    } else {
+        configured_model
+            .or_else(|| crate::auth::lifecycle::default_model_for_provider(provider_id))
+            .ok_or_else(|| anyhow::anyhow!("No default model is configured for {provider_label}"))?
+    };
+    Ok(crate::provider::RouteSelection {
+        model: model.to_string(),
+        runtime_key,
+        api_method: format!("{method}@{label}"),
+        provider_label: provider_label.to_string(),
+        detail: format!("Saved account {label}"),
+    })
+}
+
+#[cfg(test)]
+#[path = "saved_account_route_tests.rs"]
+mod saved_account_route_tests;
+
 impl App {
-    fn open_auth_browser(url: &str) -> bool {
+    pub(super) fn open_auth_browser(url: &str) -> bool {
         // Honors --no-browser/NO_BROWSER/JCODE_NO_BROWSER and never opens real
         // browser windows from test binaries (login flows are exercised by TUI
         // tests; without this guard a test run pops OAuth pages on the
@@ -64,139 +131,6 @@ impl App {
             ));
         }
         notices.join("\n")
-    }
-
-    pub(super) fn show_jcode_subscription_status(&mut self) {
-        let configured_key = crate::subscription_catalog::configured_api_key().is_some();
-        let configured_base = crate::subscription_catalog::configured_api_base()
-            .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
-        let runtime_mode = crate::subscription_catalog::is_runtime_mode_enabled();
-
-        let mut message = String::from("Jcode Hosted Model Status\n\n");
-        message.push_str(&format!(
-            "  - Credentials: {}\n",
-            if configured_key {
-                "configured"
-            } else {
-                "not configured (/login jcode)"
-            }
-        ));
-        message.push_str(&format!(
-            "  - Router base: {}{}\n",
-            configured_base,
-            if crate::subscription_catalog::has_router_base() {
-                ""
-            } else {
-                " (default)"
-            }
-        ));
-        message.push_str("  - Billing: pay as you go, no subscription fee\n");
-        message.push_str(&format!(
-            "  - Runtime mode: {}\n\n",
-            if runtime_mode {
-                "active for this session"
-            } else {
-                "inactive for this session"
-            }
-        ));
-
-        message.push_str("Catalog\n\n");
-        for model in crate::subscription_catalog::curated_models() {
-            let default_suffix = if model.default_enabled {
-                " (default)"
-            } else {
-                ""
-            };
-            let tier_suffix = String::new();
-            message.push_str(&format!(
-                "  - {} - {}{}{}\n      - {}\n      - {}\n",
-                model.display_name,
-                model.id,
-                default_suffix,
-                tier_suffix,
-                crate::subscription_catalog::routing_policy_detail(model),
-                model.note
-            ));
-        }
-
-        message.push_str("\nBilling\n\n");
-        message.push_str("  - Set the monthly spending limit you control in your Jcode account\n");
-        message.push_str("  - Email and account warnings are sent at usage milestones\n");
-        message.push_str("  - Warning milestones do not rate limit hosted requests\n");
-        message.push_str("  - Charges begin at $20, then use progressively larger tranches\n");
-        message.push_str("  - Any unbilled remainder is collected at your limit or month end\n");
-
-        if configured_key {
-            message.push_str("\nFetching hosted usage and spending limit...");
-        } else {
-            message.push_str(
-                "\nLog in with /login jcode to set a spending limit and connect hosted models.",
-            );
-        }
-
-        self.push_display_message(DisplayMessage::system(message));
-
-        // With credentials present, fetch live account status (/v1/me) in the
-        // background and surface it via a UiActivity card. Short timeout keeps
-        // this responsive; offline failures degrade to a quiet log line.
-        if configured_key {
-            let session_id = self.session.id.clone();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    match crate::subscription_api::fetch_subscription_me().await {
-                        Ok(me) => {
-                            let resets = me
-                                .usage
-                                .resets_at
-                                .as_deref()
-                                .map(|at| format!(", resets {}", at))
-                                .unwrap_or_default();
-                            crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
-                                crate::bus::UiActivity::background(
-                                    Some(session_id),
-                                    format!(
-                                        "Jcode Hosted Model Account\n\n  - Email: {}\n  - Billing: {}\n  - Spend: ${:.2} of ${:.2} monthly limit\n  - Billed in tranches: ${:.2}{}{}",
-                                        me.email,
-                                        me.status,
-                                        me.usage.used_usd,
-                                        me.usage.budget_usd,
-                                        me.usage.billed_usd,
-                                        me.usage
-                                            .next_charge_at_usd
-                                            .map(|amount| format!("\n  - Next tranche at: ${amount:.2}"))
-                                            .unwrap_or_default(),
-                                        resets
-                                    ),
-                                    Some("Hosted usage: account status loaded"),
-                                ),
-                            ));
-                        }
-                        Err(error) => {
-                            let message = if error
-                                .downcast_ref::<crate::subscription_api::AccountApiError>()
-                                == Some(&crate::subscription_api::AccountApiError::Unauthorized)
-                            {
-                                let _ = crate::subscription_catalog::clear_account_credentials();
-                                "Jcode Account Status\n\nThe saved account key was revoked or expired. Local credentials were cleared. Use /account jcode login to sign in again."
-                                    .to_string()
-                            } else {
-                                format!(
-                                    "Jcode Account Status\n\nCould not load /v1/me: {}\n\nThe local credential was retained. Retry /account jcode status, open /account jcode manage, or use /account jcode logout.",
-                                    error
-                                )
-                            };
-                            crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
-                                crate::bus::UiActivity::background(
-                                    Some(session_id),
-                                    message,
-                                    Some("Jcode account status unavailable"),
-                                ),
-                            ));
-                        }
-                    }
-                });
-            }
-        }
     }
 
     pub(super) fn show_auth_status(&mut self) {
@@ -315,14 +249,21 @@ impl App {
                 Ok("Logged out of Azure OpenAI API key / Entra configuration.".to_string())
             }
             LoginProviderTarget::OpenAiCompatible(profile) => {
-                let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-                Self::clear_api_key_login(&resolved.api_key_env, &resolved.env_file)?;
-                crate::provider_catalog::save_env_value_to_env_file(
-                    crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
-                    &resolved.env_file,
-                    None,
-                )?;
-                Ok(format!("Logged out of {} API key.", resolved.display_name))
+                // Native Muse subscription credentials live in auth::muse's own
+                // JSON store, not in profile env files; clear them there.
+                if auth_muse::is_muse_subscription_profile(profile) {
+                    auth_muse::logout_provider()
+                } else {
+                    let resolved =
+                        crate::provider_catalog::resolve_openai_compatible_profile(profile);
+                    Self::clear_api_key_login(&resolved.api_key_env, &resolved.env_file)?;
+                    crate::provider_catalog::save_env_value_to_env_file(
+                        crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+                        &resolved.env_file,
+                        None,
+                    )?;
+                    Ok(format!("Logged out of {} API key.", resolved.display_name))
+                }
             }
             LoginProviderTarget::Cursor => {
                 crate::auth::cursor::clear_api_key()?;
@@ -434,6 +375,13 @@ impl App {
             errors.push(format!("Azure OpenAI Entra config: {}", err));
         }
         for profile in crate::provider_catalog::openai_compatible_profiles() {
+            // Native Muse subscription credentials live in auth::muse's own JSON
+            // store, not in a profile env file; clear them there instead of the
+            // generic API-key path.
+            if auth_muse::is_muse_subscription_profile(*profile) {
+                auth_muse::logout_all(&mut summary, &mut errors);
+                continue;
+            }
             let resolved = crate::provider_catalog::resolve_openai_compatible_profile(*profile);
             Self::clear_api_key_logout_summary(
                 &mut summary,
@@ -558,7 +506,11 @@ impl App {
             crate::provider_catalog::LoginProviderTarget::Bedrock => self.start_bedrock_login(),
             crate::provider_catalog::LoginProviderTarget::Azure => self.start_azure_login(),
             crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
-                self.start_openai_compatible_profile_login(profile)
+                if auth_muse::is_muse_subscription_profile(profile) {
+                    self.start_muse_subscription_login();
+                } else {
+                    self.start_openai_compatible_profile_login(profile)
+                }
             }
             crate::provider_catalog::LoginProviderTarget::Cursor => self.start_cursor_login(),
             crate::provider_catalog::LoginProviderTarget::GrokBuild => {
@@ -582,24 +534,24 @@ impl App {
         }
     }
 
-    fn begin_pending_login(&mut self, pending: PendingLogin) {
+    pub(super) fn begin_pending_login(&mut self, pending: PendingLogin) {
         if let Some((provider, method)) = pending.telemetry_context() {
             crate::telemetry::record_auth_started(&provider, &method);
         }
         self.pending_login = Some(pending);
     }
 
-    fn start_claude_login(&mut self) {
+    pub(super) fn start_claude_login(&mut self) {
         let label = crate::auth::claude::login_target_label(None)
             .unwrap_or_else(|_| crate::auth::claude::primary_account_label());
         self.start_claude_login_for_account(&label);
     }
 
-    fn start_jcode_login(&mut self) {
-        self.push_display_message(DisplayMessage::system(
-            "Jcode Account Login\n\nRequesting a secure browser approval flow. No email or API key will be requested in the terminal."
-                .to_string(),
-        ));
+    pub(super) fn start_jcode_login(&mut self) {
+        self.upsert_login_progress_card(
+            auth_progress::JCODE_LOGIN_TITLE,
+            "Jcode login: requesting browser approval...".to_string(),
+        );
         self.set_status_notice("Jcode account: requesting browser approval");
         let session_id = self.session.id.clone();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -646,18 +598,23 @@ impl App {
             };
 
             let opened = App::open_auth_browser(&device.verification_uri_complete);
-            publish(
-                format!(
-                    "Jcode Account Login\n\n{}\n\nApprove the request in the same browser. Jcode is waiting for the single-use exchange.{}",
-                    device.verification_uri_complete,
-                    if opened {
-                        ""
-                    } else {
-                        "\n\nThe browser could not be opened automatically. Open the public URL above manually."
-                    }
-                ),
-                "Jcode account: waiting for browser approval",
+            let card = auth_progress::encode_device_login_card(
+                "Jcode",
+                &device.verification_uri_complete,
+                None,
+                false,
+                opened,
+                "Waiting for browser approval",
+                "Approve the request in your browser",
+                "No email or API key is requested in the terminal.",
             );
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::LoginCompleted(
+                crate::bus::LoginCompleted {
+                    provider: "jcode_code".to_string(),
+                    success: true,
+                    message: card,
+                },
+            ));
 
             let approved = {
                 let deadline = tokio::time::Instant::now()
@@ -895,7 +852,7 @@ impl App {
                 (auth_url, redirect_uri)
             }
         };
-        let qr_section = crate::login_qr::markdown_section_for_tui(
+        let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
             &auth_url,
             "Scan this on another device if this machine has no browser:",
         )
@@ -950,19 +907,12 @@ impl App {
             "After logging in, copy the callback URL or authorization code and paste it here.\n"
                 .to_string()
         };
-
-        self.push_display_message(DisplayMessage::system(format!(
-            "Claude OAuth Login (account: {})\n\n\
-             Opening browser for authentication...\n\n\
-             If the browser didn't open, visit:\n{}\n\n\
-             {}{}{}\
-             Or paste the full callback URL or authorization code here to finish from another device. Type /cancel to abort.{}",
-            label,
-            auth_url,
+        let details = format!(
+            "{}{}{}{}",
             if preflight.is_empty() {
                 String::new()
             } else {
-                format!("{}\n", preflight)
+                format!("{preflight}\n")
             },
             callback_line,
             if preflight.is_empty() {
@@ -970,8 +920,19 @@ impl App {
             } else {
                 "Manual-safe fallback is already active here.\n".to_string()
             },
-            qr_section
-        )));
+            qr_section.trim_start_matches('\n')
+        );
+
+        self.show_oauth_login_progress(
+            auth_progress::CLAUDE_LOGIN_TITLE,
+            "Claude",
+            Some(label),
+            &auth_url,
+            browser_opened,
+            callback_available,
+            "Paste callback URL or code here if needed",
+            &details,
+        );
         if callback_available {
             self.set_status_notice(format!("Login [{}]: waiting...", label));
         } else {
@@ -1007,35 +968,60 @@ impl App {
     }
 
     pub(super) fn switch_account(&mut self, label: &str) {
-        match crate::auth::claude::set_active_account(label) {
-            Ok(()) => {
-                {
-                    let provider = self.provider.clone();
-                    let label_owned = label.to_string();
-                    tokio::spawn(async move {
-                        provider.invalidate_credentials().await;
-                        crate::logging::info(&format!(
-                            "Switched to Anthropic account '{}'",
-                            label_owned
-                        ));
-                    });
-                }
-                self.push_display_message(DisplayMessage::system(format!(
-                    "Switched to Anthropic account {}.",
-                    label
-                )));
-                // Keep account-sensitive UI state in sync immediately.
-                crate::auth::AuthStatus::invalidate_cache();
-                self.context_limit = self.provider.context_window() as u64;
-                self.context_warning_shown = false;
-            }
-            Err(e) => {
+        self.switch_saved_oauth_account("claude", label);
+    }
+
+    fn switch_saved_oauth_account(&mut self, provider_id: &str, label: &str) {
+        let selection = match saved_account_route_selection(
+            provider_id,
+            label,
+            self.provider.name(),
+            &self.provider.model(),
+            crate::config::config().provider.default_model.as_deref(),
+        ) {
+            Ok(selection) => selection,
+            Err(error) => {
                 self.push_display_message(DisplayMessage::error(format!(
-                    "Failed to switch account: {}",
-                    e
+                    "Failed to select saved account {label}: {error}"
                 )));
+                return;
             }
+        };
+        let model_request = selection.routed_model_spec();
+        if let Err(error) = self.provider.set_route_selection(&selection) {
+            self.push_display_message(DisplayMessage::error(format!(
+                "Failed to switch {} account: {}",
+                selection.provider_label, error
+            )));
+            return;
         }
+        // Reset upstream conversation state and persist the qualified account
+        // route, not just the process-wide saved-login preference.
+        self.finalize_model_switch(&model_request);
+        let saved = if provider_id == "claude" {
+            crate::auth::claude::set_active_account(label)
+        } else {
+            crate::auth::codex::set_active_account(label)
+        };
+        if let Err(error) = saved {
+            self.push_display_message(DisplayMessage::error(format!(
+                "Selected {} account {} for this session, but could not save the active login: {}",
+                selection.provider_label, label, error
+            )));
+        } else {
+            self.push_display_message(DisplayMessage::system(format!(
+                "Switched to {} account {}.",
+                selection.provider_label, label
+            )));
+        }
+        crate::auth::AuthStatus::invalidate_cache();
+        let provider = self.provider.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                provider.invalidate_credentials().await;
+            });
+        }
+        self.set_context_limit_and_sync_budget(self.provider.context_window());
     }
 
     pub(super) fn switch_account_by_label(&mut self, label: &str) {
@@ -1080,34 +1066,7 @@ impl App {
     }
 
     pub(super) fn switch_openai_account(&mut self, label: &str) {
-        match crate::auth::codex::set_active_account(label) {
-            Ok(()) => {
-                {
-                    let provider = self.provider.clone();
-                    let label_owned = label.to_string();
-                    tokio::spawn(async move {
-                        provider.invalidate_credentials().await;
-                        crate::logging::info(&format!(
-                            "Switched to OpenAI account '{}'",
-                            label_owned
-                        ));
-                    });
-                }
-                self.push_display_message(DisplayMessage::system(format!(
-                    "Switched to OpenAI account {}.",
-                    label
-                )));
-                crate::auth::AuthStatus::invalidate_cache();
-                self.context_limit = self.provider.context_window() as u64;
-                self.context_warning_shown = false;
-            }
-            Err(e) => {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Failed to switch OpenAI account: {}",
-                    e
-                )));
-            }
-        }
+        self.switch_saved_oauth_account("openai", label);
     }
 
     pub(super) fn remove_openai_account(&mut self, label: &str) {
@@ -1168,7 +1127,7 @@ impl App {
             &state,
             Some("login"),
         );
-        let qr_section = crate::login_qr::markdown_section_for_tui(
+        let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
             &auth_url,
             "Scan this on another device if this machine has no browser, then paste the full callback URL here:",
         )
@@ -1229,35 +1188,171 @@ impl App {
             Some(callback_available),
         );
 
-        self.push_display_message(DisplayMessage::system(format!(
-            "OpenAI OAuth Login (account: {})\n\n\
-             Opening browser for authentication...\n\n\
-             If the browser didn't open, visit:\n{}\n\n\
-             Note: Wait a few seconds for the page to fully load before clicking Continue. \
-             OpenAI's verification system may briefly disable the button.\n\n\
-             {}{}{}\
-             Or paste the full callback URL or query string here to finish from another device. Type /cancel to abort.{}",
+        let device_fallback_cancelled = if !browser_opened || !callback_available {
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            Self::spawn_openai_device_fallback(
+                label_owned.clone(),
+                std::sync::Arc::clone(&cancelled),
+            );
+            Some(cancelled)
+        } else {
+            None
+        };
+
+        self.show_openai_login_progress(
             label,
-            auth_url,
-            if preflight.is_empty() {
-                String::new()
-            } else {
-                format!("{}\n", preflight)
-            },
-            callback_line,
-            if preflight.is_empty() {
-                String::new()
-            } else {
-                "Manual-safe fallback is already active here.\n".to_string()
-            },
-            qr_section
-        )));
+            &auth_url,
+            browser_opened,
+            callback_available,
+            &format!("{preflight}\n{callback_line}\nIf Continue is disabled, wait for the page to finish loading.\nPaste the full callback URL or query string to finish from another device.{qr_section}"),
+        );
         self.set_status_notice(format!("Login [{}]: waiting...", label));
         self.begin_pending_login(PendingLogin::OpenAiAccount {
             verifier,
             label: label.to_string(),
             expected_state: state,
             redirect_uri,
+            device_fallback_cancelled,
+        });
+    }
+
+    /// Automatically try OpenAI's device-code flow when browser launch or the
+    /// localhost:1455 callback listener is unavailable (e.g. headless/SSH/busy port).
+    /// If device-code auth is unavailable or disabled on the account, stays silent
+    /// so the already-displayed manual callback URL card remains active.
+    fn spawn_openai_device_fallback(
+        label: String,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        handle.spawn(async move {
+            use std::sync::atomic::Ordering;
+
+            let device = match crate::auth::oauth::start_openai_device_login().await {
+                Ok(device) => device,
+                Err(err) => {
+                    crate::logging::info(&format!(
+                        "OpenAI device-code fallback unavailable (keeping manual callback): {}",
+                        err
+                    ));
+                    return;
+                }
+            };
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let clipboard_ok = super::helpers::copy_to_clipboard(&device.user_code);
+            let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
+                &device.verification_url,
+                "Scan this on a phone or another device to enter the code:",
+            )
+            .map(|section| format!("\n\n{section}"))
+            .unwrap_or_default();
+            let details = format!(
+                "Account: {label}\n\nOpen {} on any browser or phone and enter code `{}`.\nYou can still paste a manual OAuth callback URL here if preferred.{qr_section}",
+                device.verification_url, device.user_code
+            );
+            let card = auth_progress::encode_device_login_card(
+                "OpenAI",
+                &device.verification_url,
+                Some(&device.user_code),
+                clipboard_ok,
+                false,
+                "Waiting for OpenAI approval (or paste callback URL)",
+                "Paste callback URL here if needed · /cancel",
+                &details,
+            );
+            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                provider: "openai_device_code".to_string(),
+                success: true,
+                message: card,
+            }));
+
+            let interval = std::time::Duration::from_secs(device.interval.max(1));
+            loop {
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                match crate::auth::oauth::poll_openai_device_login_at(
+                    crate::auth::oauth::openai::AUTH_BASE,
+                    &device.device_auth_id,
+                    &device.user_code,
+                )
+                .await
+                {
+                    Ok(Some((code, verifier))) => {
+                        if cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match crate::auth::oauth::exchange_openai_code(
+                            &code,
+                            &verifier,
+                            crate::auth::oauth::openai::DEVICE_REDIRECT_URI,
+                        )
+                        .await
+                        {
+                            Ok(tokens) => {
+                                if cancelled.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                match crate::auth::oauth::save_openai_tokens_for_account(
+                                    &tokens, &label,
+                                ) {
+                                    Ok(()) => {
+                                        Bus::global().publish(BusEvent::LoginCompleted(
+                                            LoginCompleted {
+                                                provider: "openai".to_string(),
+                                                success: true,
+                                                message: format!(
+                                                    "Successfully logged in to OpenAI! (account: {})",
+                                                    label
+                                                ),
+                                            },
+                                        ));
+                                    }
+                                    Err(err) => {
+                                        Bus::global().publish(BusEvent::LoginCompleted(
+                                            LoginCompleted {
+                                                provider: "openai".to_string(),
+                                                success: false,
+                                                message: format!("Failed to save tokens: {}", err),
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                crate::logging::info(&format!(
+                                    "OpenAI device-code token exchange failed: {}",
+                                    err
+                                ));
+                                Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                                    provider: "openai".to_string(),
+                                    success: false,
+                                    message: format!("OpenAI device login failed: {}", err),
+                                }));
+                            }
+                        }
+                        return;
+                    }
+                    Ok(None) => {
+                        if chrono::Utc::now().timestamp_millis() >= device.expires_at_ms {
+                            crate::logging::info("OpenAI device-code fallback expired.");
+                            return;
+                        }
+                        tokio::time::sleep(interval).await;
+                    }
+                    Err(err) => {
+                        crate::logging::info(&format!(
+                            "OpenAI device-code polling stopped: {}",
+                            err
+                        ));
+                        return;
+                    }
+                }
+            }
         });
     }
 
@@ -1353,7 +1448,7 @@ impl App {
             }
         };
 
-        let qr_section = crate::login_qr::markdown_section_for_tui(
+        let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
             &auth_url,
             "Scan this on another device if this machine has no browser, then paste the callback URL or authorization code here:",
         )
@@ -1447,17 +1542,12 @@ impl App {
             Some(callback_available),
         );
 
-        self.push_display_message(DisplayMessage::system(format!(
-            "Gemini OAuth Login\n\n\
-             Opening browser for authentication...\n\n\
-             If the browser didn't open, visit:\n{}\n\n\
-             {}{}{}\
-             Or paste the full callback URL, query string, or authorization code here to finish. Type /cancel to abort.{}",
-            auth_url,
+        let details = format!(
+            "{}{}{}{}",
             if preflight.is_empty() {
                 String::new()
             } else {
-                format!("{}\n", preflight)
+                format!("{preflight}\n")
             },
             callback_line,
             if preflight.is_empty() {
@@ -1465,8 +1555,19 @@ impl App {
             } else {
                 "Manual-safe fallback is already active here.\n".to_string()
             },
-            qr_section
-        )));
+            qr_section.trim_start_matches('\n')
+        );
+
+        self.show_oauth_login_progress(
+            auth_progress::GEMINI_LOGIN_TITLE,
+            "Gemini",
+            None,
+            &auth_url,
+            browser_opened,
+            callback_available,
+            "Paste callback URL or code here if needed",
+            &details,
+        );
         self.set_status_notice("Login: waiting...");
         self.begin_pending_login(PendingLogin::Gemini {
             verifier,
@@ -1567,6 +1668,144 @@ impl App {
         );
     }
 
+    pub(super) fn start_auto_api_key_login(&mut self) {
+        self.push_display_message(DisplayMessage::system(
+            "Paste an API key\n\n\
+             Provider is detected automatically for Anthropic, OpenAI, OpenRouter, Gemini, xAI, Groq, Hugging Face, Cerebras, Fireworks, Perplexity, Together, NVIDIA NIM, Bedrock, and more.\n\n\
+             Paste your key below, or /cancel."
+                .to_string(),
+        ));
+        self.set_status_notice("Login: paste any API key...");
+        self.begin_pending_login(PendingLogin::AutoApiKey);
+    }
+
+    fn validate_and_save_detected_api_key(
+        &mut self,
+        provider: crate::provider_catalog::LoginProviderDescriptor,
+        key: String,
+        auto_detected: bool,
+    ) {
+        let provider_id = provider.id.to_string();
+        let display_name = provider.display_name.to_string();
+        crate::logging::event_info(
+            "login_api_key_save_attempt",
+            vec![
+                ("provider_id", provider_id.clone()),
+                ("provider", display_name.clone()),
+                ("auth_method", "api_key".to_string()),
+                ("auto_detected", auto_detected.to_string()),
+                ("input_len", key.len().to_string()),
+            ],
+        );
+
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            match crate::auth::api_key_login::save_api_key_for_provider(provider, &key) {
+                Ok(saved) => {
+                    if let Some(profile) = saved.openai_compatible_profile {
+                        crate::provider_catalog::apply_openai_compatible_profile_env(Some(profile));
+                    }
+                    let verb = if auto_detected {
+                        "Detected and saved"
+                    } else {
+                        "Saved"
+                    };
+                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                        provider: provider_id,
+                        success: true,
+                        message: format!(
+                            "✓ {verb} {display_name} API key.\nUse /model to switch models."
+                        ),
+                    }));
+                }
+                Err(err) => {
+                    self.push_display_message(DisplayMessage::error(format!(
+                        "Failed to save {display_name} API key: {err}"
+                    )));
+                    self.pending_login = Some(PendingLogin::AutoApiKey);
+                }
+            }
+            return;
+        };
+
+        self.pending_login = Some(PendingLogin::Exchanging {
+            provider: provider_id.clone(),
+        });
+        let action_label = if auto_detected {
+            format!("Detected {display_name} · verifying key...")
+        } else {
+            format!("Verifying {display_name} key...")
+        };
+        self.set_status_notice(action_label);
+
+        handle.spawn(async move {
+            let validation =
+                crate::auth::api_key_login::validate_api_key_for_provider(provider, &key).await;
+            match validation {
+                crate::auth::api_key_login::ApiKeyValidationOutcome::Rejected { status, detail } => {
+                    let detail_suffix = detail
+                        .map(|d| format!(": {d}"))
+                        .unwrap_or_default();
+                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                        provider: provider_id,
+                        success: false,
+                        message: format!(
+                            "{display_name} rejected that API key (HTTP {status}{detail_suffix}). Check the key and run /login key to try again."
+                        ),
+                    }));
+                }
+                crate::auth::api_key_login::ApiKeyValidationOutcome::Verified
+                | crate::auth::api_key_login::ApiKeyValidationOutcome::Unverified { .. } => {
+                    let verified = matches!(
+                        validation,
+                        crate::auth::api_key_login::ApiKeyValidationOutcome::Verified
+                    );
+                    match crate::auth::api_key_login::save_api_key_for_provider(provider, &key) {
+                        Ok(saved) => {
+                            if saved.provider_id == "bedrock" {
+                                crate::provider::activation::select_initial_runtime_provider_key(
+                                    "bedrock",
+                                );
+                            }
+                            if let Some(profile) = saved.openai_compatible_profile {
+                                crate::provider_catalog::apply_openai_compatible_profile_env(
+                                    Some(profile),
+                                );
+                            }
+                            let headline = match (auto_detected, verified) {
+                                (true, true) => {
+                                    format!("✓ Detected and verified {display_name} API key.")
+                                }
+                                (false, true) => {
+                                    format!("✓ Verified and saved {display_name} API key.")
+                                }
+                                (true, false) => format!(
+                                    "✓ Detected and saved {display_name} API key (could not verify online)."
+                                ),
+                                (false, false) => format!(
+                                    "✓ Saved {display_name} API key (could not verify online)."
+                                ),
+                            };
+                            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                                provider: provider_id,
+                                success: true,
+                                message: format!(
+                                    "{headline}\nRefreshing models automatically. Use /model to switch."
+                                ),
+                            }));
+                        }
+                        Err(err) => {
+                            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                                provider: provider_id,
+                                success: false,
+                                message: format!("Failed to save {display_name} API key: {err}"),
+                            }));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "API-key login setup passes provider-specific metadata assembled at call sites"
@@ -1582,36 +1821,35 @@ impl App {
         api_key_optional: bool,
         openai_compatible_profile: Option<crate::provider_catalog::OpenAiCompatibleProfile>,
     ) {
-        let model_hint = default_model
-            .map(|m| format!("Suggested default model: {}\n\n", m))
-            .unwrap_or_default();
-        let endpoint_hint = endpoint
-            .map(|endpoint| format!("Endpoint: {}\n", endpoint))
-            .unwrap_or_default();
-        let prompt = if api_key_optional {
-            "Paste your API key below if your endpoint requires one. Press Enter to skip, or type /cancel to abort."
+        let heading = if api_key_optional {
+            format!("{provider} (Local Endpoint)")
+        } else if provider.ends_with("API Key") {
+            provider.to_string()
+        } else if provider.ends_with("API") {
+            format!("{provider} Key")
         } else {
-            "Paste your API key below (it will be saved securely), or type /cancel to abort."
+            format!("{provider} API Key")
         };
-        self.push_display_message(DisplayMessage::system(format!(
-            "{} {}\n\n\
-             Setup docs: {}\n\
-             Stored variable: {}\n\
-             {}\
-             {}\n\
-             {}",
-            provider,
-            if api_key_optional {
-                "Local Endpoint"
-            } else {
-                "API Key"
-            },
-            docs_url,
-            key_name,
-            endpoint_hint,
-            model_hint,
-            prompt,
-        )));
+        let mut lines = vec![heading, String::new()];
+        if api_key_optional && let Some(endpoint) = endpoint {
+            lines.push(format!("Endpoint: {endpoint}"));
+        }
+        if !docs_url.is_empty() && !docs_url.contains("#openai-compatible-providers") {
+            lines.push(format!("Get a key: {docs_url}"));
+        }
+        if let Some(model) = default_model {
+            lines.push(format!("Default model: {model}"));
+        }
+        if lines.len() > 2 {
+            lines.push(String::new());
+        }
+        lines.push(if api_key_optional {
+            "Paste a key if your endpoint requires one, press Enter to skip, or /cancel."
+                .to_string()
+        } else {
+            "Paste your API key below, or /cancel.".to_string()
+        });
+        self.push_display_message(DisplayMessage::system(lines.join("\n")));
         self.set_status_notice(if api_key_optional {
             "Login: optional key..."
         } else {
@@ -1669,119 +1907,14 @@ impl App {
         self.begin_pending_login(PendingLogin::CursorApiKey);
     }
 
-    fn start_copilot_login(&mut self) {
-        self.set_status_notice("Login: copilot device flow...");
-        self.begin_pending_login(PendingLogin::Copilot);
-
-        tokio::spawn(async move {
-            let client = crate::provider::shared_http_client();
-
-            let device_resp = match crate::auth::copilot::initiate_device_flow(&client).await {
-                Ok(resp) => resp,
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Copilot device flow failed: {}", e),
-                    }));
-                    return;
-                }
-            };
-
-            let user_code = device_resp.user_code.clone();
-            let verification_uri = device_resp.verification_uri.clone();
-
-            let clipboard_ok = copy_to_clipboard(&user_code);
-            let clipboard_msg = if clipboard_ok {
-                " (copied to clipboard - just paste it!)"
-            } else {
-                ""
-            };
-
-            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                provider: "copilot_code".to_string(),
-                success: true,
-                message: {
-                    let qr_section = crate::login_qr::markdown_section_for_tui(
-                        &verification_uri,
-                        "Scan this on another device to open the GitHub verification page:",
-                    )
-                    .map(|section| format!("\n\n{section}"))
-                    .unwrap_or_default();
-                    format!(
-                        "GitHub Copilot Login\n\n\
-                         Your code: {}{}\n\n\
-                         Opening browser to {} ...\n\
-                         Paste the code there and authorize.{}\n\n\
-                         Waiting for authorization... (type /cancel to abort)",
-                        user_code, clipboard_msg, verification_uri, qr_section
-                    )
-                },
-            }));
-
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let _ = Self::open_auth_browser(&verification_uri);
-
-            let token = match crate::auth::copilot::poll_for_access_token(
-                &client,
-                &device_resp.device_code,
-                device_resp.interval,
-            )
-            .await
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Copilot login failed: {}", e),
-                    }));
-                    return;
-                }
-            };
-
-            let username = crate::auth::copilot::fetch_github_username(&client, &token)
-                .await
-                .unwrap_or_else(|_| "unknown".to_string());
-
-            match crate::auth::copilot::save_github_token(&token, &username) {
-                Ok(()) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: true,
-                        message: format!(
-                            "Authenticated as {} via GitHub Copilot.\n\n\
-                             Copilot models are now available in /model.",
-                            username
-                        ),
-                    }));
-                }
-                Err(e) => {
-                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                        provider: "copilot".to_string(),
-                        success: false,
-                        message: format!("Failed to save Copilot token: {}", e),
-                    }));
-                }
-            }
-        });
-
-        self.push_display_message(DisplayMessage::system(
-            "GitHub Copilot Login\n\n\
-             Starting device flow... please wait. Type /cancel to abort."
-                .to_string(),
-        ));
-    }
-
     fn start_grok_build_login(&mut self) {
         self.set_status_notice("Grok Build: preparing sign-in...");
         self.begin_pending_login(PendingLogin::GrokBuild);
-        self.push_display_message(DisplayMessage::system(
-            "Grok Build Login\n\nJcode is preparing the managed provider backend. The xAI sign-in URL and device code will appear here. You do not need to install the Grok CLI.\n\nType /cancel to dismiss this login."
-                .to_string(),
-        ));
+        self.upsert_login_progress_card(
+            auth_progress::GROK_BUILD_LOGIN_TITLE,
+            "Grok Build login: requesting xAI device code...\nType /cancel to abort.".to_string(),
+        );
 
-        let session_id = self.session.id.clone();
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
                 provider: "grok-build".to_string(),
@@ -1791,14 +1924,6 @@ impl App {
             return;
         };
         handle.spawn(async move {
-            let publish_progress = |message: String, status: &'static str| {
-                Bus::global().publish(BusEvent::UiActivity(crate::bus::UiActivity::auth(
-                    Some(session_id.clone()),
-                    message,
-                    Some(status),
-                )));
-            };
-
             let client = crate::provider::shared_http_client();
             let authorization = match crate::auth::grok_build::initiate_device_login(&client).await {
                 Ok(authorization) => authorization,
@@ -1811,27 +1936,40 @@ impl App {
                     return;
                 }
             };
-            let url = authorization.verification_uri_complete.as_deref()
+            let url = authorization
+                .verification_uri_complete
+                .as_deref()
                 .unwrap_or(&authorization.verification_uri);
-            let _ = Self::open_auth_browser(url);
-            publish_progress(format!(
-                "Grok Build Login\n\nOpen: {}\n\nConfirm code: {}\n\nWaiting for authorization...",
-                authorization.verification_uri, authorization.user_code
-            ), "Grok Build: waiting for browser approval");
+            let clipboard_ok = super::helpers::copy_to_clipboard(&authorization.user_code);
+            let browser_opened = Self::open_auth_browser(url);
+            let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
+                url,
+                "Scan this on another device to open the xAI verification page:",
+            )
+            .map(|section| format!("\n\n{section}"))
+            .unwrap_or_default();
+            let details = format!(
+                "Confirm code `{}` in your browser. You do not need to install the Grok CLI.{qr_section}",
+                authorization.user_code
+            );
+            let card = auth_progress::encode_device_login_card(
+                "xAI",
+                url,
+                Some(&authorization.user_code),
+                clipboard_ok,
+                browser_opened,
+                "Waiting for xAI browser approval",
+                "Type /cancel to abort",
+                &details,
+            );
+            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                provider: "grok_build_code".to_string(),
+                success: true,
+                message: card,
+            }));
 
             match crate::auth::grok_build::complete_device_login(&client, &authorization).await {
                 Ok(()) => {
-                    // The ACP executable is a private provider backend, not an
-                    // authentication dependency. Provision it only after the
-                    // native OAuth flow has completed.
-                    if let Err(error) = crate::auth::grok_build::ensure_cli().await {
-                        Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                            provider: "grok-build".to_string(),
-                            success: false,
-                            message: format!("Grok Build login succeeded, but its managed runtime could not be prepared: {error:#}"),
-                        }));
-                        return;
-                    }
                     Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
                         provider: "grok-build".to_string(),
                         success: true,
@@ -1851,6 +1989,9 @@ impl App {
     }
 
     fn start_antigravity_login(&mut self) {
+        if self.try_start_antigravity_cli_login() {
+            return;
+        }
         let (verifier, challenge) = crate::auth::oauth::generate_pkce_public();
         let expected_state = crate::auth::oauth::generate_state_public();
         let port = crate::auth::antigravity::DEFAULT_PORT;
@@ -1872,7 +2013,7 @@ impl App {
             }
         };
 
-        let qr_section = crate::login_qr::markdown_section_for_tui(
+        let qr_section = jcode_terminal_prompt::qr::markdown_section_for_tui(
             &auth_url,
             "Scan this on another device if this machine has no browser, then paste the full callback URL or query string here:",
         )
@@ -1954,17 +2095,12 @@ impl App {
         );
         let manual_hint = "If the browser ends on a loopback/callback error page, copy the full URL from the address bar and paste it here immediately.\n";
 
-        self.push_display_message(DisplayMessage::system(format!(
-            "Antigravity OAuth Login\n\n\
-             Opening browser for authentication...\n\n\
-             If the browser didn't open, visit:\n{}\n\n\
-             {}{}{}{}\
-             Or paste the full callback URL or query string here to finish. Type /cancel to abort.{}",
-            auth_url,
+        let details = format!(
+            "{}{}{}{}{}",
             if preflight.is_empty() {
                 String::new()
             } else {
-                format!("{}\n", preflight)
+                format!("{preflight}\n")
             },
             callback_line,
             manual_hint,
@@ -1973,8 +2109,19 @@ impl App {
             } else {
                 "Manual-safe fallback is already active here.\n".to_string()
             },
-            qr_section
-        )));
+            qr_section.trim_start_matches('\n')
+        );
+
+        self.show_oauth_login_progress(
+            auth_progress::ANTIGRAVITY_LOGIN_TITLE,
+            "Antigravity",
+            None,
+            &auth_url,
+            browser_opened,
+            callback_available,
+            "Paste callback URL or query string here if needed",
+            &details,
+        );
         self.set_status_notice("Login: antigravity waiting...");
         self.begin_pending_login(PendingLogin::Antigravity {
             verifier,
@@ -2022,17 +2169,67 @@ impl App {
     pub(super) fn handle_login_input(&mut self, pending: PendingLogin, input: String) {
         let trimmed = input.trim();
         if trimmed == "/cancel" {
+            if matches!(&pending, PendingLogin::Exchanging { .. }) {
+                self.set_status_notice("Login exchange is running. Wait for completion.");
+                self.pending_login = Some(pending);
+                return;
+            }
+            // Signal the Muse subscription background task (if any) and drop
+            // its credential slot: no late progress, error, or approval event
+            // is accepted afterwards, and nothing is ever persisted.
+            if let PendingLogin::MuseSubscription {
+                cancelled,
+                approved,
+                ..
+            } = &pending
+            {
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+                if let Ok(mut slot) = approved.lock() {
+                    *slot = None;
+                }
+            }
+            if let PendingLogin::OpenAiAccount {
+                device_fallback_cancelled: Some(cancelled),
+                ..
+            } = &pending
+            {
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+            }
             if let Some((provider, method)) = pending.telemetry_context() {
                 crate::telemetry::record_auth_cancelled(&provider, &method);
             }
-            self.push_display_message(DisplayMessage::system("Login cancelled.".to_string()));
+            let replaced =
+                auth_progress::login_card_title_for_pending(&pending).is_some_and(|title| {
+                    self.finish_login_progress(title, format!("{title} cancelled."))
+                });
+            if !replaced {
+                self.push_display_message(DisplayMessage::system("Login cancelled.".to_string()));
+            }
+            self.set_status_notice("Login cancelled");
             return;
         }
 
-        if trimmed.is_empty() {
+        if trimmed.is_empty()
+            && !matches!(
+                &pending,
+                PendingLogin::ApiKeyProfile {
+                    api_key_optional: true,
+                    ..
+                }
+            )
+        {
             let help = match &pending {
                 PendingLogin::AutoImportSelection { .. } => {
                     "Auto import is waiting for your selection. Reply with a to approve all, 1,3 to approve specific sources, or /cancel to abort.".to_string()
+                }
+                PendingLogin::AutoApiKey => {
+                    "Paste an API key below, or type /cancel to abort.".to_string()
+                }
+                PendingLogin::ApiKeyChooseProvider { .. } => {
+                    "Reply with a provider number or name (for example: openai-api, deepseek, mistral), or /cancel.".to_string()
+                }
+                PendingLogin::ApiKeyProfile { .. } | PendingLogin::CursorApiKey => {
+                    "Paste your API key below, or type /cancel to abort.".to_string()
                 }
                 _ => "Login still in progress. Complete it in your browser, or paste the callback URL / authorization code here. Type /cancel to abort.".to_string(),
             };
@@ -2042,14 +2239,9 @@ impl App {
         }
 
         match &pending {
-            PendingLogin::OpenAiAccount { .. } if !looks_like_oauth_callback_input(trimmed) => {
-                self.push_display_message(DisplayMessage::system(
-                    "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
-                ));
-                self.pending_login = Some(pending);
-                return;
-            }
-            PendingLogin::Antigravity { .. } if !looks_like_oauth_callback_input(trimmed) => {
+            PendingLogin::OpenAiAccount { .. } | PendingLogin::Antigravity { .. }
+                if !looks_like_oauth_callback_input(trimmed) =>
+            {
                 self.push_display_message(DisplayMessage::system(
                     "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
                 ));
@@ -2060,11 +2252,22 @@ impl App {
         }
 
         match pending {
+            PendingLogin::Exchanging { provider } => {
+                self.set_status_notice("Login only: exchanging credentials, input not sent to AI");
+                self.pending_login = Some(PendingLogin::Exchanging { provider });
+            }
+            PendingLogin::Remote => {
+                // SSH input must never fall through to laptop credential handlers.
+                self.append_ssh_login_input(&input);
+            }
             PendingLogin::ClaudeAccount {
                 verifier,
                 label,
                 redirect_uri,
             } => {
+                self.pending_login = Some(PendingLogin::Exchanging {
+                    provider: "claude".to_string(),
+                });
                 self.set_status_notice(format!("Login [{}]: exchanging...", label));
                 let input_owned = input.clone();
                 let label_clone = label.clone();
@@ -2093,17 +2296,24 @@ impl App {
                         }
                     }
                 });
-                self.push_display_message(DisplayMessage::system(format!(
-                    "Exchanging authorization code for account {}...",
-                    label
-                )));
+                self.update_login_progress_exchange(
+                    auth_progress::CLAUDE_LOGIN_TITLE,
+                    Some(&label),
+                );
             }
             PendingLogin::OpenAiAccount {
                 verifier,
                 label,
                 expected_state,
                 redirect_uri,
+                device_fallback_cancelled,
             } => {
+                if let Some(cancelled) = device_fallback_cancelled {
+                    cancelled.store(true, std::sync::atomic::Ordering::Release);
+                }
+                self.pending_login = Some(PendingLogin::Exchanging {
+                    provider: "openai".to_string(),
+                });
                 self.set_status_notice(format!("Login [{}]: exchanging...", label));
                 let input_owned = input.clone();
                 let label_clone = label.clone();
@@ -2133,16 +2343,16 @@ impl App {
                         }
                     }
                 });
-                self.push_display_message(DisplayMessage::system(format!(
-                    "Exchanging OpenAI callback for account {}...",
-                    label
-                )));
+                self.update_openai_login_exchange(&label);
             }
             PendingLogin::Gemini {
                 verifier,
                 expected_state,
                 redirect_uri,
             } => {
+                self.pending_login = Some(PendingLogin::Exchanging {
+                    provider: "gemini".to_string(),
+                });
                 self.set_status_notice("Login: exchanging...");
                 let input_owned = input.clone();
                 tokio::spawn(async move {
@@ -2175,15 +2385,17 @@ impl App {
                         }
                     }
                 });
-                self.push_display_message(DisplayMessage::system(
-                    "Exchanging Gemini callback for tokens...".to_string(),
-                ));
+                self.update_login_progress_exchange(auth_progress::GEMINI_LOGIN_TITLE, None);
             }
+            PendingLogin::AntigravityCli { input: tx } => self.submit_agy_code(&tx, &input),
             PendingLogin::Antigravity {
                 verifier,
                 expected_state,
                 redirect_uri,
             } => {
+                self.pending_login = Some(PendingLogin::Exchanging {
+                    provider: "antigravity".to_string(),
+                });
                 self.set_status_notice("Login: exchanging...");
                 let input_owned = input.clone();
                 tokio::spawn(async move {
@@ -2211,9 +2423,74 @@ impl App {
                         }
                     }
                 });
-                self.push_display_message(DisplayMessage::system(
-                    "Exchanging Antigravity callback for tokens...".to_string(),
-                ));
+                self.update_login_progress_exchange(auth_progress::ANTIGRAVITY_LOGIN_TITLE, None);
+            }
+            PendingLogin::AutoApiKey => {
+                let key = crate::provider_catalog::normalize_pasted_api_key(&input);
+                if key.is_empty() {
+                    self.push_display_message(DisplayMessage::error(
+                        "API key cannot be empty.".to_string(),
+                    ));
+                    self.pending_login = Some(PendingLogin::AutoApiKey);
+                    return;
+                }
+                if key.len() < 8 && key.chars().all(|c| c.is_ascii_digit()) {
+                    self.push_display_message(DisplayMessage::error(format!(
+                        "'{}' looks like a menu selection, not an API key. Paste the API key itself, or /cancel.",
+                        key
+                    )));
+                    self.pending_login = Some(PendingLogin::AutoApiKey);
+                    return;
+                }
+                match crate::provider_catalog::detect_api_key_provider(&key) {
+                    crate::provider_catalog::ApiKeyDetection::Matched(provider) => {
+                        self.validate_and_save_detected_api_key(provider, key, true);
+                    }
+                    crate::provider_catalog::ApiKeyDetection::Ambiguous { prefix, candidates } => {
+                        let choices =
+                            crate::provider_catalog::format_api_key_candidates(candidates);
+                        self.push_display_message(DisplayMessage::system(format!(
+                            "Keys starting with `{prefix}` are used by multiple providers:\n{choices}\n\nReply with a number or any provider name, or /cancel."
+                        )));
+                        self.set_status_notice("Login: pick provider for key...");
+                        self.pending_login =
+                            Some(PendingLogin::ApiKeyChooseProvider { key, candidates });
+                    }
+                    crate::provider_catalog::ApiKeyDetection::Unknown => {
+                        self.push_display_message(DisplayMessage::system(
+                            "Couldn't detect the provider from that key automatically.\nReply with the provider name (e.g. mistral, deepseek, openrouter, cerebras, bedrock), or /cancel."
+                                .to_string(),
+                        ));
+                        self.set_status_notice("Login: enter provider name...");
+                        self.pending_login = Some(PendingLogin::ApiKeyChooseProvider {
+                            key,
+                            candidates: &[],
+                        });
+                    }
+                }
+            }
+            PendingLogin::ApiKeyChooseProvider { key, candidates } => {
+                match crate::provider_catalog::resolve_api_key_provider_input(trimmed, candidates) {
+                    Some(provider) => {
+                        self.validate_and_save_detected_api_key(provider, key, false);
+                    }
+                    None => {
+                        let hint = if candidates.is_empty() {
+                            "Enter an API-key provider name (e.g. openai-api, anthropic-api, deepseek, mistral, openrouter), or /cancel.".to_string()
+                        } else {
+                            format!(
+                                "Enter 1-{} or a provider name ({}), or /cancel.",
+                                candidates.len(),
+                                crate::provider_catalog::format_api_key_candidates(candidates)
+                            )
+                        };
+                        self.push_display_message(DisplayMessage::error(format!(
+                            "Unknown API-key provider '{trimmed}'. {hint}"
+                        )));
+                        self.pending_login =
+                            Some(PendingLogin::ApiKeyChooseProvider { key, candidates });
+                    }
+                }
             }
             PendingLogin::ApiKeyProfile {
                 provider_id,
@@ -2227,7 +2504,7 @@ impl App {
                 api_key_optional,
                 openai_compatible_profile,
             } => {
-                let key = input.trim().to_string();
+                let key = crate::provider_catalog::normalize_pasted_api_key(&input);
                 if key.is_empty() && !api_key_optional {
                     self.push_display_message(DisplayMessage::error(
                         "API key cannot be empty.".to_string(),
@@ -2300,70 +2577,74 @@ impl App {
                     ],
                 );
 
-                let save_result: anyhow::Result<()> =
-                    if let Some(resolved) = resolved_openai_compatible.as_ref() {
-                        (|| {
-                            if resolved.requires_api_key {
+                let save_result: anyhow::Result<()> = if let Some(resolved) =
+                    resolved_openai_compatible.as_ref()
+                {
+                    (|| {
+                        if resolved.requires_api_key {
+                            crate::provider_catalog::save_env_value_to_env_file(
+                                crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+                                &resolved.env_file,
+                                None,
+                            )?;
+                            crate::provider_catalog::save_named_api_key(
+                                &resolved.env_file,
+                                &resolved.api_key_env,
+                                key.trim(),
+                            )
+                        } else {
+                            crate::provider_catalog::save_env_value_to_env_file(
+                                crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+                                &resolved.env_file,
+                                Some("1"),
+                            )?;
+                            if key.trim().is_empty() {
                                 crate::provider_catalog::save_env_value_to_env_file(
-                                    crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+                                    &resolved.api_key_env,
                                     &resolved.env_file,
                                     None,
-                                )?;
-                                crate::provider_catalog::save_env_value_to_env_file(
-                                    &resolved.api_key_env,
-                                    &resolved.env_file,
-                                    Some(key.trim()),
                                 )
                             } else {
-                                crate::provider_catalog::save_env_value_to_env_file(
-                                    crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
+                                crate::provider_catalog::save_named_api_key(
                                     &resolved.env_file,
-                                    Some("1"),
-                                )?;
-                                crate::provider_catalog::save_env_value_to_env_file(
                                     &resolved.api_key_env,
-                                    &resolved.env_file,
-                                    if key.trim().is_empty() {
-                                        None
-                                    } else {
-                                        Some(key.trim())
-                                    },
+                                    key.trim(),
                                 )
                             }
-                        })()
-                    } else if key_name == crate::subscription_catalog::JCODE_API_KEY_ENV {
-                        (|| {
-                            let mut content = format!("{}={}\n", key_name, key);
-                            if let Some(base) = crate::subscription_catalog::configured_api_base() {
-                                content.push_str(&format!(
-                                    "{}={}\n",
-                                    crate::subscription_catalog::JCODE_API_BASE_ENV,
-                                    base
-                                ));
-                            }
+                        }
+                    })()
+                } else if key_name == crate::subscription_catalog::JCODE_API_KEY_ENV {
+                    (|| {
+                        let mut content = format!("{}={}\n", key_name, key);
+                        if let Some(base) = crate::subscription_catalog::configured_api_base() {
+                            content.push_str(&format!(
+                                "{}={}\n",
+                                crate::subscription_catalog::JCODE_API_BASE_ENV,
+                                base
+                            ));
+                        }
 
-                            let config_dir = crate::storage::app_config_dir()?;
-                            std::fs::create_dir_all(&config_dir)?;
-                            crate::platform::set_directory_permissions_owner_only(&config_dir)?;
+                        let config_dir = crate::storage::app_config_dir()?;
+                        std::fs::create_dir_all(&config_dir)?;
+                        crate::platform::set_directory_permissions_owner_only(&config_dir)?;
 
-                            let file_path = config_dir.join(&env_file);
-                            std::fs::write(&file_path, content)?;
-                            crate::platform::set_permissions_owner_only(&file_path)?;
-                            crate::env::set_var(&key_name, &key);
-                            Ok(())
-                        })()
-                    } else if key_name == crate::provider::bedrock::API_KEY_ENV {
-                        (|| {
-                            Self::save_named_api_key(&env_file, &key_name, &key)?;
-                            crate::provider_catalog::save_env_value_to_env_file(
-                                crate::provider::bedrock::REGION_ENV,
-                                &env_file,
-                                Some("us-east-2"),
-                            )
-                        })()
-                    } else {
-                        Self::save_named_api_key(&env_file, &key_name, &key)
-                    };
+                        let file_path = config_dir.join(&env_file);
+                        std::fs::write(&file_path, content)?;
+                        crate::platform::set_permissions_owner_only(&file_path)?;
+                        Ok(())
+                    })()
+                } else if key_name == crate::provider::bedrock::API_KEY_ENV {
+                    (|| {
+                        crate::provider_catalog::save_named_api_key(&env_file, &key_name, &key)?;
+                        crate::provider_catalog::save_env_value_to_env_file(
+                            crate::provider::bedrock::REGION_ENV,
+                            &env_file,
+                            Some("us-east-2"),
+                        )
+                    })()
+                } else {
+                    crate::provider_catalog::save_named_api_key(&env_file, &key_name, &key)
+                };
 
                 match save_result {
                     Ok(()) => {
@@ -2425,38 +2706,27 @@ impl App {
                         } else if key_name == crate::provider::bedrock::API_KEY_ENV {
                             "You can now use /model to switch to Bedrock models. TUI onboarding saved region us-east-2; for a different region, run jcode login --provider bedrock from a terminal.".to_string()
                         } else if key_name == "OPENROUTER_API_KEY" {
-                            "You can now use /model to switch to OpenRouter models. If the model list looks stale, run /refresh-model-list.".to_string()
+                            "Refreshing models automatically. Use /model to switch to OpenRouter models.".to_string()
                         } else {
-                            "API key saved. Run /refresh-model-list to refresh model discovery, then use /model to pick an accessible model.".to_string()
+                            "Refreshing models automatically. Use /model to pick a model."
+                                .to_string()
                         };
-                        let saved_label = if let Some(resolved) =
-                            resolved_openai_compatible.as_ref()
-                        {
-                            if resolved.requires_api_key {
-                                format!("{} API key saved", provider)
-                            } else if key.trim().is_empty() {
-                                format!("{} local endpoint saved", provider)
+                        let saved_label =
+                            if let Some(resolved) = resolved_openai_compatible.as_ref() {
+                                if resolved.requires_api_key {
+                                    format!("✓ {} API key saved", provider)
+                                } else if key.trim().is_empty() {
+                                    format!("✓ {} local endpoint saved", provider)
+                                } else {
+                                    format!("✓ {} local endpoint and API key saved", provider)
+                                }
                             } else {
-                                format!("{} local endpoint and optional API key saved", provider)
-                            }
-                        } else {
-                            format!("{} API key saved", provider)
-                        };
+                                format!("✓ {} API key saved", provider)
+                            };
                         Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
                             provider: provider.clone(),
                             success: true,
-                            message: format!(
-                                "{}.\n\n\
-                                 Stored at {}.\n\
-                                 {}{}",
-                                saved_label,
-                                crate::storage::app_config_dir()
-                                    .expect("config directory resolved while saving API key")
-                                    .join(&env_file)
-                                    .display(),
-                                guidance,
-                                model_hint
-                            ),
+                            message: format!("{}.\n{}{}", saved_label, guidance, model_hint),
                         }));
                     }
                     Err(e) => {
@@ -2505,7 +2775,7 @@ impl App {
                         Some(value) => value,
                         None => {
                             self.push_display_message(DisplayMessage::error(
-                                "OpenAI-compatible API base must be https://... or http://localhost."
+                                "OpenAI-compatible API base must be https://..., or http:// with a localhost/.local name or a bare IP address."
                                     .to_string(),
                             ));
                             self.pending_login =
@@ -2684,6 +2954,14 @@ impl App {
                 ));
                 self.pending_login = Some(PendingLogin::Copilot);
             }
+            PendingLogin::MuseSubscription { .. } => {
+                self.push_display_message(DisplayMessage::system(
+                    "Muse subscription login is waiting for browser authorization.\n\
+                     Complete the login in your browser, or type /cancel to abort."
+                        .to_string(),
+                ));
+                self.pending_login = Some(pending);
+            }
             PendingLogin::GrokBuild => {
                 self.push_display_message(DisplayMessage::system(
                     "Grok Build login is waiting for browser authorization. Complete the xAI login in your browser, or type /cancel to dismiss."
@@ -2704,6 +2982,15 @@ impl App {
                     }
                 };
 
+                if selected.is_empty() {
+                    self.push_display_message(DisplayMessage::system(
+                        "Skipped external login import. Run `/login` anytime to choose a provider."
+                            .to_string(),
+                    ));
+                    self.set_status_notice("Login: auto import skipped");
+                    return;
+                }
+
                 self.set_status_notice("Login: importing approved sources...");
                 tokio::spawn(async move {
                     match crate::external_auth::run_external_auth_auto_import_candidates(
@@ -2720,8 +3007,18 @@ impl App {
                             for (provider, method) in &outcome.imported_auth_labels {
                                 crate::telemetry::record_auth_success(provider, method);
                             }
+                            let imported_provider = if outcome.imported > 0 {
+                                crate::auth::lifecycle::preferred_frontier_auth_provider(
+                                    &crate::auth::AuthStatus::check_fast(),
+                                )
+                                .or_else(|| outcome.preferred_activation_provider())
+                                .unwrap_or("auto-import")
+                                .to_string()
+                            } else {
+                                "auto-import".to_string()
+                            };
                             Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
-                                provider: "auto-import".to_string(),
+                                provider: imported_provider,
                                 success: outcome.imported > 0,
                                 message: outcome.render_markdown(),
                             }));
@@ -2753,7 +3050,7 @@ impl App {
                 .default_model
                 .as_deref()
                 .is_some_and(|model| !model.trim().is_empty());
-        let runtime_provider_explicit = std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
+        let runtime_provider_explicit = jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
             .ok()
             .is_some_and(|value| {
                 let value = value.trim().to_ascii_lowercase();
@@ -3236,17 +3533,118 @@ impl App {
         }
     }
 
+    fn extract_device_code_from_message(message: &str) -> Option<&str> {
+        message
+            .split("Code: ")
+            .nth(1)
+            .or_else(|| message.split("Your code: ").nth(1))
+            .and_then(|s| s.split_whitespace().next())
+    }
+
     pub(super) fn handle_login_completed(&mut self, login: LoginCompleted) {
         if login.provider == "copilot_code" {
-            self.push_display_message(DisplayMessage::system(login.message.clone()));
-            if let Some(code) = login
-                .message
-                .split("Your code: ")
-                .nth(1)
-                .and_then(|s| s.split_whitespace().next())
-            {
+            if jcode_tui_messages::parse_collapsible_swarm_content(&login.message).is_some() {
+                self.upsert_login_progress_card(
+                    auth_progress::COPILOT_LOGIN_TITLE,
+                    login.message.clone(),
+                );
+            } else {
+                self.push_display_message(DisplayMessage::system(login.message.clone()));
+            }
+            if let Some(code) = Self::extract_device_code_from_message(&login.message) {
                 self.set_status_notice(format!("Login: enter {} at GitHub", code));
             }
+            return;
+        }
+        if login.provider == "openai_device_code" {
+            if !matches!(self.pending_login, Some(PendingLogin::OpenAiAccount { .. })) {
+                return;
+            }
+            self.upsert_login_progress_card(
+                auth_progress::OPENAI_LOGIN_TITLE,
+                login.message.clone(),
+            );
+            if let Some(code) = Self::extract_device_code_from_message(&login.message) {
+                self.set_status_notice(format!("Login: enter {} at OpenAI", code));
+            }
+            return;
+        }
+        if login.provider == "grok_build_code" {
+            if !matches!(self.pending_login, Some(PendingLogin::GrokBuild)) {
+                return;
+            }
+            self.upsert_login_progress_card(
+                auth_progress::GROK_BUILD_LOGIN_TITLE,
+                login.message.clone(),
+            );
+            if let Some(code) = Self::extract_device_code_from_message(&login.message) {
+                self.set_status_notice(format!("Login: enter {} at xAI", code));
+            }
+            return;
+        }
+        if login.provider == "jcode_code" {
+            self.upsert_login_progress_card(
+                auth_progress::JCODE_LOGIN_TITLE,
+                login.message.clone(),
+            );
+            self.set_status_notice("Jcode account: waiting for browser approval");
+            return;
+        }
+        // A callback may complete while the user is still typing a URL/code.
+        // Never leave that authentication input armed as the next AI prompt.
+        if !matches!(
+            self.pending_login,
+            Some(PendingLogin::MuseSubscription { .. })
+        ) && self
+            .pending_login
+            .as_ref()
+            .and_then(PendingLogin::telemetry_context)
+            .is_some_and(|(provider, _)| provider == login.provider)
+        {
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.pasted_contents.clear();
+            self.clear_input_undo_history();
+        }
+        // Native Muse subscription progress (device code display): render only,
+        // like copilot_code. This is pending approval, never a completed login.
+        // Progress events carry the attempt id (`muse_subscription_code#<id>`)
+        // and are accepted only while the same attempt is still pending and active.
+        // (copilot_code keeps its dedicated handler above.)
+        if let Some(attempt) = login.provider.strip_prefix("muse_subscription_code#") {
+            let (is_match, is_cancelled) = match &self.pending_login {
+                Some(PendingLogin::MuseSubscription {
+                    attempt: pending_attempt,
+                    cancelled,
+                    ..
+                }) if auth_muse_helpers::pending_attempt_matches(pending_attempt, attempt) => {
+                    (true, cancelled.load(std::sync::atomic::Ordering::Acquire))
+                }
+                _ => (false, false),
+            };
+            if !is_match || is_cancelled {
+                return;
+            }
+            if jcode_tui_messages::parse_collapsible_swarm_content(&login.message).is_some() {
+                self.upsert_login_progress_card(
+                    auth_progress::MUSE_LOGIN_TITLE,
+                    login.message.clone(),
+                );
+            } else {
+                self.push_display_message(DisplayMessage::system(login.message.clone()));
+            }
+            if let Some(code) = Self::extract_device_code_from_message(&login.message) {
+                self.set_status_notice(format!("Login: enter {} at Meta", code));
+            }
+            return;
+        }
+        // Native Muse subscription approval: the background task placed the
+        // credentials in the pending slot and never persisted. Take them here
+        // on the main thread and save synchronously, but only when the event's
+        // attempt id matches the currently pending attempt. Anything else
+        // (cancelled, superseded, or cross-session) is ignored, and a missing
+        // slot can never switch the provider.
+        if self.take_muse_subscription_approval(&login) {
             return;
         }
         crate::auth::AuthStatus::invalidate_cache();
@@ -3263,7 +3661,12 @@ impl App {
             .and_then(PendingLogin::telemetry_context)
         {
             if login.success {
-                crate::telemetry::record_auth_success(&provider, &method);
+                if !matches!(
+                    self.pending_login,
+                    Some(PendingLogin::MuseSubscription { .. })
+                ) {
+                    crate::telemetry::record_auth_success(&provider, &method);
+                }
             } else {
                 let reason =
                     crate::auth::login_diagnostics::classify_auth_failure_message(&login.message);
@@ -3271,15 +3674,26 @@ impl App {
             }
         }
         if login.success {
+            let replaced_login_card = auth_progress::login_card_title_for_provider(&login.provider)
+                .is_some_and(|title| {
+                    let completion = if login.provider == "openai" {
+                        "✓ OpenAI login complete.".to_string()
+                    } else if login.message.starts_with('✓') {
+                        login.message.clone()
+                    } else {
+                        format!("✓ {}", login.message)
+                    };
+                    self.finish_login_progress(title, completion)
+                });
             self.recent_authenticated_provider = Some((login.provider.clone(), Instant::now()));
             // A fresh login is exactly what the credential-failure breaker is
             // waiting for: give automatic retries a fresh budget.
             self.reset_credential_failure_breaker();
             self.auth_catalog_refresh_pending = true;
             self.invalidate_model_picker_cache();
-            let suppress_first_run_login_noise =
-                self.onboarding_flow_active() && !matches!(login.provider.as_str(), "copilot_code");
-            if !suppress_first_run_login_noise {
+            let suppress_first_run_login_noise = self.onboarding_flow_active()
+                && !auth_muse_helpers::is_device_code_progress(&login.provider);
+            if !suppress_first_run_login_noise && !replaced_login_card {
                 self.push_display_message(DisplayMessage::system(login.message));
             }
             self.set_status_notice(format!("Login: {} ready", login.provider));
@@ -3301,11 +3715,20 @@ impl App {
                 // publishing LoginCompleted. The generic auth refresh still
                 // needs to rebuild routes and release the picker loading state,
                 // but must not race it with a second model selection.
-                let profile_activation_owns_selection =
+                let profile_activation_owns_selection = if let Some(profile) =
                     crate::provider_catalog::resolve_openai_compatible_profile_selection(
                         &login.provider,
-                    )
-                    .is_some();
+                    ) {
+                    if matches!(self.pending_login, Some(PendingLogin::Exchanging { .. })) {
+                        self.start_openai_compatible_post_login_activation(
+                            profile.id.to_string(),
+                            profile.display_name.to_string(),
+                        );
+                    }
+                    true
+                } else {
+                    false
+                };
                 self.trigger_provider_auth_changed(
                     Some(&login.provider),
                     prefer_strongest,
@@ -3323,15 +3746,40 @@ impl App {
             // During onboarding we route the failure to the recovery screen
             // (which explains next steps) instead of dumping a raw error message
             // and a status notice the user can miss.
+            let replaced_login_card = auth_progress::login_card_title_for_provider(&login.provider)
+                .is_some_and(|title| {
+                    let retry = auth_progress::login_retry_command_for_provider(&login.provider);
+                    self.finish_login_progress(
+                        title,
+                        format!("{title} failed: {message}\nRetry {retry}."),
+                    )
+                });
             if self.onboarding_flow_active() {
                 self.onboarding_handle_login_failed(Some(message));
             } else {
-                self.push_display_message(DisplayMessage::error(message));
+                if !replaced_login_card {
+                    self.push_display_message(DisplayMessage::error(message));
+                }
                 self.set_status_notice(format!("Login: {} failed", login.provider));
                 self.onboarding_handle_login_failed(None);
             }
         }
-        if self.pending_login.is_some() {
+        if !matches!(
+            self.pending_login,
+            Some(PendingLogin::MuseSubscription { .. })
+        ) && self
+            .pending_login
+            .as_ref()
+            .and_then(PendingLogin::telemetry_context)
+            .is_some_and(|(provider, _)| provider == login.provider)
+        {
+            if let Some(PendingLogin::OpenAiAccount {
+                device_fallback_cancelled: Some(cancelled),
+                ..
+            }) = &self.pending_login
+            {
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+            }
             self.pending_login = None;
         }
     }
@@ -3377,21 +3825,6 @@ impl App {
         ))
     }
 
-    fn save_named_api_key(env_file: &str, key_name: &str, key: &str) -> anyhow::Result<()> {
-        if !crate::provider_catalog::is_safe_env_key_name(key_name) {
-            anyhow::bail!("Invalid API key variable name: {}", key_name);
-        }
-        if !crate::provider_catalog::is_safe_env_file_name(env_file) {
-            anyhow::bail!("Invalid env file name: {}", env_file);
-        }
-
-        let config_dir = crate::storage::app_config_dir()?;
-        let file_path = config_dir.join(env_file);
-        crate::storage::upsert_env_file_value(&file_path, key_name, Some(key))?;
-        crate::env::set_var(key_name, key);
-        Ok(())
-    }
-
     fn save_azure_config(
         endpoint: &str,
         model: &str,
@@ -3416,10 +3849,10 @@ impl App {
             Some(if use_entra { "1" } else { "0" }),
         )?;
         if let Some(api_key) = api_key {
-            crate::provider_catalog::save_env_value_to_env_file(
-                azure::API_KEY_ENV,
+            crate::provider_catalog::save_named_api_key(
                 azure::ENV_FILE,
-                Some(api_key),
+                azure::API_KEY_ENV,
+                api_key,
             )?;
         }
         azure::apply_runtime_env()?;
@@ -3469,7 +3902,7 @@ fn save_tui_openai_compatible_api_base(
     let trimmed = api_base.trim();
     if !trimmed.is_empty() {
         let normalized = crate::provider_catalog::normalize_api_base(trimmed).ok_or_else(|| {
-            anyhow::anyhow!("OpenAI-compatible API base must be https://... or http://localhost.")
+            anyhow::anyhow!("OpenAI-compatible API base must be https://..., or http:// with a localhost/.local name or a bare IP address.")
         })?;
         crate::provider_catalog::save_env_value_to_env_file(
             "JCODE_OPENAI_COMPAT_API_BASE",
@@ -3494,10 +3927,10 @@ fn save_tui_openai_compatible_key(
             &resolved.env_file,
             None,
         )?;
-        crate::provider_catalog::save_env_value_to_env_file(
-            &resolved.api_key_env,
+        crate::provider_catalog::save_named_api_key(
             &resolved.env_file,
-            Some(key.trim()),
+            &resolved.api_key_env,
+            key.trim(),
         )?;
     } else {
         crate::provider_catalog::save_env_value_to_env_file(
@@ -3505,15 +3938,19 @@ fn save_tui_openai_compatible_key(
             &resolved.env_file,
             Some("1"),
         )?;
-        crate::provider_catalog::save_env_value_to_env_file(
-            &resolved.api_key_env,
-            &resolved.env_file,
-            if key.trim().is_empty() {
-                None
-            } else {
-                Some(key.trim())
-            },
-        )?;
+        if key.trim().is_empty() {
+            crate::provider_catalog::save_env_value_to_env_file(
+                &resolved.api_key_env,
+                &resolved.env_file,
+                None,
+            )?;
+        } else {
+            crate::provider_catalog::save_named_api_key(
+                &resolved.env_file,
+                &resolved.api_key_env,
+                key.trim(),
+            )?;
+        }
     }
     Ok(resolved)
 }

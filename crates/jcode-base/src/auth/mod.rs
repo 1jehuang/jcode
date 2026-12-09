@@ -1,6 +1,8 @@
+pub mod account_pool;
 pub mod account_store;
 pub mod active_method;
 pub mod antigravity;
+pub mod api_key_login;
 pub mod azure;
 pub mod claude;
 pub mod codex;
@@ -17,13 +19,17 @@ pub mod grok_build;
 pub mod integration;
 pub mod lifecycle;
 pub mod login_diagnostics;
-pub mod login_flows;
+pub mod login_ui;
+pub mod muse;
 pub mod oauth;
 pub(crate) mod refresh_coordinator;
 pub mod refresh_state;
+pub mod router_transfer;
+mod status_detail;
 mod status_types;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_sandbox;
+pub mod transfer;
 pub mod validation;
 
 pub(crate) use commands::command_exists;
@@ -62,7 +68,7 @@ static AUTH_STATUS_FAST_CACHE: std::sync::LazyLock<RwLock<Option<CachedAuthStatu
     std::sync::LazyLock::new(|| RwLock::new(None));
 
 fn auth_cache_home_key() -> Option<std::ffi::OsString> {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
 }
 
 const AUTH_STATUS_CACHE_TTL_SECS: u64 = 30;
@@ -135,8 +141,8 @@ fn browser_unusable_here() -> bool {
 }
 
 /// True when the current process is a Rust test binary (`cargo test` /
-/// `cargo nextest`). Test binaries always run from `target/**/deps/`, a
-/// location no installed or self-dev jcode binary ever runs from.
+/// `cargo nextest`). Cargo places hashed test executables in `deps/` beneath
+/// its build directory, which can be relocated with `CARGO_TARGET_DIR`.
 ///
 /// Used to keep tests from opening real browser windows (OAuth login pages,
 /// files) on the developer's desktop: many login/onboarding flows are
@@ -149,18 +155,22 @@ pub fn running_in_test_harness() -> bool {
         if env_truthy("JCODE_ALLOW_BROWSER_IN_TESTS") {
             return false;
         }
+        // Hosted runners can relocate test binaries outside Cargo's deps directory.
+        if cfg!(test) {
+            return true;
+        }
         std::env::current_exe()
             .ok()
-            .map(|exe| {
-                let path = exe.to_string_lossy().replace('\\', "/");
-                path.contains("/target/") && path.contains("/deps/")
-            })
+            .map(|exe| is_test_harness_path(&exe.to_string_lossy()))
             .unwrap_or(false)
     })
 }
 
+mod test_harness;
+use test_harness::is_test_harness_path;
+
 fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -197,7 +207,7 @@ fn log_auth_status_snapshot(event: &str, status: &AuthStatus) {
         "all",
         &[
             ("jcode", auth_state_label(status.jcode)),
-            ("claude", auth_state_label(status.anthropic.state)),
+            ("claude", auth_state_label(status.anthropic.oauth_state)),
             ("openai", auth_state_label(status.openai)),
             ("openrouter", auth_state_label(status.openrouter)),
             ("azure", auth_state_label(status.azure)),
@@ -314,12 +324,46 @@ impl AuthStatus {
             return status.clone();
         }
 
+        // Single-flight: a startup prewarm (see `prewarm_fast_in_background`)
+        // may already be probing. Wait for it and reuse its snapshot instead of
+        // running a second identical probe in parallel on the frame thread.
+        static PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _probe_guard = PROBE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Ok(cache) = AUTH_STATUS_FAST_CACHE.read()
+            && let Some((ref status, ref when, ref cached_home)) = *cache
+            && when.elapsed().as_secs() < AUTH_STATUS_FAST_CACHE_TTL_SECS
+            && *cached_home == home_key
+        {
+            return status.clone();
+        }
+
         let status = Self::check_uncached_fast();
         if let Ok(mut cache) = AUTH_STATUS_FAST_CACHE.write() {
             *cache = Some((status.clone(), Instant::now(), home_key));
         }
 
         status
+    }
+
+    /// Start the fast auth probe on a background thread so the first TUI
+    /// frame finds a warm snapshot instead of paying ~5-10ms of credential
+    /// file reads inline. Safe to call any time: [`Self::check_fast`] is
+    /// single-flight, so a caller that races the prewarm waits for it rather
+    /// than probing twice.
+    pub fn prewarm_fast_in_background() {
+        if running_in_test_harness() {
+            return;
+        }
+        if let Err(error) = std::thread::Builder::new()
+            .name("auth-prewarm".into())
+            .spawn(|| {
+                Self::check_fast();
+            })
+        {
+            crate::logging::debug(&format!("Could not start auth prewarm: {error}"));
+        }
     }
 
     /// Non-blocking auth snapshot for per-frame render paths (the TUI header).
@@ -401,6 +445,7 @@ impl AuthStatus {
             || self.gemini == AuthState::Available
             || self.cursor == AuthState::Available
             || self.grok_build == AuthState::Available
+            || self.openai_compatible_any == AuthState::Available
     }
 
     /// Emit a structured, non-secret snapshot of which providers currently have
@@ -444,6 +489,7 @@ impl AuthStatus {
     pub fn has_any_untrusted_external_auth() -> bool {
         crate::auth::codex::has_unconsented_legacy_credentials()
             || crate::auth::claude::has_unconsented_external_auth().is_some()
+            || crate::auth::claude::has_unconsented_native_auth()
             || crate::auth::external::has_any_unconsented_external_auth()
             || crate::auth::gemini::has_unconsented_cli_auth()
             || crate::auth::copilot::has_unconsented_external_auth().is_some()
@@ -543,154 +589,6 @@ impl AuthStatus {
                 }
             }
             _ => self.state_for_key(provider.auth_state_key),
-        }
-    }
-
-    pub fn method_detail_for_provider(&self, provider: LoginProviderDescriptor) -> String {
-        match provider.target {
-            crate::provider_catalog::LoginProviderTarget::AutoImport => {
-                if Self::has_any_untrusted_external_auth() {
-                    "Existing external logins detected".to_string()
-                } else {
-                    "No importable external logins found".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::Jcode => {
-                if self.state_for_provider(provider) == AuthState::Available {
-                    if crate::subscription_catalog::has_router_base() {
-                        format!(
-                            "API key (`{}`) + router base",
-                            crate::subscription_catalog::JCODE_API_KEY_ENV
-                        )
-                    } else {
-                        format!(
-                            "API key (`{}`), router base pending",
-                            crate::subscription_catalog::JCODE_API_KEY_ENV
-                        )
-                    }
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenRouter => {
-                if self.state_for_provider(provider) == AuthState::Available {
-                    "API key (`OPENROUTER_API_KEY`)".to_string()
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenAiApiKey => {
-                if self.state_for_provider(provider) == AuthState::Available {
-                    "API key (`OPENAI_API_KEY`)".to_string()
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::ClaudeApiKey => {
-                if self.state_for_provider(provider) == AuthState::Available {
-                    "API key (`ANTHROPIC_API_KEY`)".to_string()
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::Bedrock => {
-                if self.state_for_provider(provider) == AuthState::Available {
-                    if crate::provider::bedrock::BedrockProvider::configured_bearer_token()
-                        .is_some()
-                    {
-                        "Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`)".to_string()
-                    } else {
-                        "AWS credential chain".to_string()
-                    }
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::GrokBuild => {
-                if self.grok_build == AuthState::Available {
-                    "Jcode-managed Grok Build backend; subscription login is verified over ACP at request time".to_string()
-                } else if grok_build::cli_available() {
-                    "subscription login not configured (backend managed by Jcode)".to_string()
-                } else {
-                    "not configured (Jcode downloads the provider backend during login)".to_string()
-                }
-            }
-            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
-                let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-                if self.state_for_provider(provider) == AuthState::Available {
-                    if resolved.requires_api_key {
-                        format!("API key (`{}`)", resolved.api_key_env)
-                    } else if crate::provider_catalog::load_api_key_from_env_or_config(
-                        &resolved.api_key_env,
-                        &resolved.env_file,
-                    )
-                    .is_some()
-                    {
-                        format!(
-                            "local endpoint (`{}`) + optional API key (`{}`)",
-                            resolved.api_base, resolved.api_key_env
-                        )
-                    } else {
-                        format!("local endpoint (`{}`)", resolved.api_base)
-                    }
-                } else {
-                    "not configured".to_string()
-                }
-            }
-            _ => match provider.auth_state_key {
-                // The `claude` login provider is the OAuth/subscription path;
-                // the API key reports through the separate `anthropic-api`
-                // provider (handled above via `LoginProviderTarget::ClaudeApiKey`).
-                // Describe the OAuth credential alone so the two rows never
-                // blur together as "OAuth + API key".
-                LoginProviderAuthStateKey::Anthropic => {
-                    let detail = match self.anthropic.oauth_state {
-                        AuthState::Available => "OAuth",
-                        AuthState::Expired => "OAuth (expired)",
-                        AuthState::NotConfigured => "not configured",
-                    };
-
-                    let accounts = crate::auth::claude::list_accounts().unwrap_or_default();
-                    if accounts.len() > 1 {
-                        let active = crate::auth::claude::active_account_label()
-                            .unwrap_or_else(|| "?".to_string());
-                        format!(
-                            "{detail} ({} accounts, active: `{}`)",
-                            accounts.len(),
-                            active
-                        )
-                    } else if accounts.len() == 1 {
-                        format!("{detail} (account: `{}`)", accounts[0].label)
-                    } else {
-                        detail.to_string()
-                    }
-                }
-                // Same split for OpenAI: this is the ChatGPT/Codex OAuth login;
-                // `openai-api` (handled above) owns the API-key answer.
-                LoginProviderAuthStateKey::OpenAi => {
-                    let detail = match self.openai_oauth_state {
-                        AuthState::Available => "OAuth",
-                        AuthState::Expired => "OAuth (expired)",
-                        AuthState::NotConfigured => "not configured",
-                    };
-
-                    let accounts = crate::auth::codex::list_accounts().unwrap_or_default();
-                    if accounts.len() > 1 {
-                        let active = crate::auth::codex::active_account_label()
-                            .unwrap_or_else(|| "?".to_string());
-                        format!(
-                            "{detail} ({} accounts, active: `{}`)",
-                            accounts.len(),
-                            active
-                        )
-                    } else if accounts.len() == 1 {
-                        format!("{detail} (account: `{}`)", accounts[0].label)
-                    } else {
-                        detail.to_string()
-                    }
-                }
-                _ => provider.auth_status_method.to_string(),
-            },
         }
     }
 
@@ -846,17 +744,29 @@ impl AuthStatus {
                     AuthCredentialSource::None
                 },
                 if state == AuthState::Available {
-                    "Grok Build subscription login managed through Jcode".to_string()
-                } else if grok_build::cli_available() {
-                    "Jcode-managed backend provisioned; subscription login not configured"
-                        .to_string()
+                    "Grok CLI OIDC session in $GROK_HOME/auth.json".to_string()
                 } else {
-                    "Jcode-managed Grok Build backend not provisioned".to_string()
+                    "Grok Build subscription login not configured".to_string()
                 },
                 AuthExpiryConfidence::Unknown,
-                AuthRefreshSupport::ExternalManaged,
-                AuthValidationMethod::CommandProbe,
+                AuthRefreshSupport::Automatic,
+                AuthValidationMethod::PresenceCheck,
             ),
+            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile)
+                if profile.id == "muse-subscription" =>
+            {
+                (
+                    if state == AuthState::Available {
+                        AuthCredentialSource::JcodeManagedFile
+                    } else {
+                        AuthCredentialSource::None
+                    },
+                    "Jcode-managed Muse device login, separate from Muse CLI and pay-as-you-go keys".to_string(),
+                    AuthExpiryConfidence::Unknown,
+                    AuthRefreshSupport::Conditional,
+                    AuthValidationMethod::PresenceCheck,
+                )
+            }
             crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
                 // Prefer the active named config profile's credential location
                 // (set via `--provider-profile`) over the built-in profile env
@@ -980,17 +890,17 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         probe_copilot_status(&mut status)
     });
     record_auth_probe_step(&mut timings, "antigravity", || {
-        status.antigravity = refreshable_token_state(
-            "antigravity",
-            antigravity::load_tokens()
-                .map(|tokens| (tokens.is_expired(), tokens.refresh_token.clone())),
-        )
+        status.antigravity = if antigravity::official_cli_available() {
+            AuthState::Available
+        } else {
+            AuthState::NotConfigured
+        };
     });
     record_auth_probe_step(&mut timings, "gemini", || {
         // An official Gemini Developer API key is a static credential with no
         // expiry handshake, so treat its presence as immediately Available and
         // fall back to OAuth token state otherwise.
-        status.gemini = if gemini::has_api_key() {
+        status.gemini = if gemini::uses_api_key() {
             AuthState::Available
         } else {
             refreshable_token_state(
@@ -1004,15 +914,69 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         probe_cursor_status(&mut status, mode)
     });
     record_auth_probe_step(&mut timings, "grok_build", || {
-        status.grok_build = if grok_build::cli_available() && grok_build::has_cached_login() {
+        status.grok_build = if grok_build::has_cached_login() {
             AuthState::Available
         } else {
             AuthState::NotConfigured
         }
     });
+    record_auth_probe_step(&mut timings, "openai_compatible", || {
+        let configured = crate::provider_catalog::openai_compatible_profiles()
+            .iter()
+            .copied()
+            .any(crate::provider_catalog::openai_compatible_profile_is_configured);
+        status.openai_compatible_any = if configured {
+            AuthState::Available
+        } else {
+            AuthState::NotConfigured
+        };
+    });
     record_auth_probe_step(&mut timings, "google", || probe_google_status(&mut status));
+    apply_hidden_providers(
+        &mut status,
+        &crate::config::config().provider.hidden_providers,
+    );
 
     (status, timings)
+}
+
+/// Report providers listed in `[provider] hidden_providers` as not configured.
+fn apply_hidden_providers(status: &mut AuthStatus, hidden: &[String]) {
+    for name in hidden {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "jcode" => status.jcode = AuthState::NotConfigured,
+            "anthropic" | "claude" => status.anthropic = ProviderAuth::default(),
+            "openrouter" => status.openrouter = AuthState::NotConfigured,
+            "azure" => {
+                status.azure = AuthState::NotConfigured;
+                status.azure_has_api_key = false;
+                status.azure_uses_entra = false;
+            }
+            "bedrock" => status.bedrock = AuthState::NotConfigured,
+            "openai" => {
+                status.openai = AuthState::NotConfigured;
+                status.openai_has_oauth = false;
+                status.openai_oauth_state = AuthState::NotConfigured;
+                status.openai_has_api_key = false;
+            }
+            "copilot" => {
+                status.copilot = AuthState::NotConfigured;
+                status.copilot_has_api_token = false;
+            }
+            "antigravity" => status.antigravity = AuthState::NotConfigured,
+            "gemini" => status.gemini = AuthState::NotConfigured,
+            "cursor" => status.cursor = AuthState::NotConfigured,
+            "grok" | "grok-build" | "grok_build" => status.grok_build = AuthState::NotConfigured,
+            "openai-compatible" | "openai_compatible" => {
+                status.openai_compatible_any = AuthState::NotConfigured
+            }
+            "google" | "gmail" => {
+                status.google = AuthState::NotConfigured;
+                status.google_can_send = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn record_auth_probe_step(
@@ -1045,6 +1009,27 @@ fn refreshable_token_state(provider_id: &str, result: anyhow::Result<(bool, Stri
 /// Pure decision core of [`refreshable_token_state`], with the persisted
 /// "this refresh token was permanently rejected" lookup injected so it can be
 /// unit tested without touching `$HOME`.
+#[cfg(test)]
+mod hidden_provider_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_providers_are_reported_not_configured() {
+        let mut status = AuthStatus {
+            cursor: AuthState::Available,
+            copilot: AuthState::Available,
+            copilot_has_api_token: true,
+            gemini: AuthState::Available,
+            ..Default::default()
+        };
+        apply_hidden_providers(&mut status, &[" Cursor ".into(), "copilot".into()]);
+        assert_eq!(status.cursor, AuthState::NotConfigured);
+        assert_eq!(status.copilot, AuthState::NotConfigured);
+        assert!(!status.copilot_has_api_token);
+        assert_eq!(status.gemini, AuthState::Available);
+    }
+}
+
 fn refreshable_token_state_with(
     result: anyhow::Result<(bool, String)>,
     is_known_rejected: impl Fn(&str) -> bool,
@@ -1077,11 +1062,13 @@ fn probe_anthropic_status(status: &mut AuthStatus) {
     if let Ok(creds) = claude::load_credentials() {
         let now_ms = chrono::Utc::now().timestamp_millis();
         anthropic.has_oauth = true;
-        if creds.expires_at > now_ms {
-            anthropic.state = AuthState::Available;
-        } else {
-            anthropic.state = AuthState::Expired;
-        }
+        anthropic.state = refreshable_token_state(
+            "claude",
+            Ok((
+                creds.access_token.is_empty() || creds.expires_at <= now_ms,
+                creds.refresh_token,
+            )),
+        );
         // Record the OAuth credential's own state before the API key below can
         // mask an expired (or absent) OAuth login in the combined `state`.
         anthropic.oauth_state = anthropic.state;
@@ -1157,29 +1144,33 @@ fn probe_copilot_status(status: &mut AuthStatus) {
 }
 
 fn probe_cursor_status(status: &mut AuthStatus, mode: AuthProbeMode) {
-    match mode {
-        AuthProbeMode::Full => {
-            let cursor_has_api_key = cursor::has_cursor_api_key();
-            let cursor_has_native_auth = cursor::has_cursor_native_auth();
-            status.cursor = if cursor_has_native_auth {
-                AuthState::Available
-            } else if cursor_has_api_key {
-                AuthState::Expired
-            } else {
-                AuthState::NotConfigured
-            };
-        }
-        AuthProbeMode::Fast => {
-            // Avoid the vscdb probe in fast UI paths.
-            let cursor_has_api_key = cursor::has_cursor_api_key();
-            let cursor_has_file_or_env_auth = cursor::load_access_token_from_env_or_file().is_ok();
-            status.cursor = if cursor_has_file_or_env_auth || cursor_has_api_key {
-                AuthState::Available
-            } else {
-                AuthState::NotConfigured
-            };
-        }
-    }
+    let cursor_has_api_key = cursor::has_cursor_api_key();
+    // A Cursor CLI auth.json token is only usable when it is still valid or
+    // its refresh token has not already been permanently rejected. Without
+    // this check an expired, unrefreshable login looked Available, so
+    // failover switched to Cursor and then failed with "API key not found".
+    let file_state = match cursor::load_access_token_from_env_or_file() {
+        Ok(tokens) => refreshable_token_state(
+            "cursor",
+            Ok((
+                cursor::access_token_is_expired(&tokens.access_token),
+                tokens.refresh_token.unwrap_or_default(),
+            )),
+        ),
+        Err(_) => AuthState::NotConfigured,
+    };
+    let vscdb_ok = match mode {
+        AuthProbeMode::Full => cursor::has_cursor_vscdb_token(),
+        // Avoid the vscdb probe in fast UI paths.
+        AuthProbeMode::Fast => false,
+    };
+    status.cursor = if cursor_has_api_key || vscdb_ok || file_state == AuthState::Available {
+        AuthState::Available
+    } else if file_state == AuthState::Expired {
+        AuthState::Expired
+    } else {
+        AuthState::NotConfigured
+    };
 }
 
 fn probe_google_status(status: &mut AuthStatus) {
@@ -1278,13 +1269,9 @@ fn assessment_for_key(
             (
                 source,
                 detail,
-                if state == AuthState::NotConfigured {
-                    AuthExpiryConfidence::Unknown
-                } else {
-                    AuthExpiryConfidence::Exact
-                },
-                AuthRefreshSupport::Automatic,
-                AuthValidationMethod::TimestampCheck,
+                AuthExpiryConfidence::PresenceOnly,
+                AuthRefreshSupport::ManualRelogin,
+                AuthValidationMethod::CompositeProbe,
             )
         }
         LoginProviderAuthStateKey::Gemini => {
@@ -1322,13 +1309,13 @@ fn assessment_for_key(
                 AuthCredentialSource::None
             },
             if state == AuthState::Available {
-                "Grok CLI cached login".to_string()
+                "Grok CLI OIDC session".to_string()
             } else {
-                "Grok CLI unavailable".to_string()
+                "Grok Build subscription login not configured".to_string()
             },
             AuthExpiryConfidence::Unknown,
-            AuthRefreshSupport::ExternalManaged,
-            AuthValidationMethod::CommandProbe,
+            AuthRefreshSupport::Automatic,
+            AuthValidationMethod::PresenceCheck,
         ),
         LoginProviderAuthStateKey::Google => {
             let (source, detail) = summarize_sources(vec![google_source()]);
@@ -1518,18 +1505,13 @@ fn gemini_source() -> Option<(AuthCredentialSource, String)> {
 }
 
 fn antigravity_source() -> Option<(AuthCredentialSource, String)> {
-    if let Ok(path) = crate::auth::antigravity::tokens_path()
-        && path.exists()
-    {
-        return Some((
-            AuthCredentialSource::JcodeManagedFile,
-            format!("{}", path.display()),
-        ));
-    }
-    crate::auth::external::load_antigravity_oauth_tokens().map(|_| {
+    antigravity::official_cli_path().map(|path| {
         (
-            AuthCredentialSource::TrustedExternalFile,
-            "trusted external auth import".to_string(),
+            AuthCredentialSource::LocalCliSession,
+            format!(
+                "Official Antigravity CLI: {} (login managed by agy)",
+                path.display()
+            ),
         )
     })
 }
@@ -1549,90 +1531,12 @@ fn google_source() -> Option<(AuthCredentialSource, String)> {
     None
 }
 
-fn cursor_source() -> Option<(AuthCredentialSource, String)> {
-    if env_var_nonempty("CURSOR_ACCESS_TOKEN") || env_var_nonempty("CURSOR_API_KEY") {
-        return Some((
-            AuthCredentialSource::EnvironmentVariable,
-            "CURSOR_ACCESS_TOKEN / CURSOR_API_KEY environment variable".to_string(),
-        ));
-    }
-    if let Ok(file_path) = crate::auth::cursor::cursor_auth_file_path()
-        && file_path.exists()
-        && crate::config::Config::external_auth_source_allowed_for_path(
-            crate::auth::cursor::CURSOR_AUTH_FILE_SOURCE_ID,
-            &file_path,
-        )
-    {
-        return Some((
-            AuthCredentialSource::TrustedExternalFile,
-            format!("trusted Cursor auth file ({})", file_path.display()),
-        ));
-    }
-    if let Some(source) = crate::auth::cursor::preferred_external_auth_source()
-        && matches!(
-            source,
-            crate::auth::cursor::ExternalCursorAuthSource::CursorVscdb
-        )
-        && let Ok(path) = source.path()
-    {
-        return Some((
-            AuthCredentialSource::TrustedExternalAppState,
-            format!("trusted Cursor app state ({})", path.display()),
-        ));
-    }
-    if config_source("CURSOR_API_KEY", "cursor.env", "~/.config/jcode/cursor.env").is_some() {
-        return config_source("CURSOR_API_KEY", "cursor.env", "~/.config/jcode/cursor.env");
-    }
-    None
-}
-
-fn copilot_source() -> Option<(AuthCredentialSource, String)> {
-    if env_var_nonempty("COPILOT_GITHUB_TOKEN")
-        || env_var_nonempty("GH_TOKEN")
-        || env_var_nonempty("GITHUB_TOKEN")
-    {
-        return Some((
-            AuthCredentialSource::EnvironmentVariable,
-            "COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN".to_string(),
-        ));
-    }
-
-    for source in [
-        crate::auth::copilot::ExternalCopilotAuthSource::ConfigJson,
-        crate::auth::copilot::ExternalCopilotAuthSource::HostsJson,
-        crate::auth::copilot::ExternalCopilotAuthSource::AppsJson,
-    ] {
-        let path = source.path();
-        if path.exists()
-            && crate::config::Config::external_auth_source_allowed_for_path(
-                source.source_id(),
-                &path,
-            )
-        {
-            return Some((
-                AuthCredentialSource::TrustedExternalFile,
-                format!("trusted Copilot file ({})", path.display()),
-            ));
-        }
-    }
-
-    if crate::auth::external::load_copilot_oauth_token().is_some() {
-        return Some((
-            AuthCredentialSource::TrustedExternalFile,
-            "trusted external auth import".to_string(),
-        ));
-    }
-
-    crate::auth::copilot::load_github_token().ok().map(|_| {
-        (
-            AuthCredentialSource::LocalCliSession,
-            "gh CLI token fallback".to_string(),
-        )
-    })
-}
+#[path = "editor_auth_sources.rs"]
+mod editor_auth_sources;
+use editor_auth_sources::{copilot_source, cursor_source};
 
 fn env_var_nonempty(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)

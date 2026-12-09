@@ -1,8 +1,13 @@
-/// Claude Code OAuth beta headers used by the Anthropic transport.
-pub const ANTHROPIC_OAUTH_BETA_HEADERS: &str = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,advanced-tool-use-2025-11-20,effort-2025-11-24";
+/// Anthropic betas used on Claude subscription (OAuth) requests.
+///
+/// `claude-code-20250219` used to be first in this list to look like the
+/// official Claude Code CLI. Live probes on 2026-11-05 showed it is not needed
+/// for acceptance, billing or caching, so it was removed. `oauth-2025-04-20` is
+/// required. See docs/ANTHROPIC_OAUTH_IDENTITY_PROBE_2026_11_05.md.
+pub const ANTHROPIC_OAUTH_BETA_HEADERS: &str = "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,advanced-tool-use-2025-11-20,effort-2025-11-24";
 
-/// Claude Code OAuth beta headers with Anthropic's explicit 1M context beta.
-pub const ANTHROPIC_OAUTH_BETA_HEADERS_1M: &str = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,advanced-tool-use-2025-11-20,effort-2025-11-24,context-1m-2025-08-07";
+/// OAuth betas plus Anthropic's explicit 1M context beta.
+pub const ANTHROPIC_OAUTH_BETA_HEADERS_1M: &str = "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advisor-tool-2026-03-01,advanced-tool-use-2025-11-20,effort-2025-11-24,context-1m-2025-08-07";
 
 /// How a Claude model exposes its 1M-token long-context window.
 ///
@@ -121,7 +126,8 @@ pub fn claude_id_has_parseable_version(model: &str) -> bool {
 
 /// Whether [`anthropic_context_mode`]'s answer for `model` comes from a
 /// generation whose long-context behavior was verified against the live
-/// Anthropic API, as opposed to the optimistic default for new generations.
+/// Anthropic API or official model specifications, rather than the optimistic
+/// default for new generations.
 ///
 /// Callers use this to decide precedence: a verified classification beats the
 /// live catalog (whose `max_input_tokens` over-advertises 1M for 200K-capped
@@ -135,12 +141,27 @@ pub fn anthropic_context_mode_is_verified(model: &str) -> bool {
     };
     match family {
         // Opus/Sonnet 3.x-4.8 and Sonnet 5 were probed with raw long-context
-        // requests on a live subscription.
-        Some("opus") => version <= (4, 8),
+        // requests on a live subscription. Opus 5.5 is documented as native 1M.
+        Some("opus") => version <= (4, 8) || version == (5, 5),
         Some("sonnet") => version <= (5, 0),
         Some("haiku") => version <= (4, 5),
         _ => false,
     }
+}
+
+/// Models whose adaptive thinking is mandatory. Match normalized versions, not
+/// prefixes, so Opus 5 and Fable 5 keep their existing optional-thinking behavior.
+/// Verified against the Opus 5.5 migration guide (2026-09-22). Fable 5.2 was
+/// probed live on 2026-11-11: `thinking: {type: disabled}` is a 400.
+pub fn anthropic_thinking_always_on(model: &str) -> bool {
+    let base = normalized_claude_caps_key(model);
+    if !base.starts_with("claude-") {
+        return false;
+    }
+    matches!(
+        parse_claude_family_version(&base),
+        (Some("opus"), Some((5, 5))) | (Some("fable"), Some((5, 1) | (5, 2)))
+    )
 }
 
 /// Maximum output tokens Anthropic's synchronous Messages API accepts for a
@@ -165,8 +186,10 @@ pub fn anthropic_max_output_tokens(model: &str) -> u32 {
         "claude-opus-4-6",
         "claude-opus-4.6",
         "claude-sonnet-5",
+        "claude-haiku-5",
         "claude-sonnet-4-6",
         "claude-sonnet-4.6",
+        "claude-fable-5-1",
         "claude-fable-5",
         "claude-fable",
         "claude-mythos",
@@ -364,22 +387,21 @@ pub fn anthropic_reasoning_caps(model: &str) -> AnthropicReasoningCaps {
     }
 }
 
+/// Tool name sent to Anthropic on the OAuth path.
+///
+/// Jcode used to rename its tools to Claude Code's PascalCase names (`bash` to
+/// `Bash`, `subagent` to `Agent`, ...) on the way out. Live probes on
+/// 2026-11-05 showed OAuth requests with Jcode's own tool names are accepted,
+/// so tools now go out under their real names. Kept as a function so call
+/// sites don't churn. [`anthropic_map_tool_name_from_oauth`] still accepts the
+/// old PascalCase names, so a model that emits them out of habit, or a resumed
+/// transcript that contains them, still resolves.
 pub fn anthropic_map_tool_name_for_oauth(name: &str) -> String {
-    match name {
-        "bash" => "Bash",
-        "read" => "Read",
-        "write" => "Write",
-        "edit" => "Edit",
-        "glob" => "Glob",
-        "grep" => "Grep",
-        "subagent" => "Agent",
-        "schedule" => "ScheduleWakeup",
-        "skill_manage" => "Skill",
-        _ => name,
-    }
-    .to_string()
+    name.to_string()
 }
 
+/// Map a tool name returned by Anthropic back to Jcode's local name. Accepts
+/// the legacy Claude Code PascalCase names for compatibility.
 pub fn anthropic_map_tool_name_from_oauth(name: &str) -> String {
     match name {
         "Bash" => "bash",
@@ -396,27 +418,48 @@ pub fn anthropic_map_tool_name_from_oauth(name: &str) -> String {
     .to_string()
 }
 
-pub fn anthropic_stainless_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        other => other,
-    }
-}
-
-pub fn anthropic_stainless_os() -> &'static str {
-    match std::env::consts::OS {
-        "linux" => "Linux",
-        "macos" => "MacOS",
-        "windows" => "Windows",
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ALL_CLAUDE_MODELS;
+
+    #[test]
+    fn opus_55_documented_capabilities_and_mandatory_thinking() {
+        for model in [
+            "claude-opus-5-5",
+            "claude-opus-5.5",
+            "CLAUDE-OPUS-5-5-20260922[1m]",
+        ] {
+            assert!(anthropic_thinking_always_on(model), "{model}");
+            assert_eq!(
+                anthropic_context_mode(model),
+                AnthropicContextMode::Native1M
+            );
+            assert!(anthropic_context_mode_is_verified(model));
+            assert_eq!(anthropic_max_output_tokens(model), 128_000);
+            let caps = anthropic_reasoning_caps(model);
+            assert!(
+                caps.adaptive_thinking
+                    && caps.output_effort
+                    && caps.xhigh_effort
+                    && caps.max_effort
+            );
+            assert!(!caps.manual_thinking);
+        }
+        assert!(anthropic_thinking_always_on("claude-fable-5-1"));
+        assert!(anthropic_thinking_always_on("claude-fable-5.1-20260828"));
+        assert!(anthropic_thinking_always_on("claude-fable-5-2"));
+        assert!(anthropic_thinking_always_on("claude-fable-5.2"));
+        for model in [
+            "claude-opus-5",
+            "claude-fable-5",
+            "claude-opus-4-8",
+            "claude-opus-5-50",
+            "other-opus-5-5",
+        ] {
+            assert!(!anthropic_thinking_always_on(model), "{model}");
+        }
+    }
 
     #[test]
     fn model_suffix_helpers_require_explicit_1m_suffix() {
@@ -441,24 +484,26 @@ mod tests {
     }
 
     #[test]
-    fn oauth_tool_name_mapping_is_reversible_for_known_tools() {
-        for (local, oauth) in [
+    fn oauth_tool_names_go_out_unchanged_and_legacy_names_map_back() {
+        for (local, legacy) in [
             ("bash", "Bash"),
             ("read", "Read"),
             ("subagent", "Agent"),
             ("schedule", "ScheduleWakeup"),
             ("skill_manage", "Skill"),
         ] {
-            assert_eq!(anthropic_map_tool_name_for_oauth(local), oauth);
-            assert_eq!(anthropic_map_tool_name_from_oauth(oauth), local);
+            assert_eq!(anthropic_map_tool_name_for_oauth(local), local);
+            assert_eq!(anthropic_map_tool_name_from_oauth(legacy), local);
+            assert_eq!(anthropic_map_tool_name_from_oauth(local), local);
         }
         assert_eq!(anthropic_map_tool_name_for_oauth("custom"), "custom");
     }
 
     #[test]
-    fn stainless_labels_are_non_empty() {
-        assert!(!anthropic_stainless_arch().is_empty());
-        assert!(!anthropic_stainless_os().is_empty());
+    fn oauth_betas_do_not_claim_claude_code() {
+        assert!(ANTHROPIC_OAUTH_BETA_HEADERS.contains("oauth-2025-04-20"));
+        assert!(!ANTHROPIC_OAUTH_BETA_HEADERS.contains("claude-code-"));
+        assert!(!ANTHROPIC_OAUTH_BETA_HEADERS_1M.contains("claude-code-"));
     }
 
     #[test]
@@ -466,6 +511,7 @@ mod tests {
         // Full ladder: Fable 5 (live 2026-07-01), Sonnet 5 (live 2026-07-07),
         // Opus 5 (live 2026-07-24), Opus 4.7/4.8.
         for model in [
+            "claude-fable-5-1",
             "claude-fable-5",
             "claude-sonnet-5",
             "claude-opus-5",

@@ -4,18 +4,41 @@ use super::{
     remove_session_channel_subscriptions, remove_session_from_swarm,
     remove_session_interrupt_queue, unregister_session_event_sender, update_member_status,
 };
+#[cfg(test)]
 use crate::agent::Agent;
 use anyhow::Result;
 use jcode_agent_runtime::InterruptSignal;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, mpsc};
 
-type SessionAgents = Arc<RwLock<HashMap<String, Arc<Mutex<Agent>>>>>;
+use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 
 const RELOAD_DISCONNECT_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
+pub(super) const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
+
+// The last registered event sender remains on the member after it detaches.
+// It is therefore also an ownership witness: an old grace timer must not
+// remove a successor's session even if that successor has disconnected again.
+//
+// A connection can also disconnect before its subscribe registered a swarm
+// member at all (e.g. the window closed while subscribe was in flight). In
+// that case an absent member is the original state, not evidence of a
+// successor. Treating it as replaced made the grace loop return early and
+// skip destructive cleanup, leaking the live Agent for the server's lifetime.
+async fn attachment_was_replaced(
+    members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    session_id: &str,
+    original: &mpsc::UnboundedSender<crate::protocol::ServerEvent>,
+    originally_registered: bool,
+) -> bool {
+    match members.read().await.get(session_id) {
+        Some(member) => !member.event_tx.same_channel(original),
+        None => originally_registered,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisconnectDisposition {
@@ -24,11 +47,10 @@ enum DisconnectDisposition {
     Reloading,
 }
 
-fn disconnect_disposition(
-    disconnected_while_processing: bool,
-    crash_on_disconnect: bool,
-) -> DisconnectDisposition {
-    if !disconnected_while_processing && !crash_on_disconnect {
+fn disconnect_disposition(disconnected_while_processing: bool) -> DisconnectDisposition {
+    // Losing the UI is only a session crash when it interrupts unfinished work.
+    // In particular, force-quitting Desktop after Done is an ordinary close.
+    if !disconnected_while_processing {
         return DisconnectDisposition::Closed;
     }
 
@@ -39,26 +61,61 @@ fn disconnect_disposition(
     }
 }
 
-async fn session_has_live_successor(
-    client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
-    session_id: &str,
+fn disconnected_while_processing(
+    client_is_processing: bool,
+    processing_task: Option<&tokio::task::JoinHandle<()>>,
 ) -> bool {
-    client_connections
-        .read()
-        .await
-        .values()
-        .any(|info| info.session_id == session_id)
+    // Socket EOF is prioritized over processing_done_rx. A finished task is
+    // authoritative even if the client's cached processing flag is still set.
+    processing_task
+        .map(|handle| !handle.is_finished())
+        .unwrap_or(client_is_processing)
+}
+
+/// Capture EOF before agent cleanup, including turns retained after disconnect.
+/// Explicit protocol Detach does not call this. Serializes with resume claims,
+/// and removing the connection makes repeated cleanup idempotent.
+pub(super) async fn record_transport_closed(
+    session_id: &str,
+    connection_id: &str,
+    client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+) {
+    let mut connections = client_connections.write().await;
+    let removed = connections.remove(connection_id);
+    if removed.is_some_and(|info| info.session_id == session_id)
+        && !connections
+            .values()
+            .any(|info| info.session_id == session_id)
+        && !crate::server::reload_marker_active(RELOAD_DISCONNECT_MARKER_MAX_AGE)
+    {
+        crate::session::record_window_closed(session_id);
+    }
+}
+
+/// Release transport-owned state without changing the live session or turn.
+pub(super) async fn detach_client_attachment(
+    session_id: &str,
+    connection_id: &str,
+    debug_id: &str,
+    client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+    client_debug_state: &Arc<RwLock<ClientDebugState>>,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) {
+    client_debug_state.write().await.unregister(debug_id);
+    client_connections.write().await.remove(connection_id);
+    unregister_session_event_sender(swarm_members, session_id, connection_id).await;
 }
 
 #[expect(
     clippy::too_many_arguments,
     reason = "disconnect cleanup updates sessions, swarms, files, channels, debug state, and shutdown signals together"
 )]
+/// Returns the event task when a successor needs this lifecycle to finish its turn.
 pub(super) async fn cleanup_client_connection(
     sessions: &SessionAgents,
     client_session_id: &str,
     client_is_processing: bool,
-    crash_on_disconnect: bool,
+    continue_on_disconnect: bool,
     processing_task: &mut Option<tokio::task::JoinHandle<()>>,
     event_handle: tokio::task::JoinHandle<()>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
@@ -77,13 +134,128 @@ pub(super) async fn cleanup_client_connection(
     event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
     event_counter: &Arc<std::sync::atomic::AtomicU64>,
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
-) -> Result<()> {
-    let disconnected_while_processing = client_is_processing
-        || processing_task
-            .as_ref()
-            .map(|handle| !handle.is_finished())
-            .unwrap_or(false);
-    let disposition = disconnect_disposition(disconnected_while_processing, crash_on_disconnect);
+    client_event_tx: &mpsc::UnboundedSender<crate::protocol::ServerEvent>,
+    idle_reconnect_grace: Duration,
+) -> Result<Option<tokio::task::JoinHandle<()>>> {
+    let disposition = disconnect_disposition(disconnected_while_processing(
+        client_is_processing,
+        processing_task.as_ref(),
+    ));
+    let allow_reconnect = if disposition == DisconnectDisposition::Closed
+        && !crate::session::session_exists(client_session_id)
+    {
+        let agent = sessions.read().await.get(client_session_id).cloned();
+        agent.is_some_and(|agent| {
+            agent
+                .try_lock()
+                .is_ok_and(|agent| agent.visible_conversation_message_count() == 0)
+        })
+    } else {
+        false
+    };
+    if disposition == DisconnectDisposition::Closed {
+        crate::agents_status::session_closed(client_session_id);
+    }
+    let originally_registered = swarm_members.read().await.contains_key(client_session_id);
+
+    record_transport_closed(client_session_id, client_connection_id, client_connections).await;
+
+    detach_client_attachment(
+        client_session_id,
+        client_connection_id,
+        client_debug_id,
+        client_connections,
+        client_debug_state,
+        swarm_members,
+    )
+    .await;
+
+    if continue_on_disconnect {
+        // Remote continuation is a session lifetime policy, not merely a
+        // promise to finish the current turn. Idle coordinators must remain
+        // addressable for worker reports and future wake turns after EOF.
+        // Only transport-owned state was released above.
+        if processing_task.is_some() {
+            return Ok(Some(event_handle));
+        }
+        event_handle.abort();
+        return Ok(None);
+    }
+
+    if allow_reconnect {
+        // Empty roots intentionally have no snapshot. A replacement UI/SDK
+        // connection needs a bounded opportunity to reclaim the live Agent,
+        // without creating history entries for every briefly opened panel.
+        // No registry or agent lock is held across the wait. Processing/crash
+        // cleanup never enters this path.
+        event_handle.abort();
+        crate::logging::info(&format!(
+            "Retaining idle unsaved session {} for reconnect grace",
+            client_session_id
+        ));
+        let deadline = tokio::time::Instant::now() + idle_reconnect_grace;
+        loop {
+            if attachment_was_replaced(
+                swarm_members,
+                client_session_id,
+                client_event_tx,
+                originally_registered,
+            )
+            .await
+                || client_connections
+                    .read()
+                    .await
+                    .values()
+                    .any(|info| info.session_id == client_session_id)
+            {
+                return Ok(None);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep_until(std::cmp::min(
+                deadline,
+                tokio::time::Instant::now() + Duration::from_millis(25),
+            ))
+            .await;
+        }
+    }
+
+    // Release stale live ownership before slower cleanup so a reconnecting TUI can
+    // reclaim the same session without tripping duplicate-attach guards.
+    tokio::task::yield_now().await;
+
+    // Resume claims use this same lock before accessing the sessions map.
+    // Keep it through destructive cleanup so a successor cannot be claimed
+    // between the check and session/status/control-handle removal.
+    let connections = client_connections.write().await;
+    let successor_connected = connections
+        .values()
+        .any(|info| info.session_id == client_session_id);
+    if successor_connected
+        || (allow_reconnect
+            && attachment_was_replaced(
+                swarm_members,
+                client_session_id,
+                client_event_tx,
+                originally_registered,
+            )
+            .await)
+    {
+        crate::logging::info(&format!(
+            "Skipping destructive disconnect cleanup for {} because another client is still attached",
+            client_session_id
+        ));
+        // The lifecycle, not the socket, owns completion bookkeeping. Return
+        // its writer handle so it can retain and await the task using the same
+        // continuation path as an explicitly detached remote turn. Merely
+        // dropping the JoinHandle here would lose completion/status handling.
+        if processing_task.is_some() {
+            return Ok(Some(event_handle));
+        }
+        event_handle.abort();
+        return Ok(None);
+    }
 
     // A live processing task owns the agent mutex. Abort it before trying to
     // persist the disconnect disposition; otherwise cleanup waits two seconds,
@@ -94,37 +266,21 @@ pub(super) async fn cleanup_client_connection(
     }
 
     {
-        let mut debug_state = client_debug_state.write().await;
-        debug_state.unregister(client_debug_id);
-    }
-    {
-        let mut connections = client_connections.write().await;
-        connections.remove(client_connection_id);
-    }
-    unregister_session_event_sender(swarm_members, client_session_id, client_connection_id).await;
-
-    // Release stale live ownership before slower cleanup so a reconnecting TUI can
-    // reclaim the same session without tripping duplicate-attach guards.
-    tokio::task::yield_now().await;
-
-    let successor_connected =
-        session_has_live_successor(client_connections, client_session_id).await;
-    if successor_connected {
-        crate::logging::info(&format!(
-            "Skipping destructive disconnect cleanup for {} because another client is still attached",
-            client_session_id
-        ));
-        event_handle.abort();
-        return Ok(());
-    }
-
-    {
+        crate::session::remove_reload_handoff(client_session_id);
         if let Some(agent_arc) = super::remove_session_entry(sessions, client_session_id).await {
             let lock_result =
                 tokio::time::timeout(std::time::Duration::from_secs(2), agent_arc.lock()).await;
 
             match lock_result {
                 Ok(mut agent) => {
+                    // Concurrency telemetry delivery blocks (bounded at
+                    // ~800ms) and is pure reporting. Finishing it inline held
+                    // the server-wide connections lock for ~250ms on every
+                    // disconnect, stalling the next client's attach. Detach
+                    // the guard and finish it on a blocking worker instead.
+                    if let Some(mut concurrency) = agent.take_concurrency_session() {
+                        tokio::task::spawn_blocking(move || concurrency.finish());
+                    }
                     match disposition {
                         DisconnectDisposition::Closed => {
                             agent.mark_closed();
@@ -222,6 +378,7 @@ pub(super) async fn cleanup_client_connection(
             }
         };
         crate::session_metrics::forget(client_session_id);
+        super::live_status::forget(client_session_id);
         crate::session_effort::forget_session_effort(client_session_id);
 
         if let Some(ref swarm_id) = swarm_id {
@@ -263,40 +420,54 @@ pub(super) async fn cleanup_client_connection(
     remove_background_tool_signal(client_session_id);
     remove_session_interrupt_queue(soft_interrupt_queues, client_session_id).await;
 
+    drop(connections);
     event_handle.abort();
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
+#[path = "window_closure_tests.rs"]
+mod window_closure_tests;
+
+#[cfg(test)]
+#[path = "client_disconnect_grace_tests.rs"]
+mod grace_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{DisconnectDisposition, disconnect_disposition};
+    use super::{DisconnectDisposition, disconnect_disposition, disconnected_while_processing};
 
     #[test]
     fn idle_disconnect_is_closed() {
+        assert_eq!(disconnect_disposition(false), DisconnectDisposition::Closed);
+    }
+
+    #[tokio::test]
+    async fn completed_task_overrides_stale_processing_flag() {
+        let task = tokio::spawn(async {});
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(
-            disconnect_disposition(false, false),
+            disconnect_disposition(disconnected_while_processing(true, Some(&task))),
             DisconnectDisposition::Closed
         );
     }
 
-    #[test]
-    fn owned_idle_disconnect_is_crash() {
-        let _guard = crate::storage::lock_test_env();
-        crate::server::clear_reload_marker();
-        assert_eq!(
-            disconnect_disposition(false, true),
-            DisconnectDisposition::Crashed
-        );
+    #[tokio::test]
+    async fn unfinished_task_is_processing_even_without_cached_flag() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        assert!(disconnected_while_processing(false, Some(&task)));
+        task.abort();
+        assert!(disconnected_while_processing(true, None));
+        assert!(!disconnected_while_processing(false, None));
     }
 
     #[test]
     fn running_disconnect_without_reload_is_crash() {
         let _guard = crate::storage::lock_test_env();
         crate::server::clear_reload_marker();
-        assert_eq!(
-            disconnect_disposition(true, false),
-            DisconnectDisposition::Crashed
-        );
+        assert_eq!(disconnect_disposition(true), DisconnectDisposition::Crashed);
     }
 
     #[test]
@@ -312,9 +483,10 @@ mod tests {
             None,
         );
         assert_eq!(
-            disconnect_disposition(true, false),
+            disconnect_disposition(true),
             DisconnectDisposition::Reloading
         );
+        assert_eq!(disconnect_disposition(false), DisconnectDisposition::Closed);
         crate::server::clear_reload_marker();
         crate::env::remove_var("JCODE_RUNTIME_DIR");
     }
@@ -332,7 +504,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            disconnect_disposition(true, false),
+            disconnect_disposition(true),
             DisconnectDisposition::Reloading
         );
         crate::server::clear_reload_marker();

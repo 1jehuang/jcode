@@ -175,7 +175,8 @@ impl App {
         let Ok(dir) = crate::storage::jcode_dir() else {
             return true;
         };
-        if crate::setup_hints::SetupHintsState::load().launch_count > 5 {
+        let hints = crate::setup_hints::SetupHintsState::load();
+        if hints.onboarding_start_choice_shown || hints.launch_count > 5 {
             return false;
         }
         !Self::has_established_native_session_history(&dir)
@@ -210,7 +211,7 @@ impl App {
     /// `maybe_show_setup_hints`, so `launch_count` never advances and the
     /// new-user heuristic above would otherwise treat every spawn as a first run.
     /// Such sessions should never auto-start the guided onboarding flow.
-    fn is_selfdev_canary_session(&self) -> bool {
+    pub(super) fn is_selfdev_canary_session(&self) -> bool {
         if self.is_remote {
             self.remote_is_canary.unwrap_or(self.session.is_canary)
         } else {
@@ -246,8 +247,15 @@ impl App {
             return;
         }
         // Detect importable external logins and, if any, build a per-candidate
-        // yes/no walkthrough rendered by the onboarding welcome screen.
-        let import = match crate::external_auth::pending_external_auth_review_candidates() {
+        // yes/no walkthrough rendered by the onboarding welcome screen. A
+        // rehearsal lists every login on this machine, as a fresh install would,
+        // including ones jcode already trusts (importing those is a no-op).
+        let detected = if self.onboarding_sim_active() {
+            crate::external_auth::detected_external_auth_review_candidates()
+        } else {
+            crate::external_auth::pending_external_auth_review_candidates()
+        };
+        let import = match detected {
             Ok(candidates) => ImportReview::new(candidates),
             Err(err) => {
                 crate::logging::error(&format!(
@@ -266,7 +274,7 @@ impl App {
             );
         } else {
             self.set_status_notice(
-                "Log in to OpenAI? Yes/No - hl to move, Enter to choose (No skips for now)",
+                "How would you like to log in? [OpenAI] - arrows/Tab to move, Enter to choose",
             );
         }
     }
@@ -296,10 +304,13 @@ impl App {
         // The import (if any) has resolved; leave the progress state.
         self.onboarding_import_in_progress = None;
         self.onboarding_import_error = None;
-        // Content sharing is opt-in and off by default. Respect an explicit
-        // choice from the telemetry settings page instead of overwriting it.
-        if !self.onboarding_telemetry_choice_made {
-            crate::telemetry::set_content_sharing_enabled(false);
+        // Content sharing is opt-in and off by default: a fresh install has no
+        // marker, so there is nothing to write here. Never clear an existing
+        // opt-in; re-running onboarding must not change settings the user
+        // already chose.
+        if self.onboarding_should_offer_serverless() {
+            self.onboarding_open_serverless();
+            return;
         }
         self.set_onboarding_phase(OnboardingPhase::ModelSelect);
         self.onboarding_after_model_select();
@@ -365,9 +376,9 @@ impl App {
     /// - `ModelSelect`: we tell the user to run /model; Enter is also a
     ///   shortcut that opens the model picker from the welcome screen.
     /// - `ContinuePrompt`: Y/Enter continues, N/Esc declines.
-    /// - `LoginOpenAi`: Left/h -> Yes, Right/l -> No, toggle with
-    ///   Up/Down/k/j/Tab; y/n commit directly, Enter/Space commit the
-    ///   highlighted default (Yes -> OpenAI sign-in, No -> finish onboarding).
+    /// - `LoginOpenAi`: arrows/hl/jk/Tab move between OpenAI, Claude, API key,
+    ///   and Skip; 1/2/3/4 or o/c/a/s (plus y/n) commit directly; Enter/Space
+    ///   commit the highlighted choice.
     ///
     /// Returns true if the key was consumed.
     pub(super) fn handle_onboarding_continue_prompt_key(&mut self, code: KeyCode) -> bool {
@@ -470,6 +481,12 @@ impl App {
             Some(OnboardingPhase::ContinuePrompt { .. }) => {
                 self.handle_onboarding_continue_choice_key(code)
             }
+            Some(OnboardingPhase::Serverless { .. }) => {
+                if self.inline_interactive_state.is_some() {
+                    return false;
+                }
+                self.handle_onboarding_serverless_key(code)
+            }
             _ => false,
         }
     }
@@ -537,8 +554,8 @@ impl App {
     /// Returns true if the key was consumed.
     ///
     /// The screen has two modes:
-    ///   * Summary: detected logins plus Continue, Subscription, Import less,
-    ///     and Telemetry pills. Arrows/Tab move; Enter/Space commits.
+    ///   * Summary: detected logins plus Continue, Import less, and Telemetry
+    ///     pills. Arrows/Tab move; Enter/Space commits.
     ///   * Choose (checkbox list): per-login Yes/No rows.
     ///     - Up / Down / k / j -> move the cursor between logins
     ///     - Left / h / y -> choose "Yes" (import) for the highlighted login
@@ -549,9 +566,6 @@ impl App {
         // `finished` means the user committed the import (so we kick it off
         // outside the borrow).
         let mut finished = false;
-        // Set when the user wants to learn about the hosted Jcode subscription
-        // instead of importing one of the detected third-party logins.
-        let mut open_pricing = false;
         // Set when the user committed a telemetry level, so we persist it
         // outside the review borrow.
         let mut telemetry_choice = None;
@@ -559,26 +573,44 @@ impl App {
             let Some(review) = self.onboarding_import_review_mut() else {
                 return false;
             };
-            if let Some(level) = review.telemetry {
-                // Telemetry settings sub-page: three stacked options, most
-                // sharing first. Up/Down move, Enter commits and returns,
-                // Esc returns without changing anything.
+            if let Some(settings) = review.telemetry.as_mut() {
+                // Telemetry settings sub-page: Continue button on top
+                // (focused), then one checkbox per category. Up/Down move,
+                // Space/Enter toggle a row, Enter on Continue saves and
+                // returns, a/n set all on/off, Esc returns unchanged.
                 match code {
-                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                        review.telemetry_step(false)
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => settings.step(false),
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => settings.step(true),
+                    KeyCode::Char('a') | KeyCode::Char('A') => settings.set_all(true),
+                    KeyCode::Char('n') | KeyCode::Char('N') => settings.set_all(false),
+                    // Left = Yes, Right = No on a category row, like the
+                    // "Import less" page.
+                    KeyCode::Left
+                    | KeyCode::Char('h')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y')
+                        if settings.cursor > 0 =>
+                    {
+                        settings.checked[settings.cursor - 1] = true
                     }
-                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                        review.telemetry_step(true)
+                    KeyCode::Right | KeyCode::Char('l') if settings.cursor > 0 => {
+                        settings.checked[settings.cursor - 1] = false
                     }
-                    KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => review.close_telemetry(),
+                    KeyCode::Esc => review.close_telemetry(),
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        telemetry_choice = Some(level);
-                        review.close_telemetry();
+                        if !settings.toggle() {
+                            telemetry_choice = Some(*settings);
+                            review.close_telemetry();
+                            // Saving returns focus to Continue so the next
+                            // Enter moves onboarding forward.
+                            review.summary_pill = SummaryPill::Continue;
+                            review.continue_focused = true;
+                        }
                     }
                     _ => return false,
                 }
             } else if !review.choosing {
-                // Summary: Continue, Subscription, Import less, and Telemetry pills.
+                // Summary: Continue, Import less, and Telemetry pills.
                 // Arrows/Tab move; Enter/Space commits the focused one.
                 match code {
                     KeyCode::Left
@@ -600,7 +632,6 @@ impl App {
                     KeyCode::Char('y') | KeyCode::Char('Y') => finished = true,
                     KeyCode::Enter | KeyCode::Char(' ') => match review.summary_pill {
                         SummaryPill::Continue => finished = true,
-                        SummaryPill::Subscription => open_pricing = true,
                         SummaryPill::ImportLess => review.enter_choose_mode(),
                         SummaryPill::Telemetry => review.open_telemetry(),
                     },
@@ -621,25 +652,24 @@ impl App {
                     | KeyCode::Char('N') => review.set_current(false),
                     // Space toggles the highlighted row between Yes and No.
                     KeyCode::Char(' ') => review.toggle_current(),
-                    // Enter commits the whole list (import all chosen logins).
-                    KeyCode::Enter => finished = true,
+                    // Enter on a login row selects/deselects that row, so
+                    // "picking an option" never commits the whole import out
+                    // from under the user. Only Enter on the Continue pill
+                    // (or `c`) commits.
+                    KeyCode::Enter if !review.continue_focused => review.toggle_current(),
+                    KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => finished = true,
                     _ => return false,
                 }
             }
         }
         if let Some(level) = telemetry_choice {
-            level.persist();
             self.onboarding_telemetry_choice_made = true;
-            self.set_status_notice(level.status_label().to_string());
-            return true;
-        }
-        if open_pricing {
-            self.onboarding_import_error = None;
-            let url = crate::subscription_catalog::JCODE_PRICING_URL;
-            if super::helpers::open_path_or_url_detached(url).is_ok() {
-                self.set_status_notice(format!("Opened Jcode pricing: {url}"));
+            if self.onboarding_sim_active() {
+                // A rehearsal must leave this machine's real settings alone.
+                self.set_status_notice(format!("{} (rehearsal, not saved)", level.status_label()));
             } else {
-                self.set_status_notice(format!("Open Jcode pricing: {url}"));
+                level.persist();
+                self.set_status_notice(level.status_label());
             }
             return true;
         }
@@ -652,102 +682,163 @@ impl App {
     }
 
     /// Handle a key while the "Log in to OpenAI?" prompt is up. Yes/No sit side
-    /// by side (default highlight is "Yes"):
-    ///   - Left / h  -> highlight "Yes"
-    ///   - Right / l -> highlight "No"
-    ///   - Up / Down / k / j / Tab -> toggle
-    ///   - y / Y -> log in to OpenAI;  n / N -> skip and finish onboarding
-    ///   - Enter / Space -> commit the highlighted choice
+    /// Handle keys while on the first-run login choice screen. Four options are
+    /// offered (default highlight is "OpenAI"):
+    ///   - Left / h / Up / k / BackTab -> previous option
+    ///   - Right / l / Down / j / Tab  -> next option
+    ///   - 1 / o / O / y / Y -> OpenAI
+    ///   - 2 / c / C         -> Claude
+    ///   - 3 / a / A         -> Paste any API key
+    ///   - 4 / s / S / n / N -> Skip and finish onboarding
+    ///   - Enter / Space     -> commit the highlighted choice
     fn handle_onboarding_login_openai_key(&mut self, code: KeyCode) -> bool {
+        use crate::tui::OnboardingLoginChoice;
         let Some(flow) = self.onboarding_flow.as_mut() else {
             return false;
         };
-        let OnboardingPhase::LoginOpenAi { yes_highlighted } = &mut flow.phase else {
+        let OnboardingPhase::LoginOpenAi { choice } = &mut flow.phase else {
             return false;
         };
         match code {
-            KeyCode::Left | KeyCode::Char('h') => {
-                *yes_highlighted = true;
-                self.update_onboarding_login_openai_status();
-                true
-            }
-            KeyCode::Right | KeyCode::Char('l') => {
-                *yes_highlighted = false;
-                self.update_onboarding_login_openai_status();
-                true
-            }
-            KeyCode::Up
-            | KeyCode::Down
+            KeyCode::Left
+            | KeyCode::Char('h')
+            | KeyCode::Up
             | KeyCode::Char('k')
+            | KeyCode::BackTab => {
+                *choice = choice.prev();
+                self.update_onboarding_login_openai_status();
+                true
+            }
+            KeyCode::Right
+            | KeyCode::Char('l')
+            | KeyCode::Down
             | KeyCode::Char('j')
             | KeyCode::Tab => {
-                *yes_highlighted = !*yes_highlighted;
+                *choice = choice.next();
                 self.update_onboarding_login_openai_status();
                 true
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                self.onboarding_answer_login_openai(true);
+            KeyCode::Char('1')
+            | KeyCode::Char('o')
+            | KeyCode::Char('O')
+            | KeyCode::Char('y')
+            | KeyCode::Char('Y') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::OpenAi);
                 true
             }
-            KeyCode::Char('n') | KeyCode::Char('N') => {
-                self.onboarding_answer_login_openai(false);
+            KeyCode::Char('2') | KeyCode::Char('c') | KeyCode::Char('C') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::Claude);
+                true
+            }
+            KeyCode::Char('3') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::ApiKey);
+                true
+            }
+            KeyCode::Char('4')
+            | KeyCode::Char('s')
+            | KeyCode::Char('S')
+            | KeyCode::Char('n')
+            | KeyCode::Char('N') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::Skip);
                 true
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
-                let wants_openai = *yes_highlighted;
-                self.onboarding_answer_login_openai(wants_openai);
+                let selected = *choice;
+                self.onboarding_choose_login(selected);
                 true
             }
             _ => false,
         }
     }
 
-    /// Answer the "Log in to OpenAI?" prompt. Yes starts the OpenAI sign-in;
-    /// No exits onboarding and drops the user on the normal new-session screen
-    /// with a system message telling them to run `/login` when they're ready.
-    ///
-    /// We intentionally do NOT open the inline provider picker on "No": that
-    /// flow has a flaky input widget (typed characters were not echoed), and
-    /// finishing onboarding straight to the usual screen is simpler and more
-    /// robust. The user can pick any provider via `/login` at their own pace.
+    /// Compatibility helper mapping Yes/No to OpenAI vs Skip.
+    #[cfg(test)]
     pub(super) fn onboarding_answer_login_openai(&mut self, wants_openai: bool) {
+        use crate::tui::OnboardingLoginChoice;
+        self.onboarding_choose_login(if wants_openai {
+            OnboardingLoginChoice::OpenAi
+        } else {
+            OnboardingLoginChoice::Skip
+        });
+    }
+
+    /// Execute the user's choice on the first-run login screen.
+    pub(super) fn onboarding_choose_login(&mut self, choice: crate::tui::OnboardingLoginChoice) {
+        use crate::tui::OnboardingLoginChoice;
         if !matches!(
             self.onboarding_phase(),
             Some(OnboardingPhase::LoginOpenAi { .. })
         ) {
             return;
         }
-        if wants_openai {
-            self.onboarding_start_default_login();
-        } else {
-            self.onboarding_finish();
-            let login = Self::onboarding_login_suggestion();
-            let hint = if login == "/login" {
-                "No problem. When you're ready to log in, run /login to pick a provider \
-                 (OpenAI, Anthropic, Gemini, OpenRouter, and more)."
-                    .to_string()
-            } else {
-                format!(
-                    "No problem. When you're ready, run {login} to reuse the credentials \
-                     already on this machine, or /login to pick another provider."
-                )
-            };
-            self.push_display_message(DisplayMessage::system(hint));
-            self.set_status_notice(format!("Run {login} when you're ready"));
+        match choice {
+            OnboardingLoginChoice::OpenAi => {
+                if Self::openai_already_connected() {
+                    self.onboarding_after_login();
+                    self.set_status_notice("OpenAI is already connected");
+                } else {
+                    self.onboarding_start_default_login();
+                }
+            }
+            OnboardingLoginChoice::Claude => {
+                if Self::claude_already_connected() {
+                    self.onboarding_after_login();
+                    self.set_status_notice("Claude is already connected");
+                } else {
+                    crate::telemetry::record_setup_step_once("login_picker_opened");
+                    self.start_claude_login();
+                    self.set_status_notice(
+                        "Login: opening Claude sign-in (or type /login for others)",
+                    );
+                }
+            }
+            OnboardingLoginChoice::ApiKey => {
+                crate::telemetry::record_setup_step_once("login_picker_opened");
+                self.start_auto_api_key_login();
+            }
+            OnboardingLoginChoice::Skip => {
+                self.onboarding_finish();
+                let login = Self::onboarding_login_suggestion();
+                let hint = if login == "/login" {
+                    "No problem. When you're ready to log in, run /login to pick a provider \
+                     (OpenAI, Anthropic, Gemini, OpenRouter, and more)."
+                        .to_string()
+                } else {
+                    format!(
+                        "No problem. When you're ready, run {login} to reuse the credentials \
+                         already on this machine, or /login to pick another provider."
+                    )
+                };
+                self.push_display_message(DisplayMessage::system(hint));
+                self.set_status_notice(format!("Run {login} when you're ready"));
+            }
         }
     }
 
-    /// Refresh the status notice for the "Log in to OpenAI?" prompt.
+    /// Whether jcode already has a working OpenAI login.
+    fn openai_already_connected() -> bool {
+        crate::external_auth::provider_connected_in_jcode(
+            &crate::auth::AuthStatus::check_fast(),
+            "openai",
+        )
+    }
+
+    /// Whether jcode already has a working Claude/Anthropic login.
+    fn claude_already_connected() -> bool {
+        crate::external_auth::provider_connected_in_jcode(
+            &crate::auth::AuthStatus::check_fast(),
+            "anthropic",
+        )
+    }
+
+    /// Refresh the status notice for the first-run login choice screen.
     fn update_onboarding_login_openai_status(&mut self) {
-        let yes = matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true
-            })
-        );
-        let choice = if yes { "Yes" } else { "No" };
+        let label = match self.onboarding_phase() {
+            Some(OnboardingPhase::LoginOpenAi { choice }) => choice.label(),
+            _ => crate::tui::OnboardingLoginChoice::OpenAi.label(),
+        };
         self.set_status_notice(format!(
-            "Log in to OpenAI? [{choice}] - hl to move, Enter to choose (No skips for now)"
+            "How would you like to log in? [{label}] - arrows/Tab to move, Enter to choose"
         ));
     }
 
@@ -781,7 +872,7 @@ impl App {
             let secs = review.seconds_remaining();
             let notice = if !review.choosing {
                 if review.telemetry.is_some() {
-                    "Telemetry settings - arrows move, Enter chooses, Esc goes back".to_string()
+                    "Telemetry settings - arrows move, Space toggles, Enter on Continue saves, Esc goes back".to_string()
                 } else {
                     format!(
                         "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
@@ -790,7 +881,7 @@ impl App {
                 }
             } else {
                 format!(
-                    "Import {checked} of {total} login{} - Space toggles, arrows move, Enter imports (auto in {secs}s)",
+                    "Import {checked} of {total} login{} - Enter/Space toggles, arrows move, Continue imports",
                     if total == 1 { "" } else { "s" },
                 )
             };
@@ -849,31 +940,39 @@ impl App {
             ));
             return;
         };
+        let rehearsal = self.onboarding_sim_active();
         runtime.spawn(async move {
-            let outcome = match crate::external_auth::run_external_auth_auto_import_candidates(
-                &candidates,
-                &approved,
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    crate::bus::Bus::global().publish(crate::bus::BusEvent::LoginCompleted(
-                        crate::bus::LoginCompleted {
-                            provider: "auto-import".to_string(),
-                            success: false,
-                            message: format!("Auto import failed: {}", err),
-                        },
-                    ));
-                    return;
-                }
-            };
+            // Never let an imported source shadow a login jcode already has.
+            // Already-connected providers count as imported, so re-running
+            // onboarding on a set-up machine continues without a re-sign-in.
+            let outcome =
+                match crate::external_auth::run_external_auth_import_candidates_preserving_existing(
+                    &candidates,
+                    &approved,
+                )
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        crate::bus::Bus::global().publish(crate::bus::BusEvent::LoginCompleted(
+                            crate::bus::LoginCompleted {
+                                provider: "auto-import".to_string(),
+                                success: false,
+                                message: format!("Auto import failed: {}", err),
+                            },
+                        ));
+                        return;
+                    }
+                };
             // Auto-import bypasses the manual `pending_login` path, so record
             // `auth_success` here for each imported provider. Without this the
             // onboarding activation funnel undercounts every imported login
-            // (the happy path of the guided first-run flow).
+            // (the happy path of the guided first-run flow). Rehearsals are not
+            // real activations, so they stay out of the funnel.
             for (provider, method) in &outcome.imported_auth_labels {
-                crate::telemetry::record_auth_success(provider, method);
+                if !rehearsal {
+                    crate::telemetry::record_auth_success(provider, method);
+                }
             }
             // Preserve which runtime should become the first-run default. The old
             // synthetic `auto-import` provider discarded this information, so the
@@ -900,6 +999,7 @@ impl App {
     /// later through `/resume`, but first run stays focused on two clear paths.
     pub(super) fn onboarding_open_start_choice(&mut self) {
         let mut picker = SessionPicker::new(Vec::new());
+        picker.set_current_dir(self.session.working_dir.clone());
         picker.activate_onboarding_banner(Self::onboarding_start_choice_banner_lines());
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Onboarding;
@@ -907,7 +1007,26 @@ impl App {
             shown_at: Instant::now(),
         });
         self.onboarding_prefetch_recent_project();
-        self.set_status_notice("Press any key to switch, Enter to choose");
+        self.onboarding_mark_start_choice_shown();
+        self.set_status_notice("Press any key to switch, Enter or Space to choose");
+    }
+
+    /// Persist that the first-run start choice was shown so it never appears
+    /// again. Rehearsals and previews don't count as a real first run.
+    fn onboarding_mark_start_choice_shown(&self) {
+        if self.onboarding_sim_active() || self.onboarding_preview_mode {
+            return;
+        }
+        let mut hints = crate::setup_hints::SetupHintsState::load();
+        if hints.onboarding_start_choice_shown {
+            return;
+        }
+        hints.onboarding_start_choice_shown = true;
+        if let Err(err) = hints.save() {
+            crate::logging::error(&format!(
+                "Failed to persist onboarding start choice marker: {err}"
+            ));
+        }
     }
 
     /// Formatted copy shown above the two first-run actions.
@@ -957,7 +1076,7 @@ impl App {
     /// Native and external session metadata are ranked by frequency and recency,
     /// keeping repository discovery out of the model prompt.
     pub(super) fn onboarding_recent_project_path(&self) -> Option<PathBuf> {
-        let home = dirs::home_dir();
+        let home = jcode_env::home_dir();
         let excluded: Vec<PathBuf> = home.iter().cloned().collect();
 
         if self.is_remote
@@ -1004,7 +1123,7 @@ impl App {
     /// current session and the bare home directory. Blocking: this walks the
     /// session list on disk.
     fn recent_project_path_from_sessions(current_session_id: &str) -> Option<PathBuf> {
-        let excluded: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
+        let excluded: Vec<PathBuf> = jcode_env::home_dir().into_iter().collect();
         let sessions = load_sessions().unwrap_or_default();
         let locations: Vec<SessionLocation> = sessions
             .into_iter()
@@ -1072,34 +1191,16 @@ impl App {
         }
     }
 
-    /// Drop into the suggestion-card state (the "No" / no-OAuth path). Prints
-    /// the same starter prompts the empty-screen welcome offers, as an inline
-    /// numbered list the user can pick by typing the number or anything else.
+    /// Finish onboarding and land on the regular new-session screen.
     ///
-    /// This is also the "Start a new session" landing screen on first run. We
-    /// intentionally keep it clean: the usual login/import system chatter is
-    /// suppressed while onboarding drives the UI, and instead of that noise we
+    /// There are no starter suggestion cards anymore: the user sees exactly
+    /// what a normal fresh session looks like. The usual login/import system
+    /// chatter is suppressed while onboarding drives the UI, and instead we
     /// kick off a single lightweight live validation of the auto-selected
     /// default model and report it as one tidy "ready"/"failed" line.
     pub(super) fn onboarding_show_suggestions(&mut self) {
-        self.set_onboarding_phase(OnboardingPhase::Suggestions);
-        let suggestions = self.suggestion_prompts();
-        if suggestions.is_empty() {
-            self.onboarding_finish();
-            self.set_status_notice("You're all set, type anything to start");
-            self.onboarding_validate_default_model();
-            return;
-        }
-        let mut body = String::from("Here are a few things you can try:\n");
-        for (i, (label, _prompt)) in suggestions.iter().enumerate() {
-            body.push_str(&format!("  [{}] {}\n", i + 1, label));
-        }
-        body.push_str(&format!(
-            "Press 1-{} to use one, or just type anything to start.",
-            suggestions.len()
-        ));
-        self.push_display_message(DisplayMessage::system(body));
-        self.set_status_notice("Try a suggestion, or type anything to start");
+        self.onboarding_finish();
+        self.set_status_notice("You're all set, type anything to start");
         self.onboarding_validate_default_model();
     }
 
@@ -1294,15 +1395,29 @@ impl App {
     async fn onboarding_run_model_validation(
         provider: std::sync::Arc<dyn crate::provider::Provider>,
     ) -> anyhow::Result<()> {
-        let reply = tokio::time::timeout(
+        let (reply, usage) = tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            provider.complete_simple(
+            provider.complete_simple_with_usage(
                 "Reply with exactly: OK",
                 "You are validating connectivity. Reply with exactly: OK",
             ),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("timed out after 30s"))??;
+        .map_err(|_| anyhow::anyhow!("timed out after 30s"))?
+        .inspect_err(|error| {
+            crate::telemetry::record_simple_completion_failure_usage(
+                None,
+                crate::telemetry::UsageSource::Sidecar,
+                error,
+            );
+        })?;
+        crate::telemetry::record_simple_completion_usage(
+            None,
+            provider.name(),
+            &provider.model(),
+            crate::telemetry::UsageSource::Sidecar,
+            usage,
+        );
         if reply.trim().is_empty() {
             anyhow::bail!("empty response");
         }
@@ -1674,11 +1789,8 @@ impl App {
     /// Drive auto-advancing phases. Call once per tick/redraw. Returns true if
     /// the flow state changed (so the caller can request a redraw).
     pub(super) fn onboarding_tick(&mut self) -> bool {
-        // The onboarding simulator drives phases manually; never auto-advance
-        // while it is walking screens.
-        if self.onboarding_sim_active() {
-            return false;
-        }
+        // A rehearsal ticks exactly like a first run (countdowns, the import
+        // watchdog, model validation), so there is no special case here.
         // Fresh-install bootstrap: if we were already logged in at the CLI before
         // the TUI launched, no in-TUI login event fired, so evaluate (once)
         // whether to begin the guided flow now that the TUI is up.
@@ -1693,6 +1805,9 @@ impl App {
         // no-transcripts path calls `onboarding_finish()` before validating), so
         // gating it on `onboarding_flow_active()` would strand it forever.
         if self.onboarding_tick_model_validation() {
+            changed = true;
+        }
+        if self.onboarding_tick_serverless() {
             changed = true;
         }
         if !self.onboarding_flow_active() {

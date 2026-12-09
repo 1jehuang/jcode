@@ -1,8 +1,8 @@
 use super::{
     apply_or_defer_subscribe_working_dir, claim_live_target_agent, effective_subscribe_working_dir,
     handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
-    mark_remote_reload_started, remove_detached_source_if_unclaimed, rename_shutdown_signal,
-    rename_swarm_member_session, restored_session_was_interrupted,
+    mark_remote_reload_started, prewarm_idle_agent, remove_detached_source_if_unclaimed,
+    rename_shutdown_signal, rename_swarm_member_session, restored_session_was_interrupted,
     session_was_interrupted_by_reload, subscribe_should_mark_ready,
     subscribe_working_dir_replacement,
 };
@@ -24,7 +24,126 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
+#[path = "client_session_tests/concurrency.rs"]
+mod concurrency;
+
 struct MockProvider;
+
+#[tokio::test]
+async fn user_response_capability_does_not_block_busy_attachment() {
+    let _env = crate::storage::lock_test_env();
+    let agent = Arc::new(Mutex::new(Agent::new(
+        Arc::new(MockProvider),
+        Registry::empty(),
+    )));
+    let busy = agent.lock().await;
+    let registry = busy.registry();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        super::apply_or_defer_desktop_response_capability(&agent, true),
+    )
+    .await
+    .expect("busy attachment must not wait for the running turn");
+    assert!(
+        !registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|n| n == "user_response")
+    );
+    drop(busy);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            if registry
+                .tool_names()
+                .await
+                .iter()
+                .any(|n| n == "user_response")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("capability applied after the turn releases the lock");
+    super::apply_or_defer_desktop_response_capability(&agent, false).await;
+    assert!(
+        !registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|n| n == "user_response")
+    );
+}
+
+struct IdlePrewarmProvider(Arc<tokio::sync::Notify>, bool);
+
+#[async_trait]
+impl Provider for IdlePrewarmProvider {
+    async fn prewarm(&self, _tools: &[ToolDefinition], _system: &str) {
+        self.0.notify_one();
+        if self.1 {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        panic!("idle prewarm must not generate a response");
+    }
+
+    fn name(&self) -> &str {
+        "idle-prewarm-test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self(Arc::clone(&self.0), self.1))
+    }
+}
+
+#[tokio::test]
+async fn idle_prewarm_starts_before_user_input_and_skips_busy_sessions() {
+    let notification = Arc::new(tokio::sync::Notify::new());
+    let provider: Arc<dyn Provider> =
+        Arc::new(IdlePrewarmProvider(Arc::clone(&notification), false));
+    let registry = Registry::new(Arc::clone(&provider)).await;
+    let _env = crate::storage::lock_test_env();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+    let busy = agent.lock().await;
+    assert!(
+        !prewarm_idle_agent(&agent),
+        "reconnect must not wait for an active turn"
+    );
+    drop(busy);
+    assert!(prewarm_idle_agent(&agent));
+    tokio::time::timeout(std::time::Duration::from_secs(5), notification.notified())
+        .await
+        .expect("idle subscription should prewarm before any user message");
+}
+
+#[tokio::test]
+async fn idle_prewarm_never_holds_agent_lock_across_pending_preparation() {
+    let notification = Arc::new(tokio::sync::Notify::new());
+    let provider: Arc<dyn Provider> =
+        Arc::new(IdlePrewarmProvider(Arc::clone(&notification), true));
+    let registry = Registry::new(Arc::clone(&provider)).await;
+    let _env = crate::storage::lock_test_env();
+    let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
+    assert!(!prewarm_idle_agent(&agent));
+    assert!(
+        agent.try_lock().is_ok(),
+        "foreground must not wait for warmup"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), notification.notified())
+        .await
+        .expect("pending provider hook was polled once and cancelled");
+}
 
 fn test_swarm_member(session_id: &str, status: &str) -> SwarmMember {
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
@@ -230,10 +349,9 @@ async fn live_target_claim_is_atomic_with_detached_source_cleanup() {
             &source_id,
             Vec::new(),
         )));
-        let sessions = Arc::new(RwLock::new(HashMap::from([(
-            target_id.clone(),
-            Arc::clone(&target_agent),
-        )])));
+        let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([(target_id.clone(), Arc::clone(&target_agent))]),
+        ));
         let now = Instant::now();
         let (disconnect_tx, _disconnect_rx) = mpsc::unbounded_channel();
         let connections = Arc::new(RwLock::new(HashMap::from([(
@@ -400,7 +518,7 @@ fn effective_subscribe_working_dir_binds_all_consumers_to_one_directory() {
 /// decision; this covers the wiring that applies it.
 #[tokio::test]
 async fn apply_subscribe_working_dir_keeps_project_when_client_reports_home() {
-    let home = dirs::home_dir().expect("home directory");
+    let home = jcode_env::home_dir().expect("home directory");
     let home_str = home.to_string_lossy().to_string();
     let project = home.join("jcode-481-project");
     let project_str = project.to_string_lossy().to_string();
@@ -444,3 +562,5 @@ mod clear_tests;
 mod reload_tests;
 #[path = "client_session_tests/resume.rs"]
 mod resume_tests;
+#[path = "client_session_tests/swarm_attribution.rs"]
+mod swarm_attribution_tests;

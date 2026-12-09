@@ -12,10 +12,11 @@
 
 use crate::errors::{Error, ErrorKind, Result};
 use crate::launch::{LaunchOptions, LaunchedInstance, ensure_runtime, launch_instance};
+use crate::ssh::{SshConnectOptions, SshProcess, SshTransport};
 use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, HistoryMessage, ModelRouteInfo,
-    PermissionDecision, ServerFrame, SessionInfo, TextMatch, api_socket_path, read_frame,
-    write_frame,
+    PermissionDecision, ServerFrame, SessionInfo, SessionToolDefinition, TextMatch,
+    ToolConfiguration, api_socket_path, read_frame, write_frame,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -39,6 +40,8 @@ pub struct ConnectOptions {
     /// On by default: an app that only works once the user has launched two
     /// daemons by hand is indistinguishable from a broken one.
     pub ensure_runtime: bool,
+    /// Desktop inline Markdown response renderer. Other clients leave false.
+    pub supports_user_response: bool,
 }
 
 impl Default for ConnectOptions {
@@ -48,8 +51,27 @@ impl Default for ConnectOptions {
             client_name: concat!("jcode-sdk-rs/", env!("CARGO_PKG_VERSION")).to_string(),
             request_timeout: Some(Duration::from_secs(30)),
             ensure_runtime: true,
+            supports_user_response: false,
         }
     }
+}
+
+/// Options fixed when a session is created.
+#[derive(Clone, Debug, Default)]
+pub struct CreateSessionOptions {
+    /// Working directory for the new session. Omit to use the runtime default.
+    pub working_dir: Option<String>,
+    /// Replace the entire assembled system prompt, not just its base text.
+    ///
+    /// This bypasses the default prompt and assembled instruction/context additions.
+    /// `None` keeps normal prompt assembly. `Some(String::new())` explicitly
+    /// overrides it with an empty prompt. Immutable after creation and persisted
+    /// by the runtime for resume.
+    pub system_prompt: Option<String>,
+    /// Restrict this session to the trusted inspection tools.
+    pub read_only: bool,
+    /// Exact tool names permitted. Empty permits no tools.
+    pub tool_allowlist: Option<Vec<String>>,
 }
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
@@ -78,18 +100,18 @@ impl UnixTransport {
                 ErrorKind::ConnectFailed,
                 match cause.kind() {
                     std::io::ErrorKind::NotFound => format!(
-                        "no harness API socket at {}: the jcode harness is not running. \
-                         Start it with `jcode serve` and `jcode-harness-api-bridge`, or \
-                         connect with ensure_runtime enabled.",
+                        "harness not running (no socket at {}). Start `jcode-harness-api-bridge` \
+                         or connect with ensure_runtime.",
                         path.display()
                     ),
+                    // Also seen briefly while the bridge restarts, so do not
+                    // claim the socket is stale.
                     std::io::ErrorKind::ConnectionRefused => format!(
-                        "{} exists but refuses connections: a previous harness left a \
-                         stale socket behind. Remove it and start the harness again.",
+                        "harness refused the connection at {}. It may be restarting or stopped.",
                         path.display()
                     ),
                     std::io::ErrorKind::PermissionDenied => format!(
-                        "permission denied on {}: the socket belongs to another user.",
+                        "permission denied on {}. The socket belongs to another user.",
                         path.display()
                     ),
                     _ => format!("could not connect to {}: {cause}", path.display()),
@@ -105,15 +127,16 @@ impl Transport for UnixTransport {
         #[cfg(unix)]
         {
             let socket = self.0.try_clone().ok()?;
-            return Some(Arc::new(move || {
+            Some(Arc::new(move || {
                 let _ = socket.shutdown(std::net::Shutdown::Both);
-            }));
+            }))
         }
         #[cfg(windows)]
         {
-            // Closing the reader and writer handles interrupts named-pipe I/O.
-            // They are owned by the client and dropped during shutdown.
-            None
+            let pipe = self.0.try_clone().ok()?;
+            Some(Arc::new(move || {
+                let _ = pipe.shutdown(std::net::Shutdown::Both);
+            }))
         }
     }
 
@@ -306,19 +329,24 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
     drop(children);
 }
 
+/// A live subscription: (id, session filter, sink).
+type Subscriber = (u64, Option<String>, Sender<ApiEvent>);
+
 struct Inner {
     writer: Mutex<Box<dyn Write + Send>>,
     /// Requests waiting for their `reply_to` frame.
     pending: Mutex<HashMap<u64, Sender<ServerFrame>>>,
     /// Live subscriptions: (id, session filter, sink).
-    subscribers: Mutex<Vec<(u64, Option<String>, Sender<ApiEvent>)>>,
+    subscribers: Mutex<Vec<Subscriber>>,
     next_id: AtomicU64,
     next_sub: AtomicU64,
     closed: AtomicBool,
+    disconnect_reason: Mutex<Option<Error>>,
     request_timeout: Option<Duration>,
     socket_path: std::path::PathBuf,
     client_name: String,
     native_socket: bool,
+    ssh_process: Option<Arc<SshProcess>>,
     shutdown: Option<Arc<dyn Fn() + Send + Sync>>,
     client_handles: AtomicUsize,
 }
@@ -329,6 +357,7 @@ struct Inner {
 /// without one is a stream event and goes to every subscriber.
 pub struct JcodeClient {
     inner: Arc<Inner>,
+    ssh_options: Option<SshConnectOptions>,
     instance: Option<Arc<LaunchedInstance>>,
     /// State directory of the private instance this client owns, if any.
     pub instance_home: Option<std::path::PathBuf>,
@@ -343,6 +372,7 @@ impl Clone for JcodeClient {
         self.inner.client_handles.fetch_add(1, Ordering::Relaxed);
         Self {
             inner: Arc::clone(&self.inner),
+            ssh_options: self.ssh_options.clone(),
             instance: self.instance.clone(),
             instance_home: self.instance_home.clone(),
             server: self.server.clone(),
@@ -353,15 +383,83 @@ impl Clone for JcodeClient {
 
 impl Drop for JcodeClient {
     fn drop(&mut self) {
-        if self.inner.client_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
-            if let Some(shutdown) = &self.inner.shutdown {
-                shutdown();
-            }
+        if self.inner.client_handles.fetch_sub(1, Ordering::AcqRel) == 1
+            && let Some(shutdown) = &self.inner.shutdown
+        {
+            shutdown();
         }
     }
 }
 
 impl JcodeClient {
+    /// Retain this client's shared SSH master for reconnecting independent API
+    /// channels. Returns None for isolated or already closed SSH channels.
+    #[cfg(unix)]
+    pub fn shared_ssh_transport(&self) -> Option<crate::SharedSshTransport> {
+        self.inner
+            .ssh_process
+            .as_ref()
+            .and_then(|process| process.shared_transport())
+    }
+
+    /// Connect to a remote shared harness using system SSH credentials/config.
+    ///
+    /// The remote must have `jcode api --stdio`. Dropping the last client clone
+    /// kills and reaps SSH, but leaves the remote shared daemon running. This
+    /// never launches a local runtime or falls back to local session data.
+    pub fn connect_ssh(options: SshConnectOptions) -> Result<Self> {
+        let transport = SshTransport::spawn(&options)?;
+        Self::over_ssh(transport, options)
+    }
+
+    pub(crate) fn over_ssh(transport: SshTransport, options: SshConnectOptions) -> Result<Self> {
+        let process = Arc::clone(&transport.process);
+        // Also interrupts a blocked hello write, not just the reply wait.
+        let (deadline, watchdog) = process.startup_deadline(options.connect_timeout);
+        let connect = ConnectOptions {
+            socket_path: None,
+            client_name: options.client_name.clone(),
+            supports_user_response: options.supports_user_response,
+            request_timeout: options.request_timeout,
+            ensure_runtime: false,
+        };
+        // A remote connection has no local socket path. Do not resolve the
+        // user's local configuration just to manufacture one.
+        let result = Self::over(
+            Box::new(transport),
+            &connect,
+            std::path::PathBuf::new(),
+            false,
+            Some((options, Arc::clone(&process))),
+        );
+        let _ = deadline.send(());
+        let _ = watchdog.join();
+        let result = if process.timed_out.load(Ordering::Acquire) {
+            Err(Error::new(
+                ErrorKind::StartupTimeout,
+                "SSH startup and handshake timed out",
+            ))
+        } else {
+            result
+        };
+        result.map_err(|error| {
+            process.shutdown();
+            let message = if error.kind == ErrorKind::Disconnected {
+                process.diagnostic()
+            } else {
+                format!("{}; {}", error.message, process.diagnostic())
+            };
+            Error::new(
+                if error.kind == ErrorKind::Timeout || process.timed_out.load(Ordering::Acquire) {
+                    ErrorKind::StartupTimeout
+                } else {
+                    error.kind
+                },
+                message,
+            )
+        })
+    }
+
     /// Start and own a private jcode instance, then connect to it.
     ///
     /// Its state and sockets are isolated from the user's interactive jcode.
@@ -370,6 +468,7 @@ impl JcodeClient {
         let instance = Arc::new(launch_instance(&options)?);
         let connect = ConnectOptions {
             socket_path: Some(instance.socket_path.clone()),
+            supports_user_response: false,
             client_name: options.client_name.clone(),
             request_timeout: options.request_timeout,
             ensure_runtime: false,
@@ -394,13 +493,14 @@ impl JcodeClient {
             &options,
             path,
             true,
+            None,
         )
     }
 
     /// Connect over a caller-supplied transport. The seam tests use.
     pub fn connect_with(transport: Box<dyn Transport>, options: ConnectOptions) -> Result<Self> {
         let path = options.socket_path.clone().unwrap_or_else(api_socket_path);
-        Self::over(transport, &options, path, false)
+        Self::over(transport, &options, path, false, None)
     }
 
     fn over(
@@ -408,7 +508,16 @@ impl JcodeClient {
         options: &ConnectOptions,
         socket_path: std::path::PathBuf,
         native_socket: bool,
+        ssh: Option<(SshConnectOptions, Arc<SshProcess>)>,
     ) -> Result<Self> {
+        let hello_timeout = ssh
+            .as_ref()
+            .map(|(options, _)| options.connect_timeout)
+            .or(options.request_timeout);
+        let (ssh_options, ssh_process) = match ssh {
+            Some((options, process)) => (Some(options), Some(process)),
+            None => (None, None),
+        };
         let shutdown = transport.shutdown_handle();
         let (reader, writer) = transport.split()?;
         let inner = Arc::new(Inner {
@@ -418,10 +527,12 @@ impl JcodeClient {
             next_id: AtomicU64::new(1),
             next_sub: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            disconnect_reason: Mutex::new(None),
             request_timeout: options.request_timeout,
             socket_path,
             client_name: options.client_name.clone(),
             native_socket,
+            ssh_process,
             shutdown,
             client_handles: AtomicUsize::new(1),
         });
@@ -429,16 +540,22 @@ impl JcodeClient {
 
         let mut client = Self {
             inner,
+            ssh_options,
             instance: None,
             instance_home: None,
             server: String::new(),
             capabilities: Vec::new(),
         };
-        let frame = client.request(ApiRequest::Hello {
-            min_version: API_VERSION_MAJOR,
-            max_version: API_VERSION_MAJOR,
-            client: options.client_name.clone(),
-        })?;
+        let frame = client.request_with_timeout(
+            ApiRequest::Hello {
+                min_version: API_VERSION_MAJOR,
+                max_version: API_VERSION_MAJOR,
+                client: options.client_name.clone(),
+                supports_tool_output_delta: true,
+                supports_user_response: options.supports_user_response,
+            },
+            hello_timeout,
+        )?;
         match frame.event {
             ApiEvent::HelloOk {
                 server,
@@ -457,7 +574,7 @@ impl JcodeClient {
         }
     }
 
-    /// The socket this client is talking to.
+    /// The socket this client is talking to. Empty for SSH connections.
     pub fn socket_path(&self) -> &std::path::Path {
         &self.inner.socket_path
     }
@@ -474,6 +591,14 @@ impl JcodeClient {
 
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
+        self.request_with_timeout(request, self.inner.request_timeout)
+    }
+
+    fn request_with_timeout(
+        &self,
+        request: ApiRequest,
+        timeout: Option<Duration>,
+    ) -> Result<ServerFrame> {
         let (tx, rx) = channel();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
@@ -481,15 +606,15 @@ impl JcodeClient {
             self.inner.pending.lock().map_err(poisoned)?.remove(&id);
             return Err(error);
         }
-        let received = match self.inner.request_timeout {
+        let received = match timeout {
             Some(timeout) => rx.recv_timeout(timeout).map_err(|error| match error {
                 RecvTimeoutError::Timeout => Error::new(
                     ErrorKind::Timeout,
                     format!("no reply to {} within {timeout:?}", request_name(&request)),
                 ),
-                RecvTimeoutError::Disconnected => closed_error(),
+                RecvTimeoutError::Disconnected => self.disconnect_error(),
             }),
-            None => rx.recv().map_err(|_| closed_error()),
+            None => rx.recv().map_err(|_| self.disconnect_error()),
         };
         if received.is_err() {
             self.inner.pending.lock().map_err(poisoned)?.remove(&id);
@@ -505,10 +630,45 @@ impl JcodeClient {
 
     fn write(&self, frame: ClientFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::Relaxed) {
-            return Err(closed_error());
+            return Err(self.disconnect_error());
         }
         let mut writer = self.inner.writer.lock().map_err(poisoned)?;
-        write_frame(&mut *writer, &frame).map_err(Error::from)
+        write_frame(&mut *writer, &frame).map_err(|error| {
+            if let Some(process) = &self.inner.ssh_process {
+                process.shutdown();
+                Error::new(
+                    ErrorKind::Disconnected,
+                    format!("{error}; {}", process.diagnostic()),
+                )
+            } else {
+                Error::from(error)
+            }
+        })
+    }
+
+    /// The terminal reader failure, once known. Malformed frames carry
+    /// `ErrorKind::Protocol` so callers can stop retrying corrupt history.
+    /// An ordinary EOF remains reconnectable (`ErrorKind::Disconnected`).
+    pub fn disconnect_reason(&self) -> Option<Error> {
+        // A poisoned lock still holds the recorded cause. Report it rather
+        // than degrading to a generic disconnect.
+        match self.inner.disconnect_reason.lock() {
+            Ok(reason) => reason.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn disconnect_error(&self) -> Error {
+        if let Some(mut error) = self.disconnect_reason() {
+            if let Some(process) = &self.inner.ssh_process {
+                error.message = format!("{}; {}", error.message, process.diagnostic());
+            }
+            return error;
+        }
+        match &self.inner.ssh_process {
+            Some(process) => Error::new(ErrorKind::Disconnected, process.diagnostic()),
+            None => closed_error(),
+        }
     }
 
     /// Send a request, failing when the server replies with an error frame.
@@ -544,14 +704,14 @@ impl JcodeClient {
     /// fans their events into a bounded queue. A disconnected child is removed
     /// and attached again by a later discovery pass.
     pub fn global_events(&self, options: GlobalEventsOptions) -> Result<GlobalEventStream> {
-        if !self.inner.native_socket {
+        if !self.inner.native_socket && self.ssh_options.is_none() {
             return Err(Error::new(
                 ErrorKind::UnsupportedTransport,
-                "global_events requires a native socket connection; custom transports cannot be cloned into per-session child connections",
+                "global_events requires a native socket or SSH connection; custom transports cannot be cloned into per-session child connections",
             ));
         }
         if self.is_closed() {
-            return Err(closed_error());
+            return Err(self.disconnect_error());
         }
         if options.max_buffered_events == 0 {
             return Err(Error::new(
@@ -635,9 +795,35 @@ impl JcodeClient {
             .map(drop)
     }
 
+    /// Create a session with the normal assembled system prompt.
     pub fn create_session(&self, working_dir: Option<String>) -> Result<SessionInfo> {
+        self.create_session_with_options(CreateSessionOptions {
+            working_dir,
+            ..Default::default()
+        })
+    }
+
+    /// Create a session with optional full system prompt replacement.
+    /// See [`CreateSessionOptions::system_prompt`] for override semantics.
+    pub fn create_session_with_options(
+        &self,
+        options: CreateSessionOptions,
+    ) -> Result<SessionInfo> {
+        if (options.read_only || options.tool_allowlist.is_some())
+            && !self.supports("session_tool_policy")
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_tool_policy",
+            ));
+        }
         match self
-            .request_ok(ApiRequest::CreateSession { working_dir })?
+            .request_ok(ApiRequest::CreateSession {
+                working_dir: options.working_dir,
+                system_prompt: options.system_prompt,
+                tool_allowlist: options.tool_allowlist,
+                read_only: options.read_only,
+            })?
             .event
         {
             ApiEvent::Attached { session } => Ok(session),
@@ -658,6 +844,18 @@ impl JcodeClient {
     }
 
     /// Clone a session's complete persisted context into a new idle session.
+    pub fn transfer_session(&self, session_id: &str) -> Result<SessionInfo> {
+        match self
+            .request_ok(ApiRequest::TransferSession {
+                session_id: session_id.into(),
+            })?
+            .event
+        {
+            ApiEvent::SessionForked { session } => Ok(session),
+            other => Err(unexpected("session_forked", &other)),
+        }
+    }
+
     pub fn fork_session(&self, session_id: &str) -> Result<SessionInfo> {
         match self
             .request_ok(ApiRequest::ForkSession {
@@ -677,6 +875,18 @@ impl JcodeClient {
         .map(drop)
     }
 
+    /// Submit a hidden continuation without a user transcript row or accept wait.
+    /// The caller, not the bridge, decides when recovery is appropriate.
+    pub fn send_system_reminder(&self, session_id: &str, reminder: &str) -> Result<()> {
+        self.notify(ApiRequest::SendMessage {
+            session_id: session_id.to_string(),
+            content: String::new(),
+            system_reminder: Some(reminder.to_string()),
+            images: Vec::new(),
+            no_reply: false,
+        })
+    }
+
     /// Send a user message.
     ///
     /// The harness does not reply to `send_message` at the request level: it
@@ -691,12 +901,30 @@ impl JcodeClient {
         images: Vec<(String, String)>,
         wait_for_accept: Option<Duration>,
     ) -> Result<()> {
+        self.send_message_with_reminder(session_id, content, images, None, wait_for_accept)
+    }
+
+    /// [`send_message`](Self::send_message) with a hidden system reminder
+    /// for this turn only, such as a collection's instructions. The reminder
+    /// guides the model without appearing in the visible transcript.
+    pub fn send_message_with_reminder(
+        &self,
+        session_id: &str,
+        content: &str,
+        images: Vec<(String, String)>,
+        system_reminder: Option<&str>,
+        wait_for_accept: Option<Duration>,
+    ) -> Result<()> {
         // Subscribe *before* writing: an ack that lands between the write and
         // the subscribe would otherwise be missed and time out a healthy turn.
         let stream = wait_for_accept.map(|_| self.events(Some(session_id)));
         self.notify(ApiRequest::SendMessage {
             session_id: session_id.to_string(),
             content: content.to_string(),
+            system_reminder: system_reminder
+                .map(str::trim)
+                .filter(|reminder| !reminder.is_empty())
+                .map(str::to_owned),
             images,
             no_reply: false,
         })?;
@@ -724,10 +952,40 @@ impl JcodeClient {
     }
 
     pub fn soft_interrupt(&self, session_id: &str, content: &str, urgent: bool) -> Result<()> {
+        self.soft_interrupt_with_images(session_id, content, Vec::new(), urgent)
+    }
+
+    /// Inject text and image attachments at the next safe point without cancelling.
+    pub fn soft_interrupt_with_images(
+        &self,
+        session_id: &str,
+        content: &str,
+        images: Vec<(String, String)>,
+        urgent: bool,
+    ) -> Result<()> {
+        self.soft_interrupt_with_id(session_id, content, images, urgent, None)
+    }
+
+    /// Queue a soft interrupt tagged with an opaque `client_id`.
+    ///
+    /// The id comes back in [`ApiEvent::SoftInterruptInjected`] when the model
+    /// receives the message, and [`Self::cancel_soft_interrupt`] can take it
+    /// back before then. Needs the `soft_interrupt_ids` capability; an older
+    /// server accepts the message but drops the id.
+    pub fn soft_interrupt_with_id(
+        &self,
+        session_id: &str,
+        content: &str,
+        images: Vec<(String, String)>,
+        urgent: bool,
+        client_id: Option<&str>,
+    ) -> Result<()> {
         self.request_ok(ApiRequest::SoftInterrupt {
             session_id: session_id.to_string(),
             content: content.to_string(),
+            images,
             urgent,
+            client_id: client_id.map(str::to_string),
         })
         .map(drop)
     }
@@ -817,6 +1075,39 @@ impl JcodeClient {
 
     /// Runtime identity, route catalog, protocol metadata, and a live health
     /// check for a session.
+    pub fn runtime_command(
+        &self,
+        session_id: &str,
+        command: jcode_harness_api::RuntimeCommand,
+        args: Vec<String>,
+    ) -> Result<jcode_harness_api::RuntimeCommandOutput> {
+        // Hello capabilities describe a point-in-time probe. A busy daemon may
+        // omit this capability temporarily, and an updated bridge can recheck
+        // it without disturbing the attached session. Send the typed request
+        // once and let the bridge enforce support before forwarding it.
+        match self
+            .request_ok(ApiRequest::RuntimeCommand {
+                session_id: session_id.into(),
+                command,
+                args,
+            })?
+            .event
+        {
+            ApiEvent::RuntimeCommandResult {
+                session_id,
+                command,
+                data,
+                message,
+            } => Ok(jcode_harness_api::RuntimeCommandOutput {
+                session_id,
+                command,
+                data,
+                message,
+            }),
+            other => Err(unexpected("runtime_command_result", &other)),
+        }
+    }
+
     pub fn get_runtime_info(&self, session_id: &str) -> Result<RuntimeInfo> {
         self.ping()?;
         match self
@@ -830,6 +1121,8 @@ impl JcodeClient {
                 provider,
                 model,
                 reasoning_effort,
+                auth_method,
+                account_label,
                 routes,
             } => {
                 let mut providers = Vec::new();
@@ -850,6 +1143,8 @@ impl JcodeClient {
                     provider,
                     model,
                     reasoning_effort,
+                    auth_method,
+                    account_label,
                     providers,
                     routes,
                 })
@@ -870,6 +1165,36 @@ impl JcodeClient {
         {
             ApiEvent::CredentialUpdated { .. } => Ok(()),
             other => Err(unexpected("credential_updated", &other)),
+        }
+    }
+
+    /// Reload credentials saved by an out-of-band OAuth login. This does not
+    /// send a chat message or transport any credential material.
+    pub fn notify_auth_changed(&self, provider: &str) -> Result<()> {
+        match self
+            .request_ok(ApiRequest::NotifyAuthChanged {
+                provider: provider.to_string(),
+            })?
+            .event
+        {
+            ApiEvent::Ok => Ok(()),
+            other => Err(unexpected("ok", &other)),
+        }
+    }
+
+    /// Tell the daemon a banked usage reset was redeemed for one subscription
+    /// login (`claude` or `openai`), so it refetches quota instead of keeping a
+    /// pre-reset cooldown. Carries no credentials and never redeems anything.
+    pub fn invalidate_usage(&self, provider: &str, account_label: Option<&str>) -> Result<()> {
+        match self
+            .request_ok(ApiRequest::InvalidateUsage {
+                provider: provider.to_string(),
+                account_label: account_label.map(str::to_string),
+            })?
+            .event
+        {
+            ApiEvent::Ok => Ok(()),
+            other => Err(unexpected("ok", &other)),
         }
     }
 
@@ -960,6 +1285,36 @@ impl JcodeClient {
     }
 
     /// Read safe filesystem metadata for a path under the session root.
+    /// The session's persisted todo state for the auto-poke and quality-gate
+    /// policy. Requires the `todo_state` capability.
+    pub fn todo_state(&self, session_id: &str) -> Result<jcode_todo_policy::TodoSnapshot> {
+        match self
+            .request_ok(ApiRequest::GetTodoState {
+                session_id: session_id.to_string(),
+            })?
+            .event
+        {
+            ApiEvent::TodoState { state, .. } => Ok(state),
+            other => Err(unexpected("todo_state", &other)),
+        }
+    }
+
+    /// Apply a follow-up decision's persistent effects. A no-op when empty.
+    pub fn ack_todo_follow_up(
+        &self,
+        session_id: &str,
+        effects: jcode_todo_policy::TodoEffects,
+    ) -> Result<()> {
+        if effects.is_empty() {
+            return Ok(());
+        }
+        self.request_ok(ApiRequest::AckTodoFollowUp {
+            session_id: session_id.to_string(),
+            effects,
+        })
+        .map(drop)
+    }
+
     pub fn file_status(&self, session_id: &str, path: &str) -> Result<FileStatus> {
         match self
             .request_ok(ApiRequest::FileStatus {
@@ -996,6 +1351,27 @@ impl JcodeClient {
         .map(drop)
     }
 
+    /// Override the context budget. None or zero clears it. Returns the
+    /// authoritative effective budget after applying the override.
+    pub fn set_context_cap(
+        &self,
+        session_id: &str,
+        max_context_tokens: Option<usize>,
+    ) -> Result<usize> {
+        match self
+            .request_ok(ApiRequest::SetContextCap {
+                session_id: session_id.to_string(),
+                max_context_tokens,
+            })?
+            .event
+        {
+            ApiEvent::ContextCapChanged {
+                effective_budget, ..
+            } => Ok(effective_budget),
+            other => Err(unexpected("context_cap_changed", &other)),
+        }
+    }
+
     /// Set how much the model deliberates before answering. The accepted set
     /// is per-provider, so this takes a string rather than a union that would
     /// go stale.
@@ -1030,6 +1406,62 @@ impl JcodeClient {
         .map(drop)
     }
 
+    /// Replace the session's process-local environment overlay. Empty clears it.
+    pub fn set_session_env(
+        &self,
+        session_id: &str,
+        env: std::collections::HashMap<String, String>,
+    ) -> Result<()> {
+        self.request_ok(ApiRequest::SetSessionEnv {
+            session_id: session_id.to_string(),
+            env,
+        })
+        .map(drop)
+    }
+
+    /// Bookmark or unbookmark a session. A label also becomes its title.
+    pub fn set_session_saved(
+        &self,
+        session_id: &str,
+        saved: bool,
+        label: Option<String>,
+    ) -> Result<()> {
+        self.request_ok(ApiRequest::SetSessionSaved {
+            session_id: session_id.to_string(),
+            saved,
+            label,
+        })
+        .map(drop)
+    }
+
+    /// Report a user action in an agent applet instance.
+    pub fn applet_action(
+        &self,
+        session_id: &str,
+        instance: &str,
+        action: jcode_applet_types::Action,
+        state: serde_json::Value,
+        source_key: Option<String>,
+    ) -> Result<()> {
+        self.request_ok(ApiRequest::AppletAction {
+            session_id: session_id.to_string(),
+            instance: instance.to_string(),
+            action,
+            state,
+            source_key,
+        })
+        .map(drop)
+    }
+
+    /// Close an agent applet instance. The agent is not woken.
+    pub fn close_applet(&self, session_id: &str, instance: &str) -> Result<()> {
+        self.request_ok(ApiRequest::CloseApplet {
+            session_id: session_id.to_string(),
+            instance: instance.to_string(),
+        })
+        .map(drop)
+    }
+
     /// Restore the history the last `rewind` removed.
     pub fn rewind_undo(&self, session_id: &str) -> Result<()> {
         self.request_ok(ApiRequest::RewindUndo {
@@ -1042,8 +1474,65 @@ impl JcodeClient {
     pub fn cancel_soft_interrupts(&self, session_id: &str) -> Result<()> {
         self.request_ok(ApiRequest::CancelSoftInterrupts {
             session_id: session_id.to_string(),
+            client_ids: None,
         })
         .map(drop)
+    }
+
+    /// Take back specific queued soft interrupts by `client_id`.
+    ///
+    /// Returns `(cancelled, not_queued)`. The server decides against injection
+    /// atomically, so an id in `cancelled` was never seen by the model, and an
+    /// id in `not_queued` was already delivered (or never queued).
+    pub fn cancel_soft_interrupts_by_id(
+        &self,
+        session_id: &str,
+        client_ids: &[&str],
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let request = ApiRequest::CancelSoftInterrupts {
+            session_id: session_id.to_string(),
+            client_ids: Some(client_ids.iter().map(|id| id.to_string()).collect()),
+        };
+        match self.request_ok(request)?.event {
+            ApiEvent::SoftInterruptsCancelled {
+                cancelled,
+                not_queued,
+            } => Ok((cancelled, not_queued)),
+            other => Err(unexpected("soft_interrupts_cancelled", &other)),
+        }
+    }
+
+    /// Take back one queued soft interrupt. `true` means it was removed before
+    /// the model saw it, `false` that it was already delivered (or unknown).
+    pub fn cancel_soft_interrupt(&self, session_id: &str, client_id: &str) -> Result<bool> {
+        self.cancel_soft_interrupts_by_id(session_id, &[client_id])
+            .map(|(cancelled, _)| !cancelled.is_empty())
+    }
+
+    /// Move the running tool call to the background (the TUI's Alt+B).
+    pub fn background_tool(&self, session_id: &str) -> Result<()> {
+        self.background_tool_result(session_id).map(drop)
+    }
+
+    /// Move the running tool call to the background and report what moved.
+    ///
+    /// Returns `(moved, tool_call_id)`. A server without the
+    /// `background_tool_result` capability answers only `Ok`, reported here as
+    /// `(false, None)` even if a tool was moved.
+    pub fn background_tool_result(&self, session_id: &str) -> Result<(bool, Option<String>)> {
+        match self
+            .request_ok(ApiRequest::BackgroundTool {
+                session_id: session_id.to_string(),
+            })?
+            .event
+        {
+            ApiEvent::BackgroundToolResult {
+                moved,
+                tool_call_id,
+                ..
+            } => Ok((moved, tool_call_id)),
+            _ => Ok((false, None)),
+        }
     }
 
     pub fn ping(&self) -> Result<()> {
@@ -1063,13 +1552,32 @@ impl JcodeClient {
             Some(Duration::from_secs(10)),
         )?;
         let mut result = TurnResult::default();
+        let mut text_stream = TextCollector::default();
+        let mut tool_output = HashMap::<String, String>::new();
         while let Some(event) = stream.next() {
             if let Some(on_event) = &options.on_event {
                 on_event(&event);
             }
             match event {
-                ApiEvent::TextDelta { text, .. } => result.text.push_str(&text),
+                ApiEvent::TextDelta {
+                    text, message_id, ..
+                } => {
+                    text_stream.message(message_id).0.text.push_str(&text);
+                }
+                ApiEvent::TextReplace {
+                    text, message_id, ..
+                } => {
+                    text_stream.message(message_id).0.text = text;
+                }
+                ApiEvent::TextDone { message_id, .. } => {
+                    if let Some(index) = text_stream.index(&message_id) {
+                        text_stream.parts[index].1 = true;
+                    }
+                }
                 ApiEvent::ReasoningDelta { text, .. } => result.reasoning.push_str(&text),
+                ApiEvent::ToolOutputDelta { call_id, delta, .. } => {
+                    tool_output.entry(call_id).or_default().push_str(&delta);
+                }
                 ApiEvent::ToolDone {
                     call_id,
                     name,
@@ -1077,34 +1585,50 @@ impl JcodeClient {
                     error,
                     ..
                 } => result.tool_calls.push(ToolCall {
+                    output: match tool_output.remove(&call_id) {
+                        Some(prefix) => prefix + &output,
+                        None => output,
+                    },
                     call_id,
                     name,
-                    output,
                     error,
                 }),
                 ApiEvent::TokenUsage {
                     input,
                     output,
                     cache_read_input,
+                    cache_creation_input,
+                    effective_budget,
                     ..
                 } => {
                     result.usage = Some(Usage {
                         input,
                         output,
                         cache_read_input,
+                        cache_creation_input,
+                        effective_budget,
                     })
                 }
                 ApiEvent::PermissionRequest { request_id, .. } if options.auto_approve => {
                     self.respond_to_permission(session_id, &request_id, PermissionDecision::Allow)?;
                 }
-                ApiEvent::TurnDone { .. } => return Ok(result),
+                ApiEvent::TurnStopped {
+                    reason, message, ..
+                } => {
+                    result.stop_reason = Some(reason);
+                    result.stop_message = Some(message);
+                }
+                ApiEvent::TurnDone { .. } => {
+                    text_stream.finish(&mut result);
+                    return Ok(result);
+                }
                 ApiEvent::Error { code, message } => {
                     return Err(Error::new(ErrorKind::Harness(code), message));
                 }
                 _ => {}
             }
         }
-        Err(closed_error())
+        Err(self.disconnect_error())
     }
 
     /// Whether the connection has been closed or lost.
@@ -1113,289 +1637,94 @@ impl JcodeClient {
     }
 }
 
-/// Options for a one-shot turn.
+mod session_tools;
+mod types;
+pub use types::*;
+
 #[derive(Default)]
-pub struct RunOptions {
-    pub images: Vec<(String, String)>,
-    /// Called for every event of the turn, for progress rendering.
-    #[allow(clippy::type_complexity)]
-    pub on_event: Option<Box<dyn Fn(&ApiEvent) + Send>>,
-    /// Auto-answer permission prompts. Only meaningful when the server
-    /// advertises the `permissions` capability.
-    pub auto_approve: bool,
+struct TextCollector {
+    parts: Vec<(AssistantTextMessage, bool)>,
 }
 
-/// Runtime identity and protocol metadata returned by [`JcodeClient::get_runtime_info`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct RuntimeInfo {
-    pub server: String,
-    pub protocol_version: u32,
-    pub capabilities: Vec<String>,
-    pub healthy: bool,
-    pub session_id: String,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    /// Reasoning effort, e.g. `high`, when the provider exposes it.
-    pub reasoning_effort: Option<String>,
-    pub providers: Vec<String>,
-    pub routes: Vec<ModelRouteInfo>,
-}
+impl TextCollector {
+    fn index(&self, id: &Option<String>) -> Option<usize> {
+        self.parts
+            .iter()
+            .rposition(|(part, done)| &part.message_id == id && (id.is_some() || !done))
+    }
 
-/// Content and truncation metadata returned by [`JcodeClient::read_file`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileContent {
-    pub path: String,
-    pub content: String,
-    pub size: u64,
-    pub truncated: bool,
-}
+    fn message(&mut self, id: Option<String>) -> &mut (AssistantTextMessage, bool) {
+        let index = self.index(&id).unwrap_or_else(|| {
+            self.parts.push((
+                AssistantTextMessage {
+                    message_id: id,
+                    text: String::new(),
+                },
+                false,
+            ));
+            self.parts.len() - 1
+        });
+        &mut self.parts[index]
+    }
 
-/// Optional constraints for [`JcodeClient::search_text`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SearchTextOptions {
-    /// Restrict the search to this relative path under the session root.
-    pub path: Option<String>,
-    /// Maximum number of matches to return.
-    pub limit: Option<u32>,
-}
-
-/// Safe filesystem metadata returned by [`JcodeClient::file_status`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileStatus {
-    pub path: String,
-    pub exists: bool,
-    pub kind: String,
-    pub size: Option<u64>,
-    pub modified_ms: Option<u64>,
-}
-
-/// What one turn produced.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct TurnResult {
-    pub text: String,
-    pub reasoning: String,
-    pub tool_calls: Vec<ToolCall>,
-    pub usage: Option<Usage>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolCall {
-    pub call_id: String,
-    pub name: String,
-    pub output: String,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read_input: Option<u64>,
-}
-
-fn discover_global_sessions(
-    parent: JcodeClient,
-    control: Arc<GlobalEventControl>,
-    interval: Duration,
-) {
-    loop {
-        if control.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        let sessions = match parent
-            .request_ok(ApiRequest::ListSessions {
-                include_archived: true,
-                limit: None,
-            })
-            .and_then(|frame| match frame.event {
-                ApiEvent::Sessions { sessions } => Ok(sessions),
-                other => Err(unexpected("sessions", &other)),
-            }) {
-            Ok(sessions) => sessions,
-            Err(error) => {
-                stop_global_stream(&control, Some(error));
-                return;
-            }
-        };
-
-        for session in sessions {
-            if control.stopped.load(Ordering::Acquire) {
-                return;
-            }
-            start_global_child(&parent, &control, session.session_id);
-        }
-
-        if interval.is_zero() {
-            return;
-        }
-        let Ok(guard) = control.wake_lock.lock() else {
-            stop_global_stream(
-                &control,
-                Some(Error::new(
-                    ErrorKind::Transport,
-                    "global event lock poisoned",
-                )),
-            );
-            return;
-        };
-        let _ = control.wake.wait_timeout(guard, interval);
+    fn finish(self, result: &mut TurnResult) {
+        result.text = self
+            .parts
+            .iter()
+            .map(|(part, _)| part.text.as_str())
+            .collect();
+        result.messages = self
+            .parts
+            .into_iter()
+            .filter_map(|(part, done)| (done && !part.text.is_empty()).then_some(part))
+            .collect();
+        result.final_text = result
+            .messages
+            .last()
+            .map(|part| part.text.clone())
+            .unwrap_or_else(|| result.text.clone());
     }
 }
 
-fn start_global_child(parent: &JcodeClient, control: &Arc<GlobalEventControl>, session_id: String) {
-    if control
-        .children
-        .lock()
-        .map(|children| children.contains_key(&session_id))
-        .unwrap_or(true)
-    {
-        return;
-    }
+#[path = "client/global_session_workers.rs"]
+mod global_session_workers;
+use global_session_workers::discover_global_sessions;
 
-    let child = match JcodeClient::connect(ConnectOptions {
-        socket_path: Some(parent.inner.socket_path.clone()),
-        client_name: format!("{}/global-events", parent.inner.client_name),
-        request_timeout: parent.inner.request_timeout,
-        ensure_runtime: false,
-    }) {
-        Ok(child) => child,
-        Err(error) => {
-            stop_global_stream(control, Some(error));
-            return;
-        }
-    };
-    let stream = child.events(Some(&session_id));
-    if let Err(error) = child.attach_session(&session_id) {
-        if !matches!(
-            error.kind,
-            ErrorKind::Harness(jcode_harness_api::ErrorCode::UnknownSession)
-        ) {
-            stop_global_stream(control, Some(error));
-        }
-        return;
-    }
-    if control.stopped.load(Ordering::Acquire) {
-        return;
-    }
-    if let Ok(mut children) = control.children.lock() {
-        children.insert(session_id.clone(), child);
-    } else {
-        stop_global_stream(
-            control,
-            Some(Error::new(
-                ErrorKind::Transport,
-                "global event lock poisoned",
-            )),
-        );
-        return;
-    }
-
-    let pump_control = Arc::clone(control);
-    std::thread::spawn(move || {
-        while let Some(event) = stream.next() {
-            if pump_control.stopped.load(Ordering::Acquire) {
-                break;
-            }
-            match pump_control.tx.try_send(event) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => {
-                    stop_global_stream(
-                        &pump_control,
-                        Some(Error::new(
-                            ErrorKind::EventBufferOverflow,
-                            format!(
-                                "global_events consumer fell behind {} buffered events",
-                                pump_control.max_buffered_events
-                            ),
-                        )),
-                    );
-                    break;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    stop_global_stream(&pump_control, None);
-                    break;
-                }
-            }
-        }
-        if let Ok(mut children) = pump_control.children.lock() {
-            children.remove(&session_id);
-        }
-    });
-}
-
-/// The reader thread: correlates replies, fans stream events out.
-fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send>) {
-    std::thread::spawn(move || {
-        loop {
-            let frame: ServerFrame = match read_frame(&mut reader) {
-                Ok(frame) => frame,
-                Err(_) => break,
-            };
-            // Unknown kinds are skipped silently, per the protocol's
-            // forward-compatibility rule.
-            if matches!(frame.event, ApiEvent::Unknown) {
-                continue;
-            }
-            if let Some(reply_to) = frame.reply_to {
-                let waiter = inner
-                    .pending
-                    .lock()
-                    .ok()
-                    .and_then(|mut pending| pending.remove(&reply_to));
-                if let Some(waiter) = waiter {
-                    let _ = waiter.send(frame);
-                    continue;
-                }
-            }
-            // Not a reply anyone is waiting on: a stream event. Dead
-            // subscriptions are dropped here as well as in `EventStream::drop`,
-            // so a leaked stream cannot grow the fan-out list forever.
-            if let Ok(mut subs) = inner.subscribers.lock() {
-                let session = event_session(&frame.event);
-                subs.retain(|(_, filter, sink)| {
-                    match (filter, session) {
-                        // A filtered subscription only wants its own session's
-                        // events. Events that name *no* session still go to it:
-                        // `error` is the one that matters, since the harness
-                        // sends it instead of `turn_done`, and dropping it
-                        // leaves a turn waiting forever for an end that will
-                        // never come.
-                        (Some(want), Some(got)) if want != got => true,
-                        _ => sink.send(frame.event.clone()).is_ok(),
-                    }
-                });
-            }
-        }
-        inner.closed.store(true, Ordering::Relaxed);
-        // Fail everything in flight rather than leaving callers blocked on a
-        // reply that can never arrive.
-        if let Ok(mut pending) = inner.pending.lock() {
-            pending.clear();
-        }
-        if let Ok(mut subs) = inner.subscribers.lock() {
-            subs.clear();
-        }
-    });
-}
-
+#[path = "client_reader.rs"]
+mod reader;
+use reader::*;
 /// The session an event belongs to, when it names one.
 fn event_session(event: &ApiEvent) -> Option<&str> {
     use ApiEvent::*;
     match event {
         TextDelta { session_id, .. }
+        | TextDone { session_id, .. }
+        | TextReplace { session_id, .. }
         | ReasoningDelta { session_id, .. }
+        | McpReady { session_id, .. }
         | ReasoningDone { session_id, .. }
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }
         | ToolExec { session_id, .. }
+        | ToolOutputDelta { session_id, .. }
         | ToolDone { session_id, .. }
+        | ToolCall { session_id, .. }
+        | Tools { session_id, .. }
+        | SidePanelState { session_id, .. }
         | TokenUsage { session_id, .. }
+        | ContextCapChanged { session_id, .. }
+        | KvCacheMiss { session_id, .. }
         | TurnDone { session_id, .. }
+        | SoftInterruptInjected { session_id, .. }
+        | TurnStopped { session_id, .. }
         | BackgroundProgress { session_id, .. }
         | MessageAccepted { session_id, .. }
         | PermissionRequest { session_id, .. }
         | SessionStatus { session_id, .. }
+        | SessionRecovery { session_id, .. }
         | ModelInfo { session_id, .. }
+        | RuntimeInfo { session_id, .. }
+        | ConnectionPhase { session_id, .. }
         | Models { session_id, .. }
         | Compacted { session_id, .. }
         | SessionRenamed { session_id, .. }

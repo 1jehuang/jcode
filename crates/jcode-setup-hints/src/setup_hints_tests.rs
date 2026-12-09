@@ -32,6 +32,7 @@ fn first_three_launches_can_include_hotkey_notice_too() {
     let state = SetupHintsState {
         launch_count: 2,
         hotkey_configured: true,
+        startup_spawn_hint_dismissed: false,
         ..SetupHintsState::default()
     };
 
@@ -486,7 +487,6 @@ fn row(chord: &str, label: &str, self_dev: bool) -> LaunchHotkeyRow {
             .map(|c| c.display_symbols())
             .unwrap_or_else(|| chord.to_string()),
         label: label.to_string(),
-        cwd_display: format!("/repos/{label}"),
         self_dev,
     }
 }
@@ -501,8 +501,27 @@ fn launch_hotkey_notice_lists_all_unlearned_bindings() {
     let usage = std::collections::HashMap::new();
     let lines = launch_hotkey_notice_lines(&rows, &usage, 1).expect("should show all bindings");
     assert_eq!(lines.len(), 3);
-    assert!(lines[0].starts_with("⌘; → home (/repos/home)"));
+    assert_eq!(lines[0], "⌘; → home");
     assert!(lines[2].ends_with("[self-dev]"));
+}
+
+#[test]
+fn launch_hotkey_notice_is_compact() {
+    let rows = vec![
+        LaunchHotkeyRow {
+            display: "Super+;".to_string(),
+            ..row("super+;", "jcode", false)
+        },
+        LaunchHotkeyRow {
+            display: "Super+'".to_string(),
+            ..row("super+'", "home", false)
+        },
+    ];
+    let lines = launch_hotkey_notice_lines(&rows, &HashMap::new(), 1).unwrap();
+    assert_eq!(
+        compact_launch_hotkey_notice(&lines),
+        "Hotkeys: Super+; → jcode · Super+' → home"
+    );
 }
 
 #[test]
@@ -514,35 +533,40 @@ fn launch_hotkey_notice_hides_individually_learned_bindings() {
     let mut usage = std::collections::HashMap::new();
     // cmd+; used enough to be considered learned; cmd+' still new.
     usage.insert("cmd+;".to_string(), LAUNCH_HOTKEY_LEARNED_USES);
-    let lines = launch_hotkey_notice_lines(&rows, &usage, 3).expect("one binding still new");
+    let lines = launch_hotkey_notice_lines(&rows, &usage, 1).expect("one binding still new");
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("⌘' → last project"));
 }
 
 #[test]
-fn launch_hotkey_notice_stops_once_learned_and_experienced() {
+fn launch_hotkey_notice_does_not_repeat_with_partially_learned_bindings() {
     let rows = vec![
         row("cmd+;", "home", false),
         row("cmd+'", "last project", false),
     ];
     let mut usage = std::collections::HashMap::new();
     usage.insert("cmd+;".to_string(), LAUNCH_HOTKEY_LEARNED_USES);
-    // Learned at least one binding AND launched enough overall -> stop entirely,
-    // even though cmd+' was never used.
-    assert!(
-        launch_hotkey_notice_lines(&rows, &usage, LAUNCH_HOTKEY_NOTICE_MIN_LAUNCHES_TO_STOP)
-            .is_none()
-    );
+    for launch_count in [2, 3, 10, 50, u64::MAX] {
+        assert!(launch_hotkey_notice_lines(&rows, &usage, launch_count).is_none());
+    }
 }
 
 #[test]
-fn launch_hotkey_notice_keeps_showing_for_new_user_with_many_launches() {
-    // Many launches but no binding learned yet: keep showing so they can adopt it.
+fn launch_hotkey_notice_does_not_repeat_even_when_hotkeys_are_never_used() {
     let rows = vec![row("cmd+;", "home", false)];
     let usage = std::collections::HashMap::new();
-    let lines =
-        launch_hotkey_notice_lines(&rows, &usage, 50).expect("never learned -> keep showing");
-    assert_eq!(lines.len(), 1);
+    for launch_count in [0, 2, 3, 10, 50, u64::MAX] {
+        assert!(launch_hotkey_notice_lines(&rows, &usage, launch_count).is_none());
+    }
+}
+
+#[test]
+fn launch_hotkey_notice_hides_empty_or_fully_learned_bindings_on_first_launch() {
+    let mut usage = std::collections::HashMap::new();
+    assert!(launch_hotkey_notice_lines(&[], &usage, 1).is_none());
+    let rows = vec![row("cmd+;", "home", false)];
+    usage.insert("cmd+;".to_string(), LAUNCH_HOTKEY_LEARNED_USES);
+    assert!(launch_hotkey_notice_lines(&rows, &usage, 1).is_none());
 }
 
 #[test]
@@ -571,4 +595,43 @@ fn disabled_config_wins_over_install_and_migrate() {
         mac_hotkey_action_for_state(&fresh, Some(true)),
         MacHotkeyAction::Install
     );
+}
+
+#[test]
+fn onboarding_start_choice_shown_defaults_false_and_round_trips() {
+    let legacy: SetupHintsState = serde_json::from_str(r#"{"launch_count":2}"#).unwrap();
+    assert!(!legacy.onboarding_start_choice_shown);
+    let state = SetupHintsState {
+        onboarding_start_choice_shown: true,
+        ..SetupHintsState::default()
+    };
+    let json = serde_json::to_string(&state).unwrap();
+    let back: SetupHintsState = serde_json::from_str(&json).unwrap();
+    assert!(back.onboarding_start_choice_shown);
+}
+
+#[test]
+fn optional_windows_setup_is_passive_once_and_respects_prior_choices() {
+    let mut state = SetupHintsState::default();
+    for launch in 1..=9 {
+        state.launch_count = launch;
+        let notice = windows_optional_setup_notice(&state);
+        assert_eq!(notice.is_some(), launch == 3);
+        if let Some(notice) = notice {
+            assert!(notice.auto_send_message.is_none());
+            assert!(
+                notice
+                    .display_message
+                    .unwrap()
+                    .1
+                    .contains("jcode setup-hotkey")
+            );
+        }
+    }
+    state.launch_count = 3;
+    state.hotkey_dismissed = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
+    state.hotkey_dismissed = false;
+    state.hotkey_configured = true;
+    assert!(windows_optional_setup_notice(&state).is_none());
 }

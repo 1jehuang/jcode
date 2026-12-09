@@ -48,6 +48,7 @@ impl Client {
 
         let request = Request::Message {
             id,
+            jarvis_voice: false,
             content: content.to_string(),
             images: vec![],
             system_reminder: None,
@@ -81,15 +82,24 @@ impl Client {
         };
 
         let request = Request::Subscribe {
+            system_prompt: None,
+            tool_allowlist: None,
+            supports_pdf_panels: false,
+            supports_user_response: false,
+            supports_server_failover: false,
+            supports_turn_identity: false,
             id,
             working_dir: Some(working_dir),
             selfdev,
             target_session_id,
             client_instance_id: None,
             client_has_local_history,
+            history_base: None,
             allow_session_takeover,
             crash_on_disconnect: false,
+            continue_on_disconnect: false,
             terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
+            client_name: None,
         };
         let json = serde_json::to_string(&request)? + "\n";
         self.writer.write_all(json.as_bytes()).await?;
@@ -124,7 +134,7 @@ impl Client {
             let event: ServerEvent = serde_json::from_str(&line)?;
 
             match event {
-                ServerEvent::Pong { id: pong_id } => return Ok(pong_id == id),
+                ServerEvent::Pong { id: pong_id, .. } => return Ok(pong_id == id),
                 ServerEvent::Ack { id: ack_id } if ack_id == id => continue,
                 ServerEvent::Error { id: error_id, .. } if error_id == id => return Ok(false),
                 _ => return Ok(false),
@@ -214,6 +224,7 @@ impl Client {
             client_instance_id: None,
             client_has_local_history,
             allow_session_takeover,
+            client_name: None,
         };
         let json = serde_json::to_string(&request)? + "\n";
         self.writer.write_all(json.as_bytes()).await?;

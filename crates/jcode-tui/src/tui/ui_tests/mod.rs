@@ -1,6 +1,16 @@
 use super::*;
+
+mod cloud_directories;
+mod codemode_preview;
+mod compact_agent_dms;
+mod preview_redraw_schedule;
+mod queued_reminders;
+mod resume_parity;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
+
+#[path = "../session_picker/live_chrome_parity_tests.rs"]
+mod picker_chrome_parity;
 
 /// Delegates to the single shared render-state lock so viewport-snapshot tests
 /// serialize against every other rendering test, not just each other (#593).
@@ -110,6 +120,8 @@ fn native_scrollbar_visibility_requires_overflow() {
 
 #[derive(Clone, Default)]
 struct TestState {
+    session_picker: Option<std::rc::Rc<std::cell::RefCell<session_picker::SessionPicker>>>,
+    unfocused: bool,
     input: String,
     cursor_pos: usize,
     provider_name: Option<String>,
@@ -120,6 +132,7 @@ struct TestState {
     display_messages: Vec<DisplayMessage>,
     messages_version: u64,
     streaming_text: String,
+    streaming_tools: Vec<ToolCall>,
     batch_progress: Option<crate::bus::BatchProgress>,
     queued_messages: Vec<String>,
     pending_soft_interrupts: Vec<String>,
@@ -128,8 +141,12 @@ struct TestState {
     queue_mode: bool,
     active_skill: Option<String>,
     centered_mode: bool,
+    diff_mode_override: Option<crate::config::DiffDisplayMode>,
     anim_elapsed: f32,
+    now_ms: u64,
     time_since_activity: Option<Duration>,
+    /// `Some(pending)` overrides the trait's conservative default.
+    stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
     inline_view_state: Option<crate::tui::InlineViewState>,
     inline_interactive_state: Option<crate::tui::InlineInteractiveState>,
@@ -142,18 +159,34 @@ struct TestState {
     side_pane_images: Vec<crate::session::RenderedImage>,
     pin_images: bool,
     inline_images_visible: bool,
-    chat_overscroll_active: bool,
+    image_expand_level: Option<crate::tui::ImageExpandLevel>,
     cache_ttl_status: Option<crate::tui::CacheTtlInfo>,
+    openai_reset_hint: Option<&'static str>,
     status_notice: Option<String>,
     time_since_user_interaction: Option<Duration>,
     swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
     transcript_swarm_members: Option<Vec<crate::protocol::SwarmMemberStatus>>,
     swarm_panel_selected: usize,
     swarm_panel_focused: bool,
+    pinned_todos_payload: Option<String>,
+    justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
 }
 
 impl crate::tui::TuiState for TestState {
+    fn client_focused(&self) -> bool {
+        !self.unfocused
+    }
+    fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
+        self.justrust_status.as_ref()
+    }
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio_row.as_ref()
+    }
+    fn pinned_todos_payload(&self) -> Option<&str> {
+        self.pinned_todos_payload.as_deref()
+    }
     fn display_messages(&self) -> &[DisplayMessage] {
         &self.display_messages
     }
@@ -177,6 +210,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn side_pane_images(&self) -> Vec<crate::session::RenderedImage> {
         self.side_pane_images.clone()
+    }
+    fn image_expand_level(&self, _id: u64) -> crate::tui::ImageExpandLevel {
+        self.image_expand_level.unwrap_or_default()
     }
     fn display_messages_version(&self) -> u64 {
         self.messages_version
@@ -243,7 +279,7 @@ impl crate::tui::TuiState for TestState {
         None
     }
     fn streaming_tool_calls(&self) -> Vec<ToolCall> {
-        Vec::new()
+        self.streaming_tools.clone()
     }
     fn elapsed(&self) -> Option<Duration> {
         None
@@ -266,13 +302,8 @@ impl crate::tui::TuiState for TestState {
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
     }
-    fn chat_overscroll_active(&self) -> bool {
-        self.chat_overscroll_active
-    }
-    fn chat_overscroll_remaining(&self) -> Option<f32> {
-        // TestState models the elastic reveal: while active, a countdown is
-        // depleting (a config-pinned line would report None here instead).
-        self.chat_overscroll_active.then_some(1.0)
+    fn stream_reveal_pending(&self) -> bool {
+        self.stream_reveal_pending.unwrap_or(true)
     }
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
         None
@@ -287,7 +318,8 @@ impl crate::tui::TuiState for TestState {
         false
     }
     fn diff_mode(&self) -> crate::config::DiffDisplayMode {
-        crate::config::DiffDisplayMode::Inline
+        self.diff_mode_override
+            .unwrap_or(crate::config::DiffDisplayMode::Inline)
     }
     fn current_session_id(&self) -> Option<String> {
         None
@@ -435,9 +467,6 @@ impl crate::tui::TuiState for TestState {
     fn inline_images_visible(&self) -> bool {
         self.inline_images_visible
     }
-    fn diff_line_wrap(&self) -> bool {
-        true
-    }
     fn inline_interactive_state(&self) -> Option<&crate::tui::InlineInteractiveState> {
         self.inline_interactive_state.as_ref()
     }
@@ -454,7 +483,7 @@ impl crate::tui::TuiState for TestState {
         None
     }
     fn session_picker_overlay(&self) -> Option<&std::cell::RefCell<session_picker::SessionPicker>> {
-        None
+        self.session_picker.as_deref()
     }
     fn login_picker_overlay(
         &self,
@@ -475,7 +504,7 @@ impl crate::tui::TuiState for TestState {
         self.working_dir.clone()
     }
     fn now_millis(&self) -> u64 {
-        0
+        self.now_ms
     }
     fn copy_badge_ui(&self) -> crate::tui::CopyBadgeUiState {
         Default::default()
@@ -498,6 +527,10 @@ impl crate::tui::TuiState for TestState {
     fn cache_ttl_status(&self) -> Option<crate::tui::CacheTtlInfo> {
         self.cache_ttl_status.clone()
     }
+
+    fn openai_reset_hint(&self) -> Option<String> {
+        self.openai_reset_hint.map(str::to_owned)
+    }
     fn chat_native_scrollbar(&self) -> bool {
         self.chat_native_scrollbar
     }
@@ -512,10 +545,16 @@ fn reset_prompt_viewport_state_for_test() {
     });
 }
 
+#[path = "pinned_todo_regressions.rs"]
+mod pinned_todo_regressions;
+mod todo_blocker_notes;
+
 #[path = "basic.rs"]
 mod basic;
 #[path = "diagrams.rs"]
 mod diagrams;
+#[path = "expanded_diff.rs"]
+mod expanded_diff;
 #[path = "inline_picker.rs"]
 mod inline_picker;
 #[path = "onboarding.rs"]
@@ -526,6 +565,8 @@ mod palette_topology;
 mod prepared_messages_tests;
 #[path = "rendering.rs"]
 mod rendering;
+#[path = "scrollbar_overlay.rs"]
+mod scrollbar_overlay;
 #[path = "swarm_buffer.rs"]
 mod swarm_buffer;
 #[path = "tools.rs"]

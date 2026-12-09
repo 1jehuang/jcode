@@ -12,6 +12,17 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
     };
 
     match crate::tui::ui::tools_ui::canonical_tool_name(name) {
+        // Unlike an optional technical summary, the source is the codemode
+        // card's body. Keep it on insertion and subsequent snapshot compaction
+        // so completed calls and restored history render the same preview.
+        "codemode" => obj(vec![(
+            "code",
+            input
+                .get("code")
+                .filter(|value| value.is_string())
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        )]),
         "bash" => obj(vec![(
             "command",
             input
@@ -70,7 +81,7 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                     .get("patch_text")
                     .and_then(|v| v.as_str())
                     .and_then(|patch_text| {
-                        match crate::tui::ui::tools_ui::canonical_tool_name(name) {
+                        match crate::tui::ui::tools_ui::edit_render_name(name, input) {
                             "apply_patch" => {
                                 crate::tui::ui::tools_ui::extract_apply_patch_primary_file(
                                     patch_text,
@@ -108,14 +119,18 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                 .map(|s| serde_json::Value::String(crate::util::truncate_str(s, 200).to_string()))
                 .unwrap_or(serde_json::Value::Null),
         )]),
-        "websearch" | "codesearch" | "session_search" | "conversation_search" => obj(vec![(
-            "query",
-            input
-                .get("query")
-                .and_then(|v| v.as_str())
-                .map(|s| serde_json::Value::String(crate::util::truncate_str(s, 200).to_string()))
-                .unwrap_or(serde_json::Value::Null),
-        )]),
+        "websearch" | "web_search" | "codesearch" | "session_search" | "conversation_search" => {
+            obj(vec![(
+                "query",
+                input
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(|s| {
+                        serde_json::Value::String(crate::util::truncate_str(s, 200).to_string())
+                    })
+                    .unwrap_or(serde_json::Value::Null),
+            )])
+        }
         "open" => obj(vec![
             (
                 "action",
@@ -455,6 +470,10 @@ pub(crate) fn compact_display_message_tool_data(message: &mut DisplayMessage) {
 }
 
 pub(crate) fn compact_display_messages_for_storage(messages: &mut [DisplayMessage]) {
+    // Local startup, reload snapshots, and paged history bypass the remote
+    // History event handler. Normalize here too so persisted model-facing DMs
+    // cannot return as full, pink system messages after a restore.
+    super::remote_notifications::normalize_swarm_delivery_messages(messages);
     for message in messages {
         compact_display_message_tool_data(message);
     }
@@ -494,6 +513,34 @@ pub(super) fn infer_spawned_session_startup_hints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemode_source_survives_compaction_without_reappearing_inline() {
+        let _guard = crate::tui::ui::render_state_test_lock();
+        let code = "const value = 1\n  return value";
+        let mut message = tool_message(
+            "codemode",
+            serde_json::json!({
+                "code": code, "intent": "Inspect project", "accept_large_output": false,
+            }),
+        );
+        compact_display_message_tool_data(&mut message);
+        compact_display_messages_for_storage(std::slice::from_mut(&mut message));
+        let tool = message.tool_data.as_ref().unwrap();
+        assert_eq!(tool.input, serde_json::json!({"code": code}));
+        assert_eq!(tool.intent.as_deref(), Some("Inspect project"));
+        let lines =
+            crate::tui::ui::render_tool_message(&message, 100, crate::config::DiffDisplayMode::Off);
+        let text = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("codemode"), "{text}");
+        assert!(text.contains("Inspect project"), "{text}");
+        assert!(!text.contains("const value = 1"), "{text}");
+        assert!(!text.contains("return value"), "{text}");
+    }
 
     fn tool_message(name: &str, input: serde_json::Value) -> DisplayMessage {
         DisplayMessage {

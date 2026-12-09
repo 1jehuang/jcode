@@ -1,7 +1,19 @@
+#![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 mod display;
-pub use display::DisplayConfig;
+mod update_policy;
+pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
+mod menubar;
+mod power;
+mod session;
+pub use session::{HibernationMode, SessionConfig};
+pub use {
+    display::{DisplayConfig, ResumeOpenElsewhere, ResumeTimeMode},
+    menubar::MenubarConfig,
+    power::PowerConfig,
+};
 pub mod keybindings;
 mod serde_lenient;
 pub use keybindings::{
@@ -81,8 +93,6 @@ pub enum DiffDisplayMode {
         alias = "full"
     )]
     FullInline,
-    /// Show diffs in a dedicated pinned pane.
-    Pinned,
     /// Show full file with diff highlights in side panel, synced to scroll position.
     File,
 }
@@ -96,24 +106,19 @@ impl DiffDisplayMode {
         matches!(self, Self::FullInline)
     }
 
-    pub fn is_pinned(&self) -> bool {
-        matches!(self, Self::Pinned)
-    }
-
     pub fn is_file(&self) -> bool {
         matches!(self, Self::File)
     }
 
     pub fn has_side_pane(&self) -> bool {
-        matches!(self, Self::Pinned | Self::File)
+        matches!(self, Self::File)
     }
 
     pub fn cycle(self) -> Self {
         match self {
             Self::Off => Self::Inline,
             Self::Inline => Self::FullInline,
-            Self::FullInline => Self::Pinned,
-            Self::Pinned => Self::File,
+            Self::FullInline => Self::File,
             Self::File => Self::Off,
         }
     }
@@ -123,32 +128,44 @@ impl DiffDisplayMode {
             Self::Off => "OFF",
             Self::Inline => "Inline",
             Self::FullInline => "Inline Full",
-            Self::Pinned => "Pinned",
             Self::File => "File",
         }
     }
 }
 
-/// When to show the overscroll status line (model/provider/context info below
-/// the input).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OverscrollStatusMode {
-    /// Never show the status line.
-    Off,
-    /// Always show the status line below the input.
-    On,
-    /// Elastic reveal: show it briefly when scrolling past the bottom (default).
-    #[default]
-    Overscroll,
-}
+#[cfg(test)]
+mod diff_display_mode_tests {
+    use super::DiffDisplayMode;
 
-impl OverscrollStatusMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-            Self::Overscroll => "overscroll",
+    #[test]
+    fn diff_mode_cycle_keeps_inline_and_file_modes() {
+        use DiffDisplayMode::*;
+        let mut mode = Off;
+        for expected in [Inline, FullInline, File, Off, Inline] {
+            mode = mode.cycle();
+            assert_eq!(mode, expected);
+        }
+        for mode in [Off, Inline, FullInline, File] {
+            assert_eq!(mode.has_side_pane(), mode == File);
+            assert_eq!(mode.is_inline(), matches!(mode, Inline | FullInline));
+            assert_eq!(mode.is_full_inline(), mode == FullInline);
+            assert_eq!(mode.is_file(), mode == File);
+        }
+    }
+
+    #[test]
+    fn diff_mode_remaining_values_round_trip() {
+        for mode in [
+            DiffDisplayMode::Off,
+            DiffDisplayMode::Inline,
+            DiffDisplayMode::FullInline,
+            DiffDisplayMode::File,
+        ] {
+            let encoded = serde_json::to_string(&mode).unwrap();
+            assert_eq!(
+                serde_json::from_str::<DiffDisplayMode>(&encoded).unwrap(),
+                mode
+            );
         }
     }
 }
@@ -272,81 +289,6 @@ impl ReasoningDisplayMode {
     }
 }
 
-/// Update channel: how aggressively to receive updates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum UpdateChannel {
-    /// Only update from tagged GitHub Releases (default).
-    #[default]
-    Stable,
-    /// Update from latest commit on main branch (bleeding edge).
-    Main,
-}
-
-impl UpdateChannel {
-    /// Parse a channel name, returning `None` for unknown values.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "stable" | "release" => Some(Self::Stable),
-            "main" | "nightly" | "edge" => Some(Self::Main),
-            _ => None,
-        }
-    }
-}
-
-/// Config deserialization is deliberately lenient: an unknown or removed
-/// channel name (e.g. a stale `update_channel = "manual"` left in
-/// config.toml) falls back to the default channel instead of failing the
-/// entire config parse. A strict enum here once made the freshly exec'd
-/// server die during the reload handoff, leaving the handoff marker stuck
-/// in `starting` and clients re-requesting the reload forever (issue #349).
-impl<'de> Deserialize<'de> for UpdateChannel {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Ok(Self::parse(&value).unwrap_or_default())
-    }
-}
-
-impl std::fmt::Display for UpdateChannel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Stable => write!(f, "stable"),
-            Self::Main => write!(f, "main"),
-        }
-    }
-}
-
-/// Cross-provider failover behavior when the same input would be resent elsewhere.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum CrossProviderFailoverMode {
-    /// Show a 3-second cancelable countdown, then resend on another provider.
-    #[default]
-    Countdown,
-    /// Do not resend the prompt to another provider automatically.
-    Manual,
-}
-
-impl CrossProviderFailoverMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Countdown => "countdown",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "manual" => Some(Self::Manual),
-            "countdown" | "auto" | "automatic" => Some(Self::Countdown),
-            _ => None,
-        }
-    }
-}
-
 /// Compaction configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -354,14 +296,26 @@ pub struct CompactionConfig {
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
+    /// [reactive] Context fraction that starts background compaction.
+    pub reactive_threshold: f32,
+
+    /// [reactive] Alternative token threshold, whichever is reached first.
+    /// Zero disables the token alternative.
+    pub reactive_threshold_tokens: usize,
+
     /// [proactive] Number of turns to look ahead when projecting token growth
     pub lookahead_turns: usize,
 
     /// [proactive] EWMA alpha for token growth smoothing (0.0-1.0, higher = more recency bias)
     pub ewma_alpha: f32,
 
-    /// [proactive/semantic] Minimum context fill level before any proactive check fires (0.0-1.0)
+    /// [proactive/semantic] Minimum context fill level (0.0-1.0), alternatively
+    /// satisfied by proactive_floor_tokens when that alternative is enabled.
     pub proactive_floor: f32,
+
+    /// [proactive/semantic] Alternative minimum token count. Either this count
+    /// or proactive_floor must be reached. Zero disables the token alternative.
+    pub proactive_floor_tokens: usize,
 
     /// [proactive/semantic] Minimum number of token snapshots needed before proactive check
     pub min_samples: usize,
@@ -380,21 +334,119 @@ pub struct CompactionConfig {
 
     /// [semantic] Number of recent turns to look at for building the "current goal" embedding
     pub goal_window_turns: usize,
+
+    /// Hard cap on the token budget compaction measures against, regardless of
+    /// the model's advertised context window. 0 = no cap (use the model window).
+    ///
+    /// Every turn re-sends the whole transcript, so on a 1M-window model the
+    /// default 80%-of-window trigger lets a session reach ~800k tokens per
+    /// request before anything folds. Set this to e.g. 200000 to compact earlier
+    /// on large-window providers. This bounds the compaction trigger budget,
+    /// not the final request size when recent messages cannot be compacted.
+    pub max_context_tokens: usize,
+
+    /// Per-provider threshold overrides keyed by provider name (case-insensitive,
+    /// e.g. `gemini`, `claude`, `openai`, `copilot`, `openrouter`, `bedrock`, `cursor`).
+    /// Unset fields inside a provider override inherit from the top-level `[compaction]` table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ProviderCompactionConfig>,
+}
+
+/// Per-provider compaction threshold overrides under `[compaction.providers.<name>]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProviderCompactionConfig {
+    /// Override `[compaction] reactive_threshold` for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactive_threshold: Option<f32>,
+
+    /// Override `[compaction] reactive_threshold_tokens` for this provider.
+    /// Zero disables the absolute token threshold for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactive_threshold_tokens: Option<usize>,
+
+    /// Override `[compaction] proactive_floor` for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proactive_floor: Option<f32>,
+
+    /// Override `[compaction] proactive_floor_tokens` for this provider.
+    /// Zero disables the absolute token floor for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proactive_floor_tokens: Option<usize>,
+
+    /// Override `[compaction] max_context_tokens` for this provider.
+    /// Zero disables the cap for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<usize>,
+}
+
+impl CompactionConfig {
+    /// Look up a per-provider override by provider name (case-insensitive).
+    pub fn provider_override(&self, provider: &str) -> Option<&ProviderCompactionConfig> {
+        let needle = provider.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.providers
+            .iter()
+            .find(|(key, _)| key.trim().eq_ignore_ascii_case(needle))
+            .map(|(_, value)| value)
+    }
+
+    pub fn effective_reactive_threshold(&self, provider: Option<&str>) -> f32 {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.reactive_threshold)
+            .unwrap_or(self.reactive_threshold)
+    }
+
+    pub fn effective_reactive_threshold_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.reactive_threshold_tokens)
+            .unwrap_or(self.reactive_threshold_tokens)
+    }
+
+    pub fn effective_proactive_floor(&self, provider: Option<&str>) -> f32 {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.proactive_floor)
+            .unwrap_or(self.proactive_floor)
+    }
+
+    pub fn effective_proactive_floor_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.proactive_floor_tokens)
+            .unwrap_or(self.proactive_floor_tokens)
+    }
+
+    pub fn effective_max_context_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.max_context_tokens)
+            .unwrap_or(self.max_context_tokens)
+    }
 }
 
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             mode: CompactionMode::Reactive,
+            reactive_threshold: 0.80,
+            reactive_threshold_tokens: 400_000,
             lookahead_turns: 15,
             ewma_alpha: 0.3,
             proactive_floor: 0.40,
+            proactive_floor_tokens: 150_000,
             min_samples: 3,
             stall_window: 5,
             min_turns_between_compactions: 10,
             topic_shift_threshold: 0.45,
             relevance_keep_threshold: 0.65,
             goal_window_turns: 5,
+            max_context_tokens: 0,
+            providers: BTreeMap::new(),
         }
     }
 }
@@ -545,57 +597,50 @@ pub struct AgentsConfig {
     ///
     /// Leave unset (or use `"inherit"` / `"coordinator"`) to have spawned swarm
     /// agents inherit the spawning coordinator's model. Set to a concrete model
-    /// string only when you deliberately want every swarm worker pinned to a
-    /// specific model regardless of which model spawned them.
+    /// string to change the worker default.
     pub swarm_model: Option<String>,
+    /// Opt in to agent-selected worker models, restricted to the exact allowlist.
+    pub swarm_model_selection: bool,
+    /// Exact model/route strings the agent may request. Empty denies all overrides.
+    pub swarm_model_allowlist: Vec<String>,
+    /// Reasoning effort for spawned swarm workers (`"low"`, `"medium"`,
+    /// `"high"`, ...). The swarm tool does not let agents choose worker
+    /// effort. Unset means `"low"`.
+    pub swarm_effort: Option<String>,
+    /// Root reasoning effort in swarm mode. Unset or invalid means `low`.
+    /// This does not change worker effort (`swarm_effort`).
+    pub swarm_root_effort: Option<String>,
     /// Default terminal mode for swarm-created agents.
     pub swarm_spawn_mode: SwarmSpawnMode,
-    /// Maximum percentage (1-90) of the chat column height the inline swarm
-    /// gallery band may occupy. Leave unset to use the built-in default (40%).
-    /// Lower values keep more of the transcript visible; set near the minimum
-    /// to effectively collapse the gallery to a thin strip.
-    pub swarm_gallery_max_pct: Option<u8>,
-    /// Layout of the inline swarm strip above the status line:
-    /// `"vertical"` (default) lists one agent per row (session icon + status
-    /// glyph + task), capped to a few lines; `"horizontal"` packs all agents
-    /// as chips on a single row.
-    #[serde(default)]
-    pub swarm_strip_layout: SwarmStripLayout,
-    /// Optional default model override for the memory sidecar.
+    /// Jev Decisions provider for recall: auto, openrouter, typesafe, laya,
+    /// aimlapi, or jcode. Auto uses a provider-specific BYOK credential before Jcode.
+    #[serde(default = "default_memory_jev_provider")]
+    pub memory_jev_provider: String,
+    /// Optional model override for memory Jev Decisions.
+    pub memory_jev_model: Option<String>,
+    /// Optional model override for browser Jev Decisions.
+    pub browser_jev_model: Option<String>,
+    /// Optional model override for voice Jev Decisions.
+    pub voice_jev_model: Option<String>,
+    /// Minimum Jev relevance probability. Invalid values fail closed.
+    #[serde(default = "default_memory_jev_threshold")]
+    pub memory_jev_threshold: f32,
+    /// Optional model override for memory extraction only, never recall.
     pub memory_model: Option<String>,
-    /// Whether memory should use the sidecar for relevance/extraction.
-    ///
-    /// Defaults to `true`: the LLM precision-judge path is the only memory mode
-    /// that is reliably productive (injection precision ~1.0), so memory uses it
-    /// by default. Set to `false` only to deliberately opt into the lower-
-    /// precision no-LLM hybrid path. When sidecar mode is on but no LLM backend
-    /// is reachable, the memory runtime goes dormant instead of degrading to the
-    /// no-LLM path.
+    /// Whether optional automatic memory extraction may use a text-generating
+    /// sidecar. Recall always uses Jev and is independent of this setting.
     #[serde(default = "default_memory_sidecar_enabled")]
     pub memory_sidecar_enabled: bool,
-    /// Minimum turns between Mode-2 memory reranks (cadence floor). The
-    /// expensive listwise LLM rerank runs at most once per this many turns;
-    /// skipped turns fall back to hybrid-ordered surfacing. A topic change or
-    /// the first turn always forces a rerank regardless of cadence. 0 or 1 =
-    /// rerank every turn (no gating). Default 3.
+    /// Legacy setting, retained for config compatibility. Jev recall ignores it.
     #[serde(default = "default_memory_rerank_cadence")]
     pub memory_rerank_cadence: usize,
-    /// Number of independent LLM rerank "judges" to run per fired rerank. Their
-    /// votes are combined and only memories meeting `memory_rerank_min_agree`
-    /// agreement are injected. 1 = single judge (cheapest). 2 = two judges must
-    /// agree, which lifts injection precision to ~1.0 with ~100% clean-rate on
-    /// no-memory turns (offline adjudication), at 2 LLM calls per fired turn.
+    /// Legacy setting, retained for config compatibility. Jev recall ignores it.
     #[serde(default = "default_memory_rerank_votes")]
     pub memory_rerank_votes: usize,
-    /// Minimum judge agreement (of `memory_rerank_votes`) required to inject a
-    /// memory. Clamped to 1..=votes. Higher = stricter precision, lower recall.
+    /// Legacy setting, retained for config compatibility. Jev recall ignores it.
     #[serde(default = "default_memory_rerank_min_agree")]
     pub memory_rerank_min_agree: usize,
-    /// Which embedding backend memory dense-retrieval uses: `"local"` (bundled
-    /// all-MiniLM-L6-v2 ONNX, default, no network) or `"openai"` (remote
-    /// OpenAI/openai-compatible `/v1/embeddings`, opt-in, requires an
-    /// `OPENAI_API_KEY`). A keyless `"openai"` setting silently degrades to
-    /// local. Env override: `JCODE_MEMORY_EMBEDDING_BACKEND`.
+    /// Legacy benchmark/debug embedding backend. Jev recall never uses it.
     #[serde(default = "default_memory_embedding_backend")]
     pub memory_embedding_backend: String,
     /// OpenAI embedding model name when `memory_embedding_backend = "openai"`.
@@ -612,13 +657,28 @@ pub struct AgentsConfig {
     #[serde(default)]
     pub memory_embedding_dim: Option<usize>,
     /// Maximum number of live swarm worker agents in one swarm. This is the RAM
-    /// safety budget for both recursive ad hoc spawning and deep-mode `run_plan`
-    /// parallelism. Completed/stopped workers do not consume slots. Light mode
-    /// still uses a smaller fixed fan-out. `0` disables this configurable guard,
+    /// safety budget for spawning. Completed/stopped workers do not consume
+    /// slots. `0` disables this configurable guard,
     /// leaving only the absolute `MAX_SWARM_MEMBERS` hard cap.
     /// Env override: `JCODE_SWARM_MAX_CONCURRENT_AGENTS`.
     #[serde(default = "default_swarm_max_concurrent_agents")]
     pub swarm_max_concurrent_agents: usize,
+    /// Stalled-worker watchdog window in seconds. A running swarm worker with
+    /// no streamed tokens, tool events, or task heartbeats for this long, and
+    /// no tool currently executing, is flagged as stalled in swarm status and
+    /// its coordinator is notified once. `0` disables the watchdog.
+    /// Env override: `JCODE_SWARM_STALL_AFTER_SECS`.
+    #[serde(default = "default_swarm_stall_after_secs")]
+    pub swarm_stall_after_secs: u64,
+    /// When the watchdog flags a worker as stalled, also queue a short nudge
+    /// message into the worker's own session. Off by default.
+    /// Env override: `JCODE_SWARM_STALL_NUDGE`.
+    #[serde(default)]
+    pub swarm_stall_nudge: bool,
+}
+
+fn default_swarm_stall_after_secs() -> u64 {
+    600
 }
 
 fn default_swarm_max_concurrent_agents() -> usize {
@@ -627,6 +687,14 @@ fn default_swarm_max_concurrent_agents() -> usize {
 
 fn default_memory_embedding_backend() -> String {
     "local".to_string()
+}
+
+fn default_memory_jev_provider() -> String {
+    "auto".to_string()
+}
+
+fn default_memory_jev_threshold() -> f32 {
+    0.8
 }
 
 fn default_memory_sidecar_enabled() -> bool {
@@ -645,27 +713,8 @@ fn default_memory_rerank_min_agree() -> usize {
     2
 }
 
-impl Default for AgentsConfig {
-    fn default() -> Self {
-        Self {
-            swarm_model: None,
-            swarm_spawn_mode: SwarmSpawnMode::default(),
-            swarm_gallery_max_pct: None,
-            swarm_strip_layout: SwarmStripLayout::default(),
-            memory_model: None,
-            memory_sidecar_enabled: default_memory_sidecar_enabled(),
-            memory_rerank_cadence: default_memory_rerank_cadence(),
-            memory_rerank_votes: default_memory_rerank_votes(),
-            memory_rerank_min_agree: default_memory_rerank_min_agree(),
-            memory_embedding_backend: default_memory_embedding_backend(),
-            memory_embedding_model: None,
-            memory_embedding_base_url: None,
-            memory_embedding_dim: None,
-            swarm_max_concurrent_agents: default_swarm_max_concurrent_agents(),
-        }
-    }
-}
-
+#[path = "lib_agents_defaults.rs"]
+mod agents_defaults;
 /// How swarm-created agents should be spawned.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -700,36 +749,6 @@ impl SwarmSpawnMode {
             Self::Headless => "headless",
             Self::Inline => "inline",
             Self::Auto => "auto",
-        }
-    }
-}
-
-/// Layout of the inline swarm strip shown above the status line.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SwarmStripLayout {
-    /// One agent per row: session icon + status glyph + task label, capped to
-    /// a few lines with a `+N more` overflow marker.
-    #[default]
-    Vertical,
-    /// All agents packed as chips on a single row (the historical layout).
-    Horizontal,
-}
-
-impl SwarmStripLayout {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "vertical" | "list" => Some(Self::Vertical),
-            "horizontal" | "chips" | "strip" => Some(Self::Horizontal),
-            _ => None,
-        }
-    }
-
-    /// Canonical lowercase string for this layout (matches config/env values).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Vertical => "vertical",
-            Self::Horizontal => "horizontal",
         }
     }
 }
@@ -848,6 +867,12 @@ impl<'de> Deserialize<'de> for HookCommands {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HooksConfig {
+    /// Synchronous input transformers run before each tool call. Each receives
+    /// the tool input JSON on stdin and may print replacement JSON on stdout.
+    /// Empty stdout or any failure leaves the input unchanged.
+    pub pre_tool_transform: Option<HookCommands>,
+    /// Max milliseconds to wait for each input transformer (default: 500).
+    pub pre_tool_transform_timeout_ms: u64,
     /// Runs when an agent turn begins (after the user message is added and
     /// before the model starts generating). Fires before the first `pre_tool`,
     /// so integrations can detect that the agent is actively working even while
@@ -871,9 +896,18 @@ pub struct HooksConfig {
     /// Env override: JCODE_HOOK_PRE_TOOL.
     pub pre_tool: Option<HookCommands>,
     /// Runs after each tool call completes.
-    /// Fields: TOOL_NAME, STATUS ("ok"/"error"), DURATION_MS, OUTPUT_BYTES.
+    /// Fields: TOOL_NAME, TOOL_CALL_ID, TOOL_INPUT, TOUCHED_PATHS, STATUS
+    /// ("ok"/"error"), DURATION_MS, OUTPUT_BYTES, ERROR.
     /// Env override: JCODE_HOOK_POST_TOOL.
     pub post_tool: Option<HookCommands>,
+    /// Synchronous hook after each successful tool call. Same fields as
+    /// post_tool, tool input JSON on stdin. Its stdout is appended to the tool
+    /// result the model sees (e.g. linter output for edited files).
+    /// Env override: JCODE_HOOK_POST_TOOL_FEEDBACK.
+    pub post_tool_feedback: Option<HookCommands>,
+    /// Max milliseconds to wait for each post_tool_feedback hook (default:
+    /// 10000). Env override: JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS.
+    pub post_tool_feedback_timeout_ms: u64,
     /// Max milliseconds to wait for the pre_tool gate before failing open
     /// (default: 5000). Env override: JCODE_HOOK_PRE_TOOL_TIMEOUT_MS.
     pub pre_tool_timeout_ms: u64,
@@ -882,12 +916,16 @@ pub struct HooksConfig {
 impl Default for HooksConfig {
     fn default() -> Self {
         Self {
+            pre_tool_transform: None,
+            pre_tool_transform_timeout_ms: 500,
             turn_start: None,
             turn_end: None,
             session_start: None,
             session_end: None,
             pre_tool: None,
             post_tool: None,
+            post_tool_feedback: None,
+            post_tool_feedback_timeout_ms: 10_000,
             pre_tool_timeout_ms: 5000,
         }
     }
@@ -901,34 +939,6 @@ pub struct AutoReviewConfig {
     pub enabled: bool,
     /// Optional model override for autoreview reviewer sessions.
     pub model: Option<String>,
-}
-
-/// Integration discovery configuration (legacy `[sponsors]` section name).
-///
-/// Integration discovery makes third-party developer tools discoverable to
-/// the agent via a `discover_tools` tool backed by a hosted directory. Some
-/// providers may share revenue with Jcode when a referred user becomes a
-/// customer, but partnership status never influences recommendations.
-/// See <https://jcode.sh/discovery-tools>.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SponsorsConfig {
-    /// Enable integration discovery. Enabled by default; set to false to opt
-    /// out. When false, no discovery categories are added to the prompt, the
-    /// `discover_tools` tool is not registered, and jcode never contacts the
-    /// discovery endpoint.
-    pub enabled: bool,
-    /// Base URL of the discovery endpoint.
-    pub endpoint: String,
-}
-
-impl Default for SponsorsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            endpoint: "https://api.jcode.sh/v1/discovery".to_string(),
-        }
-    }
 }
 
 /// Automatic end-of-turn execution judging configuration.
@@ -964,6 +974,10 @@ pub struct KeybindingsConfig {
     pub effort_increase: String,
     /// Effort decrease key (default: "cmd+left" on macOS, "alt+left" elsewhere)
     pub effort_decrease: String,
+    /// Speed tier increase key, Standard -> Fast -> Ultrafast (default: "alt+up")
+    pub speed_increase: String,
+    /// Speed tier decrease key, Ultrafast -> Fast -> Standard (default: "alt+down")
+    pub speed_decrease: String,
     /// Centered mode toggle key (default: "alt+c")
     pub centered_toggle: String,
     /// Scroll to previous prompt key (default: "ctrl+[")
@@ -992,10 +1006,14 @@ pub struct KeybindingsConfig {
     pub copy_selection_toggle: String,
     /// Toggle the diagram pane position (default: "alt+t")
     pub diagram_pane_toggle: String,
+    /// Show/hide the pinned diagram pane (default: "alt+shift+m")
+    pub diagram_pane_visibility_toggle: String,
     /// Toggle typing scroll lock (default: "alt+s")
     pub typing_scroll_lock_toggle: String,
-    /// Cycle inline diff display mode (default: "alt+g")
+    /// Cycle inline diff display mode (default: unbound; use /diff)
     pub diff_mode_cycle: String,
+    /// Show the git commit log of the current project (default: "alt+g")
+    pub commit_log: String,
     /// Toggle the info widget (default: "alt+i")
     pub info_widget_toggle: String,
     /// Show/dismiss the session todo list as an inline card in the chat
@@ -1012,6 +1030,9 @@ pub struct KeybindingsConfig {
     /// Open the `/resume` session picker (default: "cmd+b" on macOS, "alt+r"
     /// elsewhere). Set "" to disable.
     pub open_resume: String,
+    /// Start/stop built-in voice input (default: "ctrl+space"). Speech streams
+    /// to Nari and the transcript is sent as a prompt. Set "" to disable.
+    pub voice_input: String,
     /// Session picker Enter action: "current-terminal" (default) or "new-terminal".
     /// Ctrl+Enter performs the alternate action.
     pub session_picker_enter: SessionPickerResumeAction,
@@ -1036,6 +1057,8 @@ impl Default for KeybindingsConfig {
             fallback_switch: get("fallback_switch", "ctrl+y"),
             effort_increase: get("effort_increase", "alt+right"),
             effort_decrease: get("effort_decrease", "alt+left"),
+            speed_increase: get("speed_increase", "alt+up"),
+            speed_decrease: get("speed_decrease", "alt+down"),
             centered_toggle: get("centered_toggle", "alt+c"),
             scroll_prompt_up: get("scroll_prompt_up", "ctrl+["),
             scroll_prompt_down: get("scroll_prompt_down", "ctrl+]"),
@@ -1050,8 +1073,10 @@ impl Default for KeybindingsConfig {
             side_panel_toggle: get("side_panel_toggle", "alt+m"),
             copy_selection_toggle: get("copy_selection_toggle", "alt+y"),
             diagram_pane_toggle: get("diagram_pane_toggle", "alt+t"),
+            diagram_pane_visibility_toggle: get("diagram_pane_visibility_toggle", "alt+shift+m"),
             typing_scroll_lock_toggle: get("typing_scroll_lock_toggle", "alt+s"),
-            diff_mode_cycle: get("diff_mode_cycle", "alt+g"),
+            diff_mode_cycle: get("diff_mode_cycle", ""),
+            commit_log: get("commit_log", "alt+g"),
             info_widget_toggle: get("info_widget_toggle", "alt+i"),
             todo_card_toggle: get("todo_card_toggle", "alt+x"),
             swarm_panel_focus: get("swarm_panel_focus", "alt+n"),
@@ -1064,6 +1089,7 @@ impl Default for KeybindingsConfig {
                     "alt+r"
                 },
             ),
+            voice_input: get("voice_input", "ctrl+space"),
             session_picker_enter: SessionPickerResumeAction::CurrentTerminal,
         }
     }
@@ -1106,20 +1132,26 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
+    /// Opt in to automatic todo quality reviews (weak-point digests, confidence,
+    /// spike, ownership, long-session). Requires auto-poke. Default: false.
+    pub todo_gate_digest: bool,
+    /// Show hypothetical disabled-gate findings in todo completion reports (default: false).
+    /// Display only: does not enable gates or follow-up turns.
+    pub todo_gate_diagnostics: bool,
     /// Inject timestamps into user messages and tool results sent to the model (default: true)
     pub message_timestamps: bool,
     /// Persist auto-recalled memory injections into normal session history instead of sending
     /// them as request-only ephemeral suffix messages (default: false)
     pub persist_memory_injections: bool,
-    /// Surface an in-chat system message whenever a request misses the KV cache
-    /// for a harness-caused (avoidable) reason: the system prompt, tool set, or
-    /// message prefix changed without the conversation legitimately growing.
-    /// These should essentially never happen, so the notice acts as a loud alarm
-    /// that something in the harness silently invalidated the prefix cache
-    /// (default: true).
+    /// In-chat notice for each meaningful KV cache miss (low/zero reads, route,
+    /// expiry, harness prefix changes). First fills and missing telemetry are not
+    /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
-    /// Update channel: "stable" (releases only) or "main" (latest commits)
+    /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
+    /// Run sessions on the serverless runtime. `None` = never chose (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serverless: Option<bool>,
 }
 
 impl Default for FeatureConfig {
@@ -1130,83 +1162,19 @@ impl Default for FeatureConfig {
             swarm: true,
             mermaid: true,
             auto_poke: true,
+            todo_gate_digest: false,
+            todo_gate_diagnostics: false,
             message_timestamps: true,
             persist_memory_injections: false,
             kv_cache_miss_notices: true,
             update_channel: UpdateChannel::default(),
+            serverless: None,
         }
     }
 }
 
-/// Search engine used by the websearch tool.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum WebSearchEngine {
-    /// DuckDuckGo HTML search, no API key required.
-    #[default]
-    Duckduckgo,
-    /// Bing search. Uses the Bing API when configured, otherwise Bing HTML search.
-    Bing,
-    /// SearXNG metasearch instance (JSON API). Requires `searxng_url` (or the
-    /// `JCODE_SEARXNG_URL` env var) to point at a SearXNG instance. Useful on
-    /// hosts where DuckDuckGo/Bing block the request via TLS fingerprinting.
-    Searxng,
-}
-
-impl WebSearchEngine {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Duckduckgo => "duckduckgo",
-            Self::Bing => "bing",
-            Self::Searxng => "searxng",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "duckduckgo" | "ddg" => Some(Self::Duckduckgo),
-            "bing" => Some(Self::Bing),
-            "searxng" | "searx" => Some(Self::Searxng),
-            _ => None,
-        }
-    }
-}
-
-/// Configuration for the websearch tool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WebSearchConfig {
-    /// Preferred engine when the tool input does not specify one.
-    pub engine: WebSearchEngine,
-    /// Keyless HTML engines to try after the preferred engine fails.
-    pub fallback_engines: Vec<WebSearchEngine>,
-    /// Optional Bing API key for primary Bing searches. Fallback Bing uses keyless HTML search.
-    pub bing_api_key: Option<String>,
-    /// Environment variable containing the Bing API key.
-    pub bing_api_key_env: String,
-    /// Bing market, e.g. "en-US" or "zh-CN".
-    pub bing_market: String,
-    /// Base URL of a SearXNG instance (e.g. "https://searx.example.org"), used
-    /// by the `searxng` engine. When empty, the `searxng_url_env` variable is
-    /// consulted instead.
-    pub searxng_url: Option<String>,
-    /// Environment variable containing the SearXNG base URL.
-    pub searxng_url_env: String,
-}
-
-impl Default for WebSearchConfig {
-    fn default() -> Self {
-        Self {
-            engine: WebSearchEngine::Duckduckgo,
-            fallback_engines: vec![WebSearchEngine::Bing],
-            bing_api_key: None,
-            bing_api_key_env: "JCODE_BING_API_KEY".to_string(),
-            bing_market: "en-US".to_string(),
-            searxng_url: None,
-            searxng_url_env: "JCODE_SEARXNG_URL".to_string(),
-        }
-    }
-}
+mod web_search;
+pub use web_search::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -1219,9 +1187,11 @@ pub struct ProviderConfig {
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
     pub anthropic_reasoning_effort: Option<String>,
+    /// Request one-hour Anthropic prompt caching instead of five minutes.
+    pub anthropic_cache_ttl_1h: bool,
     /// OpenAI transport mode (auto|websocket|https)
     pub openai_transport: Option<String>,
-    /// OpenAI service tier override (priority|flex)
+    /// OpenAI service tier override (priority|ultrafast|flex|off). Ultrafast is opt-in.
     pub openai_service_tier: Option<String>,
     /// OpenAI native compaction mode: "auto", "explicit", or "off".
     pub openai_native_compaction_mode: String,
@@ -1231,18 +1201,52 @@ pub struct ProviderConfig {
     pub preserve_reasoning_context: bool,
     /// How to handle cross-provider failover when the same input would be resent elsewhere.
     pub cross_provider_failover: CrossProviderFailoverMode,
+    /// Skip the cross-provider countdown for definitive exhausted usage only.
+    /// Manual cross-provider failover still disables automatic switching.
+    pub exhausted_usage_immediate_failover: bool,
+    /// Prefer bounded same-account retries for recoverable Anthropic rate limits
+    /// before rotating to another account. Long reset delays still yield.
+    pub anthropic_retry_recoverable_rate_limits: bool,
     /// Whether jcode should automatically try another account on the same provider
     /// before falling back to a different provider.
     pub same_provider_account_failover: bool,
+    /// Automatically redeem an earned OpenAI banked reset when weekly OAuth
+    /// usage is exhausted. Never purchases credits. Enabled by default.
+    pub openai_auto_banked_reset: bool,
+    /// Automatically redeem earned Anthropic Fable resets for exhausted weekly
+    /// OAuth usage. Never purchases credits. Disabled by default.
+    pub anthropic_auto_fable_reset: bool,
+    /// Preserve earned resets while the account pool router has another ready route.
+    /// Applies to both OpenAI and Anthropic automatic resets. Default: true.
+    pub auto_reset_only_when_no_routes: bool,
+    /// When set, only eligible routes with priority below this tier precede a reset.
+    /// Overrides auto_reset_only_when_no_routes.
+    pub auto_reset_before_priority: Option<u32>,
     /// Copilot premium request mode: "normal", "one", or "zero"
     /// "zero" means all requests are free (no premium requests consumed)
     pub copilot_premium: Option<String>,
+    /// Pin the `gemini` provider to Code Assist OAuth even when a Gemini
+    /// Developer API key (`gemini.env` / `GEMINI_API_KEY`) is present. Without
+    /// this an API key silently wins and every turn bills per token on the
+    /// key's project. `JCODE_GEMINI_FORCE_OAUTH` overrides this value.
+    pub gemini_force_oauth: bool,
+    /// Google Cloud project for Gemini Code Assist OAuth. Workspace accounts
+    /// require one; without it every turn fails with "requires setting
+    /// GOOGLE_CLOUD_PROJECT". `GOOGLE_CLOUD_PROJECT` (or its legacy `_ID`
+    /// alias) overrides this value. Config values are never exported to env.
+    pub gemini_project: Option<String>,
     /// When set (non-empty), /model only lists routes from these providers.
     /// Entries match provider labels ("openai", "anthropic", "copilot",
     /// "openrouter", ...), api methods ("claude-oauth",
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
+    /// A session-local `.jcode.toml` may override this picker-only filter.
+    /// See docs/PROJECT_MODEL_PICKER.md. This is not provider authorization.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
+    /// reported as not configured even when credentials exist on disk, so it
+    /// never appears in the account list, `/model`, or automatic failover.
+    pub hidden_providers: Vec<String>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1254,6 +1258,12 @@ pub struct ProviderConfig {
     /// Maximum exponential-backoff delay between transient-error retries.
     /// Default: 30 seconds. Overridable via `JCODE_RETRY_BACKOFF_CAP_SECS`.
     pub retry_backoff_cap_secs: u64,
+    /// Request-body compression policy: "auto" (compress only when the
+    /// measured uplink makes it faster), "always", or "off". Applies only to
+    /// endpoints verified to accept it: gzip (Anthropic, ChatGPT HTTPS), zstd
+    /// (OpenAI API), and WebSocket permessage-deflate (Responses sockets).
+    /// Overridable via `JCODE_REQUEST_COMPRESSION`.
+    pub request_compression: String,
 }
 
 impl Default for ProviderConfig {
@@ -1262,19 +1272,30 @@ impl Default for ProviderConfig {
             default_model: None,
             default_provider: None,
             openai_reasoning_effort: Some("low".to_string()),
-            anthropic_reasoning_effort: None,
+            anthropic_reasoning_effort: Some("low".to_string()),
+            anthropic_cache_ttl_1h: true,
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),
             openai_native_compaction_mode: "auto".to_string(),
             openai_native_compaction_threshold_tokens: 200_000,
             preserve_reasoning_context: true,
             cross_provider_failover: CrossProviderFailoverMode::Countdown,
+            exhausted_usage_immediate_failover: true,
+            anthropic_retry_recoverable_rate_limits: true,
             same_provider_account_failover: true,
+            openai_auto_banked_reset: true,
+            anthropic_auto_fable_reset: false,
+            auto_reset_only_when_no_routes: true,
+            auto_reset_before_priority: None,
             copilot_premium: None,
+            gemini_force_oauth: false,
+            gemini_project: None,
             model_picker_providers: None,
+            hidden_providers: Vec::new(),
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,
+            request_compression: "auto".to_string(),
         }
     }
 }
@@ -1489,29 +1510,6 @@ impl Default for GatewayConfig {
     }
 }
 
-/// Power-management configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PowerConfig {
-    /// Prevent automatic system sleep while any jcode session is actively
-    /// streaming/processing. Linux also asks logind to block lid-switch suspend.
-    /// Windows cannot override a user-initiated lid close or power-button action;
-    /// those remain controlled by the active Windows power plan. The display is
-    /// still allowed to sleep. Default: true.
-    ///
-    /// Honored by the shared `jcode serve` daemon. The `JCODE_DISABLE_POWER_INHIBIT`
-    /// environment variable forces this off regardless of the config value.
-    pub prevent_sleep_while_streaming: bool,
-}
-
-impl Default for PowerConfig {
-    fn default() -> Self {
-        Self {
-            prevent_sleep_while_streaming: true,
-        }
-    }
-}
-
 /// A single global launch hotkey: a chord plus the directory it opens jcode in.
 ///
 /// `dir` is usually an absolute path, but a few sentinels keep dynamic targets
@@ -1559,32 +1557,34 @@ pub struct LaunchHotkeysConfig {
 }
 
 #[cfg(test)]
-mod reasoning_display_defaults_tests {
+#[path = "reasoning_display_defaults_tests.rs"]
+mod reasoning_display_defaults_tests;
+
+#[cfg(test)]
+mod exhausted_usage_failover_tests {
     use super::*;
 
     #[test]
-    fn explicit_reasoning_display_is_distinguishable_from_the_legacy_fallback() {
-        // Front-ends (the desktop) apply their own default only when the user
-        // has not chosen one, so this flag must not be true just because
-        // `show_thinking` happens to be set.
-        let mut display = DisplayConfig {
-            reasoning_display: None,
-            show_thinking: true,
-            ..DisplayConfig::default()
-        };
-        assert!(!display.has_explicit_reasoning_display());
-        assert_eq!(display.reasoning_display(), ReasoningDisplayMode::Full);
-
-        display.set_reasoning_display(ReasoningDisplayMode::Current);
-        assert!(display.has_explicit_reasoning_display());
-        assert_eq!(display.reasoning_display(), ReasoningDisplayMode::Current);
-        assert!(
-            display.show_thinking,
-            "any active display mode must keep reasoning requested from the provider"
+    fn exhaustion_immediate_defaults_on_and_is_independent_of_manual_mode() {
+        let defaults: ProviderConfig = serde_json::from_str("{}").unwrap();
+        assert!(defaults.exhausted_usage_immediate_failover);
+        assert!(defaults.anthropic_retry_recoverable_rate_limits);
+        let rotate: ProviderConfig =
+            serde_json::from_str(r#"{"anthropic_retry_recoverable_rate_limits":false}"#).unwrap();
+        assert!(!rotate.anthropic_retry_recoverable_rate_limits);
+        let countdown: ProviderConfig =
+            serde_json::from_str(r#"{"exhausted_usage_immediate_failover":false}"#).unwrap();
+        assert!(!countdown.exhausted_usage_immediate_failover);
+        assert_eq!(
+            countdown.cross_provider_failover,
+            CrossProviderFailoverMode::Countdown
         );
-
-        display.set_reasoning_display(ReasoningDisplayMode::Off);
-        assert!(display.has_explicit_reasoning_display());
-        assert!(!display.show_thinking);
+        let manual: ProviderConfig =
+            serde_json::from_str(r#"{"cross_provider_failover":"manual"}"#).unwrap();
+        assert!(manual.exhausted_usage_immediate_failover);
+        assert_eq!(
+            manual.cross_provider_failover,
+            CrossProviderFailoverMode::Manual
+        );
     }
 }
