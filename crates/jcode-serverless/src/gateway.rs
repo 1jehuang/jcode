@@ -402,6 +402,9 @@ impl ServerlessGateway {
         };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
+        if !cfg!(test) {
+            initial_metrics.session_usage.start_release_refresh();
+        }
         initial_metrics.idle = idle.clone();
         initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
@@ -539,11 +542,11 @@ async fn handle_request(
     let mut env_name_header: Option<String> = None;
     let mut capabilities_header: Option<String> = None;
     let mut version_header = None;
+    let mut os_header = None;
+    let mut saw_client_os = false;
     let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
     let mut content_length: usize = 0;
-    let mut os_header = None;
-    let mut saw_client_os = false;
     let mut header_count: usize = 0;
     loop {
         let mut line = String::new();
@@ -1186,10 +1189,10 @@ async fn handle_request(
                 &body,
                 turn_id_header.as_deref(),
                 version_header.as_deref(),
+                os_header,
                 handlers.turn_executor,
                 metrics,
             )
-                os_header,
             .await;
         }
         let session_id = rest;

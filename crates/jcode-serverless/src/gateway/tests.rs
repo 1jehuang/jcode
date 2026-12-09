@@ -462,10 +462,11 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         status.session_usage,
         vec![SessionUsageSnapshot {
             last_prompt: Some("2".into()),
+            stable_version_at_use: None,
             runtime_version: Some(jcode_build_meta::semver().to_owned()),
             plan_title: Some("A plan".into()),
-            client_version: Some("v1.2.3-dev+abc".into()),
             client_os: Some("windows".into()),
+            client_version: Some("v1.2.3-dev+abc".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),
             provider: Some("anthropic".into()),

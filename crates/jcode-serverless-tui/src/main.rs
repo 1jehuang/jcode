@@ -325,6 +325,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             api_cost_usd: Some(0.083),
             last_prompt: Some("Run the tests".into()),
             client_version: Some("1.5.0-dev".into()),
+            client_os: Some("linux".into()),
+            stable_version_at_use: Some("1.2.1".into()),
             runtime_version: Some("v1.2.1".into()),
             plan_title: Some("Test suite".into()),
         }],

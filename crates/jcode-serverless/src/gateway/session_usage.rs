@@ -1,6 +1,7 @@
 //! Completed-turn telemetry. Only the executor can supply usage. The compact
 //! records live outside tenant storage and status never parses transcript bodies.
 mod backfill;
+mod stable_release;
 use super::valid_session_id;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,11 +31,14 @@ pub struct SessionUsageSnapshot {
     /// Self-reported by the latest accepted turn. Absent for legacy clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Self-reported submitting client OS, never inferred from the gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
+    /// Latest fresh official release observed at submission, never inferred later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_version_at_use: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_title: Option<String>,
     /// Provider route from the latest completion or historical checkpoint. Not a resolved model.
@@ -67,6 +71,7 @@ struct Record {
 }
 
 pub(super) struct UsageRecords {
+    releases: stable_release::Cache,
     dir: PathBuf,
     rows: BTreeMap<(String, String), Record>,
 }
@@ -127,7 +132,14 @@ impl UsageRecords {
                 }
             }
         }
-        Self { dir, rows }
+        Self {
+            dir,
+            rows,
+            releases: Default::default(),
+        }
+    }
+    pub(super) fn start_release_refresh(&self) {
+        self.releases.start();
     }
     pub(super) fn snapshot(&self, authenticated_admin: bool) -> Vec<SessionUsageSnapshot> {
         self.rows
@@ -148,6 +160,7 @@ impl UsageRecords {
         session: &str,
         prompt: &str,
         client_version: Option<&str>,
+        client_os: Option<&str>,
         plan_title: Option<&str>,
     ) {
         let key = (tenant.to_owned(), session.to_owned());
@@ -158,9 +171,10 @@ impl UsageRecords {
                 session_id: session.into(),
                 last_prompt: None,
                 runtime_version: None,
+                stable_version_at_use: None,
                 plan_title: None,
                 client_version: None,
-        client_os: Option<&str>,
+                client_os: None,
                 provider: None,
                 model: None,
                 tokens: None,
@@ -170,11 +184,12 @@ impl UsageRecords {
             },
         });
         record.row.last_prompt = preview(prompt, 160);
+        record.row.stable_version_at_use = self.releases.known(std::time::Instant::now());
         record.row.runtime_version = Some(jcode_build_meta::semver().to_owned());
         record.row.plan_title = plan_title.and_then(|s| preview(s, 256));
+        record.row.client_os = client_os.map(str::to_owned);
         record.row.client_version = client_version.map(str::to_owned);
         self.store(key, record);
-                client_os: None,
     }
     pub(super) fn record(&mut self, turn: CompletedTurn) {
         if !valid_session_id(&turn.tenant) || !valid_session_id(&turn.session) {
@@ -187,7 +202,6 @@ impl UsageRecords {
             Some(p) if p.count == Some(0) && turn.count == 1 => {
                 (Some(0), Some(0), Some(0), Some(0.0))
             }
-        record.row.client_os = client_os.map(str::to_owned);
             Some(p) if p.count.and_then(|n| n.checked_add(1)) == Some(turn.count) => (
                 p.row.tokens,
                 p.row.input_tokens,
@@ -198,8 +212,10 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let row = SessionUsageSnapshot {
+            stable_version_at_use: previous.and_then(|p| p.row.stable_version_at_use.clone()),
             runtime_version: previous.and_then(|p| p.row.runtime_version.clone()),
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
+            client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
@@ -215,7 +231,6 @@ impl UsageRecords {
                 .zip(usage.and_then(|u| u.api_cost_usd).filter(|n| *n >= 0.0))
                 .map(|(a, b)| a + b)
                 .filter(|n| n.is_finite()),
-            client_os: previous.and_then(|p| p.row.client_os.clone()),
         };
         let record = Record {
             count: Some(turn.count),
@@ -249,6 +264,7 @@ mod tests {
         assert_eq!((legacy.input_tokens, legacy.output_tokens), (None, None));
         assert_eq!(legacy.last_prompt, None);
         assert_eq!(legacy.client_version, None);
+        assert_eq!(legacy.client_os, None);
         assert_eq!((legacy.plan_title, legacy.runtime_version), (None, None));
         let dir = tempfile::tempdir().unwrap();
         let mut records = UsageRecords::load(dir.path());
@@ -257,6 +273,7 @@ mod tests {
             "s",
             "  one\n\r\t\u{202e}\u{2069}two\u{2028}three\x1b ",
             Some("1.2.3"),
+            Some("macos"),
             Some(&format!("  {}\n😀", "字".repeat(85))),
         );
         records.submitted(
@@ -270,8 +287,8 @@ mod tests {
         let rows = UsageRecords::load(dir.path()).snapshot(true);
         assert_eq!(rows[0].last_prompt.as_deref(), Some("one two three"));
         assert_eq!(rows[0].tokens, None);
+        assert_eq!(rows[0].client_os.as_deref(), Some("macos"));
         assert_eq!(rows[0].plan_title, Some("字".repeat(85)));
-        assert_eq!(legacy.client_os, None);
         assert_eq!(
             rows[0].runtime_version,
             Some(jcode_build_meta::semver().to_owned())
@@ -280,7 +297,6 @@ mod tests {
         assert_eq!(rows[0].client_version.as_deref(), Some("1.2.3"));
         assert_eq!(rows[1].client_version, None);
         assert_eq!(rows[1].last_prompt, Some("字".repeat(53)));
-            Some("macos"),
         records.submitted("a", "s", "\u{200f}\n", None, None, None);
         assert_eq!(
             UsageRecords::load(dir.path()).snapshot(true)[0].client_os,
@@ -291,7 +307,6 @@ mod tests {
             None
         );
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
-        assert_eq!(rows[0].client_os.as_deref(), Some("macos"));
         assert_eq!(records.snapshot(true)[0].plan_title, None);
     }
     #[test]
