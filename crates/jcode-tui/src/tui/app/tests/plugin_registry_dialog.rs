@@ -316,3 +316,51 @@ fn plugin_registry_dialog_actual_paste_populates_only_marketplace_source() {
         assert_eq!(app.input, "preserved composer chat text");
     });
 }
+
+#[test]
+fn plugin_registry_dialog_relative_marketplace_uses_session_directory() {
+    for source in [
+        "./catalog with spaces 界",
+        "catalog with spaces 界/.claude-plugin/marketplace.json",
+        "../market",
+    ] {
+        fixture(|market, manager, project| {
+            let cwd = std::env::current_dir().unwrap();
+            let catalog = project.join("catalog with spaces 界");
+            if source != "../market" {
+                std::fs::rename(market, &catalog).unwrap();
+            }
+            assert!(!cwd.join(source).exists());
+            let expected = project.join(source).canonicalize().unwrap();
+            let mut app = create_test_app();
+            app.is_remote = false;
+            app.session.working_dir = Some(project.to_string_lossy().into());
+            assert!(app.handle_plugin_command("/plugin marketplaces"));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !app.refresh_tasks_dialog() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            app.input = "preserved composer".into();
+            app.handle_paste(source.into());
+            app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !app.refresh_tasks_dialog() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let rows = manager.list_marketplaces().unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "session-relative source {source} was not added"
+            );
+            assert_eq!(rows[0].name, "fixture");
+            assert_eq!(std::path::PathBuf::from(&rows[0].source), expected);
+            assert_eq!(app.input, "preserved composer");
+            assert_eq!(std::env::current_dir().unwrap(), cwd);
+        });
+    }
+}

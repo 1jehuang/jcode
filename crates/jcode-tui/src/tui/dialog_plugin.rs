@@ -7,7 +7,7 @@ use super::*;
 use crate::plugin::{PluginManager, PluginScope};
 use crate::tui::plugin_command::PluginCommand;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 
 #[derive(Default, Clone)]
@@ -54,7 +54,7 @@ impl PluginState {
                     Err(error) => next.errors.push(format!("{error:#}")),
                     Ok(manager) => {
                         if !args.is_empty() {
-                            match execute(&manager, &args) {
+                            match execute(&manager, &args, &directory) {
                                 Ok(()) => {
                                     next.message = format!(
                                         "Completed {}. Plugin registry saved.",
@@ -129,13 +129,30 @@ fn collect<T: serde::Serialize>(
     }
 }
 
-fn execute(manager: &PluginManager, args: &[String]) -> anyhow::Result<()> {
+fn execute(manager: &PluginManager, args: &[String], directory: &Path) -> anyhow::Result<()> {
     let operation = args.first().map(String::as_str).unwrap_or("");
     if operation == "marketplace" {
         let target = args.get(2).map(String::as_str).unwrap_or("");
         match args.get(1).map(String::as_str) {
             Some("list") => {}
             Some("add") => {
+                let path = Path::new(target);
+                let local = directory.join(path);
+                let remote = ["https://", "ssh://", "git@"]
+                    .into_iter()
+                    .any(|prefix| target.starts_with(prefix));
+                let explicit = path.is_absolute()
+                    || matches!(
+                        path.components().next(),
+                        Some(Component::CurDir | Component::ParentDir)
+                    );
+                let target = if !remote && (explicit || local.exists()) {
+                    local.to_str().ok_or_else(|| {
+                        anyhow::anyhow!("Local marketplace path is not valid UTF-8")
+                    })?
+                } else {
+                    target
+                };
                 manager.add_marketplace(target)?;
             }
             Some("remove") => manager.remove_marketplace(target)?,
@@ -291,6 +308,11 @@ impl Dialog {
             }
             Some(ItemAction::Plugin(args)) => {
                 if let Some(plugin) = &mut self.plugin {
+                    if plugin.snapshot.busy {
+                        self.status = Some("Plugin registry is busy; wait and retry.".into());
+                        return;
+                    }
+                    self.status = None;
                     plugin.start(args);
                 }
                 self.stack.truncate(1);

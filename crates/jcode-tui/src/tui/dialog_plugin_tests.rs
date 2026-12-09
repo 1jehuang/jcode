@@ -84,6 +84,44 @@ fn plugin_dialog_uninstall_defaults_to_cancel_and_busy_actions_are_disabled() {
 }
 
 #[test]
+fn plugin_dialog_marketplace_entry_survives_busy_worker() {
+    let project = tempfile::tempdir().unwrap();
+    let mut dialog = populated();
+    let (tx, rx) = mpsc::channel();
+    let state = dialog.plugin.as_mut().unwrap();
+    state.directory = project.path().join("missing");
+    state.snapshot.busy = true;
+    state.pending = Some(rx);
+    let mut completed = state.snapshot.clone();
+    completed.busy = false;
+    dialog.run(Some(ItemAction::Open(Route::PluginAddMarketplace)));
+    let source = "./catalog with spaces 界";
+    assert!(dialog.paste_plugin_source(source));
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        dialog.stack.last().unwrap().route,
+        Route::PluginAddMarketplace
+    );
+    assert_eq!(dialog.stack.last().unwrap().filter, source);
+    assert!(dialog.status.as_deref().is_some_and(|s| s.contains("busy")));
+    assert!(dialog.plugin.as_ref().unwrap().pending.is_some());
+
+    tx.send(completed).unwrap();
+    assert!(dialog.refresh_plugin());
+    assert_eq!(dialog.stack.last().unwrap().filter, source);
+    dialog.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(dialog.stack.len(), 1);
+    assert!(dialog.status.is_none());
+    assert!(dialog.plugin.as_ref().unwrap().snapshot.busy);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !dialog.refresh_plugin() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!dialog.plugin.as_ref().unwrap().snapshot.errors.is_empty());
+}
+
+#[test]
 fn plugin_dialog_worker_failure_is_terminal_and_visible() {
     let dir = tempfile::tempdir().unwrap();
     let mut dialog = Dialog::plugins(
