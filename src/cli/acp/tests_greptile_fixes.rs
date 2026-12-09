@@ -391,9 +391,11 @@ fn session_list_cwd_filter_skips_indexed_sessions_in_snapshot_scan() {
         .to_str()
         .expect("utf-8 other dir")
         .to_string();
-    // Both sessions are persisted and indexed. A snapshot whose parse would
-    // fail (invalid JSON) proves the scan never opened it: before the fix
-    // the cwd-skipped other-project session was reread from disk.
+    // Both sessions are persisted and indexed. The other-project snapshot is
+    // rewritten as valid JSON whose header claims the matching cwd: if the
+    // scan ever rereads it, the lying header surfaces as a phantom session in
+    // the results. This keeps the test discriminating: reverting the indexed
+    // skip makes the phantom appear and fails the assertions below.
     super::tests::save_session_with_working_dir("session_list_scan_match", None, &working_dir);
     std::thread::sleep(std::time::Duration::from_millis(10));
     super::tests::save_session_with_working_dir("session_list_scan_other", None, &other_dir);
@@ -402,8 +404,18 @@ fn session_list_cwd_filter_skips_indexed_sessions_in_snapshot_scan() {
         .join("sessions")
         .join("session_list_scan_other.json");
     let journal_path = crate::session::session_journal_path_from_snapshot(&snapshot_path);
-    std::fs::write(&snapshot_path, b"{ not valid json").expect("poison snapshot");
-    std::fs::write(&journal_path, b"{ not valid json either").expect("poison journal");
+    let lying_snapshot = serde_json::json!({
+        "id": "session_list_scan_other",
+        "working_dir": working_dir,
+        "title": "stale snapshot header claims the other project's cwd",
+        "messages": [],
+    });
+    std::fs::write(
+        &snapshot_path,
+        serde_json::to_vec(&lying_snapshot).expect("json"),
+    )
+    .expect("rewrite snapshot with lying header");
+    std::fs::write(&journal_path, b"{ not valid json").expect("poison journal");
 
     let result = session_list::session_list_result(&json!({ "cwd": working_dir }))
         .expect("session/list result");
@@ -445,7 +457,108 @@ fn session_list_cwd_filter_skips_indexed_sessions_in_snapshot_scan() {
     assert_eq!(
         ids,
         vec!["session_list_scan_match", "session_list_scan_unindexed"],
-        "unindexed snapshot for the matching dir must be found; the poisoned \
-         other-project snapshot must never be parsed"
+        "unindexed snapshot for the matching dir must be found; the indexed \
+         other-project session must never be rescanned, so its lying snapshot \
+         header cannot surface a phantom session"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn memory_injected_notices_client_forwards_notice_without_deferring() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session =
+        DaemonSession::new("session".into(), reader, writer, 1).configure_mapper_for_tests(true);
+    let (_, mut peer_writer) = peer.into_split();
+
+    // Another client can run a turn on this session while the ACP client
+    // idles; with notices the mapper emits a legal notice, which must not
+    // queue behind this client's next prompt.
+    let memory = ServerEvent::MemoryInjected {
+        count: 2,
+        prompt: "p".into(),
+        display_prompt: None,
+        prompt_chars: 40,
+        computed_age_ms: 10,
+        entries: None,
+    };
+    let mut json = serde_json::to_string(&turn_envelope(memory)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    let mut forwarded = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event() {
+            assert!(
+                !session.event_carries_history(&event),
+                "notices-capable memory injections are legal notices, not history"
+            );
+            forwarded = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        forwarded,
+        "memory injection must be forwarded, not deferred"
+    );
+    assert!(
+        session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "nothing may queue behind the next prompt"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn memory_injected_no_notices_client_defers_as_history() {
+    let (client, peer) = crate::transport::stream_pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = DaemonSession::new("session".into(), reader, writer, 1);
+    let (_, mut peer_writer) = peer.into_split();
+
+    // Without notices the same event degrades to an agent message chunk,
+    // which is conversation-shaped and must wait for the next prompt.
+    let memory = ServerEvent::MemoryInjected {
+        count: 2,
+        prompt: "p".into(),
+        display_prompt: None,
+        prompt_chars: 40,
+        computed_age_ms: 10,
+        entries: None,
+    };
+    let mut json = serde_json::to_string(&turn_envelope(memory)).unwrap();
+    json.push('\n');
+    peer_writer.write_all(json.as_bytes()).await.unwrap();
+
+    let mut deferred_seen = false;
+    for _ in 0..50 {
+        if let Some(event) = session.try_read_event()
+            && session.event_carries_history(&event)
+        {
+            session
+                .deferred_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event);
+        }
+        if !session
+            .deferred_history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+        {
+            deferred_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        deferred_seen,
+        "clients without notices get memory injections as text, so they defer"
     );
 }
