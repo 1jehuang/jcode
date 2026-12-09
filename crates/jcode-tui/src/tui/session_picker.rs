@@ -148,7 +148,7 @@ fn normalize_dir(dir: &str) -> String {
 }
 
 fn dir_is_home(dir: &str) -> bool {
-    dirs::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
+    jcode_env::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
 }
 
 /// Shared `.git` directory of the repository containing `dir`, resolving
@@ -815,7 +815,7 @@ impl SessionPicker {
         self.preview_fingerprints.get_mut().clear();
         self.hidden_test_count = hidden_test_count;
         self.loading_message = None;
-        self.transcript_search = Default::default();
+        self.transcript_search.restart_for_refreshed_list();
         // Invalidate the cached search pass so the rebuild re-evaluates matches
         // against the new data instead of stale session refs.
         self.cached_search_query.clear();
@@ -2097,7 +2097,7 @@ impl SessionPicker {
         });
         match dir {
             Some(dir) => {
-                let shown = match dirs::home_dir().map(|h| h.display().to_string()) {
+                let shown = match jcode_env::home_dir().map(|h| h.display().to_string()) {
                     Some(home) if dir == home => "~ (home)".to_string(),
                     Some(home) => match dir.strip_prefix(&home) {
                         Some(rest) if rest.starts_with('/') => format!("~{rest}"),

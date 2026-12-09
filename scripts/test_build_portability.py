@@ -40,6 +40,9 @@ class BuildPortabilityTests(unittest.TestCase):
             JCODE_SCCACHE="off", JCODE_BUILD_JOBS="2", JCODE_FAST_LINKER="system",
             JCODE_RUST_ACTION_LOG_PATH=str(self.root / "actions.jsonl"),
             JCODE_CARGO_GATE_PATH=str(self.root / "gate.lock"),
+            CARGO_INCREMENTAL="0",
+            JCODE_HOME=str(self.root / "jcode-home"),
+            JCODE_RUNTIME_DIR=str(self.root / "runtime"), JCODE_TEST_SESSION="1",
             LC_ALL="C",
         )
         self.script("cargo", 'printf "%s\\n" "${RUSTC_WRAPPER-UNSET}" > "$PROBE_WRAPPER"\n'
