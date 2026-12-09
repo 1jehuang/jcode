@@ -1,7 +1,9 @@
 use super::BackgroundTaskManager;
-use crate::bus::BackgroundTaskStatus;
+use crate::background::{TaskResult, TaskStatusFile};
+use crate::bus::{BackgroundTaskStatus, Bus, BusEvent};
 use anyhow::Result;
 use tempfile::tempdir;
+use tokio::time::Duration;
 
 #[test]
 fn adopted_task_status_writer_replaces_open_reader() -> Result<()> {
@@ -265,7 +267,7 @@ fn explicit_cancel_waits_for_initial_publication_before_finishing_status() -> Re
 async fn cancellation_preserves_finished_result_while_output_is_being_read() -> Result<()> {
     use crate::background::TaskResult;
     use crate::bus::{Bus, BusEvent};
-    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, time::Duration};
+    use std::{io::Write, time::Duration};
 
     for result in [
         TaskResult::completed(Some(0)),
@@ -284,11 +286,14 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
                 true,
                 true,
                 |output| async move {
-                    let path = CString::new(output.as_os_str().as_bytes())?;
-                    // SAFETY: the owned temporary path is NUL-terminated and mode is private.
-                    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
+                    anyhow::ensure!(
+                        jcode_env::command("mkfifo")
+                            .args(["-m", "600"])
+                            .arg(output)
+                            .status()?
+                            .success(),
+                        "mkfifo fixture failed"
+                    );
                     let _ = ready_tx.send(());
                     Ok(result)
                 },
@@ -514,4 +519,174 @@ fn cancelled_status_read_still_delivers_detached_completion() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
+}
+
+#[tokio::test]
+async fn adopted_task_completion_replaces_status_without_mutating_an_open_reader() -> Result<()> {
+    use std::io::Read;
+
+    for adopted in [false, true] {
+        let tmp = tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+        let mut events = Bus::global().subscribe();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let info = if adopted {
+            let handle = tokio::spawn(async move {
+                finish_rx.await?;
+                Ok(jcode_tool_types::ToolOutput::new("done"))
+            });
+            manager.adopt("bash", "status-reader", handle).await
+        } else {
+            manager
+                .spawn("bash", "status-reader", |_| async move {
+                    finish_rx.await?;
+                    Ok(TaskResult::completed(Some(0)))
+                })
+                .await
+        };
+
+        // Hold a reader open across completion, without relying on disk timing.
+        let mut reader = std::fs::File::open(&info.status_file)?;
+        finish_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                    && event.task_id == info.task_id
+                {
+                    break;
+                }
+            }
+        })
+        .await?;
+
+        let mut snapshot = String::new();
+        reader.read_to_string(&mut snapshot)?;
+        let prior: TaskStatusFile = serde_json::from_str(&snapshot)?;
+        assert_eq!(prior.status, BackgroundTaskStatus::Running);
+        assert_eq!(
+            manager.status(&info.task_id).await.unwrap().status,
+            BackgroundTaskStatus::Completed
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn status_writes_buffer_bytes_and_name_temps_for_cleanup() -> Result<()> {
+    struct InspectTemporary<'a>(&'a std::path::Path);
+    impl serde::Serialize for InspectTemporary<'_> {
+        fn serialize<S: serde::Serializer>(
+            &self,
+            serializer: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
+            let result = serde::Serialize::serialize("buffered snapshot", serializer)?;
+            let entries: Vec<_> = std::fs::read_dir(self.0).unwrap().collect();
+            assert_eq!(entries.len(), 1);
+            let temporary = entries[0].as_ref().unwrap();
+            assert_eq!(temporary.path().extension().unwrap(), "tmp");
+            assert_eq!(temporary.metadata().unwrap().len(), 0);
+            Ok(result)
+        }
+    }
+
+    let tmp = tempdir()?;
+    let path = tmp.path().join("task.status.json");
+    BackgroundTaskManager::persist_status_file(&path, &InspectTemporary(tmp.path()))?;
+    assert_eq!(std::fs::read_to_string(&path)?, "\"buffered snapshot\"");
+    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_cancel_grace_keeps_other_sessions_responsive_and_rechecks_status() -> Result<()> {
+    use crate::background::{TaskResult, TaskStatusFile};
+    use std::{os::unix::process::CommandExt, process::Stdio, time::Duration};
+
+    for outcome in ["cancelled", "completed", "replacement"] {
+        let tmp = tempdir()?;
+        let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+        let ready = tmp.path().join("ready");
+        let terminated = tmp.path().join("term");
+        let mut command = jcode_env::command("/bin/sh");
+        command
+            .args(["-c", "trap 'printf term > \"$1\"' TERM; printf ready > \"$2\"; while :; do read -r line || :; done", "cancel-test"])
+            .args([&terminated, &ready])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn()?;
+        let result: Result<()> = async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !ready.exists() {
+                anyhow::ensure!(std::time::Instant::now() < deadline, "private child did not start");
+                tokio::task::yield_now().await;
+            }
+            let info = manager.reserve_task_info();
+            let running: TaskStatusFile = serde_json::from_value(serde_json::json!({
+                "task_id": info.task_id, "tool_name": "bash", "session_id": "detached-cancel",
+                "status": BackgroundTaskStatus::Running, "started_at": chrono::Utc::now().to_rfc3339(),
+                "detached": true, "pid": child.id().unwrap(), "notify": false, "wake": false,
+            }))?;
+            BackgroundTaskManager::persist_status_file(&info.status_file, &running)?;
+            let other = manager.spawn_with_notify("bash", None, "other-session", false, false, |_| async {
+                std::future::pending::<()>().await;
+                Ok(TaskResult::completed(Some(0)))
+            }).await;
+            let mut cancellation = Box::pin(manager.cancel_with_grace(&info.task_id, Duration::from_secs(30)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !terminated.exists() {
+                anyhow::ensure!(futures::poll!(&mut cancellation).is_pending(), "cancellation skipped grace");
+                anyhow::ensure!(std::time::Instant::now() < deadline, "private child did not receive TERM");
+                tokio::task::yield_now().await;
+            }
+            let responsive = tokio::time::timeout(Duration::from_secs(1), async {
+                anyhow::ensure!(manager.status(&other.task_id).await.is_some(), "other session status missing");
+                anyhow::ensure!(manager.update_delivery(&info.task_id, true, true).await?.is_some(), "delivery update refused");
+                let registered = manager.spawn_with_notify("bash", None, "new-session", false, false, |_| async {
+                    std::future::pending::<()>().await;
+                    Ok(TaskResult::completed(Some(0)))
+                }).await;
+                anyhow::ensure!(manager.cancel(&registered.task_id).await?, "new task did not register");
+                Ok::<_, anyhow::Error>(())
+            }).await;
+            anyhow::ensure!(responsive.is_ok(), "detached grace blocked another session's status/registration");
+            responsive??;
+            let mut latest = manager.status(&info.task_id).await.unwrap();
+            if outcome == "completed" {
+                latest.status = BackgroundTaskStatus::Completed;
+                latest.exit_code = Some(0);
+                latest.completed_at = Some(chrono::Utc::now().to_rfc3339());
+            } else if outcome == "replacement" {
+                latest.owner_instance = Some("replacement-owner".into());
+            }
+            let guard = std::sync::Arc::new(manager.progress_updates.clone().lock_owned().await);
+            BackgroundTaskManager::write_status_file(&info.status_file, &latest, Some(guard)).await;
+            let before = std::fs::read(&info.status_file)?;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let cancelled = cancellation.await?;
+            tokio::time::resume();
+            let after: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+            if outcome == "cancelled" {
+                anyhow::ensure!(cancelled && after.status == BackgroundTaskStatus::Failed, "running task was not cancelled");
+                anyhow::ensure!(after.notify && after.wake, "cancellation overwrote delivery changes during grace");
+            } else {
+                anyhow::ensure!(!cancelled, "cancellation claimed a finished or replaced task");
+                anyhow::ensure!(std::fs::read(&info.status_file)? == before, "cancellation overwrote a newer result or owner");
+                anyhow::ensure!(child.try_wait()?.is_none(), "cancellation killed a finished or replaced task's process");
+            }
+            anyhow::ensure!(manager.cancel(&other.task_id).await?, "other live task could not finish");
+            Ok(())
+        }.await;
+        if child.try_wait()?.is_none() {
+            child.kill().await?;
+        }
+        child.wait().await?;
+        result?;
+    }
+    Ok(())
 }

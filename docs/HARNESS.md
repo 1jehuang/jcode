@@ -1,5 +1,21 @@
 # Harness details
 
+## Turn outcome and stdio cleanup
+
+A bridge advertising `turn_outcome` includes `success` in `turn_done`. Natural
+completion emits `true`. An abnormal stop emits `false` and `stop_reason` (the
+same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
+their earlier `turn_stopped` and `error` events rather than assuming success.
+Losing the transport is not a successful completion.
+
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using
@@ -121,6 +137,21 @@ TypeScript SDK: `await client.setContextCap(sessionId, 600_000)`.
 Both return the effective budget. Live `token_usage` events also carry an optional
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
+
+### Reading bridge usage events
+
+`token_usage` is a snapshot of the latest **provider request**, not a delta or a
+running turn total. One turn can make several requests as it uses tools. Replace
+live counters rather than summing events: providers may revise their counts while
+streaming. Older daemons may also repeat the last snapshot at completion.
+
+By default v1 uses numeric `input` and `output` on `token_usage`, whereas
+`tool_done.output` is text. Dispatch on `ev` before decoding event-specific
+fields. Raw JSON clients that need distinct field names can send
+`"named_token_usage":true` in `hello`. If `hello_ok.capabilities` includes
+`named_token_usage`, usage frames use `input_tokens` and `output_tokens`
+**instead of** `input` and `output`. Tool events remain unchanged. With an
+older bridge, fall back to decoding by `ev`.
 
 ## Token optimization
 
@@ -247,3 +278,5 @@ A hill-climbable task has a concrete objective and a repeatable way to measure p
 Jcode's todo assessments record the feedback loop, its coverage, how directly it tests the requested outcome, and the evidence for stopping. This distinguishes an implementation change from a validated user workflow.
 
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
+
+Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).

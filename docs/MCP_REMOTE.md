@@ -3,6 +3,21 @@
 Jcode connects to local stdio servers, Streamable HTTP servers, and legacy
 HTTP+SSE servers. Existing stdio configurations continue to work.
 
+## Tool discovery
+
+To keep individual MCP tool definitions out of provider requests, set this in
+`~/.jcode/config.toml`:
+
+```toml
+[tools]
+mcp_tools = "on-demand"
+```
+
+The model finds tools with `mcp action=search` and invokes them with
+`mcp action=call`, even on providers that support native deferred definitions.
+This applies to local and remote servers. Omit the setting to keep the default
+`auto` behavior, or use `--mcp-tools on-demand` for a single session.
+
 ## Configuration
 
 Add remote servers to `~/.jcode/mcp.json` or a project `.mcp.json`:
@@ -153,3 +168,13 @@ Shutdown closes pending requests and stops the connection's owned workers.
 Use HTTPS for authenticated remote servers. Loopback HTTP is available for
 local development and integration tests. OAuth endpoint discovery and callback
 validation enforce secure URLs, resource binding, PKCE, and state validation.
+
+### Waiting for discovery from the harness API
+
+When the handshake advertises `mcp_ready`, listen for that session's
+`mcp_ready` event after `attached` before querying `list_tools` for its initial
+live inventory. Register the listener before sending the attach request: an
+empty configuration can complete in the same batch as the reply. `tool_count`
+counts discovered MCP tools, not necessarily tools permitted in this session.
+`failed_servers` lists enabled servers whose discovery failed. Readiness means
+startup attempts have settled, not that every server connected successfully.

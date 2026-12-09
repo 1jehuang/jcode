@@ -51,6 +51,15 @@
 curl -fsSL https://jcode.sh/install | bash
 ```
 
+**Windows:** Open PowerShell (not Git Bash) and run:
+
+```powershell
+irm https://jcode.sh/install.ps1 | iex
+jcode
+```
+
+The installer picks x64 or ARM64 automatically. You can use your existing terminal. See [Windows setup and troubleshooting](docs/WINDOWS.md) if `jcode` is not found.
+
 Want to switch to prereleases (Linux x86_64) and live-update running sessions? Run:
 
 ```bash

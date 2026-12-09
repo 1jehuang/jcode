@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::{session, storage};
@@ -51,6 +51,7 @@ pub(super) fn fork(
     child.replace_messages(parent.messages.clone());
     child.compaction = parent.compaction.clone();
     child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.provider_key = parent.provider_key.clone();
@@ -89,7 +90,7 @@ pub(super) fn fork(
 
 fn target() -> super::Target {
     super::Target {
-        transport: match std::env::var("JCODE_CLOUD_TRANSPORT") {
+        transport: match jcode_env::var("JCODE_CLOUD_TRANSPORT") {
             Ok(value) => Some(value).filter(|v| !v.trim().is_empty()),
             Err(std::env::VarError::NotPresent) => None,
             Err(std::env::VarError::NotUnicode(_)) => {
@@ -389,7 +390,7 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
             .mode(0o600)
             .open(directory.join("run.log"))?;
         log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        let mut command = Command::new("/bin/sh");
+        let mut command = jcode_env::command("/bin/sh");
         command
             .arg("-c")
             .arg(SUPERVISOR)
@@ -405,24 +406,19 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
             command.current_dir(cwd);
         }
         // Duplicate above the reserved destinations first to avoid descriptor overlap.
-        let duplicate = |file: &File| -> Result<File> {
-            use std::os::fd::FromRawFd;
-            let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 64) };
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-            Ok(unsafe { File::from_raw_fd(fd) })
-        };
+        let duplicate =
+            |file: &File| -> Result<File> { Ok(jcode_sys::dup_cloexec_at_least(file, 64)?) };
         let migration_fd = duplicate(&migration[0])?;
         let owner_fd = duplicate(&owner)?;
         let mfd = migration_fd.as_raw_fd();
         let ofd = owner_fd.as_raw_fd();
+        // SAFETY: the hook only calls async-signal-safe jcode_sys wrappers on
+        // descriptors the parent keeps open until spawn returns.
         unsafe {
             command.pre_exec(move || {
-                if libc::setsid() == -1 || libc::dup2(mfd, 8) == -1 || libc::dup2(ofd, 9) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
+                jcode_sys::setsid()?;
+                jcode_sys::dup2_raw(mfd, 8)?;
+                jcode_sys::dup2_raw(ofd, 9)
             });
         }
         let child = command.spawn().context("launch detached cloud turn")?;
@@ -511,7 +507,7 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let exit = dir.path().join("exit status");
         let prompt = "$(touch should-not-exist); 'quoted'\nnext line";
-        let out = Command::new("/bin/sh")
+        let out = jcode_env::command("/bin/sh")
             .arg("-c")
             .arg(SUPERVISOR)
             .arg("fixture")
