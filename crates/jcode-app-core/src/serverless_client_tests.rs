@@ -181,45 +181,66 @@ async fn submitted_turn_reports_running_client_version() {
     assert_eq!(server.await.unwrap(), [jcode_build_meta::semver()]);
 }
 
-#[tokio::test]
-async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
+async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0; 4096];
-        loop {
-            let n = socket.read(&mut buffer).await.unwrap();
-            assert!(n > 0);
-            request.extend_from_slice(&buffer[..n]);
-            if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&request[..header_end]);
-                let length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap();
-                if request.len() >= header_end + 4 + length {
-                    break;
+    let server =
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    if request.len() >= header_end + 4 + length {
+                        break;
+                    }
                 }
             }
-        }
-        let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
-        socket.write_all(format!(
-            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            socket.write_all(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ).as_bytes()).await.unwrap();
-    });
+        });
     let error = send_turn(&url, "s-legacy", "test-grant", "anthropic", "hello")
         .await
         .unwrap_err()
         .to_string();
     server.await.unwrap();
+    error
+}
+
+#[tokio::test]
+async fn only_missing_vault_conflict_invalidates_cached_grant() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let cache = grant_cache_path().unwrap();
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, "cached grant fixture").unwrap();
+    mock_gateway_turn_error("409 Conflict", "session busy").await;
+    assert!(cache.exists());
+    let error = mock_gateway_turn_error("409 Conflict", "turn execution or persistence failed: selected serverless account is not in the uploaded vault").await;
+    assert!(error.contains("restart `jcode --serverless`"));
+    assert!(!cache.exists());
+}
+
+#[tokio::test]
+async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
+    let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
+    let error = mock_gateway_turn_error("502 Bad Gateway", body).await;
     assert!(
         error.starts_with("turn failed (429 Too Many Requests):"),
         "{error}"

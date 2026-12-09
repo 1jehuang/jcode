@@ -1122,7 +1122,8 @@ async fn send_turn_detailed(
         }
         let status = effective_turn_failure_status(status, &body);
         let missing_account = status == reqwest::StatusCode::CONFLICT
-            && body.trim() == "turn execution or persistence failed: selected serverless account is not in the uploaded vault";
+            && body.trim()
+                == "turn execution or persistence failed: selected serverless account is not in the uploaded vault";
         let notice = usage_notice::from_response(status, &body);
         if missing_account || notice.is_some() {
             // A valid grant does not guarantee the tenant still has the same
@@ -1137,7 +1138,9 @@ async fn send_turn_detailed(
             }
         }
         if missing_account {
-            anyhow::bail!("The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault.");
+            anyhow::bail!(
+                "The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault."
+            );
         }
         if let Some(notice) = notice {
             anyhow::bail!("{notice}");
