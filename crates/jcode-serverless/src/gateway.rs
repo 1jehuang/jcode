@@ -136,6 +136,10 @@ fn client_version(value: &str) -> Option<&str> {
     .then_some(value)
 }
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
+/// Set by a client that has no turn of its own in flight for the session, so
+/// any turn the gateway still runs for it is orphaned (e.g. the client's local
+/// server reloaded mid-turn) and may be cancelled in favor of this one.
+pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
@@ -593,6 +597,7 @@ async fn handle_request(
     let mut saw_client_os = false;
     let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
+    let mut supersede_stale_turn = false;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -671,6 +676,8 @@ async fn handle_request(
                 }
             } else if key == TURN_ID_HEADER {
                 turn_id_header = Some(val.to_string());
+            } else if key == SUPERSEDE_STALE_TURN_HEADER {
+                supersede_stale_turn = val == "1";
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -1357,6 +1364,7 @@ async fn handle_request(
                 version_header.as_deref(),
                 os_header,
                 handlers.turn_executor,
+                supersede_stale_turn,
                 metrics,
             )
             .await;

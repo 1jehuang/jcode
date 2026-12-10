@@ -110,6 +110,35 @@ impl TurnCancellations {
         })
     }
 
+    /// Register a turn, first cancelling any turn already active for the
+    /// session. Used when the submitting client knows the existing turn is
+    /// orphaned (its local server restarted, so nobody awaits its response).
+    /// Waits briefly for the stale turn to unwind before registering.
+    pub(super) async fn register_superseding(
+        self: &Arc<Self>,
+        tenant: &str,
+        session: &str,
+        token: &str,
+    ) -> Result<ActiveTurn> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match self.register(tenant, session, token) {
+                Ok(active) => return Ok(active),
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+            {
+                let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+                for ((t, s, _), (signal, _)) in &state.active {
+                    if t == tenant && s == session {
+                        signal.send_replace(true);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub(super) fn progress(
         &self,
         tenant: &str,
@@ -208,6 +237,23 @@ mod tests {
         assert!(registry.progress("b", "s", "t").is_none());
         drop(active);
         assert!(registry.progress("a", "s", "t").is_none());
+    }
+
+    #[tokio::test]
+    async fn superseding_register_cancels_stale_turn_and_takes_over() {
+        let registry = Arc::new(TurnCancellations::default());
+        let mut stale = registry.register("a", "s", "old").unwrap();
+        assert!(registry.register("a", "s", "new").is_err());
+        let unwind = tokio::spawn(async move {
+            stale.signal.wait_for(|cancelled| *cancelled).await.unwrap();
+            drop(stale);
+        });
+        let next = registry
+            .register_superseding("a", "s", "new")
+            .await
+            .unwrap();
+        unwind.await.unwrap();
+        assert!(!*next.signal.borrow());
     }
 
     #[test]

@@ -188,6 +188,7 @@ async fn live_turn(
             None,
             None,
             executor,
+            false,
             task_metrics,
         )
         .await

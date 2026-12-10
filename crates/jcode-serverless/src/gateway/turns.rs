@@ -212,6 +212,7 @@ pub(super) async fn handle_live_turn(
     client_version: Option<&str>,
     client_os: Option<&str>,
     executor: Option<TurnExecutor>,
+    supersede_stale: bool,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let errors = TurnErrorSink {
@@ -240,8 +241,16 @@ pub(super) async fn handle_live_turn(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
+    let (tenant_key, token) = (ctx.tenant_id.as_key(), turn_id.unwrap_or(""));
+    let registered = if supersede_stale {
+        cancellations
+            .register_superseding(tenant_key, session_id, token)
+            .await
+    } else {
+        cancellations.register(tenant_key, session_id, token)
+    };
     let mut active =
-        match cancellations.register(ctx.tenant_id.as_key(), session_id, turn_id.unwrap_or("")) {
+        match registered {
             Ok(active) => active,
             Err(_) => {
                 return errors

@@ -1089,6 +1089,52 @@ pub async fn exchange_grant_with_routing(
         .context("invalid JSON from /v1/auth/exchange")
 }
 
+/// Per-process count of hosted turns in flight, keyed by session.
+mod in_flight {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn map() -> &'static Mutex<HashMap<String, usize>> {
+        static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    pub(super) struct Guard(String);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = map.get_mut(&self.0) {
+                *count -= 1;
+                if *count == 0 {
+                    map.remove(&self.0);
+                }
+            }
+        }
+    }
+
+    /// Returns the guard and whether this is the only in-flight turn.
+    pub(super) fn enter(session_id: &str) -> (Guard, bool) {
+        let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
+        let count = map.entry(session_id.to_string()).or_default();
+        *count += 1;
+        (Guard(session_id.to_string()), *count == 1)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn only_sole_in_flight_turn_may_supersede() {
+            let (first, sole) = super::enter("in-flight-test");
+            assert!(sole);
+            let (_second, sole) = super::enter("in-flight-test");
+            assert!(!sole);
+            drop(first);
+            drop(_second);
+            assert!(super::enter("in-flight-test").1);
+        }
+    }
+}
+
 /// Execute a single turn on `POST /v1/sessions/<session_id>/turn`.
 pub async fn send_turn(
     gateway_url: &str,
@@ -1212,9 +1258,18 @@ async fn send_turn_detailed(
             .any(|signal| signal.is_set()),
         "turn cancelled before remote submission"
     );
+    // If this process has no other turn in flight for the session, any turn
+    // the gateway still runs for it is orphaned (our server reloaded while it
+    // ran and nobody awaits it), so let the gateway supersede it instead of
+    // rejecting the resumed turn with 409.
+    let (_in_flight, supersede_stale) = in_flight::enter(session_id);
     let request = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
+        .header(
+            jcode_serverless::gateway::SUPERSEDE_STALE_TURN_HEADER,
+            if supersede_stale { "1" } else { "0" },
+        )
         .header("x-jcode-client-os", std::env::consts::OS)
         .header("x-jcode-client-version", jcode_build_meta::semver())
         .header(GRANT_HEADER, grant)
