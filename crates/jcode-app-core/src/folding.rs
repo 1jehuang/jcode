@@ -130,10 +130,11 @@ fn should_ship(cleaned: &str, reduced: &str) -> bool {
 fn count_secret_shaped_lines(text: &str) -> usize {
     let mut count = 0;
     for line in text.lines() {
-        if let Some((key, value)) = parse_shaped_pair(line) {
-            if is_secret_key(key) && value.chars().count() >= 12 {
-                count += 1;
-            }
+        if let Some((key, value)) = parse_shaped_pair(line)
+            && is_secret_key(key)
+            && value.chars().count() >= 12
+        {
+            count += 1;
         }
     }
     count
@@ -145,9 +146,7 @@ fn parse_shaped_pair(line: &str) -> Option<(&str, &str)> {
     if let Some((key, value)) = line.split_once('=') {
         return Some((key.trim(), value.trim().trim_matches('"')));
     }
-    let Some((key, value)) = line.split_once(':') else {
-        return None;
-    };
+    let (key, value) = line.split_once(':')?;
     let key = key.trim().trim_start_matches('"').trim_end_matches('"');
     let value = value.trim().trim_start_matches('"').trim_end_matches('"');
     Some((key, value))
@@ -444,7 +443,7 @@ mod tests {
     }
 
     fn rep_line(count: usize) -> String {
-        format!("WARN connection refused on port 5432, retrying\n").repeat(count)
+        "WARN connection refused on port 5432, retrying\n".repeat(count)
     }
 
     #[test]
