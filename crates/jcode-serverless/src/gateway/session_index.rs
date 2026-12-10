@@ -147,7 +147,7 @@ pub fn saved_sessions(root: &Path) -> Vec<SavedSessionSummary> {
         }
     }
     cache.retain(|p, _| seen.contains(p));
-    out.sort_by(|a, b| b.updated_at_unix_s.cmp(&a.updated_at_unix_s));
+    out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_unix_s));
     out
 }
 

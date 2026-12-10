@@ -719,10 +719,10 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
             // then retry once; never run on the runtime host instead.
             match wait_for_env(session_id, None, REQUIRED_WORKER_RECONNECT_WAIT).await {
                 EnvWaitOutcome::Online(_) => client_for_once(session_id).await,
-                EnvWaitOutcome::TimedOut => Err(error.context(format!(
+                EnvWaitOutcome::TimedOut => Err(error.context(
                     "the execution environment for this session is offline, so the call was not run. \
-                     Use the `env` tool with action=wait to block until it reconnects."
-                ))),
+                     Use the `env` tool with action=wait to block until it reconnects.",
+                )),
             }
         }
         other => other,

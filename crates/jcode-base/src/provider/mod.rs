@@ -87,20 +87,16 @@ pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,
 };
 
-/// Process-wide handle to the live agent provider.
-///
-/// The memory sidecar ([`crate::sidecar::Sidecar`]) needs to make small,
-/// cheap model calls (rerank / relevance / extraction). It has dedicated fast
-/// paths for OpenAI (codex-spark) and Claude (haiku) OAuth, but jcode also runs
-/// on Copilot, Antigravity, Gemini, Cursor, Bedrock, and OpenRouter. For those
-/// providers there is no standalone sidecar HTTP client, so the sidecar falls
-/// back to *this* handle and dispatches through the already-working
-/// [`Provider::complete_simple`] path. `Server::new` registers the active
-/// provider here at startup.
+/// Process-wide handle to the live agent provider, registered by `Server::new`
+/// so the memory sidecar can dispatch small model calls via
+/// [`Provider::complete_simple`] on providers without a sidecar HTTP client.
 static ACTIVE_PROVIDER: RwLock<Option<Arc<dyn Provider>>> = RwLock::new(None);
 
 /// Pick the newest usable Bedrock flagship from `routes`, if it should replace
 /// the placeholder default. Pure so it can be tested without AWS.
+///
+/// Only the placeholder is ever replaced, and only by a strictly newer
+/// frontier release; older or unparseable candidates keep the current model.
 fn bedrock_promoted_default(current: &str, routes: &[ModelRoute]) -> Option<String> {
     if current != bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL {
         return None;
@@ -110,13 +106,17 @@ fn bedrock_promoted_default(current: &str, routes: &[ModelRoute]) -> Option<Stri
         .filter(|route| route.available)
         .map(|route| route.model.as_str())
         .collect();
-    crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
-        .filter(|best| best != current)
+    let best = crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
+        .filter(|best| best != current)?;
+    if crate::auth::lifecycle::frontier_version_le(current, &best) {
+        return None;
+    }
+    Some(best)
 }
 
 fn promote_bedrock_placeholder_default(bedrock: &bedrock::BedrockProvider) {
-    // The hardcoded known list has unverified availability (newer Claude ids
-    // often need an inference profile), so only promote from a real catalog.
+    // The hardcoded known list has unverified availability, so only promote
+    // from a real catalog.
     if !bedrock.has_catalog() {
         return;
     }
@@ -133,18 +133,16 @@ pub(crate) fn new_bedrock_provider() -> bedrock::BedrockProvider {
     provider
 }
 
-/// Register the live agent provider so background helpers (memory sidecar) can
-/// reach whatever provider the user is actually running on. Safe to call more
-/// than once; the most recent registration wins.
+/// Register the live agent provider so background helpers (memory sidecar)
+/// can reach it; the most recent registration wins.
 pub fn set_active_provider(provider: Arc<dyn Provider>) {
     *ACTIVE_PROVIDER
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
 }
 
-/// Fetch the registered active provider, if any. Returns a forked handle so the
-/// caller gets an independent provider instance (per the [`Provider::fork`]
-/// contract) that will not interfere with the main agent's model selection.
+/// Forked handle to the registered active provider, if any; independent per
+/// [`Provider::fork`] so it will not disturb the main agent's model selection.
 pub fn active_provider_fork() -> Option<Arc<dyn Provider>> {
     ACTIVE_PROVIDER
         .read()
@@ -153,29 +151,25 @@ pub fn active_provider_fork() -> Option<Arc<dyn Provider>> {
         .map(|p| p.fork())
 }
 
-/// Provider-agnostic streaming idle-timeout budgets. See
-/// [`stream_timeout`] for the base budget and the reasoning-effort scaling that
-/// keeps long silent thinks from looking like dead connections (issue #434).
+/// Provider-agnostic streaming idle-timeout budgets; see [`stream_timeout`]
+/// for the base budget and reasoning-effort scaling (issue #434).
 pub use stream_timeout::{
     MAX_STREAM_IDLE_TIMEOUT_MULTIPLIER, max_stream_idle_timeout, stream_idle_timeout,
     stream_idle_timeout_for_effort, stream_idle_timeout_multiplier_for_effort,
 };
 
-/// Effective `[provider] request_compression` policy. Unknown values fall back
-/// to `Auto` (the shipped default) rather than silently disabling.
+/// Effective `[provider] request_compression` policy; unknown values fall back
+/// to the shipped `Auto` default.
 pub fn request_compression_mode() -> jcode_provider_core::request_compression::CompressionMode {
     use jcode_provider_core::request_compression::CompressionMode;
     CompressionMode::parse(&crate::config::config().provider.request_compression)
         .unwrap_or(CompressionMode::Auto)
 }
 
-/// Whether reasoning deltas should be persisted in session history for later
-/// provider context reconstruction.
-///
-/// Display is controlled separately by `display.show_thinking`. Persist only
-/// when a provider request builder can safely send the stored block back in
-/// the provider-native shape. Anthropic is included only because we preserve
-/// its thinking signatures in `ContentBlock::AnthropicThinking`.
+/// Whether reasoning deltas are persisted in session history for later provider
+/// context reconstruction. Display is controlled separately by
+/// `display.show_thinking`; Anthropic is included only because we preserve its
+/// thinking signatures in `ContentBlock::AnthropicThinking`.
 pub fn stores_reasoning_content_for_context(provider_name: &str) -> bool {
     if !crate::config::config().provider.preserve_reasoning_context {
         return false;
@@ -3029,39 +3023,54 @@ mod bedrock_placeholder_default_tests {
         }
     }
 
+    /// The newest usable Claude in the catalog wins.
     #[test]
     fn bedrock_placeholder_promotes_to_newest_usable_claude() {
         let routes = vec![
             route(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, true),
+            route("anthropic.claude-opus-6-20270101-v1:0", true),
             route("anthropic.claude-sonnet-4-20250514-v1:0", true),
-            route("us.anthropic.claude-opus-6-v1", true),
             route("amazon.nova-pro-v1:0", true),
         ];
         assert_eq!(
             bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes)
                 .as_deref(),
-            Some("us.anthropic.claude-opus-6-v1")
+            Some("anthropic.claude-opus-6-20270101-v1:0")
         );
     }
 
+    /// The placeholder is the shipped flagship; only-older catalogs never demote it.
+    #[test]
+    fn bedrock_placeholder_never_demotes_to_older_catalog_release() {
+        let routes = vec![
+            route(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, true),
+            route("anthropic.claude-sonnet-4-20250514-v1:0", true),
+            route("us.anthropic.claude-opus-4-6-v1", true),
+            route("amazon.nova-pro-v1:0", true),
+        ];
+        assert_eq!(
+            bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes),
+            None
+        );
+    }
+
+    /// Newer-but-unusable routes are skipped, next newest wins.
     #[test]
     fn bedrock_placeholder_skips_unusable_routes() {
-        // A newer Opus that needs a missing inference profile is unavailable
-        // and must not become the default.
+        // A newer Opus needing a missing profile is unusable and skipped.
         let routes = vec![
-            route("anthropic.claude-opus-5-20260101-v1:0", false),
-            route("anthropic.claude-sonnet-4-20250514-v1:0", true),
+            route("anthropic.claude-opus-6-20270101-v1:0", false),
+            route("anthropic.claude-opus-5-6-20260101-v1:0", true),
         ];
         assert_eq!(
             bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes)
                 .as_deref(),
-            Some("anthropic.claude-sonnet-4-20250514-v1:0")
+            Some("anthropic.claude-opus-5-6-20260101-v1:0")
         );
     }
 
-    /// End to end through the real construction path: a cached Bedrock catalog
-    /// on disk must make a freshly built provider start on the newest Claude
-    /// flagship instead of the 2024 placeholder; with no catalog it stays put.
+    /// End to end: a cached catalog promotes a strictly newer Claude release,
+    /// never an older one; no catalog or only-older keeps the shipped flagship.
     #[test]
     fn new_bedrock_provider_starts_on_newest_cached_flagship() {
         let _guard = crate::storage::lock_test_env();
@@ -3083,13 +3092,27 @@ mod bedrock_placeholder_default_tests {
         assert_eq!(
             fresh.model(),
             bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL,
-            "no catalog: keep placeholder rather than guess from the known list"
+            "no catalog: keep the shipped flagship rather than guess from the known list"
         );
 
         let cache = crate::storage::app_config_dir()
             .expect("config dir")
             .join("bedrock_models_cache.json");
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "models": ["anthropic.claude-3-5-sonnet-20241022-v2:0", "amazon.nova-pro-v1:0"],
+                "inference_profiles": [],
+                "region": null,
+                "fetched_at_rfc3339": "2026-10-01T00:00:00Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let older_only = new_bedrock_provider().model();
+
         std::fs::write(
             &cache,
             serde_json::json!({
@@ -3097,6 +3120,22 @@ mod bedrock_placeholder_default_tests {
                     "anthropic.claude-3-5-sonnet-20241022-v2:0",
                     "anthropic.claude-sonnet-4-20250514-v1:0",
                     "anthropic.claude-opus-6-v1:0",
+                ],
+                "inference_profiles": [],
+                "region": null,
+                "fetched_at_rfc3339": "2026-10-01T00:00:00Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let upgraded = new_bedrock_provider().model();
+
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "models": [
+                    "anthropic.claude-3-5-sonnet-20241022-v2:0",
+                    "anthropic.claude-opus-6-20270101-v1:0",
                 ],
                 "inference_profiles": [],
                 "region": null,
@@ -3119,7 +3158,19 @@ mod bedrock_placeholder_default_tests {
                 None => crate::env::remove_var(key),
             }
         }
-        assert_eq!(promoted, "anthropic.claude-opus-6-v1:0");
+        assert_eq!(
+            older_only,
+            bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL,
+            "only-older catalog must not demote the shipped flagship"
+        );
+        assert_eq!(
+            upgraded, "anthropic.claude-opus-6-v1:0",
+            "catalog flagship strictly newer than the shipped default promotes"
+        );
+        assert_eq!(
+            promoted, "anthropic.claude-opus-6-20270101-v1:0",
+            "a newer catalog release still upgrades the default"
+        );
         assert_eq!(pinned, "anthropic.claude-3-5-haiku-20241022-v1:0");
     }
 

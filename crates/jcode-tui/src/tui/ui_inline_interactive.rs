@@ -602,7 +602,7 @@ pub(super) fn model_suggestion_lines(
     lines
 }
 
-pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
+pub(crate) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     let picker = match app.inline_interactive_state() {
         Some(p) => p,
         None => return,

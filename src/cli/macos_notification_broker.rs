@@ -163,13 +163,15 @@ mod platform {
                 _ => {}
             }
         });
-        unsafe {
-            let timer =
-                NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block);
-            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-            // The run loop owns the timer, whose block owns the center.
-            std::mem::forget(timer);
-        }
+        // SAFETY: timer creation on the main run loop; the block owns the center.
+        let timer = unsafe {
+            NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block)
+        };
+        // SAFETY: scheduling the timer on the current run loop.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        // The run loop owns the timer, whose block owns the center.
+        // SAFETY: intentional leak; the timer must outlive this scope.
+        std::mem::forget(timer);
     }
 
     fn recover_interrupted_submissions() {
@@ -275,7 +277,9 @@ mod platform {
             NSDictionary::<NSString, NSString>::from_slices(&[&*metadata_key], &[&*metadata_value]);
         // SAFETY: NSString is a property-list type accepted by UserNotifications,
         // and both key and value remain retained by the immutable dictionary.
-        unsafe { content.setUserInfo(metadata.cast_unchecked()) };
+        let metadata_dict = unsafe { metadata.cast_unchecked() };
+        // SAFETY: the metadata dictionary is an immutable plist value.
+        unsafe { content.setUserInfo(metadata_dict) };
         if let Some(sound) = envelope.sound.as_deref() {
             let sound = UNNotificationSound::soundNamed(&NSString::from_str(sound));
             content.setSound(Some(&sound));
