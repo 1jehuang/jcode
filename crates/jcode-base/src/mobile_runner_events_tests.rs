@@ -19,6 +19,7 @@ async fn fixture() -> (Wakeups, WebSocketStream<TcpStream>) {
         .unwrap();
     let socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -58,6 +59,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .unwrap();
     let mut old_socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -83,6 +85,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .unwrap();
     let mut new_socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -311,7 +314,7 @@ async fn unavailable_endpoint_does_not_hot_loop_and_fallback_remains_live() {
             let (mut stream, _) = listener.accept().await.unwrap();
             count.fetch_add(1, Ordering::SeqCst);
             let mut request = [0; 4096];
-            stream.read(&mut request).await.unwrap();
+            let _read = stream.read(&mut request).await.unwrap();
             stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
         }
     });

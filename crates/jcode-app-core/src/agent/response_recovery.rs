@@ -846,6 +846,7 @@ mod malformed_tool_call_recovery_tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::filter_next)]
     async fn tool_examples_remain_literal_text_in_both_turn_loops() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let examples = [
@@ -886,7 +887,7 @@ mod malformed_tool_call_recovery_tests {
                     .messages
                     .iter()
                     .filter(|m| m.role == Role::Assistant)
-                    .last()
+                    .next_back()
                     .unwrap();
                 assert!(assistant.content.iter().any(
                     |b| matches!(b, ContentBlock::Text { text: stored, .. } if stored == text)

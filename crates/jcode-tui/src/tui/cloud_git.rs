@@ -282,15 +282,11 @@ pub(crate) async fn bounded_output_for(
         result => {
             timing.finish(if result.is_err() { "timeout" } else { "error" });
             #[cfg(unix)]
-            if let Some(pid) = child.id() {
-                // Own process group only, including ProxyCommand descendants.
-                if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
-                    && error.raw_os_error() != Some(libc::ESRCH)
-                {
-                    crate::logging::warn(&format!(
-                        "Failed to stop cloud git process group: {error}"
-                    ));
-                }
+            if let Some(pid) = child.id()
+                && let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn(&format!("Failed to stop cloud git process group: {error}"));
             }
             if let Err(error) = child.kill().await {
                 crate::logging::debug(&format!("Failed to stop cloud git child: {error}"));
@@ -378,6 +374,7 @@ fn probe_wake() -> &'static tokio::sync::Notify {
 /// Each probe spawns a shell and git (plus ssh for the cloud side). A
 /// backgrounded window shows nothing, so it only needs a slow safety refresh;
 /// regaining focus or a repo-mutating tool wakes the workers immediately.
+#[cfg_attr(test, allow(dead_code))]
 fn probe_period() -> Duration {
     // Seed once from the state carried across a client re-exec, so a window
     // that was already in the background keeps the slow period.
@@ -408,6 +405,7 @@ pub(crate) fn refresh_soon() {
 
 /// Sleep until the next SSH probe is due: the focus-dependent period, or an
 /// earlier wake from focus regain or a repo-mutating tool.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) async fn wait_for_next_probe() {
     let _ = tokio::time::timeout(probe_period(), probe_wake().notified()).await;
 }
