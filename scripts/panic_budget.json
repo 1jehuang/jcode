@@ -1,5 +1,5 @@
 {
-  "total": 156,
+  "total": 157,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -10,6 +10,7 @@
     "crates/jcode-app-core/src/tool/browser_fast.rs": 6,
     "crates/jcode-app-core/src/tool/browser_jev.rs": 1,
     "crates/jcode-app-core/src/tool/calendar.rs": 1,
+    "crates/jcode-app-core/src/tool/mcp.rs": 1,
     "crates/jcode-app-core/src/tool/mod.rs": 1,
     "crates/jcode-app-core/src/tool/sdk.rs": 1,
     "crates/jcode-app-core/src/tool/session_search/searchable_text.rs": 2,
