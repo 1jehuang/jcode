@@ -1,5 +1,5 @@
 {
-  "total": 156,
+  "total": 163,
   "tracked_files": {
     "crates/jcode-app-core/examples/serverless_deploy_probe.rs": 1,
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
@@ -28,6 +28,7 @@
     "crates/jcode-provider-core/src/model_names.rs": 1,
     "crates/jcode-provider-cursor-runtime/src/wire.rs": 1,
     "crates/jcode-provider-openai/src/stream.rs": 3,
+    "crates/jcode-provider-openrouter-runtime/src/ollama_context.rs": 7,
     "crates/jcode-render-core/src/math.rs": 4,
     "crates/jcode-render-core/src/preprocess.rs": 2,
     "crates/jcode-render-core/src/reasoning.rs": 1,
@@ -36,7 +37,6 @@
     "crates/jcode-sdk/src/ssh.rs": 8,
     "crates/jcode-sdk/src/structured.rs": 1,
     "crates/jcode-sdk/src/worktrees.rs": 1,
-    "crates/jcode-serverless-tui/src/main.rs": 6,
     "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": 1,
     "crates/jcode-telemetry-core/src/concurrency.rs": 2,
     "crates/jcode-telemetry-core/src/lib.rs": 4,
