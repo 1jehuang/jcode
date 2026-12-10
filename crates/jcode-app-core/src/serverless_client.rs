@@ -412,7 +412,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.allow_account_failover = selection.allow_account_failover;
         context.reasoning_effort = selection.reasoning_effort;
         let grant = match &self.grant_lifecycle {
-            Some(lifecycle) => lifecycle.grant().await?,
+            // The grant is provider-bound; a set_model switch to another
+            // provider must exchange a matching grant for that turn.
+            Some(lifecycle) => lifecycle.grant_for(&selection.provider).await?,
             None => self.grant.clone(),
         };
         // Application affinity is bound by set_session_id. A provider resume token
@@ -517,9 +519,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     *served_account_slot
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = served_account;
-                    let shown = std::mem::take(
-                        &mut *streamed.lock().unwrap_or_else(|e| e.into_inner()),
-                    );
+                    let shown =
+                        std::mem::take(&mut *streamed.lock().unwrap_or_else(|e| e.into_inner()));
                     let rest = if !shown.is_empty() && reply.starts_with(&shown) {
                         reply[shown.len()..].to_string()
                     } else if shown.is_empty() {
@@ -1375,8 +1376,7 @@ async fn read_turn_events(
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;
                 };
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim_start())
-                else {
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim_start()) else {
                     continue;
                 };
                 match event["type"].as_str() {
