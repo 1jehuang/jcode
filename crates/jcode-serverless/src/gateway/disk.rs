@@ -72,7 +72,9 @@ impl DiskCache {
                     }));
                 }) {
                 Ok(_) => self.pending = Some(rx),
-                Err(err) => crate::gateway::oplog::log(format!("gateway disk sampler unavailable: {err}")),
+                Err(err) => {
+                    crate::gateway::oplog::log(format!("gateway disk sampler unavailable: {err}"))
+                }
             }
         }
         self.sample.clone()

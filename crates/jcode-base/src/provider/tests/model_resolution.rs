@@ -67,12 +67,15 @@ fn test_available_models_display_uses_route_models_and_filters_placeholder_rows(
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenAI),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -116,12 +119,15 @@ fn test_cerebras_model_routes_are_profile_scoped_and_unique() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(Some(openrouter)),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::OpenRouter),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: Some(ActiveProvider::OpenRouter),
                 catalog_scope: next_catalog_scope(),
@@ -213,12 +219,15 @@ fn test_direct_chutes_ignores_legacy_openrouter_catalog_cache() {
                     antigravity: RwLock::new(None),
                     gemini: RwLock::new(None),
                     cursor: RwLock::new(None),
+                    cursor_acp: RwLock::new(None),
                     bedrock: RwLock::new(None),
                     openrouter: RwLock::new(Some(openrouter)),
                     openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                     active_openai_compatible_profile: RwLock::new(None),
                     session_id: RwLock::new(None),
+                    working_dir: RwLock::new(None),
                     active: RwLock::new(ActiveProvider::OpenRouter),
+                    active_external: RwLock::new(None),
                     startup_notices: RwLock::new(Vec::new()),
                     initial_provider: Some(ActiveProvider::OpenRouter),
                     catalog_scope: next_catalog_scope(),
@@ -272,12 +281,15 @@ fn test_auth_changed_preserves_existing_direct_profile_session() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(Some(openrouter)),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenRouter),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: Some(ActiveProvider::OpenRouter),
             catalog_scope: next_catalog_scope(),
@@ -333,12 +345,15 @@ fn test_auth_changed_replaces_template_direct_profile_for_new_logins() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(Some(openrouter)),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenRouter),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: Some(ActiveProvider::OpenRouter),
             catalog_scope: next_catalog_scope(),
@@ -386,12 +401,15 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(Some(openrouter)),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenRouter),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -573,12 +591,15 @@ fn test_openrouter_and_compatible_profile_transition_invariants() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(Some(openrouter.clone())),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenRouter),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -646,12 +667,15 @@ fn test_set_model_accepts_bare_openai_openrouter_pin_when_openrouter_available()
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(Some(openrouter)),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::OpenAI),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -687,6 +711,7 @@ fn test_active_compatible_route_treats_claude_like_bare_model_as_provider_local(
                             antigravity: RwLock::new(None),
                             gemini: RwLock::new(None),
                             cursor: RwLock::new(None),
+                            cursor_acp: RwLock::new(None),
                             bedrock: RwLock::new(None),
                             openrouter: RwLock::new(Some(openrouter)),
                             openai_compatible_profiles: RwLock::new(
@@ -694,7 +719,9 @@ fn test_active_compatible_route_treats_claude_like_bare_model_as_provider_local(
                             ),
                             active_openai_compatible_profile: RwLock::new(None),
                             session_id: RwLock::new(None),
+                            working_dir: RwLock::new(None),
                             active: RwLock::new(ActiveProvider::OpenRouter),
+                            active_external: RwLock::new(None),
                             startup_notices: RwLock::new(Vec::new()),
                             initial_provider: Some(ActiveProvider::OpenRouter),
                             catalog_scope: next_catalog_scope(),
@@ -725,12 +752,15 @@ fn test_multi_provider_with_openrouter(openrouter: Arc<dyn Provider>) -> MultiPr
         antigravity: RwLock::new(None),
         gemini: RwLock::new(None),
         cursor: RwLock::new(None),
+        cursor_acp: RwLock::new(None),
         bedrock: RwLock::new(None),
         openrouter: RwLock::new(Some(openrouter)),
         openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
         active_openai_compatible_profile: RwLock::new(None),
         session_id: RwLock::new(None),
+        working_dir: RwLock::new(None),
         active: RwLock::new(ActiveProvider::OpenRouter),
+        active_external: RwLock::new(None),
         startup_notices: RwLock::new(Vec::new()),
         initial_provider: Some(ActiveProvider::OpenRouter),
         catalog_scope: next_catalog_scope(),
@@ -820,6 +850,7 @@ fn test_active_compatible_route_preserves_custom_at_sign_model_ids() {
                             antigravity: RwLock::new(None),
                             gemini: RwLock::new(None),
                             cursor: RwLock::new(None),
+                            cursor_acp: RwLock::new(None),
                             bedrock: RwLock::new(None),
                             openrouter: RwLock::new(Some(openrouter)),
                             openai_compatible_profiles: RwLock::new(
@@ -827,7 +858,9 @@ fn test_active_compatible_route_preserves_custom_at_sign_model_ids() {
                             ),
                             active_openai_compatible_profile: RwLock::new(None),
                             session_id: RwLock::new(None),
+                            working_dir: RwLock::new(None),
                             active: RwLock::new(ActiveProvider::OpenRouter),
+                            active_external: RwLock::new(None),
                             startup_notices: RwLock::new(Vec::new()),
                             initial_provider: Some(ActiveProvider::OpenRouter),
                             catalog_scope: next_catalog_scope(),
@@ -871,6 +904,7 @@ fn test_config_default_provider_openai_compatible_keeps_gpt_model_provider_local
                             antigravity: RwLock::new(None),
                             gemini: RwLock::new(None),
                             cursor: RwLock::new(None),
+                            cursor_acp: RwLock::new(None),
                             bedrock: RwLock::new(None),
                             openrouter: RwLock::new(Some(openrouter)),
                             openai_compatible_profiles: RwLock::new(
@@ -878,7 +912,9 @@ fn test_config_default_provider_openai_compatible_keeps_gpt_model_provider_local
                             ),
                             active_openai_compatible_profile: RwLock::new(None),
                             session_id: RwLock::new(None),
+                            working_dir: RwLock::new(None),
                             active: RwLock::new(ActiveProvider::OpenRouter),
+                            active_external: RwLock::new(None),
                             startup_notices: RwLock::new(Vec::new()),
                             initial_provider: None,
                             catalog_scope: next_catalog_scope(),
@@ -925,6 +961,7 @@ fn test_custom_compatible_model_routes_do_not_request_openrouter_rewrite() {
                             antigravity: RwLock::new(None),
                             gemini: RwLock::new(None),
                             cursor: RwLock::new(None),
+                            cursor_acp: RwLock::new(None),
                             bedrock: RwLock::new(None),
                             openrouter: RwLock::new(Some(openrouter)),
                             openai_compatible_profiles: RwLock::new(
@@ -932,7 +969,9 @@ fn test_custom_compatible_model_routes_do_not_request_openrouter_rewrite() {
                             ),
                             active_openai_compatible_profile: RwLock::new(None),
                             session_id: RwLock::new(None),
+                            working_dir: RwLock::new(None),
                             active: RwLock::new(ActiveProvider::OpenRouter),
+                            active_external: RwLock::new(None),
                             startup_notices: RwLock::new(Vec::new()),
                             initial_provider: Some(ActiveProvider::OpenRouter),
                             catalog_scope: next_catalog_scope(),
@@ -976,12 +1015,15 @@ fn test_configured_direct_compatible_profiles_are_listed_without_openrouter_key(
                     antigravity: RwLock::new(None),
                     gemini: RwLock::new(None),
                     cursor: RwLock::new(None),
+                    cursor_acp: RwLock::new(None),
                     bedrock: RwLock::new(None),
                     openrouter: RwLock::new(None),
                     openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                     active_openai_compatible_profile: RwLock::new(None),
                     session_id: RwLock::new(None),
+                    working_dir: RwLock::new(None),
                     active: RwLock::new(ActiveProvider::OpenAI),
+                    active_external: RwLock::new(None),
                     startup_notices: RwLock::new(Vec::new()),
                     initial_provider: None,
                     catalog_scope: next_catalog_scope(),
@@ -1059,12 +1101,15 @@ input = ["image"]
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1107,12 +1152,15 @@ input = ["image"]
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1143,12 +1191,15 @@ fn test_config_default_provider_deepseek_applies_without_openrouter_key() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(None),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::Claude),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -1178,12 +1229,15 @@ fn test_profile_prefixed_model_switch_reinitializes_direct_compatible_runtime() 
                     antigravity: RwLock::new(None),
                     gemini: RwLock::new(None),
                     cursor: RwLock::new(None),
+                    cursor_acp: RwLock::new(None),
                     bedrock: RwLock::new(None),
                     openrouter: RwLock::new(None),
                     openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                     active_openai_compatible_profile: RwLock::new(None),
                     session_id: RwLock::new(None),
+                    working_dir: RwLock::new(None),
                     active: RwLock::new(ActiveProvider::OpenAI),
+                    active_external: RwLock::new(None),
                     startup_notices: RwLock::new(Vec::new()),
                     initial_provider: None,
                     catalog_scope: next_catalog_scope(),
@@ -1235,12 +1289,15 @@ fn test_openai_auth_mode_prefixed_model_switch_changes_credentials() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenAI),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1305,12 +1362,15 @@ fn test_initial_openai_provider_can_switch_to_anthropic_auth_routes() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenAI),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: Some(ActiveProvider::OpenAI),
             catalog_scope: next_catalog_scope(),
@@ -1381,12 +1441,15 @@ fn test_config_default_provider_anthropic_api_pins_api_credential() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(None),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::Claude),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -1460,12 +1523,15 @@ fn test_config_default_model_with_credential_prefix_applies_model_and_pin() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(None),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::Claude),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -1534,12 +1600,15 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenAI),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1607,12 +1676,15 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1647,12 +1719,15 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::OpenAI),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: None,
             catalog_scope: next_catalog_scope(),
@@ -1681,12 +1756,15 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(Some(openrouter)),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::OpenRouter),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -1716,12 +1794,15 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(None),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(None),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::OpenAI),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: None,
                 catalog_scope: next_catalog_scope(),
@@ -1735,7 +1816,14 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
 
             assert_eq!(
                 provider.available_efforts(),
-                vec!["none", "low", "medium", "high", "max", "swarm"]
+                vec![
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "max",
+                    "swarm"
+                ]
             );
             provider
                 .set_reasoning_effort("max")
@@ -1756,12 +1844,15 @@ fn test_explicit_copilot_prefix_treats_claude_like_model_as_provider_local() {
             antigravity: RwLock::new(None),
             gemini: RwLock::new(None),
             cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
             bedrock: RwLock::new(None),
             openrouter: RwLock::new(None),
             openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(ActiveProvider::Copilot),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: Some(ActiveProvider::Copilot),
             catalog_scope: next_catalog_scope(),
@@ -1791,12 +1882,15 @@ fn test_initial_provider_does_not_block_provider_specific_model_switch() {
                 antigravity: RwLock::new(None),
                 gemini: RwLock::new(None),
                 cursor: RwLock::new(Some(test_cursor_runtime())),
+                cursor_acp: RwLock::new(None),
                 bedrock: RwLock::new(None),
                 openrouter: RwLock::new(Some(openrouter)),
                 openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
                 active_openai_compatible_profile: RwLock::new(None),
                 session_id: RwLock::new(None),
+                working_dir: RwLock::new(None),
                 active: RwLock::new(ActiveProvider::OpenRouter),
+                active_external: RwLock::new(None),
                 startup_notices: RwLock::new(Vec::new()),
                 initial_provider: Some(ActiveProvider::OpenRouter),
                 catalog_scope: next_catalog_scope(),
@@ -2109,115 +2203,69 @@ default_model = "opaque/model@id"
     );
 }
 
-#[test]
-fn runtime_display_name_tracks_active_openai_compatible_profile() {
-    // Regression for issue #329: switching to a direct OpenAI-compatible
-    // profile (NVIDIA NIM) at runtime must surface that profile's display
-    // name, not the fixed "OpenRouter" aggregator label. The machine-facing
-    // `name()` stays "openrouter" because billing/routing logic keys off it.
-    let _lock = crate::storage::lock_test_env();
-    // These tests construct MultiProvider directly (not via
-    // with_clean_provider_test_env), so make sure the external runtime
-    // factories are registered before startup paths need them.
-    register_test_external_runtimes();
-    let temp = tempfile::TempDir::new().expect("create temp home");
-    let jcode_home = temp.path().join("jcode-home");
-    let _jcode_home = OrEnvVarGuard::set("JCODE_HOME", &jcode_home);
-    let _home = OrEnvVarGuard::set("HOME", temp.path());
-    let _appdata = OrEnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
-    let _env = isolate_openrouter_autodetect_env_or();
-
-    // Configure both the OpenRouter aggregator and NVIDIA NIM credentials so
-    // the slot can host either runtime. Set after the isolate guard, which
-    // clears every profile api-key env var.
-    let _or_key = OrEnvVarGuard::set("OPENROUTER_API_KEY", "or-test-key");
-    let _nim_key = OrEnvVarGuard::set("NVIDIA_API_KEY", "nim-test-key");
-    crate::config::invalidate_config_cache();
-
-    let provider = MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
-
-    // Switch to a NVIDIA NIM model via the profile-prefixed model request.
-    provider
-        .set_model("nvidia-nim:nvidia/llama-3.1-nemotron-ultra-253b-v1")
-        .expect("switch to nvidia-nim profile");
-
-    assert_eq!(
-        Provider::name(&provider),
-        "OpenRouter",
-        "machine-facing name must stay stable for billing/routing"
-    );
-    assert_eq!(
-        Provider::display_name(&provider),
-        "NVIDIA NIM",
-        "header/UI display name must reflect the active runtime profile"
-    );
-
-    // Switching back to the plain OpenRouter aggregator restores the label.
-    provider
-        .set_model("anthropic/claude-sonnet-4")
-        .expect("switch back to openrouter aggregator");
-    assert_eq!(Provider::display_name(&provider), "OpenRouter");
-}
-
-/// A bare model id from an OpenAI-compatible catalog must route to the profile
-/// that serves it, not to whichever provider happens to be active.
-///
-/// Regression: `/model celeris-1` while Anthropic was active failed with
-/// "Model celeris-1 not supported by Anthropic provider", because bare ids
-/// match none of the built-in model-name heuristics and fell through to the
-/// active provider.
-#[test]
-fn bare_openai_compatible_model_ids_route_to_their_profile_not_the_active_provider() {
-    with_clean_provider_test_env(|| {
-        let rt = enter_test_runtime();
-        let _runtime_guard = rt.enter();
-        crate::env::set_var("CELERIS_API_KEY", "test-celeris-key");
-        crate::env::set_var("META_MUSE_API_KEY", "test-meta-key");
-        let provider = MultiProvider {
-            anthropic: RwLock::new(None),
-            openai: RwLock::new(None),
-            copilot_api: RwLock::new(None),
-            antigravity: RwLock::new(None),
-            gemini: RwLock::new(None),
-            cursor: RwLock::new(None),
-            bedrock: RwLock::new(None),
-            openrouter: RwLock::new(None),
-            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
-            active_openai_compatible_profile: RwLock::new(None),
-            session_id: RwLock::new(None),
-            // The failing case: a Claude-family provider is active, so the old
-            // fallthrough handed the bare id to Anthropic.
-            active: RwLock::new(ActiveProvider::Claude),
-            startup_notices: RwLock::new(Vec::new()),
-            initial_provider: None,
-            catalog_scope: next_catalog_scope(),
-            routes_memo: std::sync::Mutex::new(None),
-            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        };
-
-        provider
-            .set_model("muse-spark-1.2")
-            .expect("bare Muse model id should resolve to the Meta Model API profile");
-        assert_eq!(provider.model(), "muse-spark-1.2");
-        assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
-        assert_eq!(
-            provider.fork_model_switch_request(provider.active_provider(), &provider.model()),
-            "meta-muse:muse-spark-1.2"
-        );
-
-        provider.set_active_provider(ActiveProvider::Claude);
-
-        provider
-            .set_model("celeris-1")
-            .expect("bare Celeris model id should resolve to the Celeris profile");
-        assert_eq!(provider.model(), "celeris-1");
-        assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
-        assert_eq!(
-            provider.fork_model_switch_request(provider.active_provider(), &provider.model()),
-            "celeris:celeris-1"
-        );
-    });
-}
+include!("compatible_profile_resolution.rs");
 
 #[path = "model_resolution_additional_tests.rs"]
 mod additional_test_provider_for_model_claude;
+
+/// The model picker routes a named profile's model by its `display_name`
+/// when one is configured (`named_provider_profile_routes`). For
+/// AnthropicCompatible profiles the runtime only accepts raw model ids,
+/// so `set_model` must resolve the display label back to the raw id
+/// before handing it to the anthropic runtime (greptile F2, PR 1879:
+/// selecting such a model bailed with "not supported by Anthropic").
+#[test]
+fn anthropic_compatible_named_profile_resolves_display_name_to_raw_id() {
+    with_clean_provider_test_env(|| {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::config::Config::invalidate_cache();
+
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config dir");
+        std::fs::write(
+            &config_path,
+            r#"
+[providers.corporate-claude]
+type = "anthropic-compatible"
+base_url = "https://gateway.example.com/anthropic/v1/"
+api_key_env = "CORPORATE_CLAUDE_TOKEN"
+default_model = "claude-sonnet-4-6"
+
+[[providers.corporate-claude.models]]
+id = "claude-sonnet-4-6"
+name = "Corporate Sonnet"
+"#,
+        )
+        .expect("write config");
+        crate::env::set_var("CORPORATE_CLAUDE_TOKEN", "test-token");
+        crate::config::Config::invalidate_cache();
+
+        let provider = MultiProvider::new();
+        // The picker emits the display label after the profile prefix.
+        provider
+            .set_model("corporate-claude:Corporate Sonnet")
+            .expect("display-name selection must resolve to the raw profile model id");
+
+        let anthropic = provider
+            .anthropic
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .expect("anthropic runtime should be bound");
+        assert_eq!(
+            anthropic.model(),
+            "claude-sonnet-4-6",
+            "the raw id must reach the anthropic runtime, not the display label"
+        );
+
+        if let Some(prev_home) = prev_home {
+            crate::env::set_var("JCODE_HOME", prev_home);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+        crate::config::Config::invalidate_cache();
+    });
+}

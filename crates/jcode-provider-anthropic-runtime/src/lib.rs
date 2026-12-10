@@ -86,11 +86,29 @@ fn direct_api_url() -> String {
 }
 
 fn configured_direct_headers() -> Result<HeaderMap> {
+    // Named-profile bridge wins (the profile launcher serializes its merged
+    // headers into JCODE_ANTHROPIC_HEADERS). Otherwise fall back to the global
+    // `[provider].user_agent` and `[provider.headers]` config.
+    let config_fallback = || -> HeaderMap {
+        let config = jcode_base::config::config();
+        // Reuse the shared resolver so `provider.user_agent` keeps priority
+        // over `provider.headers["User-Agent"]`, matching named profiles and
+        // the other compatible runtimes (greptile F15).
+        jcode_base::provider_catalog::merged_provider_header_overrides(&config.provider, None)
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((
+                    HeaderName::from_bytes(name.as_bytes()).ok()?,
+                    HeaderValue::from_str(value).ok()?,
+                ))
+            })
+            .collect()
+    };
     let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
-        return Ok(HeaderMap::new());
+        return Ok(config_fallback());
     };
     let headers: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw)
         .context("JCODE_ANTHROPIC_HEADERS must be a JSON object of string values")?;
@@ -1075,8 +1093,32 @@ impl AnthropicProvider {
         }
         if oauth && let Some(label) = self.oauth_account_label() {
             format!("oauth::{label}")
+        } else if oauth {
+            jcode_base::provider::anthropic_catalog_scope_for_route(true)
         } else {
-            jcode_base::provider::anthropic_catalog_scope_for_route(oauth)
+            // The cache identity must hash the credential that actually signs
+            // direct catalog requests. A `[provider.headers]` x-api-key override
+            // (or a named-profile key) changes the account the catalog belongs
+            // to; hashing only the underlying ANTHROPIC_API_KEY would let a
+            // fresh catalog from the previous account suppress discovery for
+            // the new one. The digest is a hash, never the key itself.
+            use sha2::{Digest, Sha256};
+            let effective = self
+                .direct_transport
+                .headers
+                .as_ref()
+                .ok()
+                .and_then(|headers| headers.get("x-api-key"))
+                .map(|value| value.as_bytes().to_vec())
+                .or_else(|| {
+                    self.direct_api_key()
+                        .ok()
+                        .map(|key| key.as_bytes().to_vec())
+                });
+            format!(
+                "api-key::{:x}",
+                Sha256::digest(effective.as_deref().unwrap_or_default())
+            )
         }
     }
 
@@ -2160,7 +2202,16 @@ async fn stream_response(
                 "invalid JCODE_ANTHROPIC_AUTH value '{value}' (expected bearer, header, or none)"
             ),
         };
-        req = req.header("anthropic-beta", beta_header);
+        // A configured `anthropic-beta` (from JCODE_ANTHROPIC_HEADERS) replaces
+        // the built-in beta list instead of appending a second header.
+        if !direct_transport
+            .headers
+            .as_ref()
+            .map(|headers| headers.contains_key("anthropic-beta"))
+            .unwrap_or(false)
+        {
+            req = req.header("anthropic-beta", beta_header);
+        }
     }
 
     let req =

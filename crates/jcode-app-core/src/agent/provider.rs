@@ -1,6 +1,34 @@
 use super::*;
 
 impl Agent {
+    pub(crate) fn set_working_dir_for_pending_context(&mut self, working_dir: Option<String>) {
+        if working_dir.is_some() {
+            if self.session.original_working_dir.is_none()
+                && self.session.working_dir != working_dir
+                && self
+                    .session
+                    .messages
+                    .iter()
+                    .any(|message| message.role == Role::User)
+            {
+                self.session.original_working_dir = self.session.working_dir.clone();
+            }
+            self.session.working_dir = working_dir;
+            Self::bind_provider_context(self.provider.as_ref(), &self.session);
+            self.unlock_tools();
+            self.session.refresh_initial_session_context_message();
+        }
+    }
+
+    pub(in crate::agent) fn bind_provider_context(provider: &dyn Provider, session: &Session) {
+        provider.set_session_id(&session.id);
+        if let Some(working_dir) = session.working_dir.as_deref() {
+            provider.set_working_dir(std::path::Path::new(working_dir));
+        } else if let Ok(working_dir) = std::env::current_dir() {
+            provider.set_working_dir(&working_dir);
+        }
+    }
+
     pub fn set_premium_mode(&self, mode: crate::provider::copilot::PremiumMode) {
         self.provider.set_premium_mode(mode);
     }
@@ -273,6 +301,18 @@ impl Agent {
         self.session.provider_key = Some(selection.runtime_key.stable_id());
         self.session.route_api_method = Some(selection.api_method.clone());
         self.session.model = Some(self.provider_model());
+        // Same effort sync as `set_model_from_provider_state_event`: the
+        // picker uses this route path, and without it the persisted session
+        // effort would keep the previous model's level until resume
+        // reapplies it (greptile F7, PR 1879).
+        let effective_effort = self.provider.reasoning_effort();
+        if self.session.reasoning_effort != effective_effort {
+            self.session.reasoning_effort = effective_effort;
+            crate::session_effort::record_session_effort(
+                &self.session.id,
+                self.session.reasoning_effort.as_deref(),
+            );
+        }
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();
@@ -321,6 +361,19 @@ impl Agent {
             self.session.route_api_method = None;
         }
         self.session.model = Some(self.provider_model());
+        // A model switch can change or clear the effective reasoning effort
+        // (e.g. switching from a reasoning model to a plain one clears it;
+        // switching back restores the per-model configured default). Keep the
+        // persisted session effort and the deadlock-free side-table in sync so
+        // resume and server-side effort queries never serve a stale value.
+        let effective_effort = self.provider.reasoning_effort();
+        if self.session.reasoning_effort != effective_effort {
+            self.session.reasoning_effort = effective_effort;
+            crate::session_effort::record_session_effort(
+                &self.session.id,
+                self.session.reasoning_effort.as_deref(),
+            );
+        }
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();
@@ -536,6 +589,7 @@ impl Agent {
             self.session.original_working_dir = self.session.working_dir.clone();
         }
         self.session.working_dir = Some(dir.to_string());
+        Self::bind_provider_context(self.provider.as_ref(), &self.session);
         self.refresh_agents_md_snapshot();
         self.session.refresh_initial_session_context_message();
         self.log_env_snapshot("working_dir");
