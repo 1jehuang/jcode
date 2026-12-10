@@ -9,7 +9,6 @@
 //! destruction. Both paths include all fingerprint buffers and result drops.
 use super::*;
 use serde_json::json;
-use std::hint::black_box;
 
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;

@@ -12,10 +12,11 @@
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
-    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message_with_notes,
-    build_todo_confidence_spike_continuation_message, build_todo_ownership_continuation_message,
-    completed_groups_have_sufficient_delivery, completion_confidence_passes, spike_completed_todos,
-    todo_status_is_cancelled, todo_status_is_completed,
+    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan,
+    build_actionable_poke_message_with_notes, build_todo_confidence_spike_continuation_message,
+    build_todo_ownership_continuation_message, completed_groups_have_sufficient_delivery,
+    completion_confidence_passes, spike_completed_todos, todo_status_is_cancelled,
+    todo_status_is_completed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -428,9 +429,10 @@ impl FollowUpPolicy {
         if !actionable.is_empty() {
             // Balance is judged on the whole plan, not just the actionable subset.
             let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
-            let sync = snapshot.sync_wait.as_ref().and_then(|sample| {
-                crate::sync_wait::sync_wait_nudge(sample, balance.is_some())
-            });
+            let sync = snapshot
+                .sync_wait
+                .as_ref()
+                .and_then(|sample| crate::sync_wait::sync_wait_nudge(sample, balance.is_some()));
             let notes: Vec<String> = balance.into_iter().chain(sync).collect();
             return self.poke_incomplete(&actionable, &notes);
         }

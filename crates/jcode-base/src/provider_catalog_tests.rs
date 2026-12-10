@@ -6,10 +6,11 @@ struct EnvGuard {
 
 impl EnvGuard {
     fn save(keys: &[&str]) -> Self {
-        let vars = keys
+        let vars: Vec<_> = keys
             .iter()
-            .map(|key| (key.to_string(), jcode_env::var(key).ok()))
+            .map(|k| (k.to_string(), jcode_env::var(k).ok()))
             .collect();
+        vars.iter().for_each(|(k, _)| crate::env::remove_var(k));
         Self { vars }
     }
 }
@@ -320,10 +321,30 @@ fn auth_issue_runtime_display_name_tracks_direct_compatible_profiles() {
         "JCODE_OPENROUTER_PROVIDER_FEATURES",
         "JCODE_OPENROUTER_TRANSPORT_STATE",
         "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_OPENROUTER_AUTH_HEADER",
+        "JCODE_OPENROUTER_AUTH_HEADER_NAME",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
     ]);
+    // A named-profile shell exports the profile lock, and
+    // apply_openai_compatible_profile_env skips env rewrites while it is held;
+    // without this scrub the test asserts against the shell's profile instead
+    // of the one applied below. EnvGuard restores on drop.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+
+    // The user env can carry an active named provider profile (e.g. a
+    // corporate OpenAI-compatible gateway). `apply_openai_compatible_profile_env`
+    // no-ops while the profile lock is set, so clear it before asserting the
+    // display name tracks each profile passed directly.
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
 
     crate::env::set_var("JCODE_RUNTIME_PROVIDER", "azure-openai");
     assert_eq!(runtime_provider_display_name("openrouter"), "Azure OpenAI");
@@ -958,12 +979,36 @@ fn matrix_openai_compatible_localhost_override_allows_no_auth() {
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_ENV_FILE",
         "JCODE_OPENAI_COMPAT_LOCAL_ENABLED",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
     ]);
+
+    // A named-profile shell holds the profile lock, and
+    // active_named_provider_profile_credential_source then shortcuts
+    // openai_compatible_profile_is_configured to the shell's credentials,
+    // skipping the localhost branch under test. Scrub the lock (and the
+    // allow-no-auth override, which makes any active profile count as
+    // configured) so the test exercises the localhost path. EnvGuard restores
+    // on drop.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
+    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
 
     crate::env::set_var("JCODE_OPENAI_COMPAT_API_BASE", "http://localhost:11434/v1");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_API_KEY_NAME");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_ENV_FILE");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_LOCAL_ENABLED");
+    // An ambient named provider profile (e.g. a corporate gateway selected for
+    // this session) would route `openai_compatible_profile_is_configured`
+    // through the named-profile credential branch instead of the localhost
+    // path under test. Clear the profile lock so the localhost override is what
+    // gets asserted.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
+    crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
 
     let resolved = resolve_openai_compatible_profile(OPENAI_COMPAT_PROFILE);
     assert_eq!(resolved.api_base, "http://localhost:11434/v1");

@@ -2,7 +2,7 @@ use crate::tui::info_widget::{InfoWidgetData, render_model_widget};
 use ratatui::layout::Rect;
 
 #[test]
-fn model_widget_omits_connection_type_and_retains_runtime_details() {
+fn model_widget_keeps_transport_row_and_retains_runtime_details() {
     let data = InfoWidgetData {
         model: Some("gpt-5.3-codex".to_string()),
         provider_name: Some("openai".to_string()),
@@ -18,6 +18,8 @@ fn model_widget_omits_connection_type_and_retains_runtime_details() {
         .collect::<Vec<_>>()
         .join("\n")
         .to_lowercase();
-    assert!(!text.contains("websocket"), "{text}");
+    // This fork keeps the transport row in the runtime widget, so the
+    // connection type stays visible alongside the upstream route.
+    assert!(text.contains("websocket"), "{text}");
     assert!(text.contains("via fireworks"), "{text}");
 }

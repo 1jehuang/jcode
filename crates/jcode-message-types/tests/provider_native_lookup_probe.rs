@@ -1,13 +1,17 @@
 //! Standalone allocator isolates this probe from the library test allocator.
+#[cfg(target_os = "linux")]
 use jcode_message_types::provider_native::{ProviderNativeItems, provider_native_display};
-use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use serde_json::Value;
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Recorded {
     native: ProviderNativeItems,
     items: Vec<(usize, String, Value)>,
 }
+#[cfg(target_os = "linux")]
 impl Recorded {
     fn push(&mut self, offset: usize, provider: String, item: Value) {
         self.items.push((offset, provider.clone(), item.clone()));
@@ -18,6 +22,7 @@ impl Recorded {
     }
 }
 // Frozen original lookup expression from 3de375bd4:323-329.
+#[cfg(target_os = "linux")]
 #[inline(never)]
 fn original(items: &Recorded, id: &str) -> Value {
     items

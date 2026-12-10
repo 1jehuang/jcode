@@ -4,8 +4,20 @@ use crate::tui::color_support::rgb;
 use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) fn compact_usage_rows(
+    info: &UsageInfo,
+    width: u16,
+    display_used: bool,
+    session_avg_tok_s: Option<f32>,
+) -> Vec<Line<'static>> {
+    render_usage_compact(info, width, display_used, session_avg_tok_s)
+        .into_iter()
+        .map(|line| jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, width as usize))
+        .collect()
+}
+
 /// Border layout: `Claude limits` top-left with one bar per window in the
-/// body. Cost-based providers show token counts instead.
+/// body; cost-based providers put the dollar total on the top border.
 pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let Some(info) = &data.usage_info else {
         return Framed::default();
@@ -62,8 +74,14 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
             ),
             Style::default().fg(rgb(140, 140, 150)),
         )])])
-        .title(frame::label("API tokens"))
-        .footer(frame::dim(token_output_share(info))),
+        .title(Line::from(vec![
+            Span::styled("💰 ", Style::default().fg(rgb(140, 180, 255))),
+            Span::styled(
+                format!("${:.4}", info.total_cost),
+                Style::default().fg(rgb(180, 180, 190)).bold(),
+            ),
+        ]))
+        .footer(frame::dim(cost_rate(info))),
         _ => {
             let five_hr_used = (info.five_hour * 100.0).round().clamp(0.0, 100.0) as u8;
             let seven_day_used = (info.seven_day * 100.0).round().clamp(0.0, 100.0) as u8;
@@ -154,6 +172,15 @@ fn token_output_share(info: &UsageInfo) -> String {
     }
 }
 
+fn cost_rate(info: &UsageInfo) -> String {
+    let total = info.input_tokens as f64 + info.output_tokens as f64;
+    if total > 0.0 && info.total_cost.is_finite() {
+        format!("${:.4}/1K avg", f64::from(info.total_cost) / total * 1000.0)
+    } else {
+        "avg n/a".into()
+    }
+}
+
 fn usage_limit_reached_line() -> Line<'static> {
     Line::from(Span::styled(
         "Usage limit reached",
@@ -172,9 +199,26 @@ pub(super) fn render_usage_compact(
     info: &UsageInfo,
     width: u16,
     usage_display_used: bool,
+    session_avg_tok_s: Option<f32>,
 ) -> Vec<Line<'static>> {
     if info.limit_reached {
-        return vec![usage_limit_reached_line()];
+        // The standalone widget's footer carries the reset time; keep that
+        // fact in the compact row so the Overview does not lose it.
+        let mut lines = vec![usage_limit_reached_line()];
+        if let Some(reset) = info
+            .five_hour_resets_at
+            .as_deref()
+            .or(info.seven_day_resets_at.as_deref())
+        {
+            lines.push(Line::from(Span::styled(
+                format!("Reset {}", crate::usage::format_reset_time(reset)),
+                Style::default().fg(rgb(140, 140, 150)),
+            )));
+        }
+        if let Some(hint) = info.account_hint.as_deref().filter(|hint| !hint.is_empty()) {
+            lines.push(Line::from(frame::dim(hint.to_string())));
+        }
+        return lines;
     }
     if !info.available {
         return if matches!(info.provider, UsageProvider::Anthropic) {
@@ -185,14 +229,47 @@ pub(super) fn render_usage_compact(
     }
 
     if matches!(info.provider, UsageProvider::CostBased) {
+        let mut text = format!(
+            "${:.4} · {} in + {} out",
+            info.total_cost,
+            format_tokens(info.input_tokens),
+            format_tokens(info.output_tokens)
+        );
+        // Session avg tok/s rides the same row when the budget fits;
+        // chrome must not wrap, so drop it instead of truncating mid-word.
+        if let Some(part) = session_avg_tok_s
+            .filter(|tps| tps.is_finite() && *tps > 0.0)
+            .map(|tps| format!(" · {tps:.0} avg tok/s"))
+            .filter(|part| {
+                UnicodeWidthStr::width(text.as_str()) + UnicodeWidthStr::width(part.as_str())
+                    <= usize::from(width)
+            })
+        {
+            text.push_str(&part);
+        }
         return vec![Line::from(vec![Span::styled(
-            format!(
-                "{} in + {} out",
-                format_tokens(info.input_tokens),
-                format_tokens(info.output_tokens)
-            ),
+            text,
             Style::default().fg(rgb(140, 140, 150)),
         )])];
+    }
+
+    // Copilot has no quota bars; the token counts are the whole fact, and
+    // folding UsageLimits into the overview must not hide them.
+    if matches!(info.provider, UsageProvider::Copilot) {
+        let line = Line::from(vec![
+            Span::styled("Copilot: ", Style::default().fg(rgb(180, 180, 190)).bold()),
+            Span::styled(
+                format!(
+                    "{} in + {} out",
+                    format_tokens(info.input_tokens),
+                    format_tokens(info.output_tokens)
+                ),
+                Style::default().fg(rgb(140, 140, 150)),
+            ),
+        ]);
+        let fitted = frame::fit(&line, usize::from(width))
+            .unwrap_or_else(|| Line::from(Span::styled("", Style::default())));
+        return vec![fitted];
     }
 
     let five_hr_used = (info.five_hour * 100.0).round().clamp(0.0, 100.0) as u8;
@@ -520,7 +597,9 @@ mod tests {
             total_cost: 0.04,
             ..Default::default()
         };
+        assert_eq!(cost_rate(&info), "$0.0100/1K avg");
         assert_eq!(token_output_share(&info), "25% output");
+        assert_eq!(cost_rate(&UsageInfo::default()), "avg n/a");
         for (available, limit_reached) in [(false, false), (true, true)] {
             let data = InfoWidgetData {
                 usage_info: Some(UsageInfo {
@@ -607,12 +686,40 @@ mod tests {
             ..Default::default()
         };
 
-        let text = render_usage_compact(&info, 50, false)
+        let text = render_usage_compact(&info, 50, false, None)
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("Usage unavailable"));
+    }
+
+    #[test]
+    fn copilot_usage_compact_keeps_token_counts_inline() {
+        // Without this arm the overview shows a bare `Copilot limits` header
+        // with no data under it, hiding the only usage fact a Copilot session has.
+        let info = UsageInfo {
+            provider: UsageProvider::Copilot,
+            input_tokens: 12_000,
+            output_tokens: 3_400,
+            available: true,
+            ..Default::default()
+        };
+
+        let lines = render_usage_compact(&info, 40, false, None);
+        assert_eq!(lines.len(), 1);
+        let text = line_text(&lines[0]);
+        assert!(text.contains("Copilot: 12.0K in + 3.4K out"), "{text}");
+        assert!(UnicodeWidthStr::width(text.as_str()) <= 40);
+
+        // The row truncates instead of wrapping at pocket widths.
+        let narrow = render_usage_compact(&info, 20, false, None);
+        assert_eq!(narrow.len(), 1);
+        let narrow_text = line_text(&narrow[0]);
+        assert!(
+            UnicodeWidthStr::width(narrow_text.as_str()) <= 20,
+            "{narrow_text}"
+        );
     }
 
     #[test]
@@ -625,7 +732,7 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = render_usage_compact(&info, 40, false);
+        let lines = render_usage_compact(&info, 40, false, None);
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
 
         assert!(text.contains("Monthly"));
@@ -645,9 +752,9 @@ mod tests {
             ..Default::default()
         };
 
-        let wide = render_usage_compact(&info, 48, false);
+        let wide = render_usage_compact(&info, 48, false, None);
         assert_eq!(line_text(&wide[0]), "OpenAI limits · j***5@gmail.com");
-        let narrow = render_usage_compact(&info, 20, false);
+        let narrow = render_usage_compact(&info, 20, false, None);
         assert_eq!(line_text(&narrow[0]), "OpenAI limits");
 
         let data = InfoWidgetData {

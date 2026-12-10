@@ -276,12 +276,10 @@ impl App {
                     .map(|started| started.elapsed())
                     .unwrap_or_default();
 
-                // Routine bootstrap phases (connecting, then loading the
-                // session history) should not repaint the header when we
-                // already know which model this session runs: the pre-settle
-                // flicker ("model -> loading session… -> model") reads as
-                // instability. Keep showing the model and only surface the
-                // phase label once it overstays its expected budget.
+                // Routine bootstrap phases should not repaint the header when
+                // we already know the model: the pre-settle flicker ("model ->
+                // loading session… -> model") reads as instability. Surface
+                // the phase label only once it overstays its budget.
                 match phase {
                     super::RemoteStartupPhase::Connecting if effective_model.is_some() => {
                         return effective_model.clone();
@@ -355,6 +353,41 @@ impl App {
         }
     }
 
+    /// Effective worker model for one agent target ("swarm", "memory"),
+    /// resolving session > global like the server's spawn path. Prefers the
+    /// in-memory overrides (kept current by History and the pickers) so the
+    /// per-frame widget data path does not hit the sidecar file. SSH-remote
+    /// sessions suppress the global-config fallback: their server owns the
+    /// config and the client's file may differ. The returned string keeps
+    /// "inherit"/"coordinator" sentinels verbatim.
+    fn effective_worker_model(&self, target: &str) -> Option<String> {
+        if let Some(model) = self.session.agent_model_overrides.get(target) {
+            return Some(model.clone());
+        }
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        match target {
+            "swarm" => crate::config::config().agents.swarm_model.clone(),
+            "memory" => crate::config::config().agents.memory_model.clone(),
+            _ => None,
+        }
+    }
+
+    /// Worker effort paired with [`Self::effective_worker_model`]: skips the
+    /// laptop config fallback over SSH so the panel never shows a laptop
+    /// effort beside a server-selected model.
+    fn effective_worker_effort(&self, target: &str) -> Option<String> {
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        match target {
+            "swarm" => crate::config::config().agents.swarm_effort.clone(),
+            "memory" => crate::config::config().agents.memory_effort.clone(),
+            _ => None,
+        }
+    }
+
     fn widget_route_info(&self, model: Option<&str>) -> WidgetRouteInfo {
         let uses_remote_widget_metadata = self.is_remote || self.is_replay_runtime();
         let remote_provider_name = if uses_remote_widget_metadata {
@@ -387,24 +420,15 @@ impl App {
     }
 
     /// Resolve the active credential (OAuth vs API key) for a dual-auth
-    /// provider (Anthropic / OpenAI). This is the one place billing identity is
-    /// decided for the info widget, regardless of transport:
-    ///
-    /// * Remote sessions use [`App::remote_resolved_credential`], which the
-    ///   server resolved authoritatively from its live credentials.
-    /// * Local sessions prefer the provider's *explicitly pinned* credential
-    ///   ([`Provider::active_explicit_credential`]) so the widget reflects the
-    ///   credential the next request will actually use the instant the user
-    ///   switches OAuth<->API (model picker, `/account`, header toggle). That
-    ///   read is in-memory and cache-free, so it never lingers on a stale
-    ///   [`AuthStatus`] snapshot (cached up to 60s) or a `JCODE_RUNTIME_PROVIDER`
-    ///   pin that drifted out of sync with the provider. When the provider is in
-    ///   auto mode (no explicit pin) it falls back to
-    ///   [`resolve_dual_credential_auth`] -- shared with the header tag and
-    ///   model-switch line -- which is cheap (cached probe, no per-frame I/O).
-    ///
-    /// Returns `None` when neither transport can determine the credential (e.g.
-    /// the server didn't report one, or no credentials are configured locally).
+    /// provider; the one place billing identity is decided for the widget.
+    /// Remote sessions use [`App::remote_resolved_credential`] (server-side,
+    /// authoritative). Local sessions prefer the provider's explicitly
+    /// pinned credential ([`Provider::active_explicit_credential`]) so the
+    /// widget reflects what the next request uses the instant the user
+    /// switches OAuth<->API; that read is in-memory and cache-free, never
+    /// lingering on a stale [`AuthStatus`] snapshot. Auto mode falls back to
+    /// [`resolve_dual_credential_auth`] (cached probe, shared with the header
+    /// tag and model-switch line). `None` when neither transport can decide.
     fn dual_credential_active(
         &self,
         route: WidgetRouteInfo,
@@ -415,11 +439,10 @@ impl App {
                 return Some(resolved.into());
             }
 
-            // Older history payloads and replay snapshots may not carry the
-            // resolved credential, but an explicitly pinned route still tells
-            // us whether this is subscription OAuth or metered API-key usage.
-            // Never guess from the provider family alone: doing so made an
-            // unresolved OpenAI API session render cached subscription limits.
+            // Older payloads may not carry the resolved credential, but a
+            // pinned route still tells OAuth from API-key. Never guess from
+            // provider family alone: doing so made an unresolved OpenAI API
+            // session render cached subscription limits.
             return self
                 .session
                 .route_api_method
@@ -429,15 +452,13 @@ impl App {
                 .map(|auth_route| auth_route.resolved_credential().into());
         }
 
-        // Authoritative, cache-free answer from the live provider whenever the
-        // user has explicitly pinned a credential. This reflects exactly what the
-        // next request will use, so an explicit OAuth<->API switch is visible on
-        // the very next frame. For local sessions the requested `provider` always
-        // matches the live active provider (the widget route is derived from
+        // Authoritative, cache-free answer when the user pinned a credential:
+        // reflects exactly what the next request uses, so an explicit
+        // OAuth<->API switch is visible next frame. Local sessions' requested
+        // `provider` always matches the live one (route derives from
         // `self.provider.name()`), and remote sessions returned above, so the
-        // pin maps onto the right dual-auth provider. Explicit reads do no disk
-        // I/O, so the common per-frame path stays cheap; auto mode returns `None`
-        // here and falls through to the cached heuristic below.
+        // pin maps onto the right dual-auth provider. Auto mode returns `None`
+        // and falls through to the cached heuristic below.
         if self.provider.name() == "serverless" {
             // The gateway may fail over. Its resolved credential supersedes the
             // requested pin, and an unknown credential stays unknown.
@@ -447,11 +468,8 @@ impl App {
             return Some(resolved.into());
         }
 
-        // Render path: use the non-blocking probe. `check_fast` blocks on a
-        // cold/expired snapshot (~20-30ms of credential-file reads) directly on
-        // the frame thread, which shows up as a periodic stall while typing.
-        // `auth_status()` above already made this choice; these sibling
-        // per-frame lookups must match it.
+        // Render path: `check_fast` blocks on a cold snapshot on the frame
+        // thread; use the non-blocking probe, like `auth_status()` above.
         let auth_status = crate::auth::AuthStatus::check_fast_nonblocking();
         let runtime_provider = active_runtime_provider_key();
         crate::auth::resolve_dual_credential_auth(
@@ -485,10 +503,9 @@ impl App {
                     None => AuthMethod::Unknown,
                 }
             }
-            // Providers below have no OAuth-vs-API-key ambiguity to resolve from
-            // remote credentials; remote sessions render usage via
-            // `widget_usage_info`'s `is_remote` handling, so report Unknown here
-            // and let the local heuristics run only for local sessions.
+            // No OAuth-vs-API-key ambiguity below; remote usage renders via
+            // `widget_usage_info`'s `is_remote` handling, so local heuristics
+            // only run for local sessions.
             _ if route.is_remote => AuthMethod::Unknown,
             WidgetProviderKind::OpenCode => crate::tui::info_widget::AuthMethod::OpenCodeApiKey,
             WidgetProviderKind::OpenRouter => {
@@ -1445,6 +1462,10 @@ impl crate::tui::TuiState for App {
         self.has_newer_binary()
     }
 
+    fn info_widget_overlays_enabled(&self) -> bool {
+        !self.suppress_info_widget_overlays
+    }
+
     fn server_update_available(&self) -> Option<bool> {
         if self.is_remote {
             self.remote_server_has_update
@@ -1517,10 +1538,9 @@ impl crate::tui::TuiState for App {
             let subagent_status = self.subagent_status.clone();
             let mut members: Vec<crate::protocol::SwarmMemberStatus> = Vec::new();
             let (session_count, client_count, session_names, has_activity) = if self.is_remote {
-                // The compact swarm widget renders at most three rows. Keep the
-                // complete snapshot in `remote_swarm_members`, but do not clone
-                // every historical member (including large detail/todo payloads)
-                // on every frame just to discard almost all of them below.
+                // The compact widget renders at most three rows: keep the full
+                // snapshot in `remote_swarm_members`, but skip per-frame clones
+                // of large detail/todo payloads almost all discarded below.
                 let has_members = !self.remote_swarm_members.is_empty();
                 let session_names = if has_members {
                     Vec::new()
@@ -1591,9 +1611,8 @@ impl crate::tui::TuiState for App {
                 )
             };
 
-            // Dock data: the agents this session actually manages (spawn
-            // subtree) and the shared panel selection/focus.
-            // This is what the SwarmStatus widget renders. Computed outside
+            // Dock data: agents this session manages (spawn subtree) plus the
+            // shared panel selection/focus; what SwarmStatus renders. Outside
             // the activity gate: managing agents is itself "interesting".
             let managed_members = self.inline_swarm_members();
 
@@ -1657,7 +1676,35 @@ impl crate::tui::TuiState for App {
         let auth_method = self.widget_auth_method(route);
         let usage_info = self.widget_usage_info(route, auth_method);
 
-        let tokens_per_second = if matches!(self.status, ProcessingStatus::Streaming) {
+        // Overview summary rows: disk-backed TODO/memory stores refresh on
+        // their own cadence (1s throttle), so the frame reads a cache.
+        let todos_summary = self.overview_todos_summary();
+        // Closing lists derive from the same sources as the summary rows: no
+        // extra reads. Memory rows render whenever the store has entries; no
+        // separate count gate.
+        let todos_items = todos_summary.as_ref().map(|_| self.overview_todo_rows());
+        let todos_items = todos_items.unwrap_or_default();
+        let memory_items = self.overview_memory_rows();
+        let swarm_agent_names = swarm_info
+            .as_ref()
+            .map(|info| {
+                info.managed_members
+                    .iter()
+                    .filter(|member| {
+                        jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+                    .filter_map(|member| {
+                        member
+                            .friendly_name
+                            .clone()
+                            .or_else(|| Some(member.session_id.clone()))
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+
+        let show_tps = crate::config::config().display.show_tps;
+        let tokens_per_second = if matches!(self.status, ProcessingStatus::Streaming) && show_tps {
             self.compute_streaming_tps()
         } else {
             None
@@ -1744,6 +1791,19 @@ impl crate::tui::TuiState for App {
             None
         };
 
+        // Resumed sessions park prior usage in `remote_total_tokens` (totals
+        // reset), so Overview spends must add both, like `widget_usage_info_inner`.
+        let totals = &self.token_accounting;
+        let (overview_input, overview_output) = self
+            .remote_total_tokens
+            .map(|(i, o)| {
+                (
+                    i.saturating_add(totals.total_input_tokens),
+                    o.saturating_add(totals.total_output_tokens),
+                )
+            })
+            .unwrap_or((totals.total_input_tokens, totals.total_output_tokens));
+
         crate::tui::info_widget::InfoWidgetData {
             startup_runtime_pending: self.is_remote && self.remote_startup_phase.is_some(),
             startup_usage_pending: startup_usage_slot_pending(
@@ -1751,6 +1811,8 @@ impl crate::tui::TuiState for App {
                 self.remote_startup_phase.is_some(),
                 crate::usage::remote_account_usage_received(),
             ),
+            overview_disabled: !crate::config::config().display.single_overview,
+            overview_pinned: crate::config::config().display.overview_pinned,
             context_info,
             context_info_stale: !context_snapshot.fresh,
             historical_context: false,
@@ -1758,6 +1820,27 @@ impl crate::tui::TuiState for App {
             context_limit: Some(self.context_limit as usize),
             model,
             reasoning_effort,
+            // Agent model overrides (global config + per-session /agents
+            // picks). Replay stays unset: the recording's model is the truth.
+            // Live sessions resolve session > global like the spawn path, so
+            // the panel shows the model workers run on; sentinels render an
+            // explicit inherit row so the setting is verifiable.
+            swarm_model_override: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_model("swarm"))
+                .flatten(),
+            // Effort, like the model, is resolved on the machine that runs
+            // the workers; over SSH a laptop effort beside a server-selected
+            // model would mislead, so `effective_worker_effort` skips the
+            // laptop fallback too.
+            swarm_model_effort: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_effort("swarm"))
+                .flatten(),
+            memory_model_override: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_model("memory"))
+                .flatten(),
+            memory_model_effort: (!self.is_replay_runtime())
+                .then(|| self.effective_worker_effort("memory"))
+                .flatten(),
             service_tier: if !self.is_remote {
                 service_tier
             } else {
@@ -1802,11 +1885,13 @@ impl crate::tui::TuiState for App {
             // Memory remains available through commands and tools, but no longer
             // occupies a dedicated info widget.
             memory_info: None,
+            todos_summary,
             swarm_info,
             background_info,
             usage_info,
             usage_display_used: crate::config::config().display.usage_display_used(),
             tokens_per_second,
+            hide_tps: !show_tps,
             provider_name: if uses_remote_widget_metadata {
                 self.remote_provider_name
                     .clone()
@@ -1842,6 +1927,20 @@ impl crate::tui::TuiState for App {
             cloud_working: self.is_processing,
             dual_git_info: crate::tui::cloud_git::gather(),
             agent_edited: self.agent_edited_paths(),
+            session_input_tokens: (overview_input > 0).then_some(overview_input),
+            session_output_tokens: (overview_output > 0).then_some(overview_output),
+            session_cost: self
+                .cost
+                .total_cost
+                .is_finite()
+                .then_some(self.cost.total_cost)
+                .filter(|cost| *cost > 0.0),
+            avg_tokens_per_second: show_tps
+                .then(|| self.token_accounting.avg_tokens_per_second())
+                .flatten(),
+            todos_items,
+            memory_items,
+            swarm_agent_names,
         }
     }
 
@@ -1885,10 +1984,9 @@ impl crate::tui::TuiState for App {
             // Host-local credentials say nothing about the remote provider.
             return crate::auth::AuthStatus::default();
         }
-        // Render path: never pay a cold credential probe on the frame thread.
-        // A TTL lapse serves the previous snapshot and refreshes in the
-        // background; the auth generation bump repaints the header when the
-        // refreshed snapshot differs.
+        // Never pay a cold credential probe on the frame thread: a TTL lapse
+        // serves the previous snapshot, refreshes in background, and the auth
+        // generation bump repaints on change.
         crate::auth::AuthStatus::check_fast_nonblocking()
     }
 
@@ -1976,10 +2074,9 @@ impl crate::tui::TuiState for App {
             return Vec::new();
         }
 
-        // Start with the ownership-scoped gallery members. Then recover any
-        // exact session IDs recorded by spawn tool results. The latter remains
-        // safe in shared-repository swarms and survives a missing/stale parent
-        // edge in the live member snapshot.
+        // Ownership-scoped gallery members first, then exact session IDs from
+        // spawn tool results: the latter stays safe in shared-repo swarms and
+        // survives a missing/stale parent edge.
         let mut members = self.inline_swarm_members();
         let mut included: std::collections::HashSet<String> = members
             .iter()
@@ -2204,10 +2301,9 @@ impl crate::tui::TuiState for App {
             return None;
         }
 
-        // Compute selection metrics without building the full selected string,
-        // which previously re-allocated the entire selection on every render
-        // frame and drag move (O(selection) per frame; a "select all" rebuilt
-        // the whole transcript text repeatedly).
+        // Selection metrics without building the full string: the previous
+        // build re-allocated the whole selection every frame and drag move
+        // (a "select all" rebuilt the transcript repeatedly).
         let (selected_chars, selected_lines) = self
             .normalized_copy_selection()
             .and_then(crate::tui::ui::copy_selection_metrics)
@@ -2278,7 +2374,55 @@ pub(crate) enum SwarmPanelView {
 }
 
 impl App {
-    /// Cycle chat → full live swarm page → chat.
+    /// Compact TODO summary for the Overview row. Reuses the same session
+    /// todo state as the todos view/pinned band, but only the counts cross
+    /// into the widget data: the Overview row carries no item text.
+    pub(super) fn overview_todos_summary(&self) -> Option<crate::tui::info_widget::TodosSummary> {
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            // The session-bound summary is computed when the snapshot arrives.
+            return self
+                .remote_todos_payload
+                .as_ref()
+                .filter(|(id, _)| Some(id.as_str()) == session_id)
+                .and_then(|_| self.remote_todos_cache.borrow().summary.clone());
+        }
+        super::helpers::overview_todos_summary(session_id)
+    }
+
+    /// Todo items for the Overview's closing list. Same store and cache as
+    /// the summary row, so the two never disagree on item set or order.
+    pub(super) fn overview_todo_rows(&self) -> Vec<crate::tui::info_widget::TodoRow> {
+        let session_id = self
+            .active_client_session_id()
+            .or(self.resume_session_id.as_deref());
+        if crate::tui::is_ssh_remote() || self.remote_todos_payload.is_some() {
+            // Remote sessions: derive from the cached payload, same as the
+            // summary. Item rows keep the payload's order.
+            return self
+                .remote_todos_cache
+                .borrow()
+                .items
+                .clone()
+                .unwrap_or_default();
+        }
+        super::helpers::overview_todo_rows(session_id)
+    }
+
+    /// Memory preview rows for the Overview list, cached off the frame
+    /// thread. SSH sessions read nothing: `MemoryManager` resolves stores
+    /// under the client's `JCODE_HOME`, so counts would describe the laptop
+    /// (same policy as `gather_ambient_info`).
+    pub(super) fn overview_memory_rows(&self) -> Vec<crate::tui::info_widget::MemoryRow> {
+        if crate::tui::is_ssh_remote() {
+            return Vec::new();
+        }
+        super::helpers::overview_memory_rows_cached(self.session.working_dir.as_deref())
+    }
+
+    /// Cycle chat → inline controls → full live swarm page → chat.
     pub(crate) fn cycle_swarm_panel_view(&mut self) -> SwarmPanelView {
         if !self.inline_swarm_gallery_active() {
             self.swarm_panel_focused = false;
@@ -2326,12 +2470,10 @@ impl App {
         self.swarm_panel_selected = next as usize;
     }
 
-    /// Handle a key while the swarm panel is focused. Returns true if the key was
-    /// consumed.
-    ///
-    /// Only Esc and Alt-chords are captured (see [`swarm_panel_action_for_key`]):
+    /// Handle a key while the swarm panel is focused; true if consumed. Only
+    /// Esc and Alt-chords are captured (see [`swarm_panel_action_for_key`]):
     /// the panel is an overlay, not a modal, so plain typing keeps flowing to
-    /// the chat input while it is focused.
+    /// the chat input.
     pub(crate) fn handle_swarm_panel_key(
         &mut self,
         code: crossterm::event::KeyCode,
@@ -2599,15 +2741,10 @@ pub(crate) enum SwarmPanelAction {
     Exit,
 }
 
-/// Map a key to a focused-swarm-panel action.
-///
-/// Deliberately narrow: the focused panel must NOT swallow plain typing (the
-/// user may keep writing into the chat input while glancing at agents), so
-/// only Esc and Alt-chords are claimed:
-/// - Alt+↑ / Alt+↓ (also Alt+k / Alt+j): move the selection
-/// - Alt+o / Alt+Enter: pop the selected agent out to a terminal
-/// - Alt+Shift+p: open the active swarm routing prompt in the editor
-/// - Esc: exit the panel
+/// Map a key to a focused-swarm-panel action. Deliberately narrow so the
+/// panel never swallows plain typing: only Esc and Alt-chords are claimed
+/// (Alt+↑/↓/k/j move, Alt+o / Alt+Enter pop out to a terminal, Alt+Shift+p
+/// opens the routing prompt, Esc exits).
 pub(crate) fn swarm_panel_action_for_key(
     code: crossterm::event::KeyCode,
     modifiers: crossterm::event::KeyModifiers,
@@ -2642,27 +2779,20 @@ pub(crate) fn swarm_panel_action_for_key(
     }
 }
 
-/// Restrict swarm members to the descendants `self_id` actually spawned: every
-/// member whose `report_back_to_session_id` chain reaches `self_id`, *excluding*
-/// `self_id` itself.
-///
-/// This keeps the inline swarm strip scoped to the agents a session manages,
-/// without listing the viewing session as one of "its" agents and without
-/// showing unrelated members that merely share the swarm (e.g. other sessions in
-/// the same repository).
-///
-/// Returns empty when the session has not spawned anyone, which the caller uses
-/// to hide the strip entirely.
+/// Restrict swarm members to the descendants `self_id` actually spawned
+/// (members whose `report_back_to_session_id` chain reaches `self_id`,
+/// excluding itself). Keeps the strip scoped without listing the viewer or
+/// unrelated members sharing the swarm. Empty when nothing was spawned, which
+/// the caller uses to hide the strip.
 pub(crate) fn filter_inline_swarm_subtree(
     members: &[crate::protocol::SwarmMemberStatus],
     self_id: &str,
 ) -> Vec<crate::protocol::SwarmMemberStatus> {
     use std::collections::{HashMap, HashSet};
 
-    // Build the parent -> children index once, then walk outward from this
-    // session. The previous implementation rebuilt a cycle-detection HashSet
-    // while walking the parent chain for every member, on every frame. Large,
-    // long-lived swarms made that input render path needlessly expensive.
+    // Parent -> children index built once, then walked outward. The previous
+    // code rebuilt a cycle-detection HashSet per member per frame, which made
+    // large long-lived swarms needlessly expensive.
     let mut children_by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
     for member in members {
         if let Some(parent) = member.report_back_to_session_id.as_deref() {

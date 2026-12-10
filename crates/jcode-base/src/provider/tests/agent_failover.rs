@@ -18,24 +18,33 @@ fn agent_failover_fixture(models: &[&str]) -> MultiProvider {
     let provider = test_multi_provider_with_openai();
     let source = test_anthropic_runtime();
     source.set_credential_mode(CredentialMode::OAuth).unwrap();
-    source.set_oauth_account(Some("claude-otter")).unwrap();
+    source.set_oauth_account(Some("claude-1")).unwrap();
     *provider.anthropic.write().unwrap() = Some(source);
     *provider.active.write().unwrap() = ActiveProvider::Claude;
     crate::auth::account_pool::AccountPool {
-        members: vec!["claude:claude-otter".into(), "openai-api".into()],
+        members: vec!["claude:claude-1".into(), "openai-api".into()],
         excluded: vec![],
         ..Default::default()
     }
     .save()
     .unwrap();
+    agent_failover_reseed(&provider, models);
+    provider
+}
+
+/// Re-seed the synthetic catalog after a config save. Saving the config bumps
+/// `config_reload_generation`, which the routes-memo scope key embeds, so a
+/// memo seeded before the save misses and the real static catalog leaks in.
+/// Mirrors the product flow (config change -> catalog rebuild) with the test's
+/// own synthetic catalog.
+fn agent_failover_reseed(provider: &MultiProvider, models: &[&str]) {
     agent_failover_catalog(
-        &provider,
+        provider,
         models
             .iter()
             .map(|model| build_openai_api_key_route(model, true, ""))
             .collect(),
     );
-    provider
 }
 
 fn agent_failover_target(provider: &MultiProvider, tokens: usize, reason: &str) -> Option<String> {
@@ -72,11 +81,11 @@ fn automatic_reset_request_routes_first_for_live_and_cached_failures() {
                     config.provider.openai_auto_banked_reset = true;
                     config.save().unwrap();
                     let (provider, attempts, _cleanup) =
-                        account_routing_fixture(&[("openai-otter", "usage exhausted")]);
+                        account_routing_fixture(&[("openai-1", "usage exhausted")]);
                     if cached {
                         models::record_provider_unavailable_for_account_label(
                             "openai",
-                            Some("openai-otter"),
+                            Some("openai-1"),
                             "usage exhausted",
                         );
                     }
@@ -94,7 +103,7 @@ fn automatic_reset_request_routes_first_for_live_and_cached_failures() {
                         .expect("preserve exact structured prompt");
                     assert_eq!(
                         prompt.target_route.as_deref(),
-                        Some("openai-oauth@openai-fox:gpt-5.4")
+                        Some("openai-oauth@openai-2:gpt-5.4")
                     );
                     assert!(prompt.reason.starts_with("usage exhausted"));
                     assert!(
@@ -104,7 +113,7 @@ fn automatic_reset_request_routes_first_for_live_and_cached_failures() {
                     assert_eq!(attempts.lock().unwrap().len(), usize::from(!cached));
                     assert_eq!(
                         auth::codex::active_account_label().as_deref(),
-                        Some("openai-otter")
+                        Some("openai-1")
                     );
                 });
             });
@@ -129,18 +138,20 @@ fn automatic_reset_defers_to_ready_pool_route_before_any_redemption() {
                 &[],
                 CompletionMode::Unified { system: "" },
             ))
-            .err()
-            .expect("ready alternate must route, not redeem");
-        assert!(error.to_string().contains("openai-api:gpt-5.4"));
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("openai-api:gpt-5.4"),
+            "ready alternate must route, not redeem: {error}"
+        );
         assert!(
             models::provider_unavailability_detail_for_account_label(
                 "claude",
-                Some("claude-otter"),
+                Some("claude-1"),
             )
             .is_some(),
             "failed source must not immediately route back"
         );
-        models::clear_claude_provider_unavailability_for_account_label(Some("claude-otter"));
+        models::clear_claude_provider_unavailability_for_account_label(Some("claude-1"));
     });
 }
 
@@ -224,7 +235,7 @@ fn automatic_reset_route_guard_preserves_same_provider_account_rotation() {
             prompt
                 .target_route
                 .unwrap()
-                .starts_with("openai-oauth@openai-fox:")
+                .starts_with("openai-oauth@openai-2:")
         );
     });
 }
@@ -295,7 +306,7 @@ fn agent_failover_api_capacity_does_not_inherit_codex_limits() {
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&["gpt-5.4", "gpt-6.1-sol"]);
         models::persist_openai_model_catalog_for_scope(
-            "openai-fox",
+            "openai-2",
             &models::OpenAIModelCatalog {
                 available_models: vec!["gpt-6.1-sol".into()],
                 context_limits: HashMap::from([("gpt-6.1-sol".into(), 500_000)]),
@@ -335,7 +346,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&[]);
         let mut pool = crate::auth::account_pool::AccountPool::load();
-        for (account, limit) in [("openai-fox", 500_000), ("openai-otter", 900_000)] {
+        for (account, limit) in [("openai-2", 500_000), ("openai-1", 900_000)] {
             auth::codex::upsert_account_from_tokens(account, "fresh", "refresh", None, None)
                 .unwrap();
             pool.members.push(format!("openai:{account}"));
@@ -351,7 +362,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         pool.save().unwrap();
         agent_failover_catalog(
             &provider,
-            ["openai-fox", "openai-otter"]
+            ["openai-2", "openai-1"]
                 .into_iter()
                 .map(|account| ModelRoute {
                     api_method: format!("openai-oauth@{account}"),
@@ -361,7 +372,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         );
         assert_eq!(
             agent_failover_target(&provider, 625_657, "429 rate limit exceeded"),
-            Some("openai-oauth@openai-otter:gpt-6.1-sol".into()),
+            Some("openai-oauth@openai-1:gpt-6.1-sol".into()),
             "do not borrow a larger or smaller window from another login"
         );
         let messages = [Message::user_with_images(
@@ -385,7 +396,7 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
         assert!(tokens < 10_000, "images and unloaded schemas are not text");
         assert_eq!(
             agent_failover_target(&provider, tokens, "429 rate limit exceeded"),
-            Some("openai-oauth@openai-fox:gpt-6.1-sol".into()),
+            Some("openai-oauth@openai-2:gpt-6.1-sol".into()),
             "the screenshot-shaped request must fit the preferred modern OAuth route"
         );
     });
@@ -480,6 +491,10 @@ fn agent_failover_media_only_catalog_and_countdown_targets_are_rejected() {
         let provider = agent_failover_fixture(&models);
         for model in models {
             agent_failover_set_default_model(&format!("openai-api:{model}")).unwrap();
+            // set_default_model saves config, which bumps the config-reload
+            // generation in the routes-memo scope key and drops the seeded
+            // fixture catalog. Re-seed so resolution sees only these routes.
+            agent_failover_reseed(&provider, &models);
             assert!(!MultiProvider::is_failover_route_pool_approved(&format!(
                 "openai-api:{model}"
             )));
@@ -509,6 +524,9 @@ fn agent_failover_unranked_models_have_no_catalog_or_context_tiebreak_fallback()
                 None
             );
             agent_failover_set_default_model("openai-api:gpt-6.1-terra").unwrap();
+            // Same as the media-only test: the config save inside
+            // set_default_model invalidates the fixture catalog, so re-seed.
+            agent_failover_reseed(&provider, &models);
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
                 Some("openai-api:gpt-6.1-terra".into()),
@@ -525,7 +543,7 @@ fn agent_failover_configured_oauth_model_does_not_override_api_identity() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&["gpt-6.1-sol", "gpt-6-astra", "gpt-5.5"]);
-        for configured in ["openai-oauth:gpt-5.5", "openai-oauth@openai-fox:gpt-5.5"] {
+        for configured in ["openai-oauth:gpt-5.5", "openai-oauth@openai-2:gpt-5.5"] {
             agent_failover_set_default_model(configured).unwrap();
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
@@ -551,7 +569,7 @@ fn agent_failover_pool_order_beats_global_model_quality_and_configured_identity(
         agent_failover_set_default_model("openai-api:gpt-6-astra").unwrap();
         crate::auth::account_pool::AccountPool {
             members: vec![
-                "claude:claude-otter".into(),
+                "claude:claude-1".into(),
                 "anthropic-api".into(),
                 "openai-api".into(),
             ],
@@ -613,7 +631,7 @@ fn agent_failover_same_model_rotation_precedes_config_and_respects_context() {
             .unwrap();
         assert_eq!(
             preserved.target_route.as_deref(),
-            Some("openai-oauth@openai-fox:gpt-5.4")
+            Some("openai-oauth@openai-2:gpt-5.4")
         );
         assert!(
             provider
@@ -636,15 +654,15 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&[]);
-        auth::codex::upsert_account_from_tokens("openai-fox", "fresh", "refresh", None, None)
+        auth::codex::upsert_account_from_tokens("openai-2", "fresh", "refresh", None, None)
             .unwrap();
         let mut pool = crate::auth::account_pool::AccountPool::load();
-        pool.members.insert(1, "openai:openai-fox".into());
+        pool.members.insert(1, "openai:openai-2".into());
         pool.save().unwrap();
         for (configured, expected) in [
-            ("openai-oauth@openai-panda:gpt-5.5", "gpt-6-astra"),
+            ("openai-oauth@openai-3:gpt-5.5", "gpt-6-astra"),
             ("openai-api:gpt-5.5", "gpt-6-astra"),
-            ("openai-oauth@openai-fox:gpt-5.5", "gpt-5.5"),
+            ("openai-oauth@openai-2:gpt-5.5", "gpt-5.5"),
             ("openai-oauth:gpt-5.5", "gpt-5.5"),
         ] {
             agent_failover_set_default_model(configured).unwrap();
@@ -653,14 +671,14 @@ fn agent_failover_configured_account_pin_matches_only_exact_target_login() {
                 ["gpt-6-astra", "gpt-5.5"]
                     .into_iter()
                     .map(|model| ModelRoute {
-                        api_method: "openai-oauth@openai-fox".into(),
+                        api_method: "openai-oauth@openai-2".into(),
                         ..build_openai_oauth_route(model, true, "")
                     })
                     .collect(),
             );
             assert_eq!(
                 agent_failover_target(&provider, 128, "401 unauthorized"),
-                Some(format!("openai-oauth@openai-fox:{expected}"))
+                Some(format!("openai-oauth@openai-2:{expected}"))
             );
         }
     });

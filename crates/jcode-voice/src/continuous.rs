@@ -1148,6 +1148,7 @@ impl Drop for Warm {
     }
 }
 #[cfg(test)]
+#[expect(dead_code)]
 async fn transcribe(
     key: String,
     samples: Vec<i16>,

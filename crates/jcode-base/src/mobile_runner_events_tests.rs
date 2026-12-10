@@ -19,6 +19,7 @@ async fn fixture() -> (Wakeups, WebSocketStream<TcpStream>) {
         .unwrap();
     let socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -58,6 +59,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .unwrap();
     let mut old_socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -83,6 +85,7 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         .unwrap();
     let mut new_socket = accept_hdr_async(
         stream,
+        #[allow(clippy::result_large_err)]
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
             assert_eq!(
                 request.headers()["authorization"],
@@ -310,8 +313,22 @@ async fn unavailable_endpoint_does_not_hot_loop_and_fallback_remains_live() {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             count.fetch_add(1, Ordering::SeqCst);
-            let mut request = [0; 4096];
-            stream.read(&mut request).await.unwrap();
+            // Read just through the HTTP header ending: `read_exact` on a
+            // fixed 4 KiB buffer would block until the client sends a full
+            // 4 KiB, and the short upgrade request never will, so the 503
+            // never fired and the test measured a stalled handshake.
+            let mut request = Vec::with_capacity(1024);
+            let mut chunk = [0; 256];
+            loop {
+                let read = stream.read(&mut chunk).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
             stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
         }
     });

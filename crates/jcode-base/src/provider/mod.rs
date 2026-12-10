@@ -1192,17 +1192,12 @@ impl MultiProvider {
                     return Ok(());
                 }
 
-                // Decide whether the slot must be rebound to the real
-                // OpenRouter API-key runtime. Rebinding repairs a slot left
-                // flavored as a *known catalog profile* runtime by startup
-                // profile env (e.g. a Cerebras login applied globally, then
-                // the slot was built as Cerebras), so an OpenRouter-targeted
-                // switch reaches the real aggregator again. But a *custom*
-                // OpenAI-compatible endpoint (generic profile or named config
-                // profile) owns the slot
+                // Rebind a slot left flavored as a *known catalog profile*
+                // runtime by startup profile env (e.g. a Cerebras login applied
+                // globally) so an OpenRouter switch reaches the real aggregator.
+                // A *custom* OpenAI-compatible endpoint owns the slot
                 // legitimately: its model IDs are provider-local and must not
-                // be re-routed through OpenRouter (or fail outright because no
-                // OPENROUTER_API_KEY is configured).
+                // be re-routed (or fail on missing OPENROUTER_API_KEY).
                 let needs_rebind = match self.openrouter_provider().as_deref() {
                     None => true,
                     Some(provider) => {
@@ -2854,11 +2849,14 @@ impl Provider for MultiProvider {
             None
         };
         mark("openai", &mut laps);
+        // Copilot must be forked, not shared: `set_reasoning_effort` (memory
+        // sidecar pin) writes a live knob a shared Arc would leak to the main agent.
         let copilot_api = self
             .copilot_api
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+            .as_ref()
+            .map(|inner| inner.fork());
         let antigravity_provider = self
             .antigravity
             .read()

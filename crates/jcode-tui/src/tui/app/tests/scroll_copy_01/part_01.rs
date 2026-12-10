@@ -613,20 +613,16 @@ fn test_queued_file_activity_repaint_does_not_leave_trailing_digit_artifact() {
 
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
-    app.pending_soft_interrupts = vec![
-        "⚠️ File activity: /home/jeremy/jcode/src/lib.rs - amber previously read this file: read lines 1-9999"
-            .to_string(),
-    ];
+    // The preview is truncated to the queue column width, so the fixture must
+    // fit it to keep asserting on fully rendered tail digits.
+    app.pending_soft_interrupts = vec!["⚠️ File activity: lib.rs: lines 1-9999".to_string()];
     let first = render_and_snap(&app, &mut terminal);
     assert!(
         first.contains("1-9999"),
         "expected initial queued alert to render fully"
     );
 
-    app.pending_soft_interrupts = vec![
-        "⚠️ File activity: /home/jeremy/jcode/src/lib.rs - amber previously read this file: read lines 1-9"
-            .to_string(),
-    ];
+    app.pending_soft_interrupts = vec!["⚠️ File activity: lib.rs: lines 1-9".to_string()];
     let second = render_and_snap(&app, &mut terminal);
 
     assert!(
@@ -638,7 +634,7 @@ fn test_queued_file_activity_repaint_does_not_leave_trailing_digit_artifact() {
         "queued alert should not use emoji warning presentation in repaint-sensitive UI:\n{second}"
     );
     assert!(
-        second.contains("read lines 1-9"),
+        second.contains("⚠ File activity: lib.rs: lines 1-9"),
         "expected updated queued alert to render, got:\n{second}"
     );
     assert!(
@@ -1273,7 +1269,8 @@ fn test_ctrl_digit_side_panel_preset_in_app() {
 #[test]
 fn renderer_publishes_the_prepared_frame_as_geometry() {
     let _lock = scroll_render_test_lock();
-    let (app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
+    let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
+    app.suppress_info_widget_overlays = true;
     render_and_snap(&app, &mut terminal);
 
     // The retained frame *is* the published geometry: its total must agree with
@@ -1318,6 +1315,7 @@ fn retained_frame_row_matches_the_rendered_screen() {
     let _lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
     app.auto_scroll_paused = false;
+    app.suppress_info_widget_overlays = true;
     render_and_snap(&app, &mut terminal);
     app.scroll_up(20);
     render_and_snap(&app, &mut terminal);

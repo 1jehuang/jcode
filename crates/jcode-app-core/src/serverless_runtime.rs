@@ -608,7 +608,10 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|| {
                 let (key, fallback) = if self.provider_name == "openai" {
                     // gpt-4o-mini is rejected for ChatGPT (Codex) logins.
-                    ("JCODE_SERVERLESS_OPENAI_MODEL", jcode_provider_core::DEFAULT_OPENAI_MODEL)
+                    (
+                        "JCODE_SERVERLESS_OPENAI_MODEL",
+                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
+                    )
                 } else {
                     ("JCODE_SERVERLESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
                 };
@@ -875,8 +878,8 @@ pub async fn start_agent_gateway(
                 if let Some(marker) = worker_marker(&ctx, &session_id)
                     && let Some(parent) = marker.parent()
                 {
-                    let _ = std::fs::create_dir_all(parent)
-                        .and_then(|()| std::fs::write(&marker, b""));
+                    let _ =
+                        std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&marker, b""));
                 }
                 let (read_half, write_half) = stream.into_split();
                 let disconnected = remote_exec::attach_named_session_worker_stream(

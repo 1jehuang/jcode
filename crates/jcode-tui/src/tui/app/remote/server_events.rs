@@ -1022,6 +1022,12 @@ fn handle_server_event_inner(
                 app.thought_line_inserted = false;
                 app.thinking_prefix_emitted = false;
                 app.thinking_buffer.clear();
+                // Window-average tok/s: record this turn's observed stream
+                // window before the per-turn state resets.
+                app.token_accounting.record_stream_window(
+                    app.streaming.streaming_tps_observed_output_tokens,
+                    app.streaming.streaming_tps_observed_elapsed,
+                );
                 remote.clear_pending();
                 remote.reset_call_output_tokens_seen();
                 app.note_runtime_memory_event_force("turn_completed", "remote_turn_finished");
