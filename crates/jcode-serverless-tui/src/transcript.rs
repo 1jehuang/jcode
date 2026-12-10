@@ -75,6 +75,36 @@ pub(super) fn to_session(saved: &Value, session: &str, title: &str) -> Result<Va
     Ok(out)
 }
 
+/// Fills replay header fields the saved transcript does not carry (model,
+/// provider, working directory) from the live dashboard snapshot, so `jcode
+/// replay` shows what actually served the session instead of a default.
+pub(super) fn apply_live_metadata(
+    file: &mut Value,
+    snap: &jcode_serverless::gateway::GatewayStatusSnapshot,
+    tenant: &str,
+    session: &str,
+) {
+    let usage = snap
+        .session_usage
+        .iter()
+        .find(|u| u.tenant_id == tenant && u.session_id == session);
+    let set = |file: &mut Value, key: &str, value: Option<&str>| {
+        if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty())
+            && file[key].as_str().is_none_or(str::is_empty)
+        {
+            file[key] = json!(v);
+        }
+    };
+    set(file, "model", usage.and_then(|u| u.model.as_deref()));
+    set(file, "provider_key", usage.and_then(|u| u.provider.as_deref()));
+    let workdir = snap
+        .active_workers
+        .iter()
+        .find(|w| w.tenant_id == tenant && w.session_id == session)
+        .and_then(|w| w.workdir.as_deref());
+    set(file, "working_dir", workdir);
+}
+
 /// Older records only kept prompt/response text per turn.
 fn turns_as_messages(saved: &Value) -> Vec<Value> {
     let text =
@@ -179,6 +209,31 @@ mod tests {
             "key jck_live_[redacted] ok"
         );
         assert_eq!(out["messages"][1]["content"][0]["name"], "bash");
+    }
+
+    #[test]
+    fn live_metadata_fills_model_provider_and_workdir() {
+        let mut snap = super::super::demo_snapshot();
+        snap.session_usage = vec![jcode_serverless::gateway::SessionUsageSnapshot {
+            tenant_id: "t".into(),
+            session_id: "s".into(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5.6-luna".into()),
+            ..Default::default()
+        }];
+        let mut worker = snap.active_workers[0].clone();
+        worker.tenant_id = "t".into();
+        worker.session_id = "s".into();
+        worker.workdir = Some("/root".into());
+        snap.active_workers = vec![worker];
+        let mut file = json!({"id": "s"});
+        apply_live_metadata(&mut file, &snap, "t", "s");
+        assert_eq!(file["model"], "gpt-5.6-luna");
+        assert_eq!(file["provider_key"], "openai");
+        assert_eq!(file["working_dir"], "/root");
+        let mut other = json!({"id": "x"});
+        apply_live_metadata(&mut other, &snap, "t", "x");
+        assert!(other.get("model").is_none());
     }
 
     #[test]

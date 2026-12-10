@@ -156,11 +156,15 @@ pub(super) fn run() -> Result<()> {
                     let result =
                         transcript::fetch(&gateway_url, admin_token.as_deref(), &tenant, &session)
                             .and_then(|saved| {
-                                transcript::to_session(
+                                let mut file = transcript::to_session(
                                     &saved,
                                     &session,
                                     &format!("{email} · {session}"),
-                                )
+                                )?;
+                                if let Some(s) = snap.snapshot.as_ref() {
+                                    transcript::apply_live_metadata(&mut file, s, &tenant, &session);
+                                }
+                                Ok(file)
                             })
                             .and_then(|file| {
                                 terminal_mode.restore()?;

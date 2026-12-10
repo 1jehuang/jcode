@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 mod cancellation;
+mod client_identity;
 mod disk;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;

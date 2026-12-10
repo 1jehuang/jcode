@@ -847,6 +847,14 @@ pub fn byok_provider_factory() -> ProviderFactory {
     })
 }
 
+/// Marker recording that a session has had a client execution worker, so its
+/// tools never fall back to the runtime host after a restart.
+fn worker_marker(ctx: &jcode_serverless::TenantContext, session_id: &str) -> Option<PathBuf> {
+    ctx.store
+        .resolve(std::path::Path::new("workers").join(session_id))
+        .ok()
+}
+
 /// Start a `ServerlessGateway` backed by the real `Agent` loop and
 /// reverse-connected `remote_exec` workers.
 pub async fn start_agent_gateway(
@@ -860,6 +868,15 @@ pub async fn start_agent_gateway(
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
                 let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+                // Remember, across runtime restarts, that this session's
+                // workspace lives on a client device.
+                remote_exec::require_session_worker(scoped.clone());
+                if let Some(marker) = worker_marker(&ctx, &session_id)
+                    && let Some(parent) = marker.parent()
+                {
+                    let _ = std::fs::create_dir_all(parent)
+                        .and_then(|()| std::fs::write(&marker, b""));
+                }
                 let (read_half, write_half) = stream.into_split();
                 let disconnected = remote_exec::attach_named_session_worker_stream(
                     scoped,
@@ -881,6 +898,9 @@ pub async fn start_agent_gateway(
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
             let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+            if worker_marker(&ctx, &session_id).is_some_and(|m| m.exists()) {
+                remote_exec::require_session_worker(scoped.clone());
+            }
             let provider = provider_factory(&ctx, &req.provider)?;
             if let Some(route) = req
                 .context

@@ -36,28 +36,29 @@ impl App {
         let model_name = app.session.model.clone().unwrap_or_default();
         let session_name = app.session.short_name.clone().unwrap_or_default();
 
-        // Set provider/model info so status widgets show correct values
+        // Set provider/model info so status widgets show correct values.
+        // Never invent a model: a transcript without one shows "unknown".
         let effective_model = if model_name.is_empty() {
-            // Try to infer model from message content (e.g., usage events)
-            // Default to a sensible value for demo purposes
-            "claude-sonnet-4-20250514".to_string()
+            "unknown".to_string()
         } else {
             model_name
         };
         app.remote_provider_model = Some(effective_model.clone());
-        // Infer provider name from model string
-        let provider_name = match crate::provider::provider_for_model(&effective_model) {
-            Some("claude") => "anthropic",
-            Some("openai") => "openai",
-            Some("openrouter") => "openrouter",
-            Some("bedrock") => "bedrock",
-            Some("gemini") => "gemini",
-            Some("cursor") => "cursor",
-            Some("antigravity") => "antigravity",
-            Some(other) => other,
-            None => "claude",
-        };
-        app.remote_provider_name = Some(provider_name.to_string());
+        let recorded_provider = app
+            .session
+            .provider_key
+            .clone()
+            .filter(|key| !key.trim().is_empty());
+        // Prefer the recorded provider; otherwise infer it from the model.
+        let provider_name = recorded_provider.unwrap_or_else(|| {
+            match crate::provider::provider_for_model(&effective_model) {
+                Some("claude") => "anthropic",
+                Some(other) => other,
+                None => "unknown",
+            }
+            .to_string()
+        });
+        app.remote_provider_name = Some(provider_name);
 
         app.suppress_terminal_title_updates = !set_title;
         if set_title && !session_name.is_empty() {

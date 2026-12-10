@@ -262,3 +262,18 @@ async fn per_session_worker_registration_isolates_routing() {
     unregister_session_worker("session-remote-1").await;
     assert!(!has_remote_worker("session-remote-1"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn required_worker_session_never_falls_back_to_runtime_host() {
+    let session = "tenant-x::required-worker-offline";
+    assert!(!routes("bash", session) || worker_command().is_some());
+    require_session_worker(session);
+    // Routed even with no worker attached (e.g. right after a runtime restart).
+    assert!(routes("bash", session));
+    assert!(!routes("todo", session));
+    let error = match client_for(session).await {
+        Ok(_) => panic!("offline required worker must not yield a client"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(error.contains("offline"), "{error}");
+}
