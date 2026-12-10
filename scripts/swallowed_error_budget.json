@@ -1,9 +1,9 @@
 {
-  "total": 3867,
+  "total": 3870,
   "totals_by_pattern": {
-    "dot_ok": 1579,
+    "dot_ok": 1581,
     "let_underscore": 1351,
-    "unwrap_or_default": 937
+    "unwrap_or_default": 938
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -122,7 +122,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/notifications.rs": {
-      "dot_ok": 3,
+      "dot_ok": 2,
       "let_underscore": 7,
       "unwrap_or_default": 4
     },
@@ -343,7 +343,7 @@
     },
     "crates/jcode-app-core/src/server/reload_state.rs": {
       "dot_ok": 1,
-      "let_underscore": 13,
+      "let_underscore": 11,
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/server/runtime_ssh_loops.rs": {
@@ -510,6 +510,11 @@
       "dot_ok": 16,
       "let_underscore": 9,
       "unwrap_or_default": 4
+    },
+    "crates/jcode-app-core/src/tool/bash_destructive_gate.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/tool/bg.rs": {
       "dot_ok": 0,
@@ -932,7 +937,7 @@
       "unwrap_or_default": 3
     },
     "crates/jcode-base/src/config/env_overrides.rs": {
-      "dot_ok": 1,
+      "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
@@ -1112,7 +1117,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-base/src/platform.rs": {
-      "dot_ok": 1,
+      "dot_ok": 0,
       "let_underscore": 9,
       "unwrap_or_default": 0
     },
@@ -1123,7 +1128,7 @@
     },
     "crates/jcode-base/src/process_title.rs": {
       "dot_ok": 1,
-      "let_underscore": 1,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/prompt.rs": {
@@ -2117,7 +2122,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-telemetry-core/src/lib.rs": {
-      "dot_ok": 6,
+      "dot_ok": 5,
       "let_underscore": 13,
       "unwrap_or_default": 2
     },
@@ -2374,7 +2379,7 @@
     "crates/jcode-tui/src/tui/app/commands.rs": {
       "dot_ok": 3,
       "let_underscore": 12,
-      "unwrap_or_default": 20
+      "unwrap_or_default": 21
     },
     "crates/jcode-tui/src/tui/app/commands_cloud.rs": {
       "dot_ok": 1,
@@ -2507,7 +2512,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/app/input.rs": {
-      "dot_ok": 12,
+      "dot_ok": 9,
       "let_underscore": 3,
       "unwrap_or_default": 3
     },
@@ -2571,6 +2576,11 @@
       "let_underscore": 7,
       "unwrap_or_default": 0
     },
+    "crates/jcode-tui/src/tui/app/remote/auto_reload_loop_guard.rs": {
+      "dot_ok": 3,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-tui/src/tui/app/remote/key_handling.rs": {
       "dot_ok": 0,
       "let_underscore": 14,
@@ -2587,7 +2597,7 @@
       "unwrap_or_default": 3
     },
     "crates/jcode-tui/src/tui/app/remote/server_events.rs": {
-      "dot_ok": 7,
+      "dot_ok": 4,
       "let_underscore": 1,
       "unwrap_or_default": 3
     },
@@ -3154,26 +3164,6 @@
     "src/main.rs": {
       "dot_ok": 2,
       "let_underscore": 3,
-      "unwrap_or_default": 0
-    },
-    "crates/jcode-session-types/src/prelowercased_tokenization_probe.rs": {
-      "dot_ok": 0,
-      "let_underscore": 2,
-      "unwrap_or_default": 0
-    },
-    "crates/jcode-transport/src/windows.rs": {
-      "dot_ok": 0,
-      "let_underscore": 1,
-      "unwrap_or_default": 0
-    },
-    "src/cli/dispatch.rs": {
-      "dot_ok": 3,
-      "let_underscore": 4,
-      "unwrap_or_default": 1
-    },
-    "crates/jcode-tui/src/tui/app/remote/auto_reload_loop_guard.rs": {
-      "dot_ok": 3,
-      "let_underscore": 0,
       "unwrap_or_default": 0
     }
   },
