@@ -465,10 +465,7 @@ impl McpConfig {
             use std::os::unix::fs::OpenOptionsExt;
             temp.mode(0o600);
         }
-        let mut file = match temp.open(&temp_path) {
-            Ok(file) => file,
-            Err(e) => return Err(e.into()),
-        };
+        let mut file = temp.open(&temp_path)?;
         let result = (|| -> anyhow::Result<()> {
             use std::io::Write;
             file.write_all(json.as_bytes())?;
