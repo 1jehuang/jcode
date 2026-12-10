@@ -28,3 +28,7 @@ Usage is greener when higher: tokens are red under 100K input or 2K output, yell
 Press `e` for Environments: local OS comes from the submitting client, while the executor is the last named online execution target observed at successful turn completion, not proof that a tool ran there. Unreported values remain unknown. Each half of `RUNTIME/CLIENT` is colored against the stable release observed at turn acceptance: green for equal, violet for newer, amber for behind, red for an older major, and gray without a usable baseline.
 
 Press `u` for Accounts. Remaining/total hours and subscription come from the tenant's current monthly quota and verified subscription, not the session plan title. The EC2 hourly estimate is a partial allocation of host compute cost by observed tenant CPU time. It is not a cumulative bill and does not attribute shared RAM, disk or remote worker costs.
+
+## Viewing a session
+
+Press Enter on a row in Sessions, Accounts or Environments to open that session in `jcode replay`, the full read-only jcode TUI. Quit the replay with `q` to return to the dashboard. The transcript comes from the gateway's admin-only `GET /v1/admin/session/<tenant>/<session>`, which always requires a configured admin token. Common pasted credentials (`jck_live_`, `sk-`, `ghp_`, `AKIA` and similar) are masked before the file is written. The temporary copy is private to the user and deleted when the replay exits. Sessions that never saved a reply show an error in the header instead.
