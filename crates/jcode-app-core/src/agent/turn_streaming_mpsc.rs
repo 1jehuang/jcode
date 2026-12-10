@@ -1694,7 +1694,8 @@ impl Agent {
                 if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
                     // For native tools, ignore SDK errors and execute locally
                     if !(is_native_tool && sdk_is_error) {
-                        let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
+                        let sdk_content =
+                            cap_sdk_tool_content_for_history(&tc.name, sdk_content, sdk_is_error);
                         self.add_message(
                             Role::User,
                             vec![ContentBlock::ToolResult {

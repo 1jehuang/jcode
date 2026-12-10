@@ -406,6 +406,11 @@ impl Config {
                 self.features.kv_cache_miss_notices = parsed;
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_OUTPUT_FOLDING") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.features.output_folding = parsed;
+            }
+        }
         if let Ok(v) = jcode_env::var("JCODE_UPDATE_CHANNEL")
             && let Some(channel) = UpdateChannel::parse(&v)
         {

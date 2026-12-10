@@ -90,6 +90,65 @@ pub(super) fn is_poke_message(message: &str) -> bool {
     crate::todo::is_auto_poke_message(message)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FoldCommand {
+    On,
+    Off,
+    Status,
+}
+
+pub(super) fn parse_fold_command(trimmed: &str) -> Option<Result<FoldCommand, String>> {
+    match trimmed {
+        "/fold" => Some(Ok(FoldCommand::Status)),
+        "/fold on" => Some(Ok(FoldCommand::On)),
+        "/fold off" => Some(Ok(FoldCommand::Off)),
+        "/fold status" => Some(Ok(FoldCommand::Status)),
+        _ if trimmed.starts_with("/fold ") => Some(Err("Usage: /fold [on|off|status]".to_string())),
+        _ => None,
+    }
+}
+
+fn fold_status_message() -> String {
+    let enabled = crate::config::config().features.output_folding;
+    format!(
+        "Output folding: {}. Folds large tool output once at capture time; \
+         already-sent history is never rewritten, so provider prompt caches stay \
+         valid. Folded results cite a ref id, which the model expands with the \
+         fold_expand tool. Takes effect for new tool results immediately.",
+        if enabled { "ON" } else { "OFF" }
+    )
+}
+
+fn handle_fold_command(app: &mut App, command: FoldCommand) {
+    match command {
+        FoldCommand::Status => {
+            app.push_display_message(DisplayMessage::system(fold_status_message()));
+        }
+        FoldCommand::On | FoldCommand::Off => {
+            let enable = matches!(command, FoldCommand::On);
+            match crate::config::Config::set_output_folding(enable) {
+                Ok(()) => {
+                    app.set_status_notice(if enable { "fold: ON" } else { "fold: OFF" });
+                    app.push_display_message(DisplayMessage::system(if enable {
+                        "Output folding enabled. New large tool results are folded before \
+                         they enter history. Persisted to config; already-sent messages \
+                         are never rewritten."
+                            .to_string()
+                    } else {
+                        "Output folding disabled. New tool results are stored as-is. \
+                         Persisted to config."
+                            .to_string()
+                    }));
+                }
+                Err(err) => app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to persist output_folding to config: {}",
+                    err
+                ))),
+            }
+        }
+    }
+}
+
 pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
     message.starts_with(TODO_COMPLETION_CONTINUATION_MESSAGE)
         || message.starts_with(TODO_CONFIDENCE_SPIKE_CONTINUATION_MESSAGE)
@@ -1948,6 +2007,15 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
                 )));
             }
         }
+        return true;
+    }
+
+    if let Some(command) = parse_fold_command(trimmed) {
+        match command {
+            Err(error) => app.push_display_message(DisplayMessage::error(error)),
+            Ok(command) => handle_fold_command(app, command),
+        }
+
         return true;
     }
 
