@@ -263,6 +263,7 @@ fn submit_prepared_remote_input_defers_until_history_loads() {
         raw_input: "hi".to_string(),
         expanded: "hi".to_string(),
         images: vec![],
+        file_chips: vec![],
     };
     rt.block_on(crate::tui::app::remote::submit_prepared_remote_input(
         &mut app,
@@ -332,6 +333,7 @@ fn remote_skill_invocation_with_prompt_sends_remote_turn() {
             raw_input: "/remote-skill explain the change".to_string(),
             expanded: "/remote-skill explain the change".to_string(),
             images: vec![],
+            file_chips: vec![],
         },
     ))
     .expect("remote skill prompt should send");
@@ -1240,6 +1242,7 @@ fn remote_dropped_file_path_is_sent_as_a_prompt_not_a_slash_command() {
             raw_input: dropped.clone(),
             expanded: dropped.clone(),
             images: vec![],
+            file_chips: vec![],
         },
     ))
     .expect("dropped path should send as a normal remote turn");
@@ -1277,6 +1280,7 @@ fn remote_embedded_known_slash_commands_are_sent_as_prompt_text() {
             raw_input: prompt.to_string(),
             expanded: prompt.to_string(),
             images: vec![],
+            file_chips: vec![],
         },
     ))
     .expect("embedded command-looking text should use the remote prompt path");
@@ -1303,5 +1307,7 @@ include!("remote_tests/recall_cancellation.rs");
 #[path = "remote_tests_additional_tests.rs"]
 mod additional_reload_handoff_active_when_server_flag_is_set;
 
+#[path = "remote_tests/file_chips.rs"]
+mod file_chips;
 #[path = "remote_submission_routing_tests.rs"]
 mod submission_routing;

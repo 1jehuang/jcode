@@ -21,6 +21,7 @@ impl App {
                 && (!pending.content.trim().is_empty() || pending.system_reminder.is_some())
         });
         if self.input.is_empty()
+            && self.file_chips.is_empty()
             && self.pending_images.is_empty()
             && self.queued_messages.is_empty()
             && self.queued_commands.is_empty()
@@ -117,6 +118,11 @@ impl App {
             let data = serde_json::json!({
                 "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
                 "input": resume_input.unwrap_or(self.input.as_str()),
+                // `resume_input` already carries its original attachments inline;
+                // pairing it with the CURRENT draft's chips would send another
+                // draft's files with the restored prompt after reload.
+                // (4837426198)
+                "file_chips": if resume_prompt.is_some() { vec![] } else { self.file_chips.iter().map(|chip| chip.to_string_lossy().to_string()).collect::<Vec<_>>() },
                 "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
                     "media_type": media_type,
                     "data": data,

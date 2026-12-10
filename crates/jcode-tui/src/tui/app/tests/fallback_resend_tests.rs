@@ -100,6 +100,7 @@ fn test_remote_fallback_resend_dropped_when_switch_fails() {
         auto_retry: false,
         system_reminder: None,
         raw_input: Some("hi".to_string()),
+        file_chips: vec![],
     });
     app.remote_model_switch_in_flight = true;
 
@@ -242,4 +243,22 @@ fn test_antigravity_individual_quota_429_immediately_auto_fails_over_without_rat
             );
         });
     }
+}
+
+/// A failed turn restores the saved file chips with the prompt so a retry
+/// re-attaches the same files instead of sending plain paths.
+#[test]
+fn restore_failed_input_to_box_restores_file_chips() {
+    let mut app = create_test_app();
+    app.last_submitted_input = Some("review src/main.rs".to_string());
+    app.last_submitted_file_chips = Some(vec![std::path::PathBuf::from("src/main.rs")]);
+
+    app.restore_failed_input_to_box();
+
+    assert_eq!(app.input, "review src/main.rs");
+    assert_eq!(
+        app.file_chips,
+        vec![std::path::PathBuf::from("src/main.rs")],
+        "retry must re-attach the submitted chips"
+    );
 }

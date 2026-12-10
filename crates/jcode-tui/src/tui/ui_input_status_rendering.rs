@@ -393,7 +393,7 @@ pub(in super::super) fn draw_input(
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
 
-    let mode = composer_mode(input_text, app.is_remote_mode());
+    let mode = composer_mode(input_text, cursor_pos, app.is_remote_mode());
     // Command suggestions render later as an overlay pass
     // (`draw_command_suggestions_overlay`), never inline: they must not shift
     // the input rows or anything below them.
@@ -422,17 +422,27 @@ pub(in super::super) fn draw_input(
         Some((masked, pos)) => (masked.as_str(), *pos),
         None => (input_text, cursor_pos),
     };
-    let (all_lines, cursor_line, cursor_col) = wrap_input_text_with_ghost(
-        display_input_text,
-        display_cursor_pos,
-        line_width,
-        &num_str,
-        prompt_char,
-        caret_color,
-        prompt_len,
-        &|number| app.input_image_attached(number),
-        voice_ghost(voice_preview.as_ref()),
-    );
+    let (all_lines, cursor_line, cursor_col) = {
+        let chips = app.file_chips();
+        wrap_input_text_with_ghost(
+            display_input_text,
+            display_cursor_pos,
+            line_width,
+            &num_str,
+            prompt_char,
+            caret_color,
+            prompt_len,
+            &|number| app.input_image_attached(number),
+            voice_ghost(voice_preview.as_ref()),
+            chips,
+        )
+    };
+
+    // Highlight confirmed @file paths with a distinct chip style (background
+    // color + bold) to visually separate them from plain text. Styling is
+    // applied inside the wrapper against char positions of the pre-wrap
+    // input, so a chip path split across two wrapped rows stays highlighted
+    // on both fragments (greptile: wrapped attachments look unattached).
 
     let mut lines: Vec<Line> = Vec::new();
     let mut hint_shown = false;

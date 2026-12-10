@@ -206,6 +206,7 @@ impl TurnErrorSink<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_live_turn(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -253,21 +254,22 @@ pub(super) async fn handle_live_turn(
     } else {
         cancellations.register(tenant_key, session_id, token)
     };
-    let mut active =
-        match registered {
-            Ok(active) => active,
-            Err(_) => {
-                return errors
-                    .plain(stream, "409 Conflict", "session already has an active turn")
-                    .await;
-            }
-        };
+    let mut active = match registered {
+        Ok(active) => active,
+        Err(_) => {
+            return errors
+                .plain(stream, "409 Conflict", "session already has an active turn")
+                .await;
+        }
+    };
     let started = Instant::now();
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
-    let reported = (client_version.is_none() || client_os.is_none())
-        .then(|| super::client_identity::from_turn(&req))
-        .unwrap_or_default();
+    let reported = if client_version.is_none() || client_os.is_none() {
+        super::client_identity::from_turn(&req)
+    } else {
+        Default::default()
+    };
     let client_version = client_version.or(reported.version.as_deref());
     let client_os = client_os.or(reported.os);
     {
@@ -306,7 +308,9 @@ pub(super) async fn handle_live_turn(
             )
             .await?;
         stream.flush().await?;
-        Some(super::turn_stream::Emitter::new(Arc::clone(&active.progress)))
+        Some(super::turn_stream::Emitter::new(Arc::clone(
+            &active.progress,
+        )))
     } else {
         None
     };
@@ -349,7 +353,11 @@ pub(super) async fn handle_live_turn(
         let turn = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
-        metrics.lock().unwrap_or_else(|e| e.into_inner()).session_usage.record(turn);
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .record(turn);
         Ok((response, count, served_account))
     };
     let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {

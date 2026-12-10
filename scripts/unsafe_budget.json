@@ -1,5 +1,5 @@
 {
-  "total": 117,
+  "total": 124,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -38,10 +38,10 @@
     "src/cli/auth_test/choice.rs": 2,
     "src/cli/cloud_group.rs": 1,
     "src/cli/cloud_session_ops.rs": 1,
-    "src/cli/commands/menubar.rs": 12,
-    "src/cli/commands/menubar_tests.rs": 1,
+    "src/cli/commands/menubar.rs": 14,
+    "src/cli/commands/menubar_tests.rs": 4,
     "src/cli/dispatch/server_lifecycle.rs": 1,
-    "src/cli/macos_notification_broker.rs": 9,
+    "src/cli/macos_notification_broker.rs": 11,
     "src/cli/ssh_transport.rs": 1,
     "src/main.rs": 5,
     "tests/e2e/test_support/mod.rs": 3

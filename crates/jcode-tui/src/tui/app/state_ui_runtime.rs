@@ -487,19 +487,36 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        if let Some((stashed, stashed_cursor)) = self.stashed_input.take() {
-            let current_input = std::mem::replace(&mut self.input, stashed);
-            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed_cursor);
+        if let Some(stashed) = self.stashed_input.take() {
+            let current_input = std::mem::replace(&mut self.input, stashed.input);
+            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed.cursor_pos);
+            // Chips travel with their own text. Snapshot the outgoing chips
+            // before the incoming text lands: reset_tab_completion prunes
+            // against whatever is in the composer, so pruning the outgoing
+            // draft against the incoming text would strip its attachments
+            // (greptile: swapped drafts lose attachments).
+            let outgoing_chips = std::mem::take(&mut self.file_chips);
+            self.file_chips = stashed.file_chips;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
             if current_input.is_empty() {
                 self.set_status_notice("📋 Input restored from stash");
             } else {
-                self.stashed_input = Some((current_input, current_cursor));
+                self.stashed_input = Some(InputUndoEntry {
+                    input: current_input,
+                    cursor_pos: current_cursor,
+                    file_chips: outgoing_chips,
+                });
                 self.set_status_notice("📋 Swapped input with stash");
             }
         } else if !self.input.is_empty() {
             let input = std::mem::take(&mut self.input);
             let cursor = std::mem::replace(&mut self.cursor_pos, 0);
-            self.stashed_input = Some((input, cursor));
+            self.stashed_input = Some(InputUndoEntry {
+                input,
+                cursor_pos: cursor,
+                file_chips: std::mem::take(&mut self.file_chips),
+            });
             self.set_status_notice("📋 Input stashed");
         }
     }

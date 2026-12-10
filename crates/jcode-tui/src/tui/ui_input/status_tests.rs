@@ -817,15 +817,18 @@ fn collect_transport_context_labels_dedupes_overlapping_transport_text() {
 #[test]
 fn composer_mode_detects_shell_input_before_commands() {
     assert_eq!(
-        composer_mode(" ! cargo test ", false),
+        composer_mode(" ! cargo test ", 14, false),
         ComposerMode::ShellLocal
     );
     assert_eq!(
-        composer_mode("! cargo test", true),
+        composer_mode("! cargo test", 12, true),
         ComposerMode::ShellRemote
     );
-    assert_eq!(composer_mode(" /help", false), ComposerMode::SlashCommand);
-    assert_eq!(composer_mode("hello", false), ComposerMode::Chat);
+    assert_eq!(
+        composer_mode(" /help", 6, false),
+        ComposerMode::SlashCommand
+    );
+    assert_eq!(composer_mode("hello", 5, false), ComposerMode::Chat);
 }
 
 #[test]
@@ -913,6 +916,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         3,
         &|_| false,
         Some(("the bug", style)),
+        &[],
     );
     assert_eq!((cursor_line, cursor_col), (0, 3));
     let text = line_text(&lines[0]);

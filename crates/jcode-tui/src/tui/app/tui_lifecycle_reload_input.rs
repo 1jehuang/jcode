@@ -14,6 +14,13 @@ impl App {
         self.input = restored.input;
         self.cursor_pos = restored.cursor;
         self.pending_images = restored.pending_images;
+        self.file_chips = restored.file_chips;
+        // The restored chips came from disk, not the composer: prune any whose
+        // path no longer appears in the restored text so a stale draft never
+        // attaches files the user cannot see.
+        let text = self.input.clone();
+        self.file_chips
+            .retain(|chip| super::input::file_chip_matches_input(&text, chip));
         self.submit_input_on_startup = restored.submit_on_restore
             && (!self.input.is_empty() || !self.pending_images.is_empty());
         crate::logging::info(&format!(
