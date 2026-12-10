@@ -611,6 +611,9 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
         // selectable immediately after saving a key.
         "minimax" => {
             push("MiniMax-M2.7");
+            push("MiniMax-M4");
+            push("MiniMax-M3.1-Flash");
+            push("MiniMax-M3");
             push("MiniMax-M2.7-highspeed");
             push("MiniMax-M2.5");
             push("MiniMax-M2.5-highspeed");

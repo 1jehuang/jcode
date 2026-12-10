@@ -860,6 +860,14 @@ fn minimax_profile_exposes_static_models_before_catalog_refresh() {
     let models = jcode_base::provider_catalog::openai_compatible_profile_static_models(
         jcode_provider_metadata::MINIMAX_PROFILE,
     );
+    let limits = jcode_base::provider_catalog::openai_compatible_profile_static_context_limits(
+        jcode_provider_metadata::MINIMAX_PROFILE,
+    );
+    for id in ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"] {
+        assert!(models.iter().any(|model| model == id), "missing {id}");
+        assert_eq!(limits.get(id), Some(&1_000_000), "{id}");
+    }
+    assert_eq!(limits.get("MiniMax-M2.7"), Some(&204_800));
     assert!(models.iter().any(|model| model == "MiniMax-M2.7"));
     assert!(models.iter().any(|model| model == "MiniMax-M2.7-highspeed"));
     assert!(models.iter().any(|model| model == "MiniMax-M2"));
