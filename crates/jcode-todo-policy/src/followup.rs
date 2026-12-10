@@ -42,9 +42,21 @@ fn retry_countdown(attempts_used: u8) -> String {
     )
 }
 
+fn lenient_fingerprint<'de, D>(deserializer: D) -> Result<Option<Vec<(String, String)>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(None))
+}
+
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncompleteTodoBudget {
+    /// Legacy shapes (e.g. full `TodoItem` objects from older builds) decode
+    /// as `None`, which only resets the retry budget instead of failing the
+    /// whole persisted loop state.
+    #[serde(default, deserialize_with = "lenient_fingerprint")]
     fingerprint: Option<Vec<(String, String)>>,
     attempts: u8,
 }

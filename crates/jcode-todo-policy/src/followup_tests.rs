@@ -969,3 +969,10 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
         followup.message
     );
 }
+
+#[test]
+fn incomplete_budget_accepts_legacy_todo_item_fingerprint() {
+    let legacy = r#"{"fingerprint":[{"content":"x","status":"pending","priority":"high","id":"a"}],"attempts":2}"#;
+    let budget: IncompleteTodoBudget = serde_json::from_str(legacy).expect("legacy budget");
+    assert_eq!(budget.attempts_used(), 2);
+}
