@@ -478,7 +478,6 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             plan_title: Some("A plan".into()),
             client_os: Some("windows".into()),
             client_version: Some("v1.2.3-dev+abc".into()),
-            client_os: Some("windows".into()),
             tenant_id: "rate-tenant".into(),
             session_id: "s1".into(),
             provider: Some("anthropic".into()),
