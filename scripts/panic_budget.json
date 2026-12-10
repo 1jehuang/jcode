@@ -1,6 +1,7 @@
 {
   "total": 156,
   "tracked_files": {
+    "crates/jcode-app-core/examples/serverless_deploy_probe.rs": 1,
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
     "crates/jcode-app-core/src/screen_context.rs": 1,
