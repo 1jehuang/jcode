@@ -151,7 +151,7 @@ pub fn analyze(todos: &[TodoItem]) -> PlanThroughput {
             }),
         }
     }
-    lanes.sort_by_key(|a| std::cmp::Reverse(a.open));
+    lanes.sort_by_key(|lane| std::cmp::Reverse(lane.open));
 
     PlanThroughput {
         open: lanes.iter().map(|lane| lane.open).sum(),
