@@ -220,7 +220,8 @@ impl Columns {
                             0 => color,
                             1 => HEADER,
                             3 => token_volume_color(value, INPUT_STEPS),
-                            4 | 13 => COST_COLOR,
+                            4 => cost_volume_color(value),
+                            13 => COST_COLOR,
                             5 => route_color,
                             7 | 12 => ACCENT,
                             8 => INPUT_COLOR,
@@ -391,8 +392,8 @@ fn compact_tokens(n: u64) -> String {
 
 /// Heat thresholds (light, moderate, heavy). Output is far smaller than input
 /// for agent sessions, so it gets its own scale.
-const INPUT_STEPS: [u64; 3] = [100_000, 1_000_000, 10_000_000];
-const OUTPUT_STEPS: [u64; 3] = [2_000, 20_000, 200_000];
+const INPUT_STEPS: [u64; 2] = [100_000, 1_000_000];
+const OUTPUT_STEPS: [u64; 2] = [2_000, 20_000];
 
 /// Parse a compact token count such as `12.3K↑` back into an approximate value.
 fn parse_compact_tokens(text: &str) -> Option<u64> {
@@ -408,27 +409,39 @@ fn parse_compact_tokens(text: &str) -> Option<u64> {
     num.parse::<f64>().ok().map(|n| (n * mult) as u64)
 }
 
-/// Token cells are colored by volume: gray (tiny), green, yellow, red (heavy).
-pub(super) fn token_volume_color(text: &str, steps: [u64; 3]) -> ratatui::style::Color {
+/// Token cells are colored by volume: red (low), yellow, green (high).
+pub(super) fn token_volume_color(text: &str, steps: [u64; 2]) -> ratatui::style::Color {
     match parse_compact_tokens(text) {
         None => MUTED,
-        Some(n) if n < steps[0] => FAINT,
-        Some(n) if n < steps[1] => GOOD,
-        Some(n) if n < steps[2] => WARN,
-        Some(_) => BAD,
+        Some(n) if n < steps[0] => BAD,
+        Some(n) if n < steps[1] => WARN,
+        Some(_) => GOOD,
+    }
+}
+
+/// Cost cells follow the same convention as tokens: more usage is greener.
+pub(super) fn cost_volume_color(text: &str) -> ratatui::style::Color {
+    match text.trim_start_matches('<').trim_start_matches('$').parse::<f64>() {
+        Ok(n) if n < 0.10 => BAD,
+        Ok(n) if n < 1.0 => WARN,
+        Ok(_) => GOOD,
+        Err(_) => MUTED,
     }
 }
 
 #[test]
 fn token_cells_heat_by_volume() {
     assert_eq!(token_volume_color("?↑", INPUT_STEPS), MUTED);
-    assert_eq!(token_volume_color("20.5K↑", INPUT_STEPS), FAINT);
-    assert_eq!(token_volume_color("485K↑", INPUT_STEPS), GOOD);
-    assert_eq!(token_volume_color("3.5M↑", INPUT_STEPS), WARN);
-    assert_eq!(token_volume_color("26.7M↑", INPUT_STEPS), BAD);
-    assert_eq!(token_volume_color("15↓", OUTPUT_STEPS), FAINT);
-    assert_eq!(token_volume_color("61.2K↓", OUTPUT_STEPS), WARN);
-    assert_eq!(token_volume_color("20.5K total", INPUT_STEPS), FAINT);
+    assert_eq!(token_volume_color("20.5K↑", INPUT_STEPS), BAD);
+    assert_eq!(token_volume_color("485K↑", INPUT_STEPS), WARN);
+    assert_eq!(token_volume_color("3.5M↑", INPUT_STEPS), GOOD);
+    assert_eq!(token_volume_color("15↓", OUTPUT_STEPS), BAD);
+    assert_eq!(token_volume_color("61.2K↓", OUTPUT_STEPS), GOOD);
+    assert_eq!(token_volume_color("20.5K total", INPUT_STEPS), BAD);
+    assert_eq!(cost_volume_color("$0.025"), BAD);
+    assert_eq!(cost_volume_color("<$0.001"), BAD);
+    assert_eq!(cost_volume_color("$0.581"), WARN);
+    assert_eq!(cost_volume_color("$10.67"), GOOD);
 }
 
 fn token_pair(input: Option<u64>, output: Option<u64>, total: Option<u64>) -> String {
