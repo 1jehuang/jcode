@@ -1353,14 +1353,14 @@ impl AcpRuntime {
                     tool_call_id,
                     options,
                 } => {
-                    self.handle_decision_request(
-                        &session,
+                    // Own task: teardown cancels the pending elicitation.
+                    self.spawn_decision_forwarding(
+                        Arc::clone(&session),
                         request_id,
                         question,
                         tool_call_id,
                         options,
                     )
-                    .await?
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
