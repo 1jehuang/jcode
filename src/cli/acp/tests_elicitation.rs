@@ -265,6 +265,11 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
     assert_eq!(answer["oneOf"][0]["description"], "ships to production");
     assert_eq!(answer["oneOf"][1]["const"], "No");
     assert!(answer["oneOf"][1].get("description").is_none());
+    // The trailing oneOf branch is the explicit free-text entry: it matches
+    // any string outside the offered labels so schema-following clients can
+    // submit a custom answer.
+    assert_eq!(answer["oneOf"][2]["title"], "Other");
+    assert_eq!(answer["oneOf"][2]["not"]["enum"], json!(["Yes", "No"]));
     assert!(serde_json::to_string(schema).unwrap().find("x-").is_none());
 
     // The client accepts the first option, over the wire.
@@ -277,6 +282,48 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
     tokio::time::timeout(Duration::from_secs(5), forward)
         .await
         .expect("decision forwarding timed out")
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn free_form_answer_maps_to_text_choice() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    // A custom answer outside the offered labels must reach the daemon as a
+    // free-form Text choice, the path DecisionRequest supports.
+    let (reader, writer) = spawn_asserting_daemon(
+        "dec-1",
+        DecisionChoice::Text {
+            text: "ship only to staging".into(),
+        },
+    );
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+
+    let runtime = rig.runtime.clone();
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                decision_options(),
+            )
+            .await
+    });
+
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    let reply_id = elicitation["id"].clone();
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"accept","content":{{"answer":"ship only to staging"}}}}}}"#
+    ))
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("free-form decision forwarding timed out")
         .unwrap()
         .unwrap();
 }
