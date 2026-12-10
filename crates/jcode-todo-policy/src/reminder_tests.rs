@@ -18,7 +18,7 @@ fn actionable_reminder_contains_only_header_and_list() {
     let message = build_actionable_poke_message(&todos);
     assert_eq!(
         message,
-        "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 3 incomplete todos. Continue working, or update the todo tool.\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\"\n</system-reminder>"
+        "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 3 incomplete todos. Keep working on them.\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\"\n</system-reminder>"
     );
     assert!(is_auto_poke_message(&message));
 }
@@ -41,7 +41,7 @@ fn actionable_reminder_preserves_exact_public_name_without_internal_id() {
 
 #[test]
 fn saved_actionable_reminders_remain_synthetic_with_legacy_guidance() {
-    let prefix = "You have 1 incomplete todo. Continue working, or update the todo tool.\nActionable todos:\n- capture: \"Capture input\"";
+    let prefix = "You have 1 incomplete todo. Keep working on them.\nActionable todos:\n- capture: \"Capture input\"";
     for suffix in [
         "",
         "\nLeave todos waiting on still-running background tasks alone until their dependencies finish. Leave externally blocked todos alone until their review deadlines or an explicit blocker update. Leave todos marked Absolutely requires user action alone until the user performs the required action and the condition is cleared. Continue independent actionable work.",

@@ -543,6 +543,30 @@ pub fn ensure_spawn_lane(
     details: Option<&str>,
     id_hint: &str,
 ) -> (Vec<TodoItem>, String) {
+    ensure_spawn_lane_with_tasks(todos, lane, phase, title, details, id_hint, &[])
+}
+
+/// Like [`ensure_spawn_lane`], but seeds the lane with one ordered todo per
+/// entry in `tasks`, so a single spawn can hand a worker a multi-item lane.
+/// Tasks already present in the lane (same name) are not duplicated. With no
+/// tasks this behaves exactly like [`ensure_spawn_lane`].
+pub fn ensure_spawn_lane_with_tasks(
+    todos: &[TodoItem],
+    lane: &str,
+    phase: Option<u32>,
+    title: &str,
+    details: Option<&str>,
+    id_hint: &str,
+    tasks: &[String],
+) -> (Vec<TodoItem>, String) {
+    let tasks: Vec<&str> = tasks
+        .iter()
+        .map(|task| task.trim())
+        .filter(|task| !task.is_empty())
+        .collect();
+    if !tasks.is_empty() {
+        return seed_lane_tasks(todos, lane, phase, details, id_hint, &tasks);
+    }
     let lane = lane.trim();
     let phase = phase.or_else(|| default_phase(todos));
     let probe = TodoItem {
@@ -580,8 +604,90 @@ pub fn ensure_spawn_lane(
     (todos, id)
 }
 
+fn seed_lane_tasks(
+    todos: &[TodoItem],
+    lane: &str,
+    phase: Option<u32>,
+    details: Option<&str>,
+    id_hint: &str,
+    tasks: &[&str],
+) -> (Vec<TodoItem>, String) {
+    let lane = lane.trim();
+    let phase = phase.or_else(|| default_phase(todos));
+    let probe = TodoItem {
+        id: id_hint.to_string(),
+        group: Some(lane.to_string()),
+        stage: phase,
+        ..Default::default()
+    };
+    let id = lane_id(&probe);
+    let mut todos = todos.to_vec();
+    let lane_is_new = !todos.iter().any(|todo| lane_id(todo) == id);
+    let details = details
+        .map(str::trim)
+        .filter(|details| !details.is_empty())
+        .map(str::to_string);
+    let mut added = 0usize;
+    for task in tasks {
+        let in_lane = todos
+            .iter()
+            .any(|todo| lane_id(todo) == id && todo.content == *task);
+        if in_lane {
+            continue;
+        }
+        let mut content = task.to_string();
+        let mut suffix = 2;
+        while todos.iter().any(|todo| todo.content == content) {
+            content = format!("{task} ({suffix})");
+            suffix += 1;
+        }
+        let mut item_id = if added == 0 {
+            id_hint.to_string()
+        } else {
+            format!("{id_hint}-{}", added + 1)
+        };
+        while todos.iter().any(|todo| todo.id == item_id) {
+            item_id.push('x');
+        }
+        todos.push(TodoItem {
+            id: item_id,
+            content,
+            status: "pending".to_string(),
+            priority: "high".to_string(),
+            group: Some(lane.to_string()),
+            stage: phase,
+            // The shared context rides on the lane's first new item only.
+            details: if lane_is_new && added == 0 { details.clone() } else { None },
+            ..Default::default()
+        });
+        added += 1;
+    }
+    (todos, id)
+}
+
 #[cfg(test)]
 mod spawn_lane_tests {
+    #[test]
+    fn spawn_with_tasks_seeds_ordered_multi_item_lane() {
+        let todos = vec![item("a", "pending", Some(1), Some("core"))];
+        let tasks = vec!["Write parser".to_string(), " ".to_string(), "Test parser".to_string()];
+        let (out, id) =
+            ensure_spawn_lane_with_tasks(&todos, "parser", None, "x", Some("ctx"), "s1", &tasks);
+        assert_eq!(id, "lane:1:parser");
+        let lane: Vec<_> = out.iter().filter(|t| t.group.as_deref() == Some("parser")).collect();
+        assert_eq!(lane.len(), 2);
+        assert_eq!(lane[0].content, "Write parser");
+        assert_eq!(lane[0].details.as_deref(), Some("ctx"));
+        assert_eq!(lane[1].content, "Test parser");
+        assert_eq!(lane[1].id, "s1-2");
+        // Re-spawning the same lane adds only new tasks.
+        let more = vec!["Test parser".to_string(), "Docs".to_string()];
+        let (out2, _) =
+            ensure_spawn_lane_with_tasks(&out, "parser", None, "x", None, "s9", &more);
+        assert_eq!(out2.len(), out.len() + 1);
+        assert_eq!(out2.last().unwrap().content, "Docs");
+    }
+
     use super::*;
 
     fn item(id: &str, status: &str, stage: Option<u32>, group: Option<&str>) -> TodoItem {

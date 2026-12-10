@@ -12,7 +12,7 @@
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
-    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message,
+    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message_with_notes,
     build_todo_confidence_spike_continuation_message, build_todo_ownership_continuation_message,
     completed_groups_have_sufficient_delivery, completion_confidence_passes, spike_completed_todos,
     todo_status_is_cancelled, todo_status_is_completed,
@@ -45,7 +45,7 @@ fn retry_countdown(attempts_used: u8) -> String {
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncompleteTodoBudget {
-    fingerprint: Option<Vec<TodoItem>>,
+    fingerprint: Option<Vec<(String, String)>>,
     attempts: u8,
 }
 
@@ -69,8 +69,13 @@ impl IncompleteTodoBudget {
             *self = Self::default();
             return true;
         }
-        // Compare the actual policy inputs instead of fallible JSON serialization.
-        let fingerprint: Vec<TodoItem> = incomplete.into_iter().cloned().collect();
+        // Only real progress (a status change, or a todo added or finished)
+        // earns fresh attempts. Rewording, details, or lane moves do not, so
+        // a turn of pure todo edits cannot keep the poke cycle alive forever.
+        let fingerprint: Vec<(String, String)> = incomplete
+            .into_iter()
+            .map(|todo| (todo.content.clone(), todo.status.clone()))
+            .collect();
         if self.fingerprint.as_ref() != Some(&fingerprint) {
             self.fingerprint = Some(fingerprint);
             self.attempts = 0;
@@ -105,6 +110,9 @@ pub struct TodoSnapshot {
     /// Assigned worker sessions confirmed to have a live turn, never the root itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running_workers: Vec<String>,
+    /// Recent sync-wait sample measured by the runtime, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_wait: Option<crate::sync_wait::SyncWaitSample>,
 }
 
 /// A dependency blocks a todo only while the referenced task is running.
@@ -406,7 +414,13 @@ impl FollowUpPolicy {
         }
 
         if !actionable.is_empty() {
-            return self.poke_incomplete(&actionable);
+            // Balance is judged on the whole plan, not just the actionable subset.
+            let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
+            let sync = snapshot.sync_wait.as_ref().and_then(|sample| {
+                crate::sync_wait::sync_wait_nudge(sample, balance.is_some())
+            });
+            let notes: Vec<String> = balance.into_iter().chain(sync).collect();
+            return self.poke_incomplete(&actionable, &notes);
         }
 
         // Completing or removing the list ends the prior poke cycle.
@@ -547,7 +561,7 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, incomplete: &[&TodoItem]) -> Decision {
+    fn poke_incomplete(&mut self, incomplete: &[&TodoItem], notes: &[String]) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
@@ -555,7 +569,7 @@ impl FollowUpPolicy {
         self.last_ownership_fingerprint = None;
         self.last_ownership_work = None;
         let todos: Vec<_> = incomplete.iter().map(|todo| (*todo).clone()).collect();
-        let message = build_actionable_poke_message(&todos);
+        let message = build_actionable_poke_message_with_notes(&todos, notes);
         if !self.incomplete_budget.allow_follow_up(&todos) {
             // Stop after repeated automatic retries without progress. Keep the
             // configured enablement so changed work can start a fresh budget.

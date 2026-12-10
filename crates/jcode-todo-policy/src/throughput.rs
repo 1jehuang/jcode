@@ -170,12 +170,29 @@ pub fn imbalance_nudge(todos: &[TodoItem]) -> Option<String> {
         "Plan balance: lane {} holds {} of {} open todos. Items in one lane run one after another, \
 so at best about {}.{} todos can progress at a time. Move todos that do not need each other into \
 separate lanes in the same phase, and set lane_owner \"worker\" on lanes a worker can run. Keep \
-items in one lane only when each needs the one before it.",
+items in one lane only when each needs the one before it. Give each worker lane a few related \
+items rather than one tiny todo.",
         serde_json::json!(lane.label),
         lane.open,
         analysis.open,
         tenths / 10,
         tenths % 10,
+    ))
+}
+
+/// Compact UI row text for the pinned todo band, e.g.
+/// `release gates holds 22/33 open · ~1.5 at a time`. `None` when balanced.
+pub fn imbalance_row(todos: &[TodoItem]) -> Option<String> {
+    let analysis = analyze(todos);
+    let lane = analysis.bottleneck()?;
+    let tenths = analysis.parallelism_tenths();
+    Some(format!(
+        "{} holds {}/{} open · ~{}.{} at a time",
+        lane.label,
+        lane.open,
+        analysis.open,
+        tenths / 10,
+        tenths % 10
     ))
 }
 

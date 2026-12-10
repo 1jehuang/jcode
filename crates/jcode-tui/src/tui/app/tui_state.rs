@@ -662,6 +662,10 @@ impl crate::tui::TuiState for App {
         self.justrust_status.row()
     }
 
+    fn plan_balance_row(&self) -> Option<&str> {
+        self.pinned_plan_balance_row.as_deref()
+    }
+
     fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
         self.sync_wait_ratio.row()
     }

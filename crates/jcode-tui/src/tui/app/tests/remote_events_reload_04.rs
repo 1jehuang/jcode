@@ -259,9 +259,9 @@ fn test_remote_non_retryable_error_gets_short_auto_poke_retry() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -322,9 +322,9 @@ fn test_remote_non_retryable_error_stops_auto_poke_after_short_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         2,
@@ -364,7 +364,7 @@ fn test_remote_fatal_model_endpoint_error_fails_fast_without_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message("continue", true, true, 0));
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
@@ -410,9 +410,9 @@ fn test_remote_connectivity_error_waits_for_network_with_bounded_retry_budget() 
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -469,7 +469,7 @@ fn test_remote_connectivity_error_without_auto_retry_still_waits_for_network() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
         "Continue working on the task.",
         true,

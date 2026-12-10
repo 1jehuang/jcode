@@ -776,6 +776,10 @@ pub trait TuiState {
     fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
         None
     }
+    /// Lane bottleneck summary shown at the top of the pinned todo band.
+    fn plan_balance_row(&self) -> Option<&str> {
+        None
+    }
     /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
     fn sync_wait_ratio_row(&self) -> Option<&sync_wait_ratio::SyncWaitRow> {
         None

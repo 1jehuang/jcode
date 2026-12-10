@@ -451,6 +451,53 @@ pub(super) async fn execute(
     })
 }
 
+/// Only recent work counts, so an old slow stretch does not nag forever.
+const SYNC_WAIT_WINDOW_SECS: i64 = 30 * 60;
+/// Gaps longer than this between messages are idle time, not work.
+const SYNC_WAIT_IDLE_GAP_MS: u64 = 10 * 60 * 1000;
+
+/// Sync-wait sample over the recent window: tool time spent in waiting tools
+/// against active wall time between messages.
+pub(super) fn recent_sync_wait(
+    messages: &[crate::session::StoredMessage],
+    now: chrono::DateTime<chrono::Utc>,
+) -> todo::sync_wait::SyncWaitSample {
+    use crate::message::ContentBlock;
+    let cutoff = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let mut tool_names = std::collections::HashMap::new();
+    let mut sample = todo::sync_wait::SyncWaitSample::default();
+    let mut previous: Option<chrono::DateTime<chrono::Utc>> = None;
+    for message in messages {
+        for block in message.content.iter() {
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                tool_names.insert(id.clone(), name.clone());
+            }
+        }
+        let Some(at) = message.timestamp else {
+            continue;
+        };
+        if at < cutoff {
+            previous = Some(at);
+            continue;
+        }
+        if let Some(before) = previous {
+            let gap = (at - before).num_milliseconds().max(0) as u64;
+            let tool_ms = message.tool_duration_ms.unwrap_or(0);
+            // A long foreground tool is work time even past the idle cap.
+            sample.active_ms += gap.min(SYNC_WAIT_IDLE_GAP_MS.max(tool_ms));
+        }
+        previous = Some(at);
+        let waited = message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { tool_use_id, .. }
+                if tool_names.get(tool_use_id).is_some_and(|name| todo::sync_wait::is_sync_wait_tool(name)))
+        });
+        if waited {
+            sample.sync_ms += message.tool_duration_ms.unwrap_or(0);
+        }
+    }
+    sample
+}
+
 fn snapshot(session_id: &str) -> Result<todo::followup::TodoSnapshot> {
     Ok(todo::store::load_snapshot(
         &crate::storage::jcode_dir()?,
@@ -599,6 +646,7 @@ pub(super) async fn run_reserved_followups(
                 })
                 .map(|task| task.task_id),
         );
+        snapshot.sync_wait = Some(recent_sync_wait(agent.messages(), chrono::Utc::now()));
         let current_todo_fp = todo_fingerprint(&session_id);
         let now_secs = now_unix_secs();
         let decision = update_state(&session_id, |state| {

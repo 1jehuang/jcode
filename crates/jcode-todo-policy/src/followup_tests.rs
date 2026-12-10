@@ -243,7 +243,10 @@ fn mixed_dependencies_poke_only_actionable_todos() {
         .follow_up
         .expect("independent work should continue");
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
-    assert!(crate::unwrap_auto_poke_reminder(&follow_up.message).starts_with("You have 1 incomplete todo."));
+    assert!(
+        crate::unwrap_auto_poke_reminder(&follow_up.message)
+            .starts_with("You have 1 incomplete todo.")
+    );
     assert!(follow_up.message.contains("write-tests"));
     assert!(!follow_up.message.contains("blocked-validation"));
     assert!(is_auto_poke_message(&follow_up.message));

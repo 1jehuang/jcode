@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn auto_poke_reminders_stay_out_of_visible_prompt_queue() {
-    let reminder = "You have 4 incomplete todos. Continue working, or update the todo tool.\nActionable todos:\n- \"Finish work\"";
+    let reminder = "You have 4 incomplete todos. Keep working on them.\nActionable todos:\n- \"Finish work\"";
     assert!(crate::todo::is_auto_poke_message(reminder));
     for user_prompt in [None, Some("my queued followup")] {
         let mut app = TestState {
