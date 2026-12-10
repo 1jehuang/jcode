@@ -933,13 +933,14 @@ pub(super) async fn handle_subscribe(
         )
         .await;
     }
+    subscription_readiness::clear_startup_queued_marker(client_session_id, swarm_members).await;
 
-    // Re-send the current swarm plan so a reconnecting client renders the
+    // Send the current swarm plan so a reconnecting client renders the
     // plan graph immediately instead of waiting for the next plan mutation.
     send_swarm_plan_to_session(client_session_id, swarm_members, swarm_plans).await;
 
     // Issue #1651: tell a reattaching owner about idle headless workers the
-    // last restart stopped, instead of leaving them to be found by polling.
+    // last restart stopped (they would otherwise wait for polling).
     notify_owner_of_unrestored_idle_workers(
         client_session_id,
         &SwarmState {
@@ -953,11 +954,10 @@ pub(super) async fn handle_subscribe(
     )
     .await;
 
-    // Tell the client which session it is bound to. Local clients learn this
-    // from their own launch state, but a remote client (gateway/WebSocket) has
-    // no other source, and without it a dropped connection cannot reattach:
-    // the next Subscribe carries no `target_session_id`, so the server hands
-    // it a brand-new session and the in-flight turn becomes unreachable.
+    // Tell the client which session it is bound to: a remote client
+    // (gateway/WebSocket) has no other source, and without it a dropped
+    // connection cannot reattach (the next Subscribe would start a new
+    // session and the in-flight turn becomes unreachable).
     let _ = client_event_tx.send(ServerEvent::SessionId {
         session_id: client_session_id.to_string(),
     });

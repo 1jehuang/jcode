@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 struct RuntimeEnvGuard {
-    _guard: std::sync::MutexGuard<'static, ()>,
+    _guard: crate::storage::TestEnvGuard,
     prev_runtime: Option<std::ffi::OsString>,
 }
 
@@ -147,6 +147,7 @@ include!("comm_control_tests/progress_publication.rs");
 include!("comm_control_tests/assign_task.rs");
 include!("comm_control_tests/assign_blocked.rs");
 include!("comm_control_tests/assign_double.rs");
+include!("comm_control_tests/lease_claim_failure.rs");
 include!("comm_control_tests/assign_ready_agent.rs");
 include!("comm_control_tests/assign_less_loaded.rs");
 include!("comm_control_tests/assign_busy_skip.rs");

@@ -6,6 +6,7 @@ pub use await_members_state::set_dependency_delivery as set_await_dependency_del
 pub(crate) use await_members_state::subscribe_dependency as subscribe_await_dependency;
 mod background_tasks;
 mod client_actions;
+mod notify;
 pub use self::client_actions::fork_session;
 mod client_api;
 mod client_comm;
@@ -125,7 +126,9 @@ use crate::tool::selfdev::ReloadContext;
 use crate::transport::Listener;
 use anyhow::Result;
 use jcode_agent_runtime::{InterruptSignal, SoftInterruptSource};
-use jcode_swarm_core::{format_structured_completion_report, summarize_plan_items};
+use jcode_swarm_core::{
+    format_structured_completion_report, normalize_comm_report_status, summarize_plan_items,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -501,7 +504,6 @@ use self::file_activity::{
     file_activity_display_path, file_activity_scope_label, format_file_activity_notice,
     parse_file_activity_line_range,
 };
-
 mod file_touch_service;
 pub(crate) use self::file_touch_service::FileTouchService;
 
@@ -939,6 +941,9 @@ impl Server {
         let stale_swarms_by_id = Arc::clone(&self.swarm_state.swarms_by_id);
         let stale_swarm_plans = Arc::clone(&self.swarm_state.plans);
         let stale_swarm_coordinators = Arc::clone(&self.swarm_state.coordinators);
+        let stale_event_history = Arc::clone(&self.event_history);
+        let stale_event_counter = Arc::clone(&self.event_counter);
+        let stale_swarm_event_tx = self.swarm_event_tx.clone();
         tokio::spawn(async move {
             let mut interval =
                 tokio::time::interval(crate::server::swarm::swarm_task_sweep_interval());
@@ -950,6 +955,9 @@ impl Server {
                     &stale_swarms_by_id,
                     &stale_swarm_plans,
                     &stale_swarm_coordinators,
+                    Some(&stale_event_history),
+                    Some(&stale_event_counter),
+                    Some(&stale_swarm_event_tx),
                 )
                 .await;
             }

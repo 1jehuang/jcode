@@ -2,9 +2,9 @@ use super::{
     broadcast_swarm_plan, broadcast_swarm_plan_with_previous, broadcast_swarm_status,
     broadcast_swarm_status_now, member_in_status_broadcast, member_status_is_dead,
     monitor_wait_status, now_unix_ms, parse_swarm_tasks, refresh_swarm_task_staleness,
-    remove_session_from_swarm, salvage_assignments_of_dead_member, swarm_ancestors,
-    swarm_is_self_or_ancestor, swarm_spawn_depth, touch_swarm_task_progress, update_member_status,
-    update_member_status_with_report,
+    remove_session_from_swarm, salvage_assignments_of_dead_member, stuck_member_transition,
+    stuck_member_transitions, swarm_ancestors, swarm_is_self_or_ancestor, swarm_spawn_depth,
+    touch_swarm_task_progress, update_member_status, update_member_status_with_report,
 };
 use crate::plan::PlanItem;
 use crate::protocol::{NotificationType, ServerEvent};
@@ -757,6 +757,87 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
     );
 }
 
+#[tokio::test]
+async fn stopped_member_broadcasts_terminal_status_before_removal() {
+    let (worker, mut worker_rx) = swarm_member("worker", "agent", true);
+    let (parent, parent_rx) = swarm_member("parent", "coordinator", false);
+    let mut worker = worker;
+    worker.report_back_to_session_id = Some("parent".to_string());
+    let swarm_members = Arc::new(RwLock::new(HashMap::from([
+        ("worker".to_string(), worker),
+        ("parent".to_string(), parent),
+    ])));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".to_string(),
+        HashSet::from(["worker".to_string(), "parent".to_string()]),
+    )])));
+    let swarm_coordinators = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".to_string(),
+        "parent".to_string(),
+    )])));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+
+    // `handle_comm_stop` removes the member as soon as `update_member_status`
+    // returns, without waiting for any debounced broadcast. Two members cross
+    // the debounce threshold, so the stopped snapshot must be published on the
+    // immediate terminal path or the removal swallows the final status.
+    update_member_status(
+        "worker",
+        "running",
+        None,
+        &swarm_members,
+        &swarms_by_id,
+        None,
+        None,
+        None,
+    )
+    .await;
+    update_member_status(
+        "worker",
+        "stopped",
+        Some("Stopped by coordinator parent".to_string()),
+        &swarm_members,
+        &swarms_by_id,
+        None,
+        None,
+        None,
+    )
+    .await;
+    {
+        let mut members = swarm_members.write().await;
+        members.remove("worker");
+    }
+    remove_session_from_swarm(
+        "worker",
+        "swarm-1",
+        &swarm_members,
+        &swarms_by_id,
+        &swarm_coordinators,
+        &swarm_plans,
+    )
+    .await;
+    assert!(swarm_members.read().await.get("worker").is_none());
+
+    let mut saw_stopped = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !saw_stopped && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), worker_rx.recv()).await {
+            Ok(Some(ServerEvent::SwarmStatus { members })) => {
+                if let Some(member) = members.iter().find(|m| m.session_id == "worker") {
+                    saw_stopped |= member.status == "stopped";
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_stopped,
+        "worker broadcast a stopped status before removal"
+    );
+
+    drop(parent_rx);
+}
+
 /// Drain the cooperative budget at the old snapshot/send race boundary.
 /// Publication now holds one member guard through synchronous queue delivery,
 /// so a concurrent update cannot put an older snapshot behind the new one.
@@ -1156,4 +1237,117 @@ async fn swarm_task_label_redacts_credentials() {
     let label = members.read().await["worker"].task_label.clone().unwrap();
     assert!(!label.contains("abcd1234efgh"), "{label}");
     assert!(label.contains("fix the build"), "{label}");
+}
+
+#[test]
+fn stuck_member_transitions_fail_spawned_member_past_timeout() {
+    let mut members = HashMap::new();
+    let (mut spawned, _rx) = swarm_member("never-subscribed", "agent", false);
+    spawned.status = "spawned".to_string();
+    spawned.last_status_change = Instant::now() - Duration::from_secs(120);
+    let (mut fresh, _rx) = swarm_member("just-spawned", "agent", false);
+    fresh.status = "spawned".to_string();
+    members.insert(spawned.session_id.clone(), spawned);
+    members.insert(fresh.session_id.clone(), fresh);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(true));
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].0, "never-subscribed");
+    assert_eq!(transitions[0].1, "failed");
+}
+
+#[test]
+fn stuck_member_transitions_crash_running_member_with_dead_owner() {
+    let mut members = HashMap::new();
+    let (mut running_dead, _rx) = swarm_member("silent-death", "agent", false);
+    running_dead.status = "running".to_string();
+    running_dead.last_status_change = Instant::now() - Duration::from_secs(120);
+    let (mut running_alive, _rx) = swarm_member("still-alive", "agent", false);
+    running_alive.status = "running".to_string();
+    running_alive.last_status_change = Instant::now() - Duration::from_secs(120);
+    let (mut ready, _rx) = swarm_member("idle-ready", "agent", false);
+    ready.status = "ready".to_string();
+    ready.last_status_change = Instant::now() - Duration::from_secs(120);
+    let dead = running_dead.session_id.clone();
+    members.insert(running_dead.session_id.clone(), running_dead);
+    members.insert(running_alive.session_id.clone(), running_alive);
+    members.insert(ready.session_id.clone(), ready);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |member| {
+        Some(member.session_id != dead)
+    });
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].0, dead);
+    assert_eq!(transitions[0].1, "crashed");
+}
+
+#[test]
+fn stuck_member_transitions_leave_running_member_with_unknown_owner_alone() {
+    // A missing/invalid pid marker means the sweep cannot tell whether the
+    // owner is alive, not that it is dead. Reclaiming on unknown would let
+    // another worker duplicate a live member's assignments.
+    let mut members = HashMap::new();
+    let (mut running_unknown, _rx) = swarm_member("marker-missing", "agent", false);
+    running_unknown.status = "running".to_string();
+    running_unknown.last_status_change = Instant::now() - Duration::from_secs(120);
+    members.insert(running_unknown.session_id.clone(), running_unknown);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| None);
+    assert!(transitions.is_empty());
+}
+
+#[test]
+fn stuck_member_transitions_fail_startup_queued_child_past_timeout() {
+    // A visible child that got a startup message is registered `running`
+    // before its first turn; the launch timeout must cover it too, or a
+    // child that exits pre-connect stays busy forever.
+    let mut members = HashMap::new();
+    let (mut queued, _rx) = swarm_member("startup-queued", "agent", false);
+    queued.status = "running".to_string();
+    queued.detail = Some("startup queued".to_string());
+    queued.last_status_change = Instant::now() - Duration::from_secs(120);
+    let (mut turned, _rx) = swarm_member("already-working", "agent", false);
+    turned.status = "running".to_string();
+    turned.detail = Some("summarizing files".to_string());
+    turned.last_status_change = Instant::now() - Duration::from_secs(120);
+    members.insert(queued.session_id.clone(), queued);
+    members.insert(turned.session_id.clone(), turned);
+
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(true));
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].0, "startup-queued");
+    assert_eq!(transitions[0].1, "failed");
+    assert_eq!(
+        transitions[0].2,
+        "startup queued but client never connected"
+    );
+}
+
+#[test]
+fn guard_leaves_healthy_member_that_connected_after_collection() {
+    // A slow child that connects after the sweep collected its candidate
+    // must not be failed on the stale snapshot: the guard re-checks under
+    // the write lock and finds `ready`.
+    let (mut member, _rx) = swarm_member("slow-child", "agent", false);
+    member.status = "spawned".to_string();
+    member.last_status_change = Instant::now() - Duration::from_secs(120);
+    let stuck = stuck_member_transition(&member, Duration::from_secs(45), |_| Some(false));
+    assert!(stuck.is_some());
+
+    member.status = "ready".to_string();
+    member.last_status_change = Instant::now();
+    assert!(stuck_member_transition(&member, Duration::from_secs(45), |_| Some(false)).is_none());
+}
+
+#[test]
+fn stuck_member_transitions_leave_terminal_members_alone() {
+    let mut members = HashMap::new();
+    for status in ["failed", "stopped", "crashed", "done", "completed"] {
+        let (mut member, _rx) = swarm_member(&format!("old-{status}"), "agent", false);
+        member.status = status.to_string();
+        member.last_status_change = Instant::now() - Duration::from_secs(600);
+        members.insert(member.session_id.clone(), member);
+    }
+    let transitions = stuck_member_transitions(&members, Duration::from_secs(45), |_| Some(false));
+    assert!(transitions.is_empty());
 }

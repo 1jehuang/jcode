@@ -17,6 +17,22 @@ pub const SWARM_TLDR_REQUIRED_OVER_CHARS: usize = 240;
 /// Models should keep collapsed summaries short, but length must not block delivery.
 pub const MAX_SWARM_TLDR_CHARS: usize = 200;
 
+/// Clamp an agent-supplied CommReport status to the lifecycle vocabulary.
+/// Unknown strings become "failed" so a malformed report can never wedge a
+/// member in a status no sweep recognizes.
+pub fn normalize_comm_report_status(status: Option<String>) -> String {
+    let raw = status.unwrap_or_else(|| "ready".to_string());
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return "ready".to_string();
+    }
+    let parsed = SwarmLifecycleStatus::from(trimmed);
+    match &parsed {
+        SwarmLifecycleStatus::Other(_) => "failed".to_string(),
+        _ => parsed.as_str().into_owned(),
+    }
+}
+
 /// Validate a sender-provided `tldr` against the message body it summarizes.
 ///
 /// Returns the normalized (trimmed, whitespace-collapsed) tldr when present,
@@ -517,6 +533,25 @@ mod tests {
     #[test]
     fn truncate_detail_collapses_whitespace_and_ellipsizes() {
         assert_eq!(truncate_detail("hello   there\nworld", 11), "hello th...");
+    }
+
+    #[test]
+    fn comm_report_status_defaults_and_clamps() {
+        assert_eq!(normalize_comm_report_status(None), "ready");
+        assert_eq!(normalize_comm_report_status(Some("".into())), "ready");
+        assert_eq!(
+            normalize_comm_report_status(Some("  DONE  ".into())),
+            "done"
+        );
+        assert_eq!(
+            normalize_comm_report_status(Some("crashed".into())),
+            "crashed"
+        );
+        assert_eq!(
+            normalize_comm_report_status(Some("totally-fine".into())),
+            "failed",
+            "unknown statuses must not pass through verbatim"
+        );
     }
 
     #[test]
