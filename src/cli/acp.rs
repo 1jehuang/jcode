@@ -5,6 +5,7 @@ use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -92,7 +93,7 @@ struct DaemonSession {
     prompt_running: AtomicBool,
     /// Poke controls received while a prompt owns the reader; replayed when
     /// the running turn finishes.
-    queued_poke_commands: Mutex<Vec<(Value, Option<String>)>>,
+    queued_poke_commands: Mutex<VecDeque<(Value, Option<String>)>>,
     /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
     cancel_requested: AtomicBool,
     ui_state: Mutex<SessionUiState>,
@@ -328,7 +329,7 @@ impl DaemonSession {
             next_request_id: AtomicU64::new(next_request_id),
             active_prompt_id: Mutex::new(None),
             prompt_running: AtomicBool::new(false),
-            queued_poke_commands: Mutex::new(Vec::new()),
+            queued_poke_commands: Mutex::new(VecDeque::new()),
             cancel_requested: AtomicBool::new(false),
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
@@ -653,7 +654,11 @@ impl AcpRuntime {
         if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text)
             && session.prompt_running.load(Ordering::SeqCst)
         {
-            session.queued_poke_commands.lock().await.push((id, arg));
+            session
+                .queued_poke_commands
+                .lock()
+                .await
+                .push_back((id, arg));
             return Ok(());
         }
 
@@ -1241,6 +1246,7 @@ impl AcpRuntime {
             .await?;
             self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                 .await?;
+            let _ = self.drain_queued_poke_commands(&session).await;
             return Ok(());
         }
 
@@ -1350,15 +1356,15 @@ impl AcpRuntime {
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
-                        cleanup_prompt_state(session).await;
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
+                        cleanup_prompt_state(session).await;
                         let _ = Box::pin(self.drain_queued_poke_commands(session)).await;
                         return Ok(());
                     }
-                    cleanup_prompt_state(session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
                         .await?;
+                    cleanup_prompt_state(session).await;
                     let _ = Box::pin(self.drain_queued_poke_commands(session)).await;
                     return Ok(());
                 }
@@ -1452,9 +1458,9 @@ impl AcpRuntime {
         }
 
         let stop_reason = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
-        cleanup_prompt_state(session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
+        cleanup_prompt_state(session).await;
         let _ = Box::pin(self.drain_queued_poke_commands(session)).await;
         Ok(())
     }
@@ -1570,9 +1576,9 @@ impl AcpRuntime {
         let (prompt_id, data, message) = match exchange_poke_control(&session, arg).await {
             Ok(result) => result,
             Err(err) => {
-                cleanup_prompt_state(&session).await;
                 self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, format!("{err:#}"))
                     .await?;
+                cleanup_prompt_state(&session).await;
                 let _ = self.drain_queued_poke_commands(&session).await;
                 return Ok(());
             }
@@ -1588,9 +1594,9 @@ impl AcpRuntime {
         .await?;
 
         if data.get("started").and_then(Value::as_bool) != Some(true) {
-            cleanup_prompt_state(&session).await;
             self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                 .await?;
+            cleanup_prompt_state(&session).await;
             let _ = self.drain_queued_poke_commands(&session).await;
             return Ok(());
         }
@@ -1606,17 +1612,26 @@ impl AcpRuntime {
     /// Replays poke controls queued while a prompt owned the reader. Each
     /// entry gets its daemon reply and an ACP response; a queued bare `/poke`
     /// can start a turn, which is streamed like any other. `prompt_running`
-    /// stays armed so concurrent prompts cannot race the reader.
+    /// is CAS-claimed per entry and released by that entry's terminal path;
+    /// a claim held by another prompt is never released here.
     async fn drain_queued_poke_commands(&self, session: &DaemonSession) -> Result<()> {
         loop {
-            let (rpc_id, arg) = {
+            let entry = {
                 let mut queue = session.queued_poke_commands.lock().await;
-                match queue.pop() {
-                    Some(entry) => entry,
-                    None => return Ok(()),
-                }
+                queue.pop_front()
             };
-            session.prompt_running.store(true, Ordering::SeqCst);
+            let Some((rpc_id, arg)) = entry else {
+                return Ok(());
+            };
+            if session
+                .prompt_running
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                let mut queue = session.queued_poke_commands.lock().await;
+                queue.push_front((rpc_id, arg));
+                return Ok(());
+            }
             match exchange_poke_control(session, arg).await {
                 Ok((prompt_id, data, message)) => {
                     self.write_notification(
@@ -1633,18 +1648,18 @@ impl AcpRuntime {
                         self.stream_turn_until_done(session, rpc_id, prompt_id)
                             .await?;
                     } else {
-                        cleanup_prompt_state(session).await;
                         self.write_result(
                             rpc_id,
                             prompt_response("end_turn", &TurnUsage::default()),
                         )
                         .await?;
+                        cleanup_prompt_state(session).await;
                     }
                 }
                 Err(err) => {
-                    cleanup_prompt_state(session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, format!("{err:#}"))
                         .await?;
+                    cleanup_prompt_state(session).await;
                 }
             }
         }

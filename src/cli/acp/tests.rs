@@ -888,3 +888,112 @@ async fn exchange_poke_control_bails_on_error() {
     assert!(result.is_err());
     assert!(format!("{:#}", result.unwrap_err()).contains("loop not running"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_replays_in_fifo_order() {
+    let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (peer_reader, mut peer_writer) = peer.into_split();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+    let seen_writer = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_reader);
+        for id in [1u64, 2u64] {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let request: Request = serde_json::from_str(&line).unwrap();
+            let Request::RuntimeCommand { args, .. } = request else {
+                panic!("expected poke runtime command");
+            };
+            seen_writer.lock().unwrap().push(args);
+            let event = ServerEvent::RuntimeCommandResult {
+                id,
+                command: "poke".into(),
+                data: json!({"started": false}),
+                message: "ok".into(),
+            };
+            let mut json = serde_json::to_string(&event).unwrap();
+            json.push('\n');
+            peer_writer.write_all(json.as_bytes()).await.unwrap();
+        }
+    });
+
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(1), Some("off".into())));
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(2), Some("on".into())));
+    // Simulate the turn's cleanup releasing ownership before the drain.
+    session.prompt_running.store(false, Ordering::SeqCst);
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        vec![vec!["off".to_string()], vec!["on".to_string()]],
+        "queued poke controls must replay in arrival order"
+    );
+    assert!(session.queued_poke_commands.lock().await.is_empty());
+    assert!(!session.prompt_running.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_does_not_steal_ownership() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+
+    session.prompt_running.store(true, Ordering::SeqCst);
+    session
+        .queued_poke_commands
+        .lock()
+        .await
+        .push_back((json!(7), Some("status".into())));
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(queue.front(), Some(&(json!(7), Some("status".into()))));
+    assert!(session.prompt_running.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drain_queued_poke_commands_leaves_foreign_claims_alone() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+
+    // A foreign prompt claimed the reader after this turn released it.
+    session.prompt_running.store(true, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        Box::pin(runtime.drain_queued_poke_commands(&session)).await
+    })
+    .await
+    .expect("drain must finish")
+    .unwrap();
+    // The drain saw an empty queue; it must not release the other prompt's claim.
+    assert!(session.prompt_running.load(Ordering::SeqCst));
+}
