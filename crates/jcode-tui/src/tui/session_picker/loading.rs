@@ -521,8 +521,8 @@ pub(super) fn session_matches_query(session: &SessionInfo, query: &str) -> bool 
 /// the search index, mirroring the `session_search` tool's filter options so the
 /// session list can express every filter the search exposes. Time qualifiers
 /// additionally accept relative offsets (`30m`, `2h`) beyond the tool's
-/// RFC3339/`YYYY-MM-DD` forms, since the search bar is typed character by
-/// character and fixed dates are awkward to compose live.
+/// RFC3339/`YYYY-MM-DD` forms, which are awkward to compose live.
+#[cfg(test)]
 pub(super) fn session_matches_picker_query(session: &SessionInfo, query: &str) -> bool {
     let parsed = parse_search_query(query);
     parsed.matches(session)
