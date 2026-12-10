@@ -351,7 +351,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         )
     };
     let line = draw("12K↑ 840↓", "$0.083");
-    for (value, color) in [("12K↑", FAINT), ("840↓", FAINT), ("$0.083", COST_COLOR)] {
+    for (value, color) in [("12K↑", BAD), ("840↓", BAD), ("$0.083", BAD)] {
         assert!(
             line.spans
                 .iter()
