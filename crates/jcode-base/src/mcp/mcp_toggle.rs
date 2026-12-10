@@ -181,9 +181,11 @@ pub fn persist_toggle(
                         // the merged definition here would freeze expanded
                         // env values and make a project-only server run in
                         // every unrelated project. (4837673197)
-                        let mut fresh = McpServerConfig::default();
-                        fresh.enabled = Some(enable);
-                        fresh.disabled = Some(!enable);
+                        let fresh = McpServerConfig {
+                            enabled: Some(enable),
+                            disabled: Some(!enable),
+                            ..Default::default()
+                        };
                         saved_config.servers.insert(server_name.to_string(), fresh);
                     }
                     saved_config.save_to_file(&mcp_path)
