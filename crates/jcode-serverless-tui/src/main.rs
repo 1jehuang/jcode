@@ -1167,8 +1167,13 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
-        let body = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
-            .split(root[1]);
+        // The AWS Host tab has a fixed 7-line body, so give the spare rows to Sessions.
+        let runtime = if view.tabs[Panel::Runtime as usize] == 0 {
+            Constraint::Length(9.min(root[1].height * 2 / 5))
+        } else {
+            Constraint::Percentage(40)
+        };
+        let body = Layout::vertical([Constraint::Min(0), runtime]).split(root[1]);
         render_workers(frame, body[0], view, state);
         render_runtime(frame, body[1], view, state);
     }
