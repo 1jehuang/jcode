@@ -2031,18 +2031,11 @@ pub fn take_relayed_round(
     for tc in &done {
         assistant.push(tc.to_tool_use_block());
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
-        let content = cap_sdk_tool_content_for_history(&tc.name, content);
-        if is_error {
-            user.push(ContentBlock::ToolResult {
-                tool_use_id: tc.id.clone(),
-                content,
-                is_error: Some(true),
-            });
-        } else {
-            let mut output = crate::tool::ToolOutput::new(content);
-            attach(tc, &mut output);
-            user.extend(tool_output_to_content_blocks(tc.id.clone(), output));
-        }
+        user.push(ContentBlock::ToolResult {
+            tool_use_id: tc.id.clone(),
+            content: cap_sdk_tool_content_for_history(&tc.name, content, is_error),
+            is_error: is_error.then_some(true),
+        });
     }
     Some((assistant, user))
 }

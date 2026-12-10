@@ -1,5 +1,6 @@
 use super::ensure_swarm_prompt_edit_path;
 use super::parse_diff_mode_name;
+use super::parse_fold_command;
 use super::parse_manual_subagent_spec;
 
 #[test]
@@ -96,6 +97,19 @@ fn swarm_prompt_edit_path_materializes_builtin_default_globally() {
     assert_eq!(path, jcode_home.path().join("swarm-prompt.md"));
     let content = std::fs::read_to_string(path).expect("read created prompt");
     assert_eq!(content.trim(), crate::prompt::DEFAULT_SWARM_PROMPT.trim());
+}
+
+#[test]
+fn fold_command_parse_matrix() {
+    use super::FoldCommand;
+    let cmd = |input: &str| parse_fold_command(input).expect("recognized fold input");
+    assert_eq!(cmd("/fold"), Ok(FoldCommand::Status));
+    assert_eq!(cmd("/fold on"), Ok(FoldCommand::On));
+    assert_eq!(cmd("/fold off"), Ok(FoldCommand::Off));
+    assert_eq!(cmd("/fold status"), Ok(FoldCommand::Status));
+    assert!(parse_fold_command("/fold enable").unwrap().is_err());
+    assert!(parse_fold_command("/folding").is_none());
+    assert!(parse_fold_command("hello").is_none());
 }
 
 #[test]
