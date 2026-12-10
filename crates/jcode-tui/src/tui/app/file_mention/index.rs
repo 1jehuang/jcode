@@ -114,8 +114,7 @@ impl FileIndexManager {
                 .checked_sub(Duration::from_secs(2))
                 .unwrap_or_else(|| std::time::Instant::now() - Duration::from_secs(2));
             let mut pending = false;
-            loop {
-                let Ok(()) = rx.recv() else { break };
+            while let Ok(()) = rx.recv() {
                 let now = std::time::Instant::now();
                 if now.duration_since(last_set) >= Duration::from_secs(1) {
                     dirty.store(true, Ordering::Release);

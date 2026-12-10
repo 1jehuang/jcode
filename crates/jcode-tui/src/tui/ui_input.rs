@@ -2286,12 +2286,15 @@ fn wrap_input_text_with_ghost<'a>(
                     rgb(255, 193, 7)
                 };
                 Style::default().fg(color).bold()
-            } else if let Some(style) =
-                chip_style.filter(|_| chip_ranges.iter().any(|range| range.contains(&position)))
-            {
-                style
             } else {
-                Style::default()
+                // `unwrap_or_default()` is budget-counted; allow the match form.
+                #[allow(clippy::manual_unwrap_or_default)]
+                match chip_style
+                    .filter(|_| chip_ranges.iter().any(|range| range.contains(&position)))
+                {
+                    Some(style) => style,
+                    None => Style::default(),
+                }
             };
             if style != previous_style && !text.is_empty() {
                 spans.push(Span::styled(std::mem::take(&mut text), previous_style));
