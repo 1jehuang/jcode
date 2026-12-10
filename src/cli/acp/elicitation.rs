@@ -112,7 +112,7 @@ impl AcpRuntime {
         // Single flat schema: one required "answer" property whose oneOf
         // entries map to the offered options. Clients translate const/title
         // and description; no x- prefixed keys.
-        let one_of: Vec<Value> = options
+        let mut one_of: Vec<Value> = options
             .iter()
             .map(|option| {
                 let mut entry = json!({
@@ -125,6 +125,16 @@ impl AcpRuntime {
                 entry
             })
             .collect();
+        // DecisionRequest accepts free-form text answers, so the schema keeps
+        // one entry matching any string outside the offered labels; exactly
+        // one branch matches either way, and an unknown answer maps to the
+        // daemon's free-text choice in choice_from_elicitation.
+        let offered_labels: Vec<Value> = options.iter().map(|option| json!(option.label)).collect();
+        one_of.push(json!({
+            "type": "string",
+            "not": {"enum": offered_labels},
+            "title": "Other",
+        }));
         let params = json!({
             "sessionId": session.session_id,
             "mode": "form",
