@@ -87,6 +87,9 @@ pub struct PendingMemory {
     pub count: usize,
     /// IDs of memories included in this prompt (for dedup tracking).
     pub memory_ids: Vec<String>,
+    /// Which store each injected memory came from (id, is_global), when
+    /// selection was validated against the scoped stores.
+    pub entry_scopes: Vec<(String, bool)>,
 }
 
 impl PendingMemory {
@@ -225,7 +228,7 @@ fn take_pending_memory_inner(
     session_id: &str,
     expected_project: Option<Option<&str>>,
 ) -> Option<PendingMemory> {
-    let queued = {
+    let mut queued = {
         let mut guard = PENDING_MEMORY.lock().ok()?;
         guard.as_mut()?.remove(session_id)?
     };
@@ -243,10 +246,27 @@ fn take_pending_memory_inner(
         crate::memory_log::log_pending_discarded(session_id, "stale (>120s)");
         return None;
     }
-    if let Some(binding) = &queued.binding {
-        let valid =
-            snapshot_selected_memories(binding.project_dir.as_deref(), &queued.pending.memory_ids)
-                .is_ok_and(|(current, _)| current == binding.snapshots);
+    if let Some(binding) = queued.binding.as_ref() {
+        let project_dir = binding.project_dir.as_deref();
+        let validation = snapshot_selected_memories(project_dir, &queued.pending.memory_ids);
+        let valid = match &validation {
+            Ok((current, _)) if current == &binding.snapshots => {
+                queued.pending.entry_scopes = queued
+                    .pending
+                    .memory_ids
+                    .iter()
+                    .map(|id| {
+                        let is_global = current
+                            .get(id)
+                            .map(|snapshot| snapshot.global)
+                            .unwrap_or(false);
+                        (id.clone(), is_global)
+                    })
+                    .collect();
+                true
+            }
+            _ => false,
+        };
         if !valid {
             crate::memory_log::log_pending_discarded(
                 session_id,
@@ -489,6 +509,7 @@ fn store_pending_memory(
             session_id.to_string(),
             QueuedPendingMemory {
                 pending: PendingMemory {
+                    entry_scopes: Vec::new(),
                     prompt,
                     display_prompt,
                     computed_at: Instant::now(),

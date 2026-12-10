@@ -70,8 +70,8 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: openpty initializes both descriptors, with no name or termios.
     assert_eq!(
+        // SAFETY: openpty initializes both descriptors, with no name or termios.
         unsafe {
             libc::openpty(
                 &mut master,
@@ -83,8 +83,11 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
         },
         0
     );
-    // SAFETY: these descriptors are newly allocated and exclusively owned.
+    // SAFETY: these descriptors are newly allocated and exclusively owned,
+    // and each File wrapper is the sole owner of its descriptor.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    // SAFETY: same pair of openpty descriptors; the slave wrapper is the sole
+    // owner of its descriptor, matching master's exclusive ownership.
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command

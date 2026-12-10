@@ -462,6 +462,13 @@ impl Agent {
         self.persist_session_best_effort("system prompt override");
     }
 
+    /// Mark the session as created by an adapter client (e.g. the ACP
+    /// adapter). Rides along with the next real save; empty sessions are
+    /// never persisted.
+    pub fn set_client_instance_id(&mut self, id: &str) {
+        self.session.client_instance_id = Some(id.to_string());
+    }
+
     pub fn set_debug(&mut self, is_debug: bool) {
         self.session.set_debug(is_debug);
         if let Err(err) = self.session.save() {

@@ -403,6 +403,11 @@ impl AmbientRunnerHandle {
         agent.restore_session(session_id)?;
 
         let reminder = ambient::format_scheduled_session_message(item);
+        // restore_session just pulled the disk-persisted copy of this
+        // reminder into the queue; the turn below delivers it directly, so
+        // drop the duplicate or the session sees it twice.
+        agent.remove_soft_interrupts_matching(&reminder, SoftInterruptSource::System);
+
         let _ = agent
             .run_once_capture_with_display_role(
                 &reminder,

@@ -1,7 +1,7 @@
 use super::*;
 use std::ffi::OsString;
 
-fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+fn lock_env() -> crate::storage::TestEnvGuard {
     crate::storage::lock_test_env()
 }
 
@@ -36,6 +36,9 @@ impl Drop for EnvVarGuard {
 
 #[path = "cases.rs"]
 mod cases;
+
+#[path = "client_instance_id.rs"]
+mod client_instance_id;
 
 #[path = "tool_image_decay.rs"]
 mod tool_image_decay;
