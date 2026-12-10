@@ -1310,6 +1310,9 @@ impl AcpRuntime {
         explicit_skill: Option<String>,
     ) -> Result<()> {
         if let Some(command) = parse_acp_slash_command(&text) {
+            if let Ok(AcpSlashCommand::Poke(arg)) = &command {
+                return self.run_poke_command(rpc_id, session, arg.clone()).await;
+            }
             let response = match command {
                 Ok(command) => {
                     self.with_reconnect(&session, || {
@@ -1644,7 +1647,205 @@ impl AcpRuntime {
                     .unwrap_or(effort);
                 Ok(format!("Set reasoning effort to `{selected}`."))
             }
+            // Intercepted by run_prompt before this generic path.
+            AcpSlashCommand::Poke(_) => {
+                anyhow::bail!("/poke is handled by the dedicated poke path")
+            }
         }
+    }
+
+    /// `/poke [on|off|status|continue|pause]`: forwards the runtime command
+    /// to the daemon, relays its reply, and, when the daemon launched a
+    /// follow-up turn (`data["started"]`), streams that turn to the ACP client
+    /// under the same request id instead of sending a new prompt.
+    async fn run_poke_command(
+        &self,
+        rpc_id: Value,
+        session: Arc<DaemonSession>,
+        arg: Option<String>,
+    ) -> Result<()> {
+        let args = arg.into_iter().collect::<Vec<_>>();
+        let prompt_id = session.next_id();
+        session.cancel_requested.store(false, Ordering::SeqCst);
+        session
+            .send(&Request::RuntimeCommand {
+                id: prompt_id,
+                command: "poke".to_string(),
+                args,
+            })
+            .await?;
+
+        let (data, message) = loop {
+            let event = match session.read_event().await {
+                Ok(event) => event,
+                Err(err) => {
+                    cleanup_prompt_state(&session).await;
+                    return Err(err);
+                }
+            };
+            if self.profile.is_extended() {
+                self.write_jcode_extension_event(&session.session_id, &event)
+                    .await?;
+            }
+            match event {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::RuntimeCommandResult {
+                    id, data, message, ..
+                } if id == prompt_id => break (data, message),
+                ServerEvent::Error { id, message, .. } if id == prompt_id => {
+                    cleanup_prompt_state(&session).await;
+                    self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
+                        .await?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        };
+
+        self.write_notification(
+            "session/update",
+            json!({
+                "sessionId": session.session_id,
+                "update": agent_message_chunk(message),
+            }),
+        )
+        .await?;
+
+        if data.get("started").and_then(Value::as_bool) != Some(true) {
+            cleanup_prompt_state(&session).await;
+            self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
+                .await?;
+            return Ok(());
+        }
+
+        // The daemon already launched the follow-up turn under the same id.
+        *session.active_prompt_id.lock().await = Some(prompt_id);
+        let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
+        let mut outcome = TurnOutcome::default();
+        let mut turn_usage = TurnUsage::default();
+        loop {
+            let event = match session.read_event().await {
+                Ok(event) => event,
+                Err(err) => {
+                    cleanup_prompt_state(&session).await;
+                    return Err(err);
+                }
+            };
+            if self.profile.is_extended() {
+                self.write_jcode_extension_event(&session.session_id, &event)
+                    .await?;
+            }
+            outcome.observe(&event, prompt_id);
+            match event {
+                ServerEvent::Ack { .. } => {}
+                ServerEvent::Done { id } if id == prompt_id => break,
+                ServerEvent::Interrupted
+                | ServerEvent::TurnStopped { .. }
+                | ServerEvent::ProviderGuardrail { .. } => {}
+                ServerEvent::Error { id, message, .. } if id == prompt_id => {
+                    if session.cancel_requested.load(Ordering::SeqCst) {
+                        cleanup_prompt_state(&session).await;
+                        self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
+                            .await?;
+                        return Ok(());
+                    }
+                    cleanup_prompt_state(&session).await;
+                    self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
+                        .await?;
+                    return Ok(());
+                }
+                ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
+                    turn_usage.begin_call();
+                }
+                ServerEvent::TokenUsage {
+                    input,
+                    output,
+                    cache_read_input,
+                    cache_creation_input,
+                    ..
+                } => {
+                    turn_usage.observe_snapshot(
+                        input,
+                        output,
+                        cache_read_input,
+                        cache_creation_input,
+                    );
+                    let (provider_name, context_limit) = {
+                        let state = session.ui_state.lock().await;
+                        (
+                            state.provider_name.clone().unwrap_or_default(),
+                            state.context_limit(),
+                        )
+                    };
+                    let used = crate::compaction::effective_context_tokens_from_usage(
+                        &provider_name,
+                        input,
+                        cache_read_input,
+                        cache_creation_input,
+                    );
+                    self.write_notification(
+                        "session/update",
+                        json!({
+                            "sessionId": session.session_id,
+                            "update": {
+                                "sessionUpdate": "usage_update",
+                                "used": used,
+                                "size": context_limit,
+                            }
+                        }),
+                    )
+                    .await?;
+                }
+                ServerEvent::ModelChanged {
+                    model,
+                    provider_name,
+                    error,
+                    ..
+                } => {
+                    if error.is_none() {
+                        let config_options = {
+                            let mut state = session.ui_state.lock().await;
+                            state.model = Some(model);
+                            if provider_name.is_some() {
+                                state.provider_name = provider_name;
+                            }
+                            session_config_options(&state)
+                        };
+                        if !config_options.is_empty() {
+                            self.write_notification(
+                                "session/update",
+                                json!({
+                                    "sessionId": session.session_id,
+                                    "update": {
+                                        "sessionUpdate": "config_option_update",
+                                        "configOptions": config_options,
+                                    }
+                                }),
+                            )
+                            .await?;
+                        }
+                    }
+                }
+                other => {
+                    for update in mapper.map_event(other) {
+                        self.write_notification(
+                            "session/update",
+                            json!({
+                                "sessionId": session.session_id,
+                                "update": update,
+                            }),
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
+
+        let stop_reason = outcome.stop_reason(session.cancel_requested.load(Ordering::SeqCst));
+        cleanup_prompt_state(&session).await;
+        self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
+            .await?;
+        Ok(())
     }
 
     async fn write_config_option_update(&self, session: &DaemonSession) -> Result<()> {
@@ -2028,7 +2229,7 @@ fn resolve_acp_skill_invocation(
 /// contain whitespace or shadow built-in commands are not advertised (they can
 /// still be invoked by typing the slash command).
 fn acp_skill_commands(skills: &crate::skill::SkillRegistry) -> Vec<Value> {
-    const BUILTIN: [&str; 3] = ["model", "models", "effort"];
+    const BUILTIN: [&str; 4] = ["model", "models", "effort", "poke"];
     skills
         .list()
         .into_iter()
@@ -2052,6 +2253,7 @@ enum AcpSlashCommand {
     Model(Option<String>),
     Models,
     Effort(Option<String>),
+    Poke(Option<String>),
 }
 
 fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
@@ -2071,6 +2273,7 @@ fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
         "models" if argument.is_none() => Some(Ok(AcpSlashCommand::Models)),
         "models" => Some(Err(anyhow::anyhow!("/models does not accept an argument"))),
         "effort" => Some(Ok(AcpSlashCommand::Effort(argument))),
+        "poke" => Some(Ok(AcpSlashCommand::Poke(argument))),
         _ => None,
     }
 }

@@ -496,7 +496,7 @@ fn advertised_commands_cover_all_acp_daemon_model_controls() {
         .iter()
         .map(|command| command["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["model", "models", "effort"]);
+    assert_eq!(names, ["model", "models", "effort", "poke"]);
     assert_eq!(commands[0]["input"]["hint"], "model id (optional)");
     assert!(commands[1].get("input").is_none());
     assert!(
@@ -504,6 +504,13 @@ fn advertised_commands_cover_all_acp_daemon_model_controls() {
             .as_str()
             .unwrap()
             .contains("high")
+    );
+    assert_eq!(commands[3]["type"], "command");
+    assert!(
+        commands[3]["input"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("status")
     );
 }
 
@@ -531,6 +538,21 @@ fn advertised_commands_parse_to_real_dispatch_variants() {
     assert!(parse_acp_slash_command("/not-advertised").is_none());
     assert!(parse_acp_slash_command(" /model literal").is_none());
     assert!(parse_acp_slash_command("ordinary prompt").is_none());
+}
+
+#[test]
+fn poke_slash_command_parses_with_optional_argument() {
+    assert_eq!(
+        parse_acp_slash_command("/poke").unwrap().unwrap(),
+        AcpSlashCommand::Poke(None)
+    );
+    assert_eq!(
+        parse_acp_slash_command("/poke on").unwrap().unwrap(),
+        AcpSlashCommand::Poke(Some("on".to_string()))
+    );
+    assert!(parse_acp_slash_command("/pokefoo").is_none());
+    assert!(parse_acp_slash_command("poke").is_none());
+    assert!(parse_acp_slash_command(" /poke").is_none());
 }
 
 fn project_skills(names: &[&str]) -> (tempfile::TempDir, crate::skill::SkillRegistry) {
