@@ -27,6 +27,10 @@ pub struct LiveTurnProgress {
     /// Output tokens of the current model request, estimated while streaming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// Assistant text streamed so far in this turn, so clients can render it
+    /// live before the turn POST returns the final reply.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
     /// Bumped on every update so clients can skip unchanged snapshots.
     #[serde(default)]
     pub seq: u64,
@@ -65,6 +69,19 @@ pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send 
             p.seq += 1;
         },
     )
+}
+/// Capture a sink that appends streamed assistant text to the current turn's
+/// live progress. `None` outside a gateway turn.
+pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move |delta: &str| {
+        if delta.is_empty() {
+            return;
+        }
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        p.text.push_str(delta);
+        p.seq += 1;
+    })
 }
 impl TurnCancellations {
     /// Only identities leave the registry, never turn/cancellation tokens.

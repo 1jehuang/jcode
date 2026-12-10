@@ -32,7 +32,7 @@ mod session_usage;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
-pub use cancellation::{LiveTurnProgress, live_usage_reporter, report_live_usage};
+pub use cancellation::{LiveTurnProgress, live_text_reporter, live_usage_reporter, report_live_usage};
 pub use disk::DiskProfile;
 pub use metrics::{
     ClosedSessionSnapshot, ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources,

@@ -429,9 +429,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         tokio::spawn(async move {
             let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
             let forward_tx = tx.clone();
+            let streamed = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let streamed_fwd = std::sync::Arc::clone(&streamed);
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
                     let p: jcode_serverless::gateway::LiveTurnProgress = p;
+                    {
+                        let mut shown = streamed_fwd.lock().unwrap_or_else(|e| e.into_inner());
+                        if p.text.len() > shown.len()
+                            && p.text.starts_with(shown.as_str())
+                            && p.text.is_char_boundary(shown.len())
+                        {
+                            let delta = p.text[shown.len()..].to_string();
+                            shown.push_str(&delta);
+                            if forward_tx.send(Ok(StreamEvent::TextDelta(delta))).is_err() {
+                                return;
+                            }
+                        }
+                    }
                     if p.input_tokens.is_none() && p.output_tokens.is_none() {
                         continue;
                     }
@@ -502,7 +517,21 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     *served_account_slot
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = served_account;
-                    let _ = tx.send(Ok(StreamEvent::TextDelta(reply)));
+                    let shown = std::mem::take(
+                        &mut *streamed.lock().unwrap_or_else(|e| e.into_inner()),
+                    );
+                    let rest = if !shown.is_empty() && reply.starts_with(&shown) {
+                        reply[shown.len()..].to_string()
+                    } else if shown.is_empty() {
+                        reply
+                    } else {
+                        // The final reply diverged from the live text (e.g. a
+                        // retry); append it rather than lose content.
+                        format!("\n\n{reply}")
+                    };
+                    if !rest.is_empty() {
+                        let _ = tx.send(Ok(StreamEvent::TextDelta(rest)));
+                    }
                     let _ = tx.send(Ok(StreamEvent::MessageEnd {
                         stop_reason: Some("end_turn".to_string()),
                     }));
@@ -1368,7 +1397,7 @@ async fn poll_turn_progress(
     );
     let mut last_seq = 0;
     let mut misses = 0u32;
-    let mut interval = tokio::time::interval(Duration::from_millis(400));
+    let mut interval = tokio::time::interval(Duration::from_millis(150));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;

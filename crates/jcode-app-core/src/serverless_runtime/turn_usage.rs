@@ -59,6 +59,7 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
     let requested = model.to_owned();
     let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
     let live = jcode_serverless::gateway::live_usage_reporter();
+    let live_text = jcode_serverless::gateway::live_text_reporter();
     let report_live = move |provider: &str, a: &Attempt| {
         if let Some(live) = &live {
             let (input, output) = live_counts(provider, a);
@@ -67,6 +68,9 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
     };
     Box::pin(stream.inspect(move |event| {
         let Ok(event) = event else { return };
+        if let (StreamEvent::TextDelta(text), Some(live_text)) = (event, &live_text) {
+            live_text(text);
+        }
         if let StreamEvent::TextDelta(text) | StreamEvent::ThinkingDelta(text) = event {
             let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
             a[index].streamed_bytes += text.len() as u64;
