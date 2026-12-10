@@ -336,6 +336,8 @@ impl Provider for OpenRouterProvider {
         let request_for_retries = request;
         let model_for_stream = model.clone();
         let http_header_overrides = self.http_header_overrides.clone();
+        let random_header_candidates = Arc::clone(&self.random_header_candidates);
+        let random_header_rotation = Arc::clone(&self.random_header_rotation);
         let provider_pin = Arc::clone(&self.provider_pin);
 
         tokio::spawn(async move {
@@ -354,6 +356,8 @@ impl Provider for OpenRouterProvider {
                 auth,
                 send_openrouter_headers,
                 http_header_overrides,
+                random_header_candidates,
+                random_header_rotation,
                 conversation_id,
                 request_for_retries,
                 false,
@@ -1068,6 +1072,8 @@ impl Provider for OpenRouterProvider {
             endpoints_cache: Arc::clone(&self.endpoints_cache),
             endpoint_refresh: Arc::clone(&self.endpoint_refresh),
             http_header_overrides: self.http_header_overrides.clone(),
+            random_header_candidates: Arc::clone(&self.random_header_candidates),
+            random_header_rotation: Arc::clone(&self.random_header_rotation),
         })
     }
 }
