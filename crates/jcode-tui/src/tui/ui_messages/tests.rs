@@ -3566,3 +3566,17 @@ mod additional_pinned_dependency_label_uses_available_width_and_palette;
 
 #[path = "tests_tool_output_visibility.rs"]
 mod tool_output_visibility;
+
+#[test]
+fn single_line_notice_colors_token_cost_by_severity() {
+    let msg = DisplayMessage::system("573 new MCP tools available via mcp (agentcard) · ~3.2k tok")
+        .with_title("Context notification");
+    let lines = render_system_message(&msg, 120, crate::config::DiffDisplayMode::Off);
+    let token_span = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.as_ref() == "~3.2k tok")
+        .expect("token span");
+    assert_eq!(token_span.style.fg, Some(token_cost_color(3_200)));
+    assert_ne!(token_cost_color(3_200), token_cost_color(100));
+}

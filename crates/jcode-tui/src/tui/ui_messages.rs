@@ -153,7 +153,22 @@ fn render_single_line_system_notice(
     } else {
         system_message_color()
     };
-    let line = Line::from(Span::styled(compact, color));
+    // A trailing "· ~N tok" cost (e.g. late MCP tool announcements) is
+    // colored by severity so context bloat stands out.
+    let token_suffix = compact
+        .rfind(" · ~")
+        .map(|idx| (idx, &compact[idx + " · ~".len()..]))
+        .and_then(|(idx, tail)| parse_approx_token_count(tail).map(|n| (idx, n)));
+    let line = match token_suffix {
+        Some((idx, tokens)) => Line::from(vec![
+            Span::styled(compact[..idx + " · ".len()].to_string(), color),
+            Span::styled(
+                compact[idx + " · ".len()..].to_string(),
+                Style::default().fg(token_cost_color(tokens)),
+            ),
+        ]),
+        None => Line::from(Span::styled(compact.clone(), color)),
+    };
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line, line_width,
     )];
@@ -161,9 +176,34 @@ fn render_single_line_system_notice(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     for span in &mut lines[0].spans {
-        span.style.fg = Some(color);
+        let is_token = token_suffix.is_some()
+            && span.content.starts_with('~')
+            && span.content.ends_with(" tok");
+        if !is_token {
+            span.style.fg = Some(color);
+        }
     }
     Some(lines)
+}
+
+/// Parse a `format_approx_token_count` string ("812 tok", "3.2k tok", "14k tok").
+fn parse_approx_token_count(text: &str) -> Option<usize> {
+    let number = text.trim().strip_suffix(" tok")?;
+    if let Some(k) = number.strip_suffix('k') {
+        let value: f64 = k.parse().ok()?;
+        Some((value * 1000.0) as usize)
+    } else {
+        number.parse().ok()
+    }
+}
+
+/// Severity color for injected context cost.
+fn token_cost_color(tokens: usize) -> Color {
+    match tokens {
+        0..=499 => todo_score_color(),
+        500..=1_999 => todo_warning_color(),
+        _ => todo_failure_color(),
+    }
 }
 
 /// Assistant message text.
