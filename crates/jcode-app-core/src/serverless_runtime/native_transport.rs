@@ -106,7 +106,33 @@ pub(super) fn sanitized_error(
     }
 }
 
+pub(super) fn instantiate(
+    provider: &str,
+    model: &str,
+    token: &str,
+    oauth: bool,
+    account_id: Option<String>,
+    endpoint: Option<String>,
+) -> anyhow::Result<Arc<dyn Provider>> {
+    let key = match provider {
+        "openai" | "openai-api" | "openai-oauth" | "codex" => external::OPENAI_RUNTIME,
+        "anthropic" | "claude" | "claude-api" | "claude-oauth" => external::ANTHROPIC_RUNTIME,
+        _ => anyhow::bail!("provider {provider} has no tenant-native transport"),
+    };
+    external::instantiate_tenant_native_provider(
+        key,
+        TenantNativeProviderSpec {
+            model: model.to_owned(),
+            access_token: token.to_owned(),
+            oauth,
+            account_id,
+            endpoint,
+        },
+    )
+}
+
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     struct Fixture(bool);
@@ -205,29 +231,4 @@ mod tests {
         assert!(!format!("{error:#?}").contains("tenant-token"));
         assert!(!format!("{error:#?}").contains("tenant-grant"));
     }
-}
-
-pub(super) fn instantiate(
-    provider: &str,
-    model: &str,
-    token: &str,
-    oauth: bool,
-    account_id: Option<String>,
-    endpoint: Option<String>,
-) -> anyhow::Result<Arc<dyn Provider>> {
-    let key = match provider {
-        "openai" | "openai-api" | "openai-oauth" | "codex" => external::OPENAI_RUNTIME,
-        "anthropic" | "claude" | "claude-api" | "claude-oauth" => external::ANTHROPIC_RUNTIME,
-        _ => anyhow::bail!("provider {provider} has no tenant-native transport"),
-    };
-    external::instantiate_tenant_native_provider(
-        key,
-        TenantNativeProviderSpec {
-            model: model.to_owned(),
-            access_token: token.to_owned(),
-            oauth,
-            account_id,
-            endpoint,
-        },
-    )
 }

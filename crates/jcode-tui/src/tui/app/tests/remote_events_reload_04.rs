@@ -113,11 +113,10 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
         .expect("retry should surface a connection status message");
     assert_eq!(retry_notice.role, "system");
     assert!(retry_notice.content.contains("Connection lost - retrying"));
-    assert!(
-        retry_notice
-            .content
-            .contains(&format!("attempt 1/{}", App::AUTO_RETRY_MAX_ATTEMPTS))
-    );
+    assert!(retry_notice.content.contains(&format!(
+        "attempt 1/{}",
+        app.effective_auto_retry_max_attempts()
+    )));
     assert!(retry_notice.content.contains("Remote request failed"));
 }
 
@@ -520,7 +519,7 @@ fn test_schedule_pending_remote_retry_respects_retry_limit() {
         "retry me",
         true,
         true,
-        App::AUTO_RETRY_MAX_ATTEMPTS,
+        app.effective_auto_retry_max_attempts(),
     ));
 
     assert!(!app.schedule_pending_remote_retry("⚠ failed."));
@@ -2578,4 +2577,71 @@ fn reload_notices_collapse_to_single_line() {
             .content
             .starts_with("[auto] Your session was interrupted")
     );
+}
+
+/// Auto-retry disabled + a provider-unavailable error (e.g. usage_limit_reached)
+/// must still arm the fallback offer with the full failed payload: the payload
+/// snapshot runs before the auto-retry-disabled drop clears the pending
+/// message and restores the raw input, so accepting "switch and resend"
+/// resends content (and images) instead of silently restoring text only.
+#[test]
+fn test_usage_limit_with_auto_retry_disabled_arms_fallback_with_full_payload() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("JCODE_AUTO_RETRY_ENABLED");
+    crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", "false");
+    crate::config::invalidate_config_cache();
+
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _rt_guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.is_remote = true;
+    app.remote_provider_name = Some("OpenAI".to_string());
+    app.remote_provider_model = Some("gpt-5.5".to_string());
+    app.remote_model_options = vec![
+        openai_oauth_route("gpt-5.5"),
+        claude_oauth_route("claude-sonnet-4"),
+    ];
+    app.rate_limit_pending_message =
+        Some(test_pending_remote_message("please help", false, false, 0));
+    app.last_submitted_input = Some("please help".to_string());
+    app.is_processing = true;
+    app.status = ProcessingStatus::Streaming;
+
+    app.handle_server_event(
+        crate::protocol::ServerEvent::Error {
+            id: 23,
+            message: "usage_limit_reached: The usage limit has been reached".to_string(),
+            retry_after_secs: None,
+        },
+        &mut remote,
+    );
+
+    assert!(!app.effective_auto_retry_enabled());
+    assert!(app.rate_limit_pending_message.is_none());
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|m| m.role == "system" && m.content.contains("Auto-retry disabled")),
+        "auto-retry-disabled notice should be shown"
+    );
+    let offer = app
+        .pending_fallback_offer
+        .as_ref()
+        .expect("usage-limit error should arm a fallback offer even with auto-retry off");
+    let resend = offer
+        .remote_resend
+        .as_ref()
+        .expect("offer must carry the failed payload, not an empty snapshot");
+    assert_eq!(resend.content, "please help");
+    assert_eq!(resend.raw_input.as_deref(), Some("please help"));
+
+    crate::config::invalidate_config_cache();
+    if let Some(prev) = prev {
+        crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", prev);
+    } else {
+        crate::env::remove_var("JCODE_AUTO_RETRY_ENABLED");
+    }
+    crate::config::invalidate_config_cache();
 }

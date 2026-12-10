@@ -71,6 +71,7 @@ fn fake_child() {
             #[cfg(unix)]
             // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing in
             // this fixture process writes to stdout/stderr again before it exits.
+            #[allow(clippy::multiple_unsafe_ops_per_block)]
             unsafe {
                 libc::close(1);
                 libc::close(2);

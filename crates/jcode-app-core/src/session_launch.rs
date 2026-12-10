@@ -127,7 +127,29 @@ impl SessionSpawnContext {
     }
 }
 
+fn resume_args(
+    session_id: &str,
+    provider_key: Option<&str>,
+    context: &SessionSpawnContext,
+) -> Vec<String> {
+    let mut args = vec!["--fresh-spawn".to_string()];
+    if let Some(provider_arg) = resume_provider_arg(provider_key) {
+        args.push("--provider".to_string());
+        args.push(provider_arg.to_string());
+    }
+    if let Some((_, socket)) = context
+        .runtime_env
+        .iter()
+        .find(|(key, _)| key == "JCODE_SOCKET")
+    {
+        args.extend(["--socket".to_string(), socket.clone()]);
+    }
+    args.extend(["--resume".to_string(), session_id.to_string()]);
+    args
+}
+
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod runtime_context_tests {
     use super::*;
 
@@ -299,28 +321,6 @@ mod runtime_context_tests {
             assert_eq!(command.runtime_env, context.runtime_env);
         }
     }
-}
-
-#[cfg(unix)]
-fn resume_args(
-    session_id: &str,
-    provider_key: Option<&str>,
-    context: &SessionSpawnContext,
-) -> Vec<String> {
-    let mut args = vec!["--fresh-spawn".to_string()];
-    if let Some(provider_arg) = resume_provider_arg(provider_key) {
-        args.push("--provider".to_string());
-        args.push(provider_arg.to_string());
-    }
-    if let Some((_, socket)) = context
-        .runtime_env
-        .iter()
-        .find(|(key, _)| key == "JCODE_SOCKET")
-    {
-        args.extend(["--socket".to_string(), socket.clone()]);
-    }
-    args.extend(["--resume".to_string(), session_id.to_string()]);
-    args
 }
 
 /// Compute the window/terminal title used when (re)launching a session.

@@ -234,7 +234,7 @@ fn recent_history_scopes_tool_images_and_rebases_append_boundaries() {
 }
 
 #[tokio::test]
-#[expect(
+#[allow(
     clippy::await_holding_lock,
     reason = "serialize storage and exercise busy-agent fallback"
 )]

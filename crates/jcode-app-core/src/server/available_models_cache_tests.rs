@@ -91,7 +91,7 @@ impl Drop for Release {
 }
 
 #[tokio::test]
-#[expect(
+#[allow(
     clippy::await_holding_lock,
     reason = "isolated JCODE_HOME and deliberate busy-agent test"
 )]

@@ -94,7 +94,7 @@ pub(in super::super) async fn process_remote_followups(
             app,
             remote,
             payload.content,
-            payload.images,
+            payload.images.clone(),
             payload.is_system,
             payload.system_reminder,
             payload.auto_retry,
@@ -113,6 +113,30 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
+        } else {
+            // The terminal no-retry path restored the failed turn's images
+            // into the composer for a manual resend. Now that the fallback
+            // resend consumed them, clear the restored slots so they do not
+            // attach to whatever newer draft is in the box. Clear in place
+            // instead of removing: slot indexes back the draft's
+            // `[image N]` markers, and `take_pending_image_payloads` skips
+            // empty slots. (4837685623, 4840445117)
+            for image in payload.images {
+                if let Some(slot) = app.pending_images.iter_mut().find(|p| *p == &image) {
+                    slot.0.clear();
+                    slot.1.clear();
+                }
+            }
+            // No draft markers reference the cleared slots, so drop the
+            // emptied vector: composer emptiness checks (cloud/local
+            // handoff, startup submit) must not count consumed slots as
+            // attachments. Slots with data, or markers in the draft, keep
+            // the vector stable. (4841029524)
+            if !app.input.contains("[image ")
+                && app.pending_images.iter().all(|(_, data)| !data.is_empty())
+            {
+                app.pending_images.clear();
+            }
         }
         return;
     }

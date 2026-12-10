@@ -1,10 +1,4 @@
-#[path = "server_events_reload_guard.rs"]
-mod reload_guard;
-use reload_guard::{
-    auto_reload_loop_guard_tripped_at, clear_auto_reload_loop_guard,
-    format_next_auto_reload_loop_guard,
-};
-
+use super::auto_reload_loop_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
@@ -25,34 +19,6 @@ use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
 fn allow_runtime_identity_mismatch() -> bool {
     jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
-const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
-const AUTO_RELOAD_LOOP_WINDOW_SECS: u64 = 30;
-const AUTO_RELOAD_LOOP_MAX_ATTEMPTS: u32 = 2;
-
-fn parse_auto_reload_loop_guard(raw: &str) -> Option<(u64, u32)> {
-    let (ts, count) = raw.split_once(':')?;
-    Some((ts.parse().ok()?, count.parse().ok()?))
-}
-
-pub(super) fn record_auto_reload_attempt() {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let prev = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
-    let next = format_next_auto_reload_loop_guard(prev.as_deref(), now_secs);
-    crate::env::set_var(AUTO_RELOAD_LOOP_GUARD_ENV, next);
-}
-
-fn auto_reload_loop_guard_tripped() -> bool {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let raw = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
-    auto_reload_loop_guard_tripped_at(raw.as_deref(), now_secs)
 }
 
 #[path = "release_comparison.rs"]
@@ -1152,11 +1118,38 @@ fn handle_server_event_inner(
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
+            // Snapshot the failed turn's payload before the cleanup below (and
+            // the retry-budget bookkeeping) clears it, so a fallback offer
+            // armed at a terminal no-retry point can resend it after the user
+            // accepts a switch to a working route. The snapshot must also run
+            // before the auto-retry-disabled drop: that drop clears the pending
+            // message and restores the raw input to the box, so a snapshot
+            // taken after it would arm the fallback offer with an empty
+            // payload (images lost, text never resent).
+            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
+                app_mod::FallbackResendPayload {
+                    content: pending.content.clone(),
+                    images: pending.images.clone(),
+                    is_system: pending.is_system,
+                    auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
+                    system_reminder: pending.system_reminder.clone(),
+                    raw_input: app.last_submitted_input.clone(),
+                }
+            });
+            // Auto-retry disabled: do not arm a timed hold the client would
+            // only cancel when the deadline expires. Skip straight to the
+            // terminal error path so the failed prompt returns immediately.
+            if !app.effective_auto_retry_enabled() {
+                crate::tui::app::auto_retry_config::drop_pending_remote_retry(app);
+            }
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
                     .as_ref()
-                    .is_some_and(|pending| pending.retry_attempts >= App::AUTO_RETRY_MAX_ATTEMPTS);
+                    .is_some_and(|pending| {
+                        pending.retry_attempts >= app.effective_auto_retry_max_attempts()
+                    });
             if let Some(reset_duration) = reset_duration
                 && !rate_limit_retry_exhausted
                 && let Some(is_system) = app.rate_limit_pending_message.as_mut().map(|pending| {
@@ -1185,21 +1178,8 @@ fn handle_server_event_inner(
                 remote.reset_call_output_tokens_seen();
                 return false;
             }
-            // Snapshot the failed turn's payload before the cleanup below (and
-            // the retry-budget bookkeeping) clears it, so a fallback offer
-            // armed at a terminal no-retry point can resend it after the user
-            // accepts a switch to a working route.
-            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
-                app_mod::FallbackResendPayload {
-                    content: pending.content.clone(),
-                    images: pending.images.clone(),
-                    is_system: pending.is_system,
-                    auto_retry: pending.auto_retry,
-                    retry_attempts: pending.retry_attempts,
-                    system_reminder: pending.system_reminder.clone(),
-                    raw_input: app.last_submitted_input.clone(),
-                }
-            });
+            // Snapshot moved above: see the failed_fallback_payload capture
+            // before the auto-retry-disabled drop.
             if !is_failover_prompt {
                 app.push_turn_notice(
                     DisplayMessage::error(App::compact_provider_failure(&message)),
@@ -1289,7 +1269,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Rate-limit retry limit reached after {} automatic resumes. The provider still reports a limit. Your message is back in the input box. Wait for the limit to reset, check the provider account, or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider limit did not clear",
                 );
@@ -1341,7 +1321,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Connection retry limit reached after {} automatic resumes. Your message is back in the input box. Check the provider endpoint or DNS, then re-send or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider connection did not recover",
                 );

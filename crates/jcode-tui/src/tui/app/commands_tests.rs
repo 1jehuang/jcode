@@ -183,7 +183,7 @@ mod colors {
     /// still let them swap the config out from under another module's test
     /// mid-assertion, which is the race class that makes unrelated provider and
     /// header tests fail intermittently.
-    fn lock_shared_state() -> std::sync::MutexGuard<'static, ()> {
+    fn lock_shared_state() -> crate::storage::TestEnvGuard {
         crate::storage::lock_test_env()
     }
 
@@ -424,4 +424,155 @@ fn cache_extend_saves_preference_and_reset_survives_reload() {
             .contains("Could not save cache preference")
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
+}
+
+/// Behavioral tests for `/settings risk-gate`, driven through the real `App`
+/// dispatch path to cover what a user types: show status, toggle on/off,
+/// persistence, and error handling.
+mod settings {
+    use crate::tui::app::commands_dispatch::dispatch_local_command;
+    use crate::tui::app::tests::create_test_app;
+
+    fn lock_shared_state() -> crate::storage::TestEnvGuard {
+        crate::storage::lock_test_env()
+    }
+
+    /// Text of the last message the app pushed, whatever its role.
+    fn last_message(app: &crate::tui::app::App) -> String {
+        app.display_messages
+            .last()
+            .map(|message| message.content.clone())
+            .unwrap_or_default()
+    }
+
+    fn with_clean_config(body: impl FnOnce()) {
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => crate::env::set_var("JCODE_HOME", value),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+                crate::config::Config::invalidate_cache();
+            }
+        }
+        let _lock = lock_shared_state();
+        // Scope a throwaway home before the first load/save so these tests
+        // never touch the developer's real ~/.jcode/config.toml, even when
+        // run alone with JCODE_HOME unset. The TempDir local itself keeps
+        // the directory alive to the end of this scope.
+        let previous = jcode_env::var_os("JCODE_HOME");
+        let temp = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::config::Config::invalidate_cache();
+        let _restore = Restore(previous);
+        {
+            let mut config = crate::config::Config::load();
+            config.provider.risk_gate_enabled = true;
+            let _ = config.save();
+        }
+        body();
+    }
+
+    #[test]
+    fn settings_show_displays_current_risk_gate_status() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Risk Gate ..... enabled"),
+                "/settings should show 'Risk Gate ..... enabled', got: {output}"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_off_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("disabled"),
+                "toggling off should report 'disabled', got: {output}"
+            );
+            assert!(
+                !crate::config::Config::load().provider.risk_gate_enabled,
+                "risk_gate_enabled should be false after /settings risk-gate off"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_on_persists_and_reports() {
+        with_clean_config(|| {
+            // First disable, then re-enable
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate on"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("enabled"),
+                "toggling on should report 'enabled', got: {output}"
+            );
+            assert!(
+                crate::config::Config::load().provider.risk_gate_enabled,
+                "risk_gate_enabled should be true after /settings risk-gate on"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings risk-gate maybe"
+            ));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Usage"),
+                "invalid value should show usage, got: {output}"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_bare_risk_gate_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Usage"),
+                "bare '/settings risk-gate' should show usage, got: {output}"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_unknown_subcommand_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings frobnicate"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Usage"),
+                "unknown subcommand should show usage, got: {output}"
+            );
+        });
+    }
+
+    #[test]
+    fn non_settings_command_is_not_swallowed() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(
+                !dispatch_local_command(&mut app, "/setting"),
+                "/setting must not be claimed by /settings"
+            );
+        });
+    }
 }

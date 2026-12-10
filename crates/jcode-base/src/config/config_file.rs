@@ -26,6 +26,18 @@ impl Config {
         jcode_dir().ok().map(|d| d.join("config.toml"))
     }
 
+    /// The saved default from config.toml alone, ignoring
+    /// `JCODE_RISK_GATE_ENABLED` and every other env override. The `/settings`
+    /// display needs the persisted value so an env override never masks what
+    /// the file actually says.
+    pub fn saved_risk_gate_enabled() -> bool {
+        match Self::load_from_file_strict() {
+            // A missing or malformed config keeps the built-in default.
+            Err(_) | Ok(None) => true,
+            Ok(Some(config)) => config.provider.risk_gate_enabled,
+        }
+    }
+
     /// Load config from file, with environment variable overrides
     pub fn load() -> Self {
         let mut config = Self::load_from_file().unwrap_or_default();
@@ -268,6 +280,19 @@ impl Config {
         cfg.display.pin_todos = pin;
         cfg.save()?;
         crate::logging::info(&format!("Saved display.pin_todos to config: {}", pin));
+        Ok(())
+    }
+
+    /// Update the persisted risk-gate-enabled preference.
+    pub fn set_risk_gate_enabled(enabled: bool) -> anyhow::Result<()> {
+        let mut cfg = Self::load_for_update()?;
+        cfg.provider.risk_gate_enabled = enabled;
+        cfg.save()?;
+        crate::logging::info(&format!(
+            "Saved provider.risk_gate_enabled to config: {}",
+            enabled
+        ));
+        crate::config::invalidate_config_cache();
         Ok(())
     }
 
@@ -810,6 +835,15 @@ impl Config {
                 source_id
             ));
         }
+        Ok(())
+    }
+
+    /// Update the persisted memory sidecar model and invalidate the config cache.
+    pub fn set_memory_model(model: &str) -> anyhow::Result<()> {
+        let mut cfg = Self::load_for_update()?;
+        cfg.agents.memory_model = Some(model.to_string());
+        cfg.save()?;
+        crate::logging::info(&format!("Saved memory sidecar model: {}", model));
         Ok(())
     }
 }
