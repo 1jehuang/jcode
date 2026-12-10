@@ -74,6 +74,7 @@ pub(super) fn run() -> Result<()> {
     let shared = Arc::new(Mutex::new(state));
     if !demo {
         billing::start(Arc::clone(&shared));
+        history::start(gateway_url.clone(), admin_token.clone());
     }
     let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
 

@@ -186,10 +186,10 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
-        (KeyCode::Left, Panel::Workers, "Environments"),
+        (KeyCode::Left, Panel::Workers, "History"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),
-        (KeyCode::Tab, Panel::Workers, "Environments"),
+        (KeyCode::Tab, Panel::Workers, "History"),
         (KeyCode::BackTab, Panel::Runtime, "Vault"),
     ] {
         assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));

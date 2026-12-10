@@ -14,6 +14,7 @@ mod session_columns;
 mod transcript;
 #[cfg(test)]
 use session_columns::session_lines;
+mod history;
 mod widgets;
 
 use anyhow::{Context, Result};
@@ -64,6 +65,7 @@ impl Panel {
                 "Tenants",
                 "Accounts",
                 "Environments",
+                "History",
             ],
             Self::Runtime => &[
                 "AWS Host",
@@ -735,6 +737,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
+    if tab == 6 {
+        history::render(frame, inner, snap, cursor, focused);
+        return;
+    }
     if matches!(tab, 0 | 4 | 5) {
         use session_columns::SessionPage;
         let page = match tab {

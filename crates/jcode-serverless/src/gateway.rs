@@ -27,6 +27,7 @@ mod metrics;
 mod onboarding;
 pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
 mod session_usage;
+pub mod session_index;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
@@ -705,6 +706,31 @@ async fn handle_request(
         })
         .to_string();
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
+    }
+
+    // Operator resume menu: summaries of every saved transcript. Admin token required.
+    if method == "GET" && path == "/v1/admin/sessions" {
+        let authorized = handlers.admin_token.as_ref().is_some_and(|expected| {
+            !expected.expose().is_empty()
+                && admin_token_hdr
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
+        });
+        if !authorized {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"admin token required",
+            )
+            .await;
+        }
+        let root = storage_root.clone();
+        let list = tokio::task::spawn_blocking(move || session_index::saved_sessions(&root))
+            .await
+            .unwrap_or_default();
+        let json = serde_json::to_vec(&list)?;
+        return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
     // Operator transcript viewer. Unlike status, this always requires a configured token.
