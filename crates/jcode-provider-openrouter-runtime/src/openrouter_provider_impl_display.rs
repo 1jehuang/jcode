@@ -62,6 +62,8 @@ impl OpenRouterProvider {
         let conversation_id = self.conversation_id.clone();
         let provider_pin = Arc::clone(&self.provider_pin);
         let http_header_overrides = self.http_header_overrides.clone();
+        let random_header_candidates = Arc::clone(&self.random_header_candidates);
+        let random_header_rotation = Arc::clone(&self.random_header_rotation);
         tokio::spawn(async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
@@ -78,6 +80,8 @@ impl OpenRouterProvider {
                 auth,
                 false,
                 http_header_overrides,
+                random_header_candidates,
+                random_header_rotation,
                 conversation_id,
                 request,
                 true,
@@ -128,6 +132,7 @@ impl OpenRouterProvider {
                         stored
                             == crate::catalog_fetch::http_header_overrides_fingerprint(
                                 &self.http_header_overrides,
+                                &self.random_header_candidates,
                             )
                     })
             })

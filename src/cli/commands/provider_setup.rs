@@ -168,6 +168,8 @@ pub(crate) fn configure_provider_profile(
             _ => None,
         },
         headers: std::collections::BTreeMap::new(),
+        random_headers: std::collections::BTreeMap::new(),
+        random_headers_rotation_requests: 0,
         user_agent: None,
         api_key_env: api_key_env.clone(),
         api_key: None,

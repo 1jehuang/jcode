@@ -109,6 +109,10 @@ fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
             },
             false,
             reqwest::header::HeaderMap::new(),
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            )),
             conversation_id.to_string(),
             serde_json::json!({"model": "m", "messages": [], "stream": true}),
             false,

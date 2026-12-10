@@ -99,6 +99,18 @@ impl OpenRouterProvider {
                 None,
                 "[provider]",
             )?,
+            random_header_candidates: Arc::new(resolved_provider_random_header_candidates(
+                &jcode_base::config::config().provider,
+                None,
+                "[provider]",
+            )?),
+            random_header_rotation: Arc::new(Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::new(
+                    jcode_base::config::config()
+                        .provider
+                        .random_headers_rotation_requests,
+                ),
+            )),
         })
     }
 }

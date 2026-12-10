@@ -42,11 +42,16 @@ impl ProviderAuth {
 /// scoped to the exact header set that produced it. Redacting anything here
 /// would weaken the cache identity: the fingerprint is a SHA-256 digest, never
 /// logged, and never persisted itself.
-pub(crate) fn http_header_overrides_fingerprint(overrides: &HeaderMap) -> String {
+pub(crate) fn http_header_overrides_fingerprint(
+    overrides: &HeaderMap,
+    random_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     let mut names: Vec<&str> = overrides.keys().map(|name| name.as_str()).collect();
+    names.extend(random_candidates.keys().map(String::as_str));
     names.sort_unstable();
+    names.dedup();
     for name in names {
         hasher.update(name.as_bytes());
         hasher.update([0]);
@@ -55,17 +60,45 @@ pub(crate) fn http_header_overrides_fingerprint(overrides: &HeaderMap) -> String
             hasher.update([0]);
         }
     }
+    // Hash the full candidate list, not a per-request pick, so the disk
+    // cache identity stays stable across draws.
+    for (name, values) in random_candidates {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        for value in values {
+            hasher.update(value.as_bytes());
+            hasher.update([0]);
+        }
+    }
     format!("{:x}", hasher.finalize())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "catalog fetch threads client, endpoint, auth, headers, rotation, and cache state explicitly"
+)]
 pub(super) async fn fetch_models_from_api(
     client: Client,
     api_base: String,
     auth: ProviderAuth,
     http_header_overrides: HeaderMap,
+    random_header_candidates: std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    random_header_rotation: std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     models_cache: Arc<RwLock<ModelsCache>>,
     cache_namespace: Option<String>,
 ) -> Result<Vec<ModelInfo>> {
+    let http_header_overrides = {
+        let mut rotation = random_header_rotation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jcode_base::provider_catalog::effective_provider_http_header_overrides(
+            &http_header_overrides,
+            &random_header_candidates,
+            &mut rotation,
+        )
+    };
     let url = muse_catalog_url(&api_base, cache_namespace.as_deref());
     let request = auth.apply_catalog(client.get(&url), &api_base).await?;
     let response = apply_kimi_coding_agent_headers(request, &api_base, None)
@@ -117,7 +150,8 @@ pub(super) async fn fetch_models_from_api(
     // The saved catalog identity includes the header fingerprint so a changed
     // Authorization or routing header cannot silently reuse the previous
     // header set's model list.
-    let headers_fp = http_header_overrides_fingerprint(&http_header_overrides);
+    let headers_fp =
+        http_header_overrides_fingerprint(&http_header_overrides, &random_header_candidates);
     if let Some(namespace) = ns {
         save_disk_cache_with_source_for_namespace_with_headers(
             namespace,
@@ -314,6 +348,10 @@ mod tests {
                 label: "TEST".into(),
             },
             reqwest::header::HeaderMap::new(),
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            )),
             cache,
             Some("muse-subscription".into()),
         )
