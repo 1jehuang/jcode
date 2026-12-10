@@ -17,6 +17,16 @@ pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
 
 /// Closed sessions are gray when they ended normally, red when the last turn
 /// failed or prompts were accepted but no turn ever completed.
+pub(super) fn is_onboarding_session(
+    snap: &GatewayStatusSnapshot,
+    tenant: &str,
+    session: &str,
+) -> bool {
+    snap.onboarding
+        .iter()
+        .any(|o| o.tenant_id == tenant && o.onboarding_sessions.iter().any(|s| s == session))
+}
+
 pub(super) fn closed_status_color(
     usage: Option<&jcode_serverless::gateway::SessionUsageSnapshot>,
 ) -> ratatui::style::Color {
@@ -198,15 +208,9 @@ impl Columns {
                     if let Some((input, output)) = text.split_once(' ')
                         && input.ends_with('↑') =>
                 {
-                    spans.push(s(
-                        input,
-                        token_volume_color(input, INPUT_STEPS),
-                    ));
+                    spans.push(s(input, token_volume_color(input, INPUT_STEPS)));
                     spans.push(s(" ", MUTED));
-                    spans.push(s(
-                        output,
-                        token_volume_color(output, OUTPUT_STEPS),
-                    ));
+                    spans.push(s(output, token_volume_color(output, OUTPUT_STEPS)));
                 }
                 (false, _) => {
                     let fg = if text == "-" {
@@ -346,11 +350,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         )
     };
     let line = draw("12K↑ 840↓", "$0.083");
-    for (value, color) in [
-        ("12K↑", FAINT),
-        ("840↓", FAINT),
-        ("$0.083", COST_COLOR),
-    ] {
+    for (value, color) in [("12K↑", FAINT), ("840↓", FAINT), ("$0.083", COST_COLOR)] {
         assert!(
             line.spans
                 .iter()
@@ -657,6 +657,13 @@ pub(super) fn render_session_rows(
             _ if width < 72 => ("Offline (?)".into(), BAD),
             _ => ("Offline · unknown".into(), BAD),
         };
+        // Gateway-proven onboarding session (tenant had never completed a turn).
+        // Marked on the email so the status column keeps its full width.
+        let email = if is_onboarding_session(snap, tenant, session) {
+            format!("◆ {}", tenant_email(snap, tenant))
+        } else {
+            tenant_email(snap, tenant).to_owned()
+        };
         let usage = snap
             .session_usage
             .iter()
@@ -728,7 +735,7 @@ pub(super) fn render_session_rows(
             &account_age(now, entitlement.and_then(|e| e.account_created_at_unix_s)),
             [
                 &label,
-                tenant_email(snap, tenant),
+                &email,
                 &versions,
                 &tokens,
                 cost.as_deref().unwrap_or("-"),

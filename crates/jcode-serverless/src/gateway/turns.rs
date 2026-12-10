@@ -263,6 +263,11 @@ pub(super) async fn handle_live_turn(
         m.active_turns += 1;
         m.total_turns += 1;
     }
+    let onboarding_dir =
+        matches!(ctx.tenant_id, TenantId::Remote(_)).then(|| ctx.store.root().to_owned());
+    if let Some(dir) = &onboarding_dir {
+        super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
+    }
     let checkpoint = TurnCheckpoint {
         tenant_id: ctx.tenant_id.as_key().to_string(),
         session_id: session_id.to_string(),
@@ -336,6 +341,20 @@ pub(super) async fn handle_live_turn(
             status: status.to_string(),
             at_unix_s: finished_at,
         });
+    }
+    if let Some(dir) = &onboarding_dir {
+        let (detail, turn) = match &outcome {
+            Ok((_, count, _)) => (String::new(), Some(*count as u64)),
+            Err((_, error)) => (client_error_body(&format!("{error:#}")), None),
+        };
+        super::onboarding::record_outcome(
+            dir,
+            session_id,
+            status,
+            &detail,
+            started.elapsed().as_millis() as u64,
+            turn,
+        );
     }
     match outcome {
         Ok((response, turn_count, served_account)) => {

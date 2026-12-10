@@ -128,6 +128,8 @@ pub struct GatewayStatusSnapshot {
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tenant_entitlements: Vec<TenantEntitlementSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub onboarding: Vec<super::TenantOnboardingSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -312,6 +314,7 @@ pub(super) struct GatewayMetrics {
     pub(super) resumed_on_boot: usize,
     pub(super) session_usage: super::session_usage::UsageRecords,
     entitlement_cache: usage::EntitlementCache,
+    onboarding_cache: super::onboarding::OnboardingCache,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -341,6 +344,7 @@ impl GatewayMetrics {
             resumed_on_boot: 0,
             session_usage,
             entitlement_cache: Default::default(),
+            onboarding_cache: Default::default(),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
             closed_sessions: Self::load_closed(&storage_root, stored),
@@ -512,6 +516,10 @@ impl GatewayMetrics {
             closed_sessions: self.closed_sessions.clone(),
             session_usage: self.session_usage.snapshot(authenticated_admin),
             tenant_entitlements: self.entitlement_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
+            onboarding: self.onboarding_cache.get(
                 authenticated_admin,
                 std::path::Path::new(&self.storage_root),
             ),

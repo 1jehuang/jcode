@@ -11,15 +11,19 @@ fn tenant_labels_use_email_and_never_fall_back_to_ids() {
     );
     snapshot.vault[0].email = Some("  ".into());
     assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
-    snapshot.tenant_entitlements.retain(|e| e.tenant_id != "jeremy");
-    snapshot.tenant_entitlements.push(jcode_serverless::gateway::TenantEntitlementSnapshot {
-        email: Some("new@user.dev".into()),
-        tenant_id: "jeremy".into(),
-        account_created_at_unix_s: None,
-        remaining_seconds: None,
-        limit_seconds: None,
-        plan: None,
-    });
+    snapshot
+        .tenant_entitlements
+        .retain(|e| e.tenant_id != "jeremy");
+    snapshot
+        .tenant_entitlements
+        .push(jcode_serverless::gateway::TenantEntitlementSnapshot {
+            email: Some("new@user.dev".into()),
+            tenant_id: "jeremy".into(),
+            account_created_at_unix_s: None,
+            remaining_seconds: None,
+            limit_seconds: None,
+            plan: None,
+        });
     assert_eq!(tenant_email(&snapshot, "jeremy"), "new@user.dev");
 }
 
@@ -87,7 +91,10 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     );
     assert!(rows.iter().any(|line| line.contains("Idle")));
     assert!(rows.iter().all(|line| !line.contains("sess_")));
-    assert!(rows.iter().any(|line| line.contains("Closed 2m 5s ago")));
+    assert!(
+        rows.iter().any(|line| line.contains("Closed 2m 5s ago")),
+        "{rows:#?}"
+    );
     let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
     assert_eq!(scrolled.len(), 2);
     let last = scrolled[1].to_string();
@@ -466,4 +473,30 @@ fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
             .any(|line| line.to_string().contains("Run the tests")
                 && !line.to_string().contains('>'))
     );
+}
+
+#[test]
+fn onboarding_rows_are_marked_and_timeline_is_shown() {
+    let snap = demo_snapshot();
+    let rows: Vec<String> = session_lines(&snap, 140, 20, 0, false, now_unix_s())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Closed") && r.contains("◆ jeremy@")),
+        "{rows:#?}"
+    );
+    assert!(rows.iter().filter(|r| r.contains('◆')).count() == 1);
+    let text: Vec<String> = crate::onboarding_lines(&snap, now_unix_s(), 120)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let text = text.join("\n");
+    assert!(text.contains("STUCK") && text.contains("1 stuck"), "{text}");
+    assert!(text.contains("grant") && text.contains("not in the uploaded vault"));
+    let mut empty = snap;
+    empty.onboarding.clear();
+    let text = crate::onboarding_lines(&empty, now_unix_s(), 120)[0].to_string();
+    assert!(text.contains("no onboarding data"));
 }

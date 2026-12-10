@@ -24,6 +24,8 @@ pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
 mod metrics;
+mod onboarding;
+pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
 mod session_usage;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
@@ -908,6 +910,14 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
+                if let TenantId::Remote(ref id) = tenant_id {
+                    onboarding::record_event(
+                        &storage_root.join("tenants").join(id),
+                        "vault_import_failed",
+                        None,
+                        &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
+                    );
+                }
                 return respond(
                     &mut stream,
                     "502 Bad Gateway",
@@ -966,6 +976,19 @@ async fn handle_request(
             {
                 eprintln!("gateway could not persist account metadata: {err}");
             }
+        }
+        if let TenantId::Remote(ref id) = tenant_id {
+            onboarding::record_event(
+                &storage_root.join("tenants").join(id),
+                "grant",
+                None,
+                &format!(
+                    "login · {} · uploaded {} · vault has [{}]",
+                    req.provider,
+                    imported_providers,
+                    stored_providers.join(", ")
+                ),
+            );
         }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),

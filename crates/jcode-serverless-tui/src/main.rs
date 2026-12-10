@@ -7,6 +7,8 @@
 mod billing;
 mod cost;
 mod idle;
+mod onboarding;
+use onboarding::onboarding_lines;
 mod runtime;
 mod session_columns;
 #[cfg(test)]
@@ -345,6 +347,31 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             remaining_seconds: Some(153000),
             limit_seconds: Some(180000),
             plan: Some("Demo plan".into()),
+        }],
+        onboarding: vec![jcode_serverless::gateway::TenantOnboardingSnapshot {
+            tenant_id: "jeremy".into(),
+            state: "stuck".into(),
+            tracked_since_unix_s: Some(now.saturating_sub(600)),
+            first_completed_turn_unix_s: None,
+            onboarding_sessions: vec!["sess_previous".into()],
+            regular_sessions: Vec::new(),
+            completed_sessions: 0,
+            submitted_sessions: 1,
+            reconstructed: false,
+            events: vec![
+                jcode_serverless::gateway::OnboardingEvent {
+                    at_unix_s: now.saturating_sub(600),
+                    kind: "grant".into(),
+                    session_id: None,
+                    detail: "login · anthropic · uploaded 0 · vault has []".into(),
+                },
+                jcode_serverless::gateway::OnboardingEvent {
+                    at_unix_s: now.saturating_sub(125),
+                    kind: "failed".into(),
+                    session_id: Some("sess_previous".into()),
+                    detail: "409 Conflict: selected account is not in the uploaded vault".into(),
+                },
+            ],
         }],
         session_usage: vec![jcode_serverless::gateway::SessionUsageSnapshot {
             tenant_id: "jeremy".into(),
@@ -1029,11 +1056,11 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
     } else if tab == 5 {
-        lines.push(fit_line(vec![bold("First serverless session", INK)], w));
-        lines.push(fit_line(
-            vec![s("First-run metrics are not collected yet.", MUTED)],
-            w,
-        ));
+        if let Some(snap) = &state.snapshot {
+            lines.extend(onboarding_lines(snap, now_unix_s(), w));
+        } else {
+            lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
+        }
     } else if tab == 4 {
         lines.extend(state.billing.lines(w));
         lines.extend(cost::lines(state.aws_host.as_ref(), w));
