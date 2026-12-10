@@ -608,7 +608,10 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|| {
                 let (key, fallback) = if self.provider_name == "openai" {
                     // gpt-4o-mini is rejected for ChatGPT (Codex) logins.
-                    ("JCODE_SERVERLESS_OPENAI_MODEL", jcode_provider_core::DEFAULT_OPENAI_MODEL)
+                    (
+                        "JCODE_SERVERLESS_OPENAI_MODEL",
+                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
+                    )
                 } else {
                     ("JCODE_SERVERLESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
                 };
