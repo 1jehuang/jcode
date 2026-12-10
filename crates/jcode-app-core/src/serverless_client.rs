@@ -371,6 +371,28 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    /// A login added or replaced a local account: push the new snapshot to the
+    /// cloud vault now so the next turn does not hit a stale vault.
+    fn on_auth_changed(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let gateway_url = self.gateway_url.clone();
+        let provider = self
+            .selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .provider
+            .clone();
+        handle.spawn(async move {
+            if let Err(error) = reupload_local_vault(&gateway_url, &provider).await {
+                crate::logging::warn(&format!(
+                    "serverless: vault re-upload after login failed: {error:#}"
+                ));
+            }
+        });
+    }
+
     async fn complete(
         &self,
         messages: &[crate::message::Message],
