@@ -664,16 +664,11 @@ fn vault_key_label(key: &str) -> String {
 /// Put the location glyph right after the status dot, keeping its color so
 /// the dot still carries health and the glyph only carries location.
 pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
-    let color = line
-        .spans
-        .get(1)
-        .and_then(|span| span.style.fg)
-        .unwrap_or_else(dim_color);
-    let index = line.spans.len().min(2);
-    line.spans.insert(
-        index,
-        Span::styled(format!(" {}", location.glyph()), Style::default().fg(color)),
-    );
+    // Fold the glyph into the dot span (same color) so the identity stays at
+    // span index 2, which priority dimming, quota inlining and fitting rely on.
+    if let Some(dot) = line.spans.get_mut(1) {
+        dot.content = format!("{} {}", dot.content, location.glyph()).into();
+    }
 }
 
 #[cfg(test)]
@@ -706,8 +701,9 @@ mod location_tests {
         let mut line = detail(AuthState::Available, "anthropic API key".into(), false);
         let dot_color = line.spans[1].style.fg;
         insert_location_glyph(&mut line, Location::Both);
-        assert_eq!(line.spans[2].content, " ⇅");
-        assert_eq!(line.spans[2].style.fg, dot_color);
+        assert_eq!(line.spans[1].content, "● ⇅");
+        assert_eq!(line.spans[1].style.fg, dot_color);
+        assert!(line.spans[2].content.contains("anthropic"));
         assert_eq!(vault_key_label("claude:work"), "anthropic work");
         assert_eq!(vault_key_label("openai-api"), "openai    API key");
     }
