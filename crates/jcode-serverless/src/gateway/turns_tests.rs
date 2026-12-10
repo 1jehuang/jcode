@@ -168,6 +168,14 @@ async fn live_turn(
     ctx: TenantContext,
     executor: Option<TurnExecutor>,
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
+    live_turn_with(ctx, executor, false).await
+}
+
+async fn live_turn_with(
+    ctx: TenantContext,
+    executor: Option<TurnExecutor>,
+    stream_events: bool,
+) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
         ctx.store.root().to_path_buf(),
@@ -189,6 +197,7 @@ async fn live_turn(
             None,
             executor,
             false,
+            stream_events,
             task_metrics,
         )
         .await
@@ -338,4 +347,72 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
             .is_some()
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+fn sse_events(response: &str) -> Vec<serde_json::Value> {
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(headers.contains("Content-Type: text/event-stream"), "{headers}");
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn streaming_turn_sends_live_text_then_the_plain_result() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor = Arc::new(|_, _, req| {
+        Box::pin(async move {
+            let text = crate::gateway::live_text_reporter().unwrap();
+            text("Hel");
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            text("lo");
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Ok(TurnResult {
+                usage: None,
+                served_account: Some("claude:work".into()),
+                response: "Hello".into(),
+                context: req.context,
+            })
+        })
+    });
+    let (response, metrics) = live_turn_with(ctx, Some(executor), true).await;
+    let events = sse_events(&response);
+    let streamed: String = events
+        .iter()
+        .filter(|e| e["type"] == "progress")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(streamed, "Hello");
+    assert!(events.iter().filter(|e| e["type"] == "progress").count() >= 2);
+    let end = events.last().unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["status"], "200 OK");
+    let body: serde_json::Value = serde_json::from_str(end["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["response"], "Hello");
+    assert_eq!(body["served_account"], "claude:work");
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+}
+
+#[tokio::test]
+async fn streaming_turn_reports_failures_in_the_end_event() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let executor: TurnExecutor = Arc::new(|_, _, _| {
+        Box::pin(async {
+            Err(anyhow::anyhow!(
+                "Anthropic BYOK error (429 Too Many Requests): slow down"
+            ))
+        })
+    });
+    let (response, metrics) = live_turn_with(ctx, Some(executor), true).await;
+    let end = sse_events(&response).pop().unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["status"], "429 Too Many Requests");
+    assert!(end["body"].as_str().unwrap().contains("slow down"));
+    let metrics = metrics.lock().unwrap();
+    assert_eq!(metrics.failed_turns, 1);
+    assert_eq!(metrics.active_turns, 0);
 }

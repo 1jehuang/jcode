@@ -32,6 +32,7 @@ pub mod session_index;
 mod session_usage;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
+mod turn_stream;
 mod usage;
 pub use cancellation::{LiveTurnProgress, live_text_reporter, live_usage_reporter, report_live_usage};
 pub use disk::DiskProfile;
@@ -141,6 +142,10 @@ pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 /// any turn the gateway still runs for it is orphaned (e.g. the client's local
 /// server reloaded mid-turn) and may be cancelled in favor of this one.
 pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
+/// Client opt-in for a `text/event-stream` turn response: live text and token
+/// events, then one terminal `done` or `error` event. Older gateways ignore it
+/// and reply with plain JSON, which clients detect by content type.
+pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
@@ -155,6 +160,7 @@ pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
 pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
+pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
@@ -168,6 +174,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_PROBE_ENV_V1,
     CAP_RUN_HOOK_V1,
     CAP_TURN_PROGRESS_V1,
+    CAP_TURN_STREAM_V1,
 ];
 
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
@@ -599,6 +606,7 @@ async fn handle_request(
     let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = false;
+    let mut stream_turn = false;
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -679,6 +687,8 @@ async fn handle_request(
                 turn_id_header = Some(val.to_string());
             } else if key == SUPERSEDE_STALE_TURN_HEADER {
                 supersede_stale_turn = val == "1";
+            } else if key == STREAM_TURN_HEADER {
+                stream_turn = val == "1";
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -1390,6 +1400,7 @@ async fn handle_request(
                 os_header,
                 handlers.turn_executor,
                 supersede_stale_turn,
+                stream_turn,
                 metrics,
             )
             .await;

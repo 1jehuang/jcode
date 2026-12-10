@@ -194,12 +194,15 @@ impl TurnErrorSink<'_> {
         summary: &str,
     ) -> Result<()> {
         respond(stream, status, content_type, body).await?;
+        self.record(status, summary);
+        Ok(())
+    }
+    pub(super) fn record(&self, status: &str, summary: &str) {
         self.metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .session_usage
             .served_error(self.tenant, self.session, status, summary);
-        Ok(())
     }
 }
 
@@ -213,6 +216,7 @@ pub(super) async fn handle_live_turn(
     client_os: Option<&str>,
     executor: Option<TurnExecutor>,
     supersede_stale: bool,
+    stream_events: bool,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let errors = TurnErrorSink {
@@ -293,7 +297,20 @@ pub(super) async fn handle_live_turn(
         in_flight: true,
         updated_at_unix_s: now_unix_s(),
     };
-    let outcome: std::result::Result<_, (&str, anyhow::Error)> = async {
+    // Streaming turns commit to 200 + SSE now; the real status travels in the
+    // terminal event. Everything before this point still uses plain errors.
+    let mut events = if stream_events {
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        stream.flush().await?;
+        Some(super::turn_stream::Emitter::new(Arc::clone(&active.progress)))
+    } else {
+        None
+    };
+    let outcome_future = async {
         let transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
@@ -334,8 +351,11 @@ pub(super) async fn handle_live_turn(
         let count = turn.count;
         metrics.lock().unwrap_or_else(|e| e.into_inner()).session_usage.record(turn);
         Ok((response, count, served_account))
-    }
-    .await;
+    };
+    let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {
+        Some(emitter) => emitter.drive(stream, outcome_future).await,
+        None => outcome_future.await,
+    };
     let status = match &outcome {
         Ok(_) => "200 OK",
         Err((status, _)) => status,
@@ -385,12 +405,21 @@ pub(super) async fn handle_live_turn(
                 "turn_count": turn_count,
             })
             .to_string();
+            if let Some(emitter) = events.as_mut() {
+                return emitter.finish(stream, "200 OK", &out).await;
+            }
             respond(stream, "200 OK", "application/json", out.as_bytes()).await
         }
         Err((status, error)) => {
             crate::gateway::oplog::log(format!("gateway turn failed ({status}): {error:#}"));
             if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
                 let body = serde_json::to_vec(exhausted)?;
+                if let Some(emitter) = events.as_mut() {
+                    errors.record(status, &exhausted.to_string());
+                    return emitter
+                        .finish(stream, status, &String::from_utf8_lossy(&body))
+                        .await;
+                }
                 return errors
                     .send(
                         stream,
@@ -410,6 +439,10 @@ pub(super) async fn handle_live_turn(
                     body.strip_prefix("turn execution or persistence failed: ")
                         .unwrap_or(&body)
                 });
+            if let Some(emitter) = events.as_mut() {
+                errors.record(status, summary);
+                return emitter.finish(stream, status, &body).await;
+            }
             errors
                 .send(stream, status, "text/plain", body.as_bytes(), summary)
                 .await

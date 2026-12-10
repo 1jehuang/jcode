@@ -1301,6 +1301,7 @@ async fn send_turn_detailed(
         )
         .header("x-jcode-client-os", std::env::consts::OS)
         .header("x-jcode-client-version", jcode_build_meta::semver())
+        .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
             prompt: prompt.to_string(),
@@ -1330,12 +1331,91 @@ async fn send_turn_detailed(
                 .context("hosted turn outcome unknown: lost submission response")
         }
     })?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp
-            .text()
+    let streamed = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream"));
+    if streamed {
+        let (status, body) = read_turn_events(resp, progress).await?;
+        return turn_outcome(status, body);
+    }
+    let status = resp.status();
+    let body = if status.is_success() {
+        resp.text()
             .await
-            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
+            .context("hosted turn outcome unknown: unreadable turn response")?
+    } else {
+        resp.text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"))
+    };
+    turn_outcome(status, body)
+}
+
+/// Read a streaming turn response: forward live progress, then return the
+/// terminal event's status and body, identical to a non-streaming reply.
+async fn read_turn_events(
+    resp: reqwest::Response,
+    progress: Option<
+        &tokio::sync::mpsc::UnboundedSender<jcode_serverless::gateway::LiveTurnProgress>,
+    >,
+) -> Result<(reqwest::StatusCode, String)> {
+    use futures::StreamExt;
+    let mut body = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.context("hosted turn outcome unknown: turn stream interrupted")?;
+        buf.extend_from_slice(&chunk);
+        while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+            let frame: Vec<u8> = buf.drain(..end + 2).collect();
+            let frame = String::from_utf8_lossy(&frame);
+            for line in frame.lines() {
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim_start())
+                else {
+                    continue;
+                };
+                match event["type"].as_str() {
+                    Some("progress") => {
+                        if let Some(text) = event["text"].as_str() {
+                            live.text.push_str(text);
+                        }
+                        if let Some(n) = event["input_tokens"].as_u64() {
+                            live.input_tokens = Some(n);
+                        }
+                        if let Some(n) = event["output_tokens"].as_u64() {
+                            live.output_tokens = Some(n);
+                        }
+                        live.seq += 1;
+                        if let Some(progress) = progress {
+                            let _ = progress.send(live.clone());
+                        }
+                    }
+                    Some("end") => {
+                        let status = event["status"]
+                            .as_str()
+                            .and_then(|s| s.split_whitespace().next())
+                            .and_then(|code| code.parse::<u16>().ok())
+                            .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
+                            .unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
+                        let body = event["body"].as_str().unwrap_or_default().to_string();
+                        return Ok((status, body));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    anyhow::bail!("hosted turn outcome unknown: turn stream ended without a result")
+}
+
+/// Interpret a finished turn's HTTP status and body.
+fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<(String, Option<String>)> {
+    if !status.is_success() {
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
         }
@@ -1371,9 +1451,7 @@ async fn send_turn_detailed(
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
-    let val: serde_json::Value = resp
-        .json()
-        .await
+    let val: serde_json::Value = serde_json::from_str(&body)
         .context("hosted turn outcome unknown: unreadable turn response")?;
     Ok((
         val["response"].as_str().unwrap_or("").to_string(),
