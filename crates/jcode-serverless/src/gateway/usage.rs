@@ -165,7 +165,7 @@ fn operator_limit(tenant: &str) -> u64 {
     static WARNING: std::sync::Once = std::sync::Once::new();
     WARNING.call_once(|| {
         crate::gateway::oplog::log(
-            "Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance",
+            "Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance".to_string(),
         )
     });
     DEFAULT_LIMIT_MS
