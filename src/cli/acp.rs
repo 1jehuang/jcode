@@ -650,16 +650,15 @@ impl AcpRuntime {
         };
 
         // While a turn owns the reader, poke controls cannot be exchanged
-        // concurrently; queue them for replay when the turn finishes.
-        if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text)
-            && session.prompt_running.load(Ordering::SeqCst)
-        {
-            session
-                .queued_poke_commands
-                .lock()
-                .await
-                .push_back((id, arg));
-            return Ok(());
+        // concurrently; queue them for replay when the turn finishes. The
+        // check sits inside the queue lock: a drain that has already seen an
+        // empty queue cannot leave a late enqueue behind.
+        if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text) {
+            let mut queue = session.queued_poke_commands.lock().await;
+            if session.prompt_running.load(Ordering::SeqCst) {
+                queue.push_back((id, arg));
+                return Ok(());
+            }
         }
 
         if session
