@@ -1,5 +1,5 @@
 {
-  "total": 117,
+  "total": 128,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -26,6 +26,7 @@
     "crates/jcode-sdk/src/launch_credential_links.rs": 1,
     "crates/jcode-terminal-prompt/src/secret_pty_tests.rs": 1,
     "crates/jcode-tui-markdown/src/markdown_latex_image.rs": 1,
+    "crates/jcode-tui-style/src/theme.rs": 4,
     "crates/jcode-tui/src/tui/app/commands_review.rs": 2,
     "crates/jcode-tui/src/tui/app/dictation.rs": 1,
     "crates/jcode-tui/src/tui/app/tests/terminal_setup_command.rs": 9,
@@ -38,10 +39,10 @@
     "src/cli/auth_test/choice.rs": 2,
     "src/cli/cloud_group.rs": 1,
     "src/cli/cloud_session_ops.rs": 1,
-    "src/cli/commands/menubar.rs": 12,
-    "src/cli/commands/menubar_tests.rs": 1,
+    "src/cli/commands/menubar.rs": 14,
+    "src/cli/commands/menubar_tests.rs": 4,
     "src/cli/dispatch/server_lifecycle.rs": 1,
-    "src/cli/macos_notification_broker.rs": 9,
+    "src/cli/macos_notification_broker.rs": 11,
     "src/cli/ssh_transport.rs": 1,
     "src/main.rs": 5,
     "tests/e2e/test_support/mod.rs": 3

@@ -49,6 +49,7 @@ impl Cpu {
     fn epoch(&self) -> u64 {
         self.start.elapsed().as_secs() / WINDOW
     }
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn record(&self, epoch: u64, tenant: &str, nanos: u64) {
         let mut state = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let b = &mut state[(epoch % 2) as usize];

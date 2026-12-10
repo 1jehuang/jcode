@@ -807,6 +807,9 @@ async fn admin_logs_require_token_and_return_recent_lines() {
     sock.write_all(req.as_bytes()).await.unwrap();
     let mut resp = String::new();
     sock.read_to_string(&mut resp).await.unwrap();
-    assert!(resp.contains("200 OK") && resp.contains("admin-logs-test marker <redacted>"), "{resp}");
+    assert!(
+        resp.contains("200 OK") && resp.contains("admin-logs-test marker <redacted>"),
+        "{resp}"
+    );
     assert!(!resp.contains("sk-secret"));
 }

@@ -252,7 +252,15 @@ fn persist(
     let mut config = crate::config::Config::load();
     mutate(&mut config.display.colors);
     config.save()?;
+    // Reinstall only the `[display.colors]` palette overrides on top of the
+    // active theme. apply_configured_palette() would reload the theme named by
+    // JCODE_THEME/config (e.g. light) and clobber a runtime `/theme dark`,
+    // dropping its explicit dark background (Greptile 4836508633).
     crate::tui::theme_detect::init_palette();
+    // Cached lines carry the old palette's colors; re-render them with the
+    // updated overrides.
+    jcode_tui_messages::clear_message_cache();
+    crate::tui::clear_side_panel_render_caches();
     Ok(())
 }
 
