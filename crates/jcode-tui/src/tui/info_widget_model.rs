@@ -130,7 +130,9 @@ struct RuntimeRow {
     text_color: Color,
     /// Chrome placeholders (startup "Loading…" slots) truncate instead of
     /// wrapping: they are transient filler, and repo TUI style keeps UI chrome
-    /// on one row.
+    /// on one row. Only the test-only full-facts renderer reads it; the
+    /// production Overview never wraps placeholder chrome.
+    #[cfg_attr(not(test), allow(dead_code))]
     wrap: bool,
 }
 
@@ -168,7 +170,9 @@ impl RuntimeRow {
     /// Same row, wrapped onto continuation lines instead of truncated. The
     /// icon rides the first line; continuation lines are indented under it so
     /// a wrapped row reads as one fact. A single source for render and height
-    /// mirrors keeps them in lockstep.
+    /// mirrors keeps them in lockstep. Only the test-only full-facts renderer
+    /// (`render_model_info`) calls this; production renders single rows.
+    #[cfg(test)]
     fn into_wrapped_lines(self, max_len: usize) -> Vec<Line<'static>> {
         let line = if self.icon.is_empty() {
             Line::from(Span::styled(
