@@ -339,6 +339,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         ],
         tenant_hardware: None,
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
+            email: None,
             tenant_id: "jeremy".into(),
             account_created_at_unix_s: Some(now.saturating_sub(84 * 86400)),
             remaining_seconds: Some(153000),
@@ -1110,6 +1111,16 @@ fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a
         .and_then(|entry| entry.email.as_deref())
         .map(str::trim)
         .filter(|email| !email.is_empty())
+        // Tenants without vault credentials still have a login email on disk.
+        .or_else(|| {
+            snapshot
+                .tenant_entitlements
+                .iter()
+                .find(|e| e.tenant_id == tenant_id)
+                .and_then(|e| e.email.as_deref())
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+        })
         .unwrap_or("Email unavailable")
 }
 

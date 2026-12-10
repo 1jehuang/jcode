@@ -8,6 +8,9 @@ use std::{
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TenantEntitlementSnapshot {
+    /// Cosmetic account email from `account.json`, recorded at login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
     #[serde(default)]
     pub account_created_at_unix_s: Option<u64>,
     pub tenant_id: String,
@@ -36,6 +39,16 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
         let Ok(tenant) = openat(&tenants, id, directory, Mode::empty()) else {
             continue;
         };
+        let email = openat(&tenant, "account.json", flags | OFlags::NONBLOCK, Mode::empty())
+            .ok()
+            .map(File::from)
+            .filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= CAP))
+            .and_then(|mut f| {
+                let mut raw = Vec::new();
+                f.read_to_end(&mut raw).ok()?;
+                let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+                Some(v["email"].as_str()?.trim().to_owned()).filter(|e| !e.is_empty())
+            });
         let usage = match openat(tenant, "serverless-usage", directory, Mode::empty()) {
             Ok(fd) => Some(fd),
             Err(rustix::io::Errno::NOENT) => None,
@@ -89,6 +102,7 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
             .ok();
         out.push(TenantEntitlementSnapshot {
             tenant_id: id.to_owned(),
+            email,
             limit_seconds: limit.map(|l| l / 1000),
             remaining_seconds: limit.zip(used).map(|(l, u)| l.saturating_sub(u) / 1000),
             plan,

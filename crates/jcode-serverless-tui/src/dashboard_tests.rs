@@ -11,6 +11,16 @@ fn tenant_labels_use_email_and_never_fall_back_to_ids() {
     );
     snapshot.vault[0].email = Some("  ".into());
     assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
+    snapshot.tenant_entitlements.retain(|e| e.tenant_id != "jeremy");
+    snapshot.tenant_entitlements.push(jcode_serverless::gateway::TenantEntitlementSnapshot {
+        email: Some("new@user.dev".into()),
+        tenant_id: "jeremy".into(),
+        account_created_at_unix_s: None,
+        remaining_seconds: None,
+        limit_seconds: None,
+        plan: None,
+    });
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "new@user.dev");
 }
 
 #[test]
