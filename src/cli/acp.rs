@@ -576,22 +576,9 @@ impl AcpRuntime {
                 .await?;
             return Ok(());
         }
-        let mcp_servers = match stdio_mcp_servers_from_params(&message.params) {
-            Ok(servers) => servers,
-            Err(err) => {
-                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                    .await?;
-                return Ok(());
-            }
-        };
 
         match self.create_new_session(cwd).await {
             Ok(session) => {
-                if let Err(err) = connect_session_mcp_servers(&mcp_servers).await {
-                    self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
-                        .await?;
-                    return Ok(());
-                }
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
@@ -676,14 +663,6 @@ impl AcpRuntime {
                 .await?;
             return Ok(());
         }
-        let mcp_servers = match stdio_mcp_servers_from_params(&message.params) {
-            Ok(servers) => servers,
-            Err(err) => {
-                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                    .await?;
-                return Ok(());
-            }
-        };
         // The daemon's target-aware subscribe is authoritative: it rejects a
         // truly unknown id itself, while accepting live sessions another
         // client created that have no snapshot on disk yet. No adapter-side
@@ -695,11 +674,6 @@ impl AcpRuntime {
             .await
         {
             Ok(session) => {
-                if let Err(err) = connect_session_mcp_servers(&mcp_servers).await {
-                    self.write_error_value(id, JSONRPC_INTERNAL_ERROR, err)
-                        .await?;
-                    return Ok(());
-                }
                 let state = session.ui_state.lock().await.clone();
                 self.sessions
                     .lock()
@@ -1690,8 +1664,25 @@ impl AcpRuntime {
                     options,
                     ..
                 } => {
-                    self.handle_decision_request(&session, request_id, question, options)
-                        .await?
+                    // Forward out-of-band: awaiting the client's form reply
+                    // inline would stall this loop on daemon events while the
+                    // form is open. The spawned waiter is retired by
+                    // cancel_pending_requests on turn teardown or cancel.
+                    let runtime = self.clone();
+                    let decision_session = Arc::clone(&session);
+                    tokio::spawn(async move {
+                        if let Err(err) = runtime
+                            .handle_decision_request(
+                                &decision_session,
+                                request_id,
+                                question,
+                                options,
+                            )
+                            .await
+                        {
+                            crate::logging::warn(&format!("Decision forwarding failed: {err:#}"));
+                        }
+                    });
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
@@ -2177,7 +2168,6 @@ impl AcpRuntime {
 }
 
 mod session_configuration;
-use mcp_servers::*;
 use session_configuration::*;
 
 struct EventMapper {
@@ -2222,7 +2212,6 @@ struct EventMapper {
 }
 
 mod event_mapper;
-mod mcp_servers;
 mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
