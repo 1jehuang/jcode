@@ -15,8 +15,12 @@ type PendingRequestEntry = (String, oneshot::Sender<PendingResponse>);
 pub(super) type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry>>>;
 
 /// The `clientCapabilities.elicitation.form` flag from an `initialize`
-/// payload: ACP v1 requires `form` to be present and non-null.
-pub(super) fn parse_elicitation_form(caps: Option<&Value>) -> bool {
+/// payload: ACP v1 requires `form` to be present and non-null. ACP v2
+/// clients may declare `capabilities.elicitation.form` instead.
+pub(super) fn parse_elicitation_form(params: &Value) -> bool {
+    let caps = params
+        .get("clientCapabilities")
+        .or_else(|| params.get("capabilities"));
     caps.and_then(|caps| caps.get("elicitation"))
         .and_then(|elicitation| elicitation.get("form"))
         .is_some_and(|value| !value.is_null())
@@ -109,6 +113,7 @@ impl AcpRuntime {
         session: &DaemonSession,
         request_id: String,
         question: String,
+        tool_call_id: String,
         options: Vec<crate::protocol::DecisionOption>,
     ) -> Result<()> {
         if !self.elicitation_form() {
@@ -139,6 +144,7 @@ impl AcpRuntime {
             .collect();
         let params = json!({
             "sessionId": session.session_id,
+            "toolCallId": tool_call_id,
             "mode": "form",
             "message": question,
             "requestedSchema": {
@@ -215,9 +221,10 @@ impl AcpRuntime {
             .await
     }
 
-    /// Resolve an incoming client response against an outbound request. A
-    /// missing pending entry is returned as `false` so the caller can reject
-    /// the message.
+    /// Resolve an incoming client response against an outbound request.
+    /// Late answers to cancelled requests are consumed silently (the spec
+    /// requires clients to still respond); only ids we never issued stay a
+    /// protocol violation the caller reports.
     pub(super) async fn resolve_pending_response(&self, message: &JsonRpcMessage) -> bool {
         let Some(id) = &message.id else {
             return false;
@@ -227,7 +234,12 @@ impl AcpRuntime {
         };
         let sender = self.pending_requests.lock().await.remove(id);
         let Some((_, sender)) = sender else {
-            return false;
+            // A late answer to a request we already cancelled: consumed
+            // silently, no error to the client. Ids we never issued stay a
+            // protocol violation.
+            return id
+                .as_u64()
+                .is_some_and(|id| id < self.next_request_id.load(Ordering::Relaxed));
         };
         if sender.send(response).is_err() {
             // The waiter is gone (turn already torn down); nothing to wake.
@@ -262,23 +274,33 @@ impl AcpRuntime {
     }
 
     /// Cancel the session's pending outbound requests so each waiter can
-    /// answer its daemon decision; used on session/cancel and turn teardown
-    /// so a client that never replies cannot hang the turn.
+    /// answer its daemon decision; used on session/cancel, session/close and
+    /// turn teardown so a client that never replies cannot hang the turn.
+    /// Each cancellation is announced with `$/cancel_request` so the client
+    /// can dismiss its elicitation UI.
     pub(super) async fn cancel_pending_requests(&self, session_id: &str) {
         const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
         // Retain other sessions' entries: only the target session's
         // elicitations are cancelled, each to its own waiter.
-        let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
+        let mut cancelled: Vec<(Value, oneshot::Sender<PendingResponse>)> = Vec::new();
         let mut pending = self.pending_requests.lock().await;
-        pending.retain(|_, (pending_session, sender)| {
+        pending.retain(|id, (pending_session, sender)| {
             if pending_session == session_id {
-                cancelled.push(std::mem::replace(sender, oneshot::channel().0));
+                cancelled.push((id.clone(), std::mem::replace(sender, oneshot::channel().0)));
                 false
             } else {
                 true
             }
         });
-        for sender in cancelled {
+        drop(pending);
+        for (id, sender) in cancelled {
+            if self
+                .write_notification("$/cancel_request", json!({"requestId": id}))
+                .await
+                .is_err()
+            {
+                crate::logging::warn("Failed to send $/cancel_request to the ACP client");
+            }
             if sender
                 .send(Err((
                     JSONRPC_REQUEST_CANCELLED_BY_TURN,

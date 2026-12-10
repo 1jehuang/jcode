@@ -64,12 +64,12 @@ impl ElicitationRig {
         output
     }
 
-    async fn initialize(&self, client_capabilities: Value) {
+    async fn initialize(&self, params: Value) {
         self.runtime
             .handle_message(JsonRpcMessage::from_request_parts(
                 Some(json!(1)),
                 "initialize",
-                json!({"clientCapabilities": client_capabilities}),
+                params,
             ))
             .await
             .unwrap();
@@ -166,7 +166,13 @@ fn spawn_asserting_daemon(
 #[tokio::test]
 async fn subscribe_opts_into_decisions_only_with_form_capability() {
     for (capabilities, expected) in [
-        (json!({"elicitation": {"form": {}}}), true),
+        (
+            json!({"clientCapabilities": {"elicitation": {"form": {}}}}),
+            true,
+        ),
+        // ACP v2 clients may declare capabilities instead of
+        // clientCapabilities.
+        (json!({"capabilities": {"elicitation": {"form": {}}}}), true),
         (json!({}), false),
     ] {
         let rig = rig().await;
@@ -221,6 +227,7 @@ async fn without_capability_decision_is_answered_without_elicitation() {
             &session,
             "dec-1".into(),
             "Deploy now?".into(),
+            "tool-1".into(),
             decision_options(),
         )
         .await
@@ -236,7 +243,8 @@ async fn without_capability_decision_is_answered_without_elicitation() {
 #[tokio::test]
 async fn decision_forwards_as_question_form_and_accept_maps_to_option() {
     let mut rig = rig().await;
-    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
 
     let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Option { index: 1 });
     let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
@@ -248,6 +256,7 @@ async fn decision_forwards_as_question_form_and_accept_maps_to_option() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
             )
             .await
@@ -256,6 +265,7 @@ async fn decision_forwards_as_question_form_and_accept_maps_to_option() {
     let elicitation = rig.await_elicitation_for("session-1").await;
     let params = &elicitation["params"];
     assert_eq!(params["sessionId"], "session-1");
+    assert_eq!(params["toolCallId"], "tool-1");
     assert_eq!(params["mode"], "form");
     assert_eq!(params["message"], "Deploy now?");
     let schema = &params["requestedSchema"];
@@ -295,7 +305,8 @@ async fn decision_forwards_as_question_form_and_accept_maps_to_option() {
 #[tokio::test]
 async fn accept_custom_text_maps_to_free_form_answer() {
     let mut rig = rig().await;
-    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
 
     let (reader, writer) = spawn_asserting_daemon(
         "dec-1",
@@ -312,6 +323,7 @@ async fn accept_custom_text_maps_to_free_form_answer() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
             )
             .await
@@ -341,7 +353,8 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
     ];
     for client_reply in cases {
         let mut rig = rig().await;
-        rig.initialize(json!({"elicitation": {"form": {}}})).await;
+        rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+            .await;
 
         let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
         let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
@@ -353,6 +366,7 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
                     &session,
                     "dec-1".into(),
                     "Deploy now?".into(),
+                    "tool-1".into(),
                     decision_options(),
                 )
                 .await
@@ -381,7 +395,8 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
 #[tokio::test]
 async fn session_cancel_dismisses_pending_elicitation() {
     let mut rig = rig().await;
-    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
 
     let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
     let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
@@ -400,6 +415,7 @@ async fn session_cancel_dismisses_pending_elicitation() {
                 &session,
                 "dec-1".into(),
                 "Deploy now?".into(),
+                "tool-1".into(),
                 decision_options(),
             )
             .await
@@ -416,9 +432,129 @@ async fn session_cancel_dismisses_pending_elicitation() {
         .await
         .unwrap();
 
+    // The spec-mandated $/cancel_request reaches the client before the
+    // daemon's Dismissed answer resolves the waiter.
+    let output = rig.drained_output();
+    assert!(
+        output.contains("$/cancel_request"),
+        "cancel must announce $/cancel_request, got: {output}"
+    );
+
     tokio::time::timeout(Duration::from_secs(5), forward)
         .await
         .expect("pending elicitation must not hang the turn")
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn late_client_response_after_cancel_is_ignored() {
+    let mut rig = rig().await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
+
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+    session.prompt_running.store(true, Ordering::SeqCst);
+    rig.runtime
+        .sessions
+        .lock()
+        .await
+        .insert("session-1".into(), Arc::clone(&session));
+
+    let runtime = rig.runtime.clone();
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                "tool-1".into(),
+                decision_options(),
+            )
+            .await
+    });
+
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    let reply_id = elicitation["id"].clone();
+
+    rig.runtime
+        .handle_session_cancel(JsonRpcMessage::from_request_parts(
+            Some(json!(2)),
+            "session/cancel",
+            json!({"sessionId": "session-1"}),
+        ))
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("cancelled elicitation must resolve, not hang")
+        .unwrap()
+        .unwrap();
+
+    // The client answers after cancellation: consumed silently, no error.
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"cancel"}}}}"#
+    ))
+    .await;
+    let output = rig.drained_output();
+    assert!(
+        !output.contains("missing method"),
+        "late answer to a cancelled request must not be rejected, got: {output}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_close_cancels_pending_elicitation() {
+    let mut rig = rig().await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
+
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+    session.prompt_running.store(true, Ordering::SeqCst);
+    rig.runtime
+        .sessions
+        .lock()
+        .await
+        .insert("session-1".into(), Arc::clone(&session));
+
+    let runtime = rig.runtime.clone();
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                "tool-1".into(),
+                decision_options(),
+            )
+            .await
+    });
+
+    let _ = rig.await_elicitation_for("session-1").await;
+
+    rig.runtime
+        .handle_session_close(JsonRpcMessage::from_request_parts(
+            Some(json!(2)),
+            "session/close",
+            json!({"sessionId": "session-1"}),
+        ))
+        .await
+        .unwrap();
+
+    let output = rig.drained_output();
+    assert!(
+        output.contains("$/cancel_request"),
+        "session/close must cancel pending elicitations, got: {output}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("close must resolve the pending elicitation")
         .unwrap()
         .unwrap();
 }
@@ -440,7 +576,8 @@ async fn unknown_response_id_still_fails_loudly() {
 #[tokio::test]
 async fn session_cancel_leaves_other_sessions_elicitation_pending() {
     let mut rig = rig().await;
-    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
 
     // Two sessions, each with a pending elicitation and an asserting daemon.
     let (reader_a, writer_a) = spawn_asserting_daemon("dec-a", DecisionChoice::Dismissed);
@@ -473,6 +610,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 &session_a,
                 "dec-a".into(),
                 "Deploy A?".into(),
+                "tool-a".into(),
                 decision_options(),
             )
             .await
@@ -483,6 +621,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 &session_b,
                 "dec-b".into(),
                 "Deploy B?".into(),
+                "tool-b".into(),
                 decision_options(),
             )
             .await
