@@ -707,9 +707,9 @@ fn event_mapper_suppresses_incomplete_legacy_tool_input() {
 }
 
 #[test]
-fn non_empty_mcp_servers_are_tolerated_until_session_scoped_mcp_is_supported() {
-    let params = json!({"mcpServers": [{"name": "fs"}]});
-    assert!(validate_acp_mcp_servers(&params).is_ok());
+fn non_empty_mcp_servers_are_rejected_as_unsupported() {
+    let params = json!({"mcpServers": [{"name": "fs", "command": "fs"}]});
+    assert!(validate_acp_mcp_servers(&params).is_err());
 
     let params = json!({"mcpServers": []});
     assert!(validate_acp_mcp_servers(&params).is_ok());
@@ -1157,43 +1157,6 @@ fn event_mapper_todos_use_plan_update_when_plan_advertised() {
                 ]
             }
         })]
-    );
-}
-
-#[test]
-fn stdio_mcp_servers_parse_acp_entries() {
-    let params = json!({
-        "mcpServers": [
-            {
-                "name": "acp-tck-stub",
-                "command": "/usr/bin/python3",
-                "args": ["stub.py", "/tmp/marker"],
-                "env": [{"name": "ACP_TCK_CANARY", "value": "yes"}],
-            }
-        ]
-    });
-    let servers = stdio_mcp_servers_from_params(&params).unwrap();
-    assert_eq!(servers.len(), 1);
-    assert_eq!(servers[0].0, "acp-tck-stub");
-    assert_eq!(servers[0].1.command, "/usr/bin/python3");
-    assert_eq!(servers[0].1.args, ["stub.py", "/tmp/marker"]);
-    assert_eq!(
-        servers[0].1.env.get("ACP_TCK_CANARY").map(String::as_str),
-        Some("yes")
-    );
-
-    let http = json!({
-        "mcpServers": [
-            {"name": "remote", "type": "http", "url": "https://example.invalid"}
-        ]
-    });
-    assert!(stdio_mcp_servers_from_params(&http).is_err());
-    let missing_name = json!({"mcpServers": [{"command": "x"}]});
-    assert!(stdio_mcp_servers_from_params(&missing_name).is_err());
-    assert!(
-        stdio_mcp_servers_from_params(&json!({}))
-            .unwrap()
-            .is_empty()
     );
 }
 
