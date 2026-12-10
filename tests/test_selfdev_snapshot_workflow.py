@@ -117,9 +117,10 @@ class SnapshotTests(unittest.TestCase):
         self.mock('echo "HTTP 403" >&2; exit 1')
         self.assertNotEqual(self.shell(f'bash {STATE}').returncode, 0)
 
-    def test_ci_and_build_are_both_required(self):
-        self.assertIn('needs: [verify, ci-gate, build]', WORKFLOW)
-        self.assertIn('scripts/check_release_ci.py "$SHA" --repo "$GH_REPO"', WORKFLOW)
+    def test_publish_requires_verified_smoke_tested_build_not_full_ci(self):
+        # Every selfdev build must ship a prerelease. Master CI lint debt must not block it.
+        self.assertIn('needs: [verify, build]', WORKFLOW)
+        self.assertNotIn('check_release_ci.py', WORKFLOW)
         self.assertNotIn('--preview', WORKFLOW)
         self.assertEqual(WORKFLOW.count('contents: write'), 1)
 

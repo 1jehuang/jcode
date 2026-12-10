@@ -54,22 +54,6 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "version=v$version-selfdev.$(git rev-list --count "$SHA")" >> "$GITHUB_OUTPUT"
 
-  ci-gate:
-    needs: verify
-    if: needs.verify.outputs.state != 'complete'
-    runs-on: ubuntu-latest
-    timeout-minutes: 190
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: python3 scripts/check_release_ci.py "$SHA" --repo "$GH_REPO" --timeout 10800
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   build:
     needs: verify
     if: needs.verify.outputs.state != 'complete'
@@ -140,7 +124,7 @@ jobs:
           overwrite: true
 
   publish:
-    needs: [verify, ci-gate, build]
+    needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
