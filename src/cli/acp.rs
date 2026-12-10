@@ -474,10 +474,8 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
-                self.elicitation_form.store(
-                    parse_elicitation_form(message.params.get("clientCapabilities")),
-                    Ordering::SeqCst,
-                );
+                self.elicitation_form
+                    .store(parse_elicitation_form(&message.params), Ordering::SeqCst);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -748,6 +746,7 @@ impl AcpRuntime {
             }
         };
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
+            self.cancel_pending_requests(&session_id).await;
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
@@ -1351,11 +1350,17 @@ impl AcpRuntime {
                 ServerEvent::DecisionRequest {
                     request_id,
                     question,
+                    tool_call_id,
                     options,
-                    ..
                 } => {
-                    self.handle_decision_request(&session, request_id, question, options)
-                        .await?
+                    self.handle_decision_request(
+                        &session,
+                        request_id,
+                        question,
+                        tool_call_id,
+                        options,
+                    )
+                    .await?
                 }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
