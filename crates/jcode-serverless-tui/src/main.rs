@@ -778,11 +778,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     format!(" {:<12}", clip_str(&client.kind, 12)),
                     INPUT_TINT,
                 ));
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
-                row.push(s(
-                    format!(" {:<7}", tenant_age(snap, &client.tenant_id)),
-                    INK,
-                ));
+                let age = tenant_age(snap, &client.tenant_id);
+                let age_fg = session_columns::age_color(&age);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&client.session_id, 16)),
                     ACCENT,
@@ -814,11 +813,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &worker.tenant_id);
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
-                row.push(s(
-                    format!(" {:<7}", tenant_age(snap, &worker.tenant_id)),
-                    INK,
-                ));
+                let age = tenant_age(snap, &worker.tenant_id);
+                let age_fg = session_columns::age_color(&age);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&worker.session_id, 16)),
                     ACCENT,
@@ -1044,11 +1042,10 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 ));
                 for entry in snap.vault.iter().take(8) {
                     let label = tenant_email(snap, &entry.tenant_id);
-                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), INK)];
-                    spans.push(s(
-                        format!("{:<7} ", tenant_age(snap, &entry.tenant_id)),
-                        INK,
-                    ));
+                    let age = tenant_age(snap, &entry.tenant_id);
+                    let age_fg = session_columns::age_color(&age);
+                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), age_fg)];
+                    spans.push(s(format!("{:<7} ", age), age_fg));
                     for (i, provider) in entry.providers.iter().enumerate() {
                         if i > 0 {
                             spans.push(s(", ", MUTED));

@@ -15,6 +15,27 @@ pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     }
 }
 
+/// Color for a tenant email/age label: red for brand-new accounts, warming
+/// through orange and yellow to green as the account matures.
+pub(super) fn age_color(age: &str) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    let days = match age.trim() {
+        "<1d" => 0,
+        a if a.ends_with('y') => 365,
+        a => match a.strip_suffix('d').and_then(|d| d.parse::<u64>().ok()) {
+            Some(d) => d,
+            None => return INK,
+        },
+    };
+    match days {
+        0..=1 => BAD,
+        2..=6 => Color::Rgb(255, 150, 90),
+        7..=29 => WARN,
+        30..=89 => Color::Rgb(180, 220, 110),
+        _ => GOOD,
+    }
+}
+
 /// Closed sessions are gray when they ended normally, red when the last turn
 /// failed or prompts were accepted but no turn ever completed.
 pub(super) fn is_onboarding_session(
@@ -252,7 +273,7 @@ impl Columns {
                     } else {
                         match i {
                             0 => color,
-                            1 => HEADER,
+                            1 => age_color(age),
                             3 => token_volume_color(value, INPUT_STEPS),
                             4 => cost_volume_color(value),
                             13 => COST_COLOR,
@@ -281,7 +302,7 @@ impl Columns {
                 spans.push(if heading {
                     bold(cell, HEADER)
                 } else {
-                    s(cell, INK)
+                    s(cell, age_color(age))
                 });
             }
         }
