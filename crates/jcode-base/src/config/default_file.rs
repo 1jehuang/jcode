@@ -396,6 +396,10 @@ persist_memory_injections = false
 # (avoidable) reason: system prompt, tool set, or message prefix changed. These
 # should essentially never happen and indicate a prefix-cache bug.
 kv_cache_miss_notices = true
+# Fold large tool output before it enters session history. Runs once at capture
+# time and never rewrites already-sent messages, so provider prompt caches stay
+# valid. Off by default; enable with /fold on.
+output_folding = false
 # Update channel: "stable" (releases only) or "main" (latest commits on push)
 # Set to "main" for bleeding edge updates every time code is pushed
 update_channel = "stable"

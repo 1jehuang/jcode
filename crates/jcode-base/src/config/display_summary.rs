@@ -75,6 +75,7 @@ impl Config {
 - Message timestamps: {}
 - Persist memory injections: {}
 - KV cache miss notices: {}
+- Output folding: {}
 - Update channel: {}
 
 **Tools:**
@@ -233,6 +234,7 @@ impl Config {
             self.features.message_timestamps,
             self.features.persist_memory_injections,
             self.features.kv_cache_miss_notices,
+            self.features.output_folding,
             self.features.update_channel,
             if self.tools.profile.trim().is_empty() {
                 "full"

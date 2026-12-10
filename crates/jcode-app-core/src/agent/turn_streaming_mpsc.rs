@@ -1994,7 +1994,7 @@ pub fn take_relayed_round(
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
         user.push(ContentBlock::ToolResult {
             tool_use_id: tc.id.clone(),
-            content: cap_sdk_tool_content_for_history(&tc.name, content),
+            content: cap_sdk_tool_content_for_history(&tc.name, content, is_error),
             is_error: is_error.then_some(true),
         });
     }
