@@ -468,10 +468,7 @@ async fn session_activity_snapshot_uses_fallback_when_no_live_connection_is_mark
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "serialize test storage and intentionally keep Agent busy"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
@@ -564,10 +561,7 @@ async fn handle_get_history_falls_back_to_persisted_snapshot_when_agent_is_busy(
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "test serializes storage environment and deliberately holds the busy agent"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
@@ -729,10 +723,7 @@ async fn history_guard_survives_racing_turn_and_is_released_before_write() {
     assert_history_service_tier_and_pdf_capability(None, false, false, true).await;
 }
 
-#[expect(
-    clippy::await_holding_lock,
-    reason = "test intentionally keeps the agent busy lock held to exercise persisted-history fallback"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn assert_history_service_tier_and_pdf_capability(
     tier: Option<&'static str>,
     busy: bool,

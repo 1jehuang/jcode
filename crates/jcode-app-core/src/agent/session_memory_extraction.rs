@@ -65,7 +65,10 @@ impl Agent {
             transcript.push('\n');
         }
 
-        if !crate::memory::memory_llm_judge_available() {
+        // Session-aware gate: an explicit `/agents memory` or Alt+M session
+        // choice must be able to enable extraction even when the global
+        // fallback is "none". (Greptile 4307810523)
+        if !crate::sidecar::Sidecar::llm_backend_available_for_session(Some(&self.session)) {
             logging::info("Memory extraction skipped: LLM judge unavailable");
             return 0;
         }

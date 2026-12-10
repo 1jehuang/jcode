@@ -473,6 +473,7 @@ mod tests {
 #[cfg(test)]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+#[allow(dead_code)]
 enum OldCompanionRequest {
     Status,
     Open {
