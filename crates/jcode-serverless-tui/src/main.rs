@@ -1167,9 +1167,9 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
-        // The AWS Host tab has a fixed 7-line body, so give the spare rows to Sessions.
+        // The AWS Host tab has at most 8 body lines, so give the spare rows to Sessions.
         let runtime = if view.tabs[Panel::Runtime as usize] == 0 {
-            Constraint::Length(9.min(root[1].height * 2 / 5))
+            Constraint::Length(10.min(root[1].height * 2 / 5))
         } else {
             Constraint::Percentage(40)
         };
