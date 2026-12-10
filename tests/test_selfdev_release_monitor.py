@@ -23,6 +23,12 @@ class MonitorTests(unittest.TestCase):
         with patch.object(monitor, 'gh', return_value='{"status":"completed","conclusion":"failure"}'):
             self.assertEqual(monitor.probe(SHA, '123'), ('failed', 'Actions run 123: failure'))
 
+    def test_snapshot_building_does_not_require_a_release_yet(self):
+        with patch.object(monitor, 'gh', return_value='{"status":"queued","conclusion":""}') as gh:
+            self.assertEqual(monitor.probe(SHA, '123', snapshot=True),
+                             ('waiting', 'Linux and macOS snapshot run 123: queued'))
+            self.assertEqual(gh.call_count, 1)
+
     def test_publisher_selection(self):
         self.assertFalse(monitor.snapshot_command(['gh', 'workflow', 'run', 'selfdev-linux.yml']))
         self.assertTrue(monitor.snapshot_command(['gh', 'workflow', 'run', 'selfdev-snapshot.yml', '--repo', monitor.REPO]))

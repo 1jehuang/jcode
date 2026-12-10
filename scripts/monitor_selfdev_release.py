@@ -30,6 +30,8 @@ def probe(sha, run_id, *, snapshot=False):
         run = json.loads(gh('run', 'view', run_id, '--repo', REPO, '--json', 'status,conclusion'))
         if run['status'] == 'completed' and run['conclusion'] != 'success':
             return 'failed', f'Actions run {run_id}: {run["conclusion"]}'
+        if snapshot and run['status'] != 'completed':
+            return 'waiting', f'Linux and macOS snapshot run {run_id}: {run["status"]}'
     if snapshot:
         tag = f'selfdev-{sha}'
         release = json.loads(gh('api', f'{API}/releases/tags/{tag}'))
