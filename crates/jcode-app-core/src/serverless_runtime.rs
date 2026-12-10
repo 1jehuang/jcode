@@ -874,8 +874,8 @@ pub async fn start_agent_gateway(
                 if let Some(marker) = worker_marker(&ctx, &session_id)
                     && let Some(parent) = marker.parent()
                 {
-                    let _ = std::fs::create_dir_all(parent)
-                        .and_then(|()| std::fs::write(&marker, b""));
+                    let _ =
+                        std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&marker, b""));
                 }
                 let (read_half, write_half) = stream.into_split();
                 let disconnected = remote_exec::attach_named_session_worker_stream(

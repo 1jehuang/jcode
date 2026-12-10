@@ -162,7 +162,9 @@ pub(super) fn run() -> Result<()> {
                                     &format!("{email} · {session}"),
                                 )?;
                                 if let Some(s) = snap.snapshot.as_ref() {
-                                    transcript::apply_live_metadata(&mut file, s, &tenant, &session);
+                                    transcript::apply_live_metadata(
+                                        &mut file, s, &tenant, &session,
+                                    );
                                 }
                                 Ok(file)
                             })
