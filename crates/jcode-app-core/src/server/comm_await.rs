@@ -42,6 +42,10 @@ pub(super) async fn awaited_member_statuses(
                         .map(|name| (name, "stopped".to_string(), None))
                 })
                 .or_else(|| {
+                    super::swarm_mutation_state::departure(swarm_id, session_id)
+                        .map(|(name, status)| (name, status, None))
+                })
+                .or_else(|| {
                     persisted_terminal_status(session_id).map(|status| (None, status, None))
                 })
                 .unwrap_or_else(|| (None, "unknown".to_string(), None));

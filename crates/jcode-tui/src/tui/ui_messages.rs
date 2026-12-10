@@ -3324,6 +3324,7 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
     let mut in_statuses = false;
     // A checkmark means the await target matched, not that the worker succeeded.
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
+    let mut unmatched = Vec::<(String, &str)>::new();
 
     for line in body.lines() {
         let line = line.trim();
@@ -3354,7 +3355,17 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
             };
             // Old recovered notifications incorrectly checkmarked unknown
             // workers. Do not perpetuate that false match in persisted history.
-            done += usize::from(line.starts_with('✓') && status != "unknown");
+            let matched = line.starts_with('✓') && status != "unknown";
+            done += usize::from(matched);
+            if !matched {
+                let name = line
+                    .trim_start_matches(['✓', '✗'])
+                    .trim()
+                    .rsplit_once(" (")
+                    .map(|(name, _)| name.trim())
+                    .unwrap_or("?");
+                unmatched.push((name.to_string(), status));
+            }
             *outcomes.entry(status).or_default() += 1;
         }
     }
@@ -3368,6 +3379,23 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
         format!("{done}/{total} matched · {outcomes}")
     } else {
         "outcome unknown".to_string()
+    };
+    // A timeout while every unmatched worker is still active is the healthy
+    // case: show who is still working rather than an alarming "timed out".
+    let still_working = !unmatched.is_empty()
+        && unmatched
+            .iter()
+            .all(|(_, status)| matches!(*status, "running" | "busy" | "pending"));
+    let wait_outcome = match wait_outcome {
+        Some(outcome) if outcome == "timed out" && still_working => Some(format!(
+            "still working: {}",
+            unmatched
+                .iter()
+                .map(|(name, status)| format!("{name} {status}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        other => other,
     };
     match wait_outcome {
         Some(wait_outcome) if total == 0 => {

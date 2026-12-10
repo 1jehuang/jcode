@@ -382,6 +382,21 @@ pub(super) async fn cleanup_client_connection(
         crate::session_effort::forget_session_effort(client_session_id);
 
         if let Some(ref swarm_id) = swarm_id {
+            // Remember how this member ended so awaits resolve to a real
+            // status instead of "unknown". Reloads come back, so skip them.
+            let departed_status = match disposition {
+                DisconnectDisposition::Closed => Some("stopped"),
+                DisconnectDisposition::Crashed => Some("failed"),
+                DisconnectDisposition::Reloading => None,
+            };
+            if let Some(status) = departed_status {
+                super::swarm_mutation_state::record_departure(
+                    swarm_id,
+                    client_session_id,
+                    removed_name.as_deref(),
+                    status,
+                );
+            }
             record_swarm_event(
                 event_history,
                 event_counter,

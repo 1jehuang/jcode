@@ -25,6 +25,7 @@ pub(in crate::server) async fn record_swarm_event(
         && matches!(&event, SwarmEventType::MemberChange { action } if action == "joined")
     {
         crate::server::swarm_mutation_state::clear_explicit_stop(swarm, &session_id);
+        crate::server::swarm_mutation_state::clear_departure(swarm, &session_id);
     }
     let swarm_event = SwarmEvent {
         id: event_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
