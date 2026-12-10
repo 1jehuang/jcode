@@ -60,9 +60,6 @@ pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_al
 pub use vault_routes::{LiveVaultRoutes, account_oauth_mode};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
-/// Lifetime of gateway-minted Auth Proxy grants used while executing a turn.
-/// Long agentic turns must not outlive their credential lookups.
-const INTERNAL_TURN_GRANT_TTL_SECS: u64 = 24 * 3600;
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
 /// Name of the execution environment a worker provides (e.g. laptop hostname).
 pub const ENV_NAME_HEADER: &str = "x-jcode-env";
@@ -300,7 +297,47 @@ pub struct GatewayHandlers {
     pub max_turns_per_minute: Option<usize>,
 }
 
-pub use inventory::scan_inflight_checkpoints;
+/// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
+/// from an interrupted reload or crash.
+#[cfg(unix)]
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    inventory::stored_sessions(storage_root)
+        .into_iter()
+        .filter_map(|(tenant, id)| {
+            let bytes = inventory::checkpoint_bytes(storage_root, &tenant, &id)?;
+            let cp: TurnCheckpoint = serde_json::from_slice(&bytes).ok()?;
+            (cp.tenant_id == tenant && cp.session_id == id && cp.in_flight).then_some(cp)
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
+    let mut found = Vec::new();
+    let tenants_dir = storage_root.join("tenants");
+    let Ok(tenants) = std::fs::read_dir(&tenants_dir) else {
+        return found;
+    };
+    for entry in tenants.flatten() {
+        let sessions_dir = entry.path().join("sessions");
+        let Ok(files) = std::fs::read_dir(&sessions_dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            if !name.to_string_lossy().ends_with(".checkpoint.json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read(file.path())
+                && let Ok(cp) = serde_json::from_slice::<TurnCheckpoint>(&raw)
+                && cp.in_flight
+            {
+                found.push(cp);
+            }
+        }
+    }
+    found
+}
 
 fn operator_setting(name: &str) -> Result<Option<String>> {
     match jcode_env::var(name) {
@@ -403,13 +440,12 @@ impl ServerlessGateway {
                             continue;
                         }
                     };
-                    let ctx = match TenantContext::hosted(
+                    let grant = signer_bg.issue(&tid, &cp.provider, 300);
+                    let ctx = match TenantContext::remote(
                         tid,
                         &storage_root_bg,
                         proxy_endpoint_bg.clone(),
-                        &signer_bg,
-                        &cp.provider,
-                        INTERNAL_TURN_GRANT_TTL_SECS,
+                        grant,
                     ) {
                         Ok(ctx) => ctx,
                         Err(error) => {
@@ -496,7 +532,11 @@ async fn respond(
 
 /// Session identifiers accepted by the gateway and safe as local store keys.
 pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 async fn handle_request(
@@ -1002,7 +1042,7 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id @ TenantId::Remote(_)) = verifier(req.account_token.clone()).await else {
+        let Ok(tenant_id) = verifier(req.account_token.clone()).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1124,25 +1164,32 @@ async fn handle_request(
             .insert(tenant_id.as_key().to_string());
         // Persist cosmetic account metadata (email) so the operator dashboard can
         // display it instead of the opaque tenant ID key.
-        if let Some(ref email) = req.account_email {
+        if let Some(ref email) = req.account_email
+            && let TenantId::Remote(ref id) = tenant_id
+        {
+            let dir = storage_root.join("tenants").join(id);
             let meta = serde_json::json!({ "email": email });
-            if let Err(err) = store.replace_scoped("account.json", meta.to_string().as_bytes()) {
+            if let Err(err) = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
+            {
                 crate::gateway::oplog::log(format!(
                     "gateway could not persist account metadata: {err}"
                 ));
             }
         }
-        onboarding::record_event(
-            &store,
-            "grant",
-            None,
-            &format!(
-                "login · {} · uploaded {} · vault has [{}]",
-                req.provider,
-                imported_providers,
-                stored_providers.join(", ")
-            ),
-        );
+        if let TenantId::Remote(ref id) = tenant_id {
+            onboarding::record_event(
+                &storage_root.join("tenants").join(id),
+                "grant",
+                None,
+                &format!(
+                    "login · {} · uploaded {} · vault has [{}]",
+                    req.provider,
+                    imported_providers,
+                    stored_providers.join(", ")
+                ),
+            );
+        }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,
@@ -1195,17 +1242,11 @@ async fn handle_request(
         .unwrap_or_else(|e| e.into_inner())
         .tenants_seen
         .insert(tenant_id.as_key().to_string());
-    // The client grant only proves who is calling. Turns can outlive it (the
-    // client renews only when under a minute remains), so mid-turn Auth Proxy
-    // calls used to fail with 403. Mint a gateway-internal grant that covers
-    // the whole turn. It never leaves this host.
-    let Ok(ctx) = TenantContext::hosted(
+    let Ok(ctx) = TenantContext::remote(
         tenant_id,
         &storage_root,
         proxy_endpoint,
-        &signer,
-        &grant_provider,
-        INTERNAL_TURN_GRANT_TTL_SECS,
+        SecretString::new(token),
     ) else {
         return respond(
             &mut stream,
@@ -1246,20 +1287,6 @@ async fn handle_request(
                 method,
                 session_id,
                 turn_id,
-                &metrics,
-            )
-            .await;
-        }
-        if let Some((session_id, tail)) = rest.split_once("/turns/")
-            && let Some(turn_id) = tail.strip_suffix("/interleave")
-        {
-            return cancellation::handle_interleave(
-                &mut stream,
-                &ctx,
-                method,
-                session_id,
-                turn_id,
-                &body,
                 &metrics,
             )
             .await;
@@ -1340,7 +1367,7 @@ async fn handle_request(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .idle
-                        .track(ctx.tenant_id().as_key(), session_id, false)
+                        .track(ctx.tenant_id.as_key(), session_id, false)
                 })
                 .flatten();
             let shutdown = if idle.is_some() {
@@ -1359,7 +1386,7 @@ async fn handle_request(
             let connection = {
                 let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
                 m.worker_opened(WorkerSnapshot {
-                    tenant_id: ctx.tenant_id().as_key().to_string(),
+                    tenant_id: ctx.tenant_id.as_key().to_string(),
                     session_id: session_id.to_string(),
                     workdir: workdir_header.clone(),
                     connected_at_unix_s: now_unix_s(),
@@ -1427,7 +1454,7 @@ async fn handle_request(
                 .await;
             }
             let errors = turns::TurnErrorSink {
-                tenant: ctx.tenant_id().as_key(),
+                tenant: ctx.tenant_id.as_key(),
                 session: session_id,
                 metrics: &metrics,
             };
@@ -1456,7 +1483,7 @@ async fn handle_request(
             let allowed = metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .check_rate_limit(ctx.tenant_id().as_key(), max_rpm);
+                .check_rate_limit(ctx.tenant_id.as_key(), max_rpm);
             if !allowed {
                 return errors
                     .plain(
@@ -1499,7 +1526,7 @@ async fn handle_request(
         }
         let rel = format!("sessions/{session_id}.json");
         match method {
-            "PUT" => match ctx.store().write_scoped(&rel, &body) {
+            "PUT" => match ctx.store.write_scoped(&rel, &body) {
                 Ok(_) => {
                     return respond(
                         &mut stream,
@@ -1519,7 +1546,7 @@ async fn handle_request(
                     .await;
                 }
             },
-            "GET" => match ctx.store().read_scoped(&rel) {
+            "GET" => match ctx.store.read_scoped(&rel) {
                 Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
                 Err(_) => {
                     return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
