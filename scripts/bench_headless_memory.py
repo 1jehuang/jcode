@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -329,21 +330,50 @@ class JsonLineProc:
     def __init__(self, argv: list[str], cwd: str, env: dict[str, str]):
         self.proc = subprocess.Popen(
             argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, preexec_fn=os.setsid, text=True, bufsize=1,
+            stderr=subprocess.DEVNULL, preexec_fn=os.setsid,
         )
+        self.fd = self.proc.stdout.fileno()
+        self.buf = b""
         self.pgid = os.getpgid(self.proc.pid)
         self.tool_uses = 0
         self.last_result = ""
 
     def send(self, obj: dict) -> None:
-        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.write(json.dumps(obj).encode() + b"\n")
         self.proc.stdin.flush()
+
+    def read_line_with_deadline(self, deadline: float) -> str | None:
+        """Read one stdout line, or None if the deadline expires first.
+
+        select() reports the raw fd, but a buffered text stream can already
+        have drained the pipe into its internal buffer, so a select-based
+        deadline would block on an empty pipe while buffered lines sit
+        unread. Read the raw fd with os.read and keep our own line buffer
+        instead, so select and reads always agree.
+        """
+        while b"\n" not in self.buf:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return "__timeout__"
+            ready, _, _ = select.select([self.fd], [], [], remaining)
+            if not ready:
+                return "__timeout__"
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                if self.buf:
+                    break
+                return "__eof__"
+            self.buf += chunk
+        line, _, self.buf = self.buf.partition(b"\n")
+        return line.decode(errors="replace")
 
     def read_until(self, done, timeout: float = 600) -> str | None:
         deadline = time.time() + timeout
-        while time.time() < deadline:
-            line = self.proc.stdout.readline()
-            if not line:
+        while True:
+            line = self.read_line_with_deadline(deadline)
+            if line == "__timeout__":
+                return "timeout"
+            if line == "__eof__":
                 return "process exited"
             try:
                 ev = json.loads(line)
@@ -352,7 +382,6 @@ class JsonLineProc:
             verdict = done(ev)
             if verdict is not None:
                 return verdict or None
-        return "timeout"
 
     def close(self) -> None:
         try:

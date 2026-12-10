@@ -96,7 +96,11 @@ pub(super) fn apply_live_metadata(
         }
     };
     set(file, "model", usage.and_then(|u| u.model.as_deref()));
-    set(file, "provider_key", usage.and_then(|u| u.provider.as_deref()));
+    set(
+        file,
+        "provider_key",
+        usage.and_then(|u| u.provider.as_deref()),
+    );
     let workdir = snap
         .active_workers
         .iter()

@@ -117,6 +117,17 @@ sha256_file() {
   fi
 }
 
+sync_manifest_stable() {
+  manifest="$1"
+  stable="$2"
+  [ -f "$manifest" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  jq --arg stable "$stable" '.stable = $stable' "$manifest" > "$manifest.tmp.$$" \
+    && jq -e . "$manifest.tmp.$$" >/dev/null 2>&1 \
+    && mv -f "$manifest.tmp.$$" "$manifest" \
+    || rm -f "$manifest.tmp.$$"
+}
+
 valid_conversion_id() {
   printf '%s' "${JCODE_INSTALL_CONVERSION_ID:-}" |
     grep -Eiq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
@@ -162,6 +173,7 @@ install_exit() {
   status=$?
   trap - EXIT
   set +e
+  release_builds_lock
   [ -z "$tmpdir" ] || rm -rf "$tmpdir"
   if [ "$INSTALL_SUCCEEDED" = "1" ] && [ "$status" = "0" ]; then
     report_install_funnel "installer_finish" "success" ""
@@ -566,6 +578,41 @@ if [ "$IS_TERMUX" = true ] && [ "$IS_WINDOWS" = false ]; then
 fi
 
 stable_prev=""
+
+# Serialize concurrent installs: the stable-channel update below and the
+# manifest write at the end must not interleave, or a second install can
+# observe a half-updated builds dir and leave stale metadata behind.
+# mkdir is an atomic lock primitive on every POSIX platform this script
+# targets (flock(1) is not shipped on macOS), so use it for the lock.
+acquire_builds_lock() {
+  lock_dir="$builds_dir/.install.lock"
+  lock_waits=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    if [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    lock_waits=$((lock_waits + 1))
+    if [ "$lock_waits" -ge 120 ]; then
+      err "Timed out waiting for another jcode install to finish (stale lock: $lock_dir)"
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lock_dir/pid"
+  # Own the lock so install_exit can release it: only the success path
+  # used to remove it, so a failed copy or an interrupted install left a
+  # lock that forced the next retry to wait out the stale-lock timeout.
+  # (4836854224)
+  BUILDS_LOCK_OWNED=1
+}
+
+release_builds_lock() {
+  [ "${BUILDS_LOCK_OWNED:-0}" = "1" ] || return 0
+  rm -rf "$builds_dir/.install.lock" 2>/dev/null || true
+  BUILDS_LOCK_OWNED=0
+}
+
+acquire_builds_lock
 [ -f "$builds_dir/stable-version" ] && stable_prev=$(tr -d '\r\n' < "$builds_dir/stable-version" 2>/dev/null || true)
 shared_prev=""
 [ -f "$builds_dir/shared-server-version" ] && shared_prev=$(tr -d '\r\n' < "$builds_dir/shared-server-version" 2>/dev/null || true)
@@ -670,6 +717,10 @@ if [ "$EXPLICIT_CHANNEL" = true ]; then
     fi
   fi
 fi
+
+sync_manifest_stable "$builds_dir/manifest.json" "$version"
+
+release_builds_lock
 
 if [ "$(uname -s)" = "Darwin" ]; then
   xattr -d com.apple.quarantine "$dest_version_dir/$bin_name" 2>/dev/null || true
