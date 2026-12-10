@@ -33,6 +33,7 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+mod fold_expand;
 pub mod mcp;
 mod mcp_registration;
 mod memory;
@@ -557,6 +558,15 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
+            // Registered unconditionally: outputs folded in an earlier turn
+            // or session cite ref ids, so the model needs the expand path even
+            // when `features.output_folding` is currently off.
+            Self::insert_tool_timed(
+                &mut m,
+                &mut timings,
+                "fold_expand",
+                fold_expand::FoldExpandTool::new,
+            );
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,

@@ -4,8 +4,31 @@ use crate::tool::ToolOutput;
 
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
+/// Fold a finished tool output for history when `features.output_folding` is on.
+///
+/// Folding happens exactly once, at capture time. The folded form is what gets
+/// stored and resent on later turns, so already-sent history is never rewritten
+/// and provider prompt caches stay valid. Failed tool calls (`is_error`) are
+/// never folded: error content is what the model needs verbatim to recover.
+pub(super) fn fold_tool_output_for_history(
+    tool_name: &str,
+    output: &str,
+    is_error: bool,
+) -> String {
+    if is_error || !crate::folding::enabled() {
+        return output.to_string();
+    }
+    let folded = crate::folding::fold_tool_output(tool_name, output, is_error);
+    if folded.folded {
+        folded.text
+    } else {
+        output.to_string()
+    }
+}
+
 pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutput) -> ToolOutput {
     if output.output.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
+        output.output = fold_tool_output_for_history(tool_name, &output.output, false);
         return output;
     }
 
@@ -18,9 +41,13 @@ pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutpu
     output
 }
 
-pub(super) fn cap_sdk_tool_content_for_history(tool_name: &str, content: String) -> String {
+pub(super) fn cap_sdk_tool_content_for_history(
+    tool_name: &str,
+    content: String,
+    is_error: bool,
+) -> String {
     if content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
-        return content;
+        return fold_tool_output_for_history(tool_name, &content, is_error);
     }
     let original_chars = content.chars().count();
     let kept = crate::util::truncate_str(&content, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
@@ -203,9 +230,26 @@ mod tests {
         let capped = cap_sdk_tool_content_for_history(
             "custom",
             "y".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 10),
+            false,
         );
         assert!(capped.contains("Tool output truncated by jcode"));
         assert!(capped.contains("tool `custom` produced"));
+    }
+
+    #[test]
+    fn folding_gated_off_by_default() {
+        // Default config keeps the feature off, so folding code never runs and
+        // output passes through byte-identical.
+        let text = "line\n".repeat(1000);
+        assert_eq!(fold_tool_output_for_history("bash", &text, false), text);
+        assert!(!crate::config::Config::default().features.output_folding);
+    }
+
+    #[test]
+    fn folding_helper_never_touches_error_output() {
+        // Errors are the one thing the model must see verbatim.
+        let text = "line\n".repeat(1000);
+        assert_eq!(fold_tool_output_for_history("bash", &text, true), text);
     }
 }
 
