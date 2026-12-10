@@ -299,7 +299,10 @@ pub(super) async fn handle_live_turn(
                 }).map_err(|error| ("500 Internal Server Error", error))?;
                 return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
             }
-            result = super::usage::meter(ctx, execute_turn(ctx, session_id, &req, executor)) => {
+            result = super::usage::meter(ctx, super::cancellation::with_live_progress(
+                Arc::clone(&active.progress),
+                execute_turn(ctx, session_id, &req, executor),
+            )) => {
                 if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
                     store_checkpoint(ctx, &TurnCheckpoint {
                         in_flight: false,

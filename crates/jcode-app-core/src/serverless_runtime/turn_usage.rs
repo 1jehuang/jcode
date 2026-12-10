@@ -8,7 +8,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-tokio::task_local! { static ATTEMPTS: Arc<Mutex<Vec<Attempt>>>; }
+tokio::task_local! {
+    static ATTEMPTS: Arc<Mutex<Vec<Attempt>>>;
+    static LIVE_PROVIDER: String;
+}
 
 #[derive(Default)]
 struct Attempt {
@@ -17,6 +20,9 @@ struct Attempt {
     output: Option<u64>,
     read: Option<u64>,
     write: Option<u64>,
+    /// Streamed text/reasoning bytes, for a live output estimate before the
+    /// provider reports its final output count. Never used for billing.
+    streamed_bytes: u64,
 }
 
 pub(super) async fn capture<T>(
@@ -25,7 +31,12 @@ pub(super) async fn capture<T>(
     f: impl Future<Output = T>,
 ) -> (T, TurnUsage) {
     let attempts = Arc::default();
-    let result = ATTEMPTS.scope(Arc::clone(&attempts), f).await;
+    let result = ATTEMPTS
+        .scope(
+            Arc::clone(&attempts),
+            LIVE_PROVIDER.scope(provider.to_owned(), f),
+        )
+        .await;
     let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
     (result, summarize(provider, model, &attempts))
 }
@@ -46,8 +57,22 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
         a.len() - 1
     };
     let requested = model.to_owned();
+    let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
+    let live = jcode_serverless::gateway::live_usage_reporter();
+    let report_live = move |provider: &str, a: &Attempt| {
+        if let Some(live) = &live {
+            let (input, output) = live_counts(provider, a);
+            live(input, output);
+        }
+    };
     Box::pin(stream.inspect(move |event| {
         let Ok(event) = event else { return };
+        if let StreamEvent::TextDelta(text) | StreamEvent::ThinkingDelta(text) = event {
+            let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            a[index].streamed_bytes += text.len() as u64;
+            report_live(&provider_for_live, &a[index]);
+            return;
+        }
         if !matches!(
             event,
             StreamEvent::ResolvedModel { .. }
@@ -87,8 +112,22 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
                 }
                 _ => {}
             }
+            report_live(&provider_for_live, &a[index]);
         }
     }))
+}
+
+/// The current request's live counters for the gateway progress poll.
+fn live_counts(provider: &str, a: &Attempt) -> (Option<u64>, Option<u64>) {
+    let input = a.input.map(|input| {
+        crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
+    });
+    let estimate = (a.streamed_bytes > 0).then(|| a.streamed_bytes.div_ceil(4));
+    let output = match (a.output, estimate) {
+        (Some(real), Some(est)) => Some(real.max(est)),
+        (real, est) => real.or(est),
+    };
+    (input, output)
 }
 
 fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {

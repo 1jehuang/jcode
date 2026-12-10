@@ -1011,6 +1011,5 @@ fn serverless_wait_reports_elapsed_not_stream_liveness() {
         text.contains("waiting for serverless reply… 1m 46s"),
         "{text}"
     );
-    assert!(text.contains("no live token counts"));
     assert!(!text.contains("streaming") && !text.contains("tps"));
 }

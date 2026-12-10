@@ -413,10 +413,13 @@ fn successful_reload_notice_hides_internal_directive() {
             assert_eq!(lines.len(), 1);
             assert!(lines[0].width() <= width as usize);
             if width >= 80 {
-                assert_eq!(
-                    extract_line_text(&lines[0]).trim(),
+                let text = extract_line_text(&lines[0]);
+                let expected = if content.contains("Build: ") {
+                    "Reload complete. Resuming your task. Build old → new"
+                } else {
                     "Reload complete. Resuming your task."
-                );
+                };
+                assert_eq!(text.trim(), expected);
             }
         }
         assert_eq!(msg.content, content);

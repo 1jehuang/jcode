@@ -27,11 +27,12 @@ mod inventory;
 mod metrics;
 mod onboarding;
 pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
-mod session_usage;
 pub mod session_index;
+mod session_usage;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 mod turns;
 mod usage;
+pub use cancellation::{LiveTurnProgress, live_usage_reporter, report_live_usage};
 pub use disk::DiskProfile;
 pub use metrics::{
     ClosedSessionSnapshot, ConnectedClientSnapshot, GatewayStatusSnapshot, HostResources,
@@ -148,6 +149,7 @@ pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
 pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
+pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
@@ -160,6 +162,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_OUTPUT_CHUNK_V1,
     CAP_PROBE_ENV_V1,
     CAP_RUN_HOOK_V1,
+    CAP_TURN_PROGRESS_V1,
 ];
 
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
@@ -1145,6 +1148,19 @@ async fn handle_request(
     };
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session_id, tail)) = rest.split_once("/turns/")
+            && let Some(turn_id) = tail.strip_suffix("/progress")
+        {
+            return cancellation::handle_progress(
+                &mut stream,
+                &ctx,
+                method,
+                session_id,
+                turn_id,
+                &metrics,
+            )
+            .await;
+        }
         if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/cancel")
         {

@@ -274,7 +274,7 @@ pub struct ServerlessGatewayProvider {
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: exec_worker::ExecutionWorker,
     /// Vault account key the gateway reported for the latest turn.
-    served_account: std::sync::Mutex<Option<String>>,
+    served_account: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ServerlessGatewayProvider {
@@ -421,51 +421,100 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
-        let first = send_turn_detailed(
-            &self.gateway_url,
-            &sid,
-            &grant,
-            &selection.provider,
-            &prompt,
-            Some(context.clone()),
-        )
-        .await;
-        let (reply, served_account) = match first {
-            // Another client of the same account replaced the tenant's vault
-            // snapshot. Re-upload this machine's current accounts once and retry,
-            // instead of asking the user to restart `jcode --serverless`.
-            Err(error) if is_missing_vault_account(&error) => {
-                crate::logging::warn(
-                    "serverless: selected account missing from vault; re-uploading local accounts",
-                );
-                reupload_local_vault(&self.gateway_url, &selection.provider)
-                    .await
-                    .map_err(|reupload| {
-                        error.context(format!("automatic vault re-upload failed: {reupload:#}"))
-                    })?;
-                send_turn_detailed(
-                    &self.gateway_url,
+        // The gateway replies once the whole turn finishes. Stream live token
+        // counters polled from the gateway meanwhile, then the final reply.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent>>();
+        let gateway_url = self.gateway_url.clone();
+        let served_account_slot = std::sync::Arc::clone(&self.served_account);
+        tokio::spawn(async move {
+            let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+            let forward_tx = tx.clone();
+            let forward = tokio::spawn(async move {
+                while let Some(p) = progress_rx.recv().await {
+                    let p: jcode_serverless::gateway::LiveTurnProgress = p;
+                    if p.input_tokens.is_none() && p.output_tokens.is_none() {
+                        continue;
+                    }
+                    let event = StreamEvent::TokenUsage {
+                        input_tokens: p.input_tokens,
+                        output_tokens: p.output_tokens,
+                        cache_read_input_tokens: None,
+                        cache_creation_input_tokens: None,
+                    };
+                    if forward_tx.send(Ok(event)).is_err() {
+                        return;
+                    }
+                }
+            });
+            let outcome = async {
+                let first = send_turn_detailed(
+                    &gateway_url,
                     &sid,
                     &grant,
                     &selection.provider,
                     &prompt,
-                    Some(context),
+                    Some(context.clone()),
+                    Some(&progress_tx),
                 )
-                .await?
+                .await;
+                match first {
+                    // Another client of the same account replaced the tenant's vault
+                    // snapshot. Re-upload this machine's current accounts once and retry,
+                    // instead of asking the user to restart `jcode --serverless`.
+                    Err(error) if is_missing_vault_account(&error) => {
+                        crate::logging::warn(
+                            "serverless: selected account missing from vault; re-uploading local accounts",
+                        );
+                        reupload_local_vault(&gateway_url, &selection.provider)
+                            .await
+                            .map_err(|reupload| {
+                                error.context(format!(
+                                    "automatic vault re-upload failed: {reupload:#}"
+                                ))
+                            })?;
+                        send_turn_detailed(
+                            &gateway_url,
+                            &sid,
+                            &grant,
+                            &selection.provider,
+                            &prompt,
+                            Some(context),
+                            Some(&progress_tx),
+                        )
+                        .await
+                    }
+                    other => other,
+                }
+            };
+            // Dropping the stream (Stop, shutdown) abandons the request, as
+            // dropping the old awaited future did.
+            let outcome = tokio::select! {
+                outcome = outcome => outcome,
+                _ = tx.closed() => {
+                    forward.abort();
+                    return;
+                }
+            };
+            drop(progress_tx);
+            let _ = forward.await;
+            match outcome {
+                Ok((reply, served_account)) => {
+                    *served_account_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = served_account;
+                    let _ = tx.send(Ok(StreamEvent::TextDelta(reply)));
+                    let _ = tx.send(Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("end_turn".to_string()),
+                    }));
+                }
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                }
             }
-            other => other?,
-        };
-        *self
-            .served_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = served_account;
-        let events: Vec<Result<StreamEvent>> = vec![
-            Ok(StreamEvent::TextDelta(reply)),
-            Ok(StreamEvent::MessageEnd {
-                stop_reason: Some("end_turn".to_string()),
-            }),
-        ];
-        Ok(Box::pin(futures::stream::iter(events)))
+        });
+        Ok(Box::pin(
+            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
+        ))
     }
 
     fn set_session_id(&self, session_id: &str) {
@@ -1060,9 +1109,17 @@ pub async fn send_turn_with_context(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
-    send_turn_detailed(gateway_url, session_id, grant, provider, prompt, context)
-        .await
-        .map(|(reply, _)| reply)
+    send_turn_detailed(
+        gateway_url,
+        session_id,
+        grant,
+        provider,
+        prompt,
+        context,
+        None,
+    )
+    .await
+    .map(|(reply, _)| reply)
 }
 
 /// OAuth label inside a vault account key (`claude:work` -> `work`). API-key
@@ -1125,6 +1182,9 @@ async fn send_turn_detailed(
     provider: &str,
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
+    progress: Option<
+        &tokio::sync::mpsc::UnboundedSender<jcode_serverless::gateway::LiveTurnProgress>,
+    >,
 ) -> Result<(String, Option<String>)> {
     if context.is_some() {
         conversation::require_context_support(
@@ -1152,7 +1212,7 @@ async fn send_turn_detailed(
             .any(|signal| signal.is_set()),
         "turn cancelled before remote submission"
     );
-    let resp = client
+    let request = client
         .post(&url)
         .header(jcode_serverless::gateway::TURN_ID_HEADER, &turn_id)
         .header("x-jcode-client-os", std::env::consts::OS)
@@ -1164,16 +1224,28 @@ async fn send_turn_detailed(
             provider: provider.to_string(),
             context,
         })
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_connect() {
-                anyhow::Error::new(error).context(format!("failed to connect to {url}"))
-            } else {
-                anyhow::Error::new(error)
-                    .context("hosted turn outcome unknown: lost submission response")
+        .send();
+    let resp = match progress {
+        Some(progress) => {
+            let poll =
+                poll_turn_progress(&client, gateway_url, session_id, grant, &turn_id, progress);
+            tokio::pin!(request);
+            tokio::pin!(poll);
+            tokio::select! {
+                resp = &mut request => resp,
+                _ = &mut poll => request.await,
             }
-        })?;
+        }
+        None => request.await,
+    }
+    .map_err(|error| {
+        if error.is_connect() {
+            anyhow::Error::new(error).context(format!("failed to connect to {url}"))
+        } else {
+            anyhow::Error::new(error)
+                .context("hosted turn outcome unknown: lost submission response")
+        }
+    })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp
@@ -1223,6 +1295,61 @@ async fn send_turn_detailed(
         val["response"].as_str().unwrap_or("").to_string(),
         val["served_account"].as_str().map(str::to_string),
     ))
+}
+
+/// Poll live token counters while the turn POST is open. Runs until the
+/// caller drops it. Older gateways without the endpoint are polled quietly.
+async fn poll_turn_progress(
+    client: &reqwest::Client,
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    turn_id: &str,
+    progress: &tokio::sync::mpsc::UnboundedSender<jcode_serverless::gateway::LiveTurnProgress>,
+) {
+    let url = format!(
+        "{}/v1/sessions/{session_id}/turns/{turn_id}/progress",
+        gateway_url.trim_end_matches('/')
+    );
+    let mut last_seq = 0;
+    let mut misses = 0u32;
+    let mut interval = tokio::time::interval(Duration::from_millis(400));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let response = client
+            .get(&url)
+            .header(GRANT_HEADER, grant)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        let snapshot = match response {
+            Ok(r) if r.status().is_success() => r
+                .json::<jcode_serverless::gateway::LiveTurnProgress>()
+                .await
+                .ok(),
+            _ => None,
+        };
+        match snapshot {
+            Some(snapshot) => {
+                misses = 0;
+                if snapshot.seq != last_seq {
+                    last_seq = snapshot.seq;
+                    if progress.send(snapshot).is_err() {
+                        return;
+                    }
+                }
+            }
+            // The turn may not be registered yet, or the gateway predates the
+            // endpoint. Back off instead of hammering an old gateway.
+            None => {
+                misses += 1;
+                if misses > 10 {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            }
+        }
+    }
 }
 
 /// Older gateways wrapped every execution failure in HTTP 502. Recover the

@@ -100,6 +100,7 @@ fn render_single_line_system_notice(
     let line_width = centered_wrap_width(width.saturating_sub(4), centered, 96);
     // Summarize internal recovery directives only for display. The stored
     // message and the model's instructions must retain their full semantics.
+    let reload_summary: String;
     let content = if msg
         .content
         .starts_with("[auto] Your session was interrupted by a server reload")
@@ -114,7 +115,12 @@ fn render_single_line_system_notice(
                 .starts_with(prefix)
         })
     {
-        "Reload complete. Resuming your task."
+        reload_summary = reload_build_transition(&msg.content)
+            .map(|(before, after)| {
+                format!("Reload complete. Resuming your task. Build {before} → {after}")
+            })
+            .unwrap_or_else(|| "Reload complete. Resuming your task.".to_string());
+        reload_summary.as_str()
     } else if msg.content.starts_with("Reload complete - continuing") {
         "Reload complete - continuing."
     } else if msg.content.starts_with("📡 Network appears offline") {
@@ -4388,3 +4394,20 @@ mod tests;
 #[cfg(test)]
 #[path = "ui_messages/kv_cache_footer_tests.rs"]
 mod kv_cache_footer_tests;
+
+/// Extract the `Build: before → after` transition from a reload continuation
+/// directive so the collapsed notice can still show the version change.
+fn reload_build_transition(content: &str) -> Option<(&str, &str)> {
+    let line = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Build: "))?;
+    let (before, after) = line.split_once(" → ")?;
+    let after = after
+        .split(". ")
+        .next()
+        .unwrap_or(after)
+        .trim()
+        .trim_end_matches('.');
+    let before = before.trim();
+    (!before.is_empty() && !after.is_empty()).then_some((before, after))
+}

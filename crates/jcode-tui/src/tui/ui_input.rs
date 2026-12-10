@@ -682,7 +682,7 @@ pub(super) fn live_processing_status_line(
         "serverless_wait" => vec![
             Span::styled(spinner, Style::default().fg(ai_color())),
             Span::styled(
-                format!(" waiting for serverless reply… {elapsed} · no live token counts"),
+                format!(" waiting for serverless reply… {elapsed}"),
                 Style::default().fg(dim_color()),
             ),
         ],

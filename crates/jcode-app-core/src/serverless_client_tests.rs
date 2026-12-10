@@ -315,7 +315,9 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
 fn missing_vault_account_errors_trigger_reupload_only_for_that_failure() {
     let missing = anyhow::anyhow!("{MISSING_VAULT_ACCOUNT} Check that ...");
     assert!(is_missing_vault_account(&missing));
-    assert!(!is_missing_vault_account(&anyhow::anyhow!("turn failed (502): boom")));
+    assert!(!is_missing_vault_account(&anyhow::anyhow!(
+        "turn failed (502): boom"
+    )));
     assert!(!is_missing_vault_account(
         &anyhow::anyhow!("x").context("The selected serverless account is unavailable.")
     ));
