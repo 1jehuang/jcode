@@ -1,3 +1,8 @@
+
+//! Turn-envelope unwrapping behaviour shared by the event mapper and the
+//! daemon event reader.
+
+
 use super::*;
 use crate::protocol::TurnIdentity;
 
