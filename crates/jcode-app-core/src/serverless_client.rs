@@ -399,15 +399,40 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
-        let (reply, served_account) = send_turn_detailed(
+        let first = send_turn_detailed(
             &self.gateway_url,
             &sid,
             &grant,
             &selection.provider,
             &prompt,
-            Some(context),
+            Some(context.clone()),
         )
-        .await?;
+        .await;
+        let (reply, served_account) = match first {
+            // Another client of the same account replaced the tenant's vault
+            // snapshot. Re-upload this machine's current accounts once and retry,
+            // instead of asking the user to restart `jcode --serverless`.
+            Err(error) if is_missing_vault_account(&error) => {
+                crate::logging::warn(
+                    "serverless: selected account missing from vault; re-uploading local accounts",
+                );
+                reupload_local_vault(&self.gateway_url, &selection.provider)
+                    .await
+                    .map_err(|reupload| {
+                        error.context(format!("automatic vault re-upload failed: {reupload:#}"))
+                    })?;
+                send_turn_detailed(
+                    &self.gateway_url,
+                    &sid,
+                    &grant,
+                    &selection.provider,
+                    &prompt,
+                    Some(context),
+                )
+                .await?
+            }
+            other => other?,
+        };
         *self
             .served_account
             .lock()
@@ -1049,6 +1074,26 @@ fn bounded_plan_title(title: Option<&str>) -> Option<String> {
     (!title.is_empty()).then(|| title[..title.floor_char_boundary(256)].to_owned())
 }
 
+const MISSING_VAULT_ACCOUNT: &str = "The selected account is missing from the cloud vault.";
+
+fn is_missing_vault_account(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with(MISSING_VAULT_ACCOUNT)
+}
+
+/// Upload this machine's current signed-in accounts as the tenant's vault
+/// snapshot, the same exchange `jcode --serverless` performs at launch.
+async fn reupload_local_vault(gateway_url: &str, provider: &str) -> Result<()> {
+    let account_token = crate::subscription_catalog::configured_api_key()
+        .context("Local account sign-in required to re-upload credentials")?;
+    refresh_local_oauth_accounts().await;
+    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
+    anyhow::ensure!(!creds.is_empty(), "no signed-in local accounts to upload");
+    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
+    exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
+        .await?;
+    Ok(())
+}
+
 /// Like [`send_turn_with_context`], also returning the vault account key the
 /// gateway reports as having served the turn.
 async fn send_turn_detailed(
@@ -1140,7 +1185,7 @@ async fn send_turn_detailed(
         }
         if missing_account {
             anyhow::bail!(
-                "The selected account is missing from the cloud vault. Check that the intended account is signed in locally, then restart `jcode --serverless` to upload its credentials again. Switching models does not refresh the vault."
+                "{MISSING_VAULT_ACCOUNT} Check that the intended account is signed in locally (`/login`). Jcode re-uploads local credentials automatically once per failed turn."
             );
         }
         if let Some(notice) = notice {
