@@ -126,6 +126,10 @@ fn run_azure(base: String) -> Vec<Result<StreamEvent>> {
                 },
                 false,
                 reqwest::header::HeaderMap::new(),
+                std::sync::Arc::new(std::collections::BTreeMap::new()),
+                std::sync::Arc::new(std::sync::Mutex::new(
+                    jcode_base::provider_catalog::RandomHeaderRotation::default(),
+                )),
                 "azure-retry-test".into(),
                 serde_json::json!({"model":"deployment", "input":[], "stream":true}),
                 true,

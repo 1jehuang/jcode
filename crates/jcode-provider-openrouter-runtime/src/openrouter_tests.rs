@@ -1284,6 +1284,10 @@ pub(super) fn make_provider() -> OpenRouterProvider {
         provider_pin: Arc::new(Mutex::new(None)),
         endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
         http_header_overrides: HeaderMap::new(),
+        random_header_candidates: std::sync::Arc::new(std::collections::BTreeMap::new()),
+        random_header_rotation: std::sync::Arc::new(std::sync::Mutex::new(
+            jcode_base::provider_catalog::RandomHeaderRotation::default(),
+        )),
     }
 }
 
@@ -1326,6 +1330,10 @@ pub(super) fn make_custom_compatible_provider() -> OpenRouterProvider {
         provider_pin: Arc::new(Mutex::new(None)),
         endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
         http_header_overrides: HeaderMap::new(),
+        random_header_candidates: std::sync::Arc::new(std::collections::BTreeMap::new()),
+        random_header_rotation: std::sync::Arc::new(std::sync::Mutex::new(
+            jcode_base::provider_catalog::RandomHeaderRotation::default(),
+        )),
     }
 }
 
@@ -3414,6 +3422,10 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
             },
             false,
             HeaderMap::new(),
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            )),
             new_conversation_id(),
             request,
             false,

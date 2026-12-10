@@ -286,3 +286,285 @@ fn anthropic_bridge_removes_headers_env_when_no_overrides_apply() {
 
     crate::config::Config::invalidate_cache();
 }
+
+#[test]
+fn merged_random_header_candidates_apply_case_insensitive_precedence() {
+    let mut global = crate::config::ProviderConfig::default();
+    global.random_headers.insert(
+        "x-gateway-user-id".to_string(),
+        vec!["gw-a".to_string(), "gw-b".to_string()],
+    );
+    global
+        .random_headers
+        .insert("x-route".to_string(), vec!["openai".to_string()]);
+
+    let mut profile = crate::config::NamedProviderConfig::default();
+    profile.random_headers.insert(
+        "X-GATEWAY-USER-ID".to_string(),
+        vec!["gw-c".to_string(), "gw-d".to_string()],
+    );
+
+    let merged = merged_provider_random_header_candidates(&global, Some(&profile));
+    let gateway = merged
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-gateway-user-id"))
+        .map(|(_, values)| values.as_slice())
+        .expect("gateway entry");
+    assert_eq!(gateway, &["gw-c".to_string(), "gw-d".to_string()][..]);
+    let gateway_count = merged
+        .keys()
+        .filter(|name| name.eq_ignore_ascii_case("x-gateway-user-id"))
+        .count();
+    assert_eq!(gateway_count, 1);
+    assert_eq!(
+        merged.get("x-route").map(|values| values.as_slice()),
+        Some(&["openai".to_string()][..])
+    );
+
+    let merged = merged_provider_random_header_candidates(&global, None);
+    assert_eq!(
+        merged
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-a".to_string(), "gw-b".to_string()][..])
+    );
+}
+
+#[test]
+fn merged_random_header_candidates_drop_blank_names_and_empty_values() {
+    let mut global = crate::config::ProviderConfig::default();
+    global
+        .random_headers
+        .insert("  ".to_string(), vec!["x".to_string()]);
+    global.random_headers.insert(
+        "empty-list".to_string(),
+        vec!["  ".to_string(), String::new()],
+    );
+    global
+        .random_headers
+        .insert("ok".to_string(), vec![" keep ".to_string(), "".to_string()]);
+    let merged = merged_provider_random_header_candidates(&global, None);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        merged.get("ok").map(|values| values.as_slice()),
+        Some(&["keep".to_string()][..])
+    );
+}
+
+#[test]
+fn resolved_random_header_candidates_label_errors_by_source() {
+    let global = crate::config::ProviderConfig::default();
+    let mut profile = crate::config::NamedProviderConfig::default();
+    profile
+        .random_headers
+        .insert("bad header".to_string(), vec!["x".to_string()]);
+    let error = resolved_provider_random_header_candidates(&global, Some(&profile), "acme")
+        .expect_err("invalid name must error");
+    assert!(format!("{error:#}").contains("acme has invalid random header overrides"));
+
+    let mut profile = crate::config::NamedProviderConfig::default();
+    profile
+        .random_headers
+        .insert("x-ok".to_string(), vec!["bad\nvalue".to_string()]);
+    let error = resolved_provider_random_header_candidates(&global, Some(&profile), "[provider]")
+        .expect_err("invalid value must error");
+    assert!(format!("{error:#}").contains("[provider] has invalid random header overrides"));
+}
+
+#[test]
+fn effective_random_header_overrides_replace_static_entries() {
+    let mut static_overrides = reqwest::header::HeaderMap::new();
+    static_overrides.insert(
+        reqwest::header::HeaderName::from_static("x-tenant-id"),
+        reqwest::header::HeaderValue::from_static("static"),
+    );
+    static_overrides.insert(
+        reqwest::header::HeaderName::from_static("x-keep"),
+        reqwest::header::HeaderValue::from_static("kept"),
+    );
+    let mut candidates = std::collections::BTreeMap::new();
+    candidates.insert(
+        "x-tenant-id".to_string(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()],
+    );
+    let mut rotation = RandomHeaderRotation::new(1);
+    for _ in 0..60 {
+        let effective =
+            effective_provider_http_header_overrides(&static_overrides, &candidates, &mut rotation);
+        let value = effective.get("x-tenant-id").unwrap().to_str().unwrap();
+        assert!(value == "tenant-a" || value == "tenant-b");
+        assert_eq!(effective.get("x-keep").unwrap(), "kept");
+    }
+    assert!(rotation.current.is_some());
+}
+
+#[test]
+fn random_header_rotation_window_holds_and_re_picks() {
+    let static_overrides = reqwest::header::HeaderMap::new();
+    let mut candidates_map = std::collections::BTreeMap::new();
+    candidates_map.insert(
+        "x-tenant-id".to_string(),
+        vec![
+            "tenant-a".to_string(),
+            "tenant-b".to_string(),
+            "tenant-c".to_string(),
+            "tenant-d".to_string(),
+        ],
+    );
+    let mut rotation = RandomHeaderRotation::new(3);
+    let picks: Vec<String> = (0..30)
+        .map(|_| {
+            effective_provider_http_header_overrides(
+                &static_overrides,
+                &candidates_map,
+                &mut rotation,
+            )
+            .get("x-tenant-id")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+        })
+        .collect();
+    for block in picks.chunks(3) {
+        assert!(
+            block.windows(2).all(|pair| pair[0] == pair[1]),
+            "pick must hold within the window: {picks:?}"
+        );
+    }
+    assert!(
+        picks.iter().any(|value| *value != picks[0]),
+        "window boundary must re-pick: {picks:?}"
+    );
+
+    // 0 disables: effective overrides return the static map untouched.
+    let mut disabled = RandomHeaderRotation::new(0);
+    let effective =
+        effective_provider_http_header_overrides(&static_overrides, &candidates_map, &mut disabled);
+    assert!(effective.get("x-tenant-id").is_none());
+}
+
+#[test]
+fn effective_random_header_rotation_prefers_profile_when_set() {
+    let mut global = crate::config::ProviderConfig::default();
+    global.random_headers_rotation_requests = 2;
+    let mut profile = crate::config::NamedProviderConfig::default();
+    assert_eq!(
+        effective_random_headers_rotation_requests(&global, Some(&profile)),
+        2
+    );
+    profile.random_headers_rotation_requests = 5;
+    assert_eq!(
+        effective_random_headers_rotation_requests(&global, Some(&profile)),
+        5
+    );
+}
+
+#[test]
+fn anthropic_bridge_serializes_random_headers_and_rotation_env() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_RUNTIME_PROVIDER",
+    ]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config dir");
+    std::fs::write(
+        &config_path,
+        r#"
+        [provider]
+        random_headers_rotation_requests = 2
+
+        [provider.random_headers]
+        x-gateway-user-id = ["gw-a", "gw-b"]
+
+        [providers.corporate-claude]
+        type = "anthropic-compatible"
+        base_url = "https://gateway.example.com/anthropic/v1/"
+        auth = "bearer"
+        api_key_env = "CORPORATE_CLAUDE_TOKEN"
+        random_headers_rotation_requests = 10
+
+        [providers.corporate-claude.random_headers]
+        x-gateway-user-id = ["gw-c", "gw-d"]
+        "#,
+    )
+    .expect("write config");
+
+    apply_named_provider_profile_env("corporate-claude").expect("apply Anthropic profile");
+
+    let candidates: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(
+        &jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS").expect("random headers env"),
+    )
+    .expect("random headers JSON");
+    assert_eq!(
+        candidates
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-c".to_string(), "gw-d".to_string()][..])
+    );
+    assert_eq!(
+        jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION").as_deref(),
+        Ok("10")
+    );
+
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn anthropic_bridge_removes_random_headers_env_when_empty() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_HOME",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_RUNTIME_PROVIDER",
+    ]);
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config dir");
+    std::fs::write(
+        &config_path,
+        r#"
+        [providers.corporate-claude]
+        type = "anthropic-compatible"
+        base_url = "https://gateway.example.com/anthropic/v1/"
+        auth = "bearer"
+        api_key_env = "CORPORATE_CLAUDE_TOKEN"
+        "#,
+    )
+    .expect("write config");
+
+    crate::env::set_var("JCODE_ANTHROPIC_RANDOM_HEADERS", r#"{"stale":["yes"]}"#);
+    crate::env::set_var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "7");
+    apply_named_provider_profile_env("corporate-claude").expect("apply Anthropic profile");
+    assert!(jcode_env::var_os("JCODE_ANTHROPIC_RANDOM_HEADERS").is_none());
+    assert!(jcode_env::var_os("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION").is_none());
+
+    crate::config::Config::invalidate_cache();
+}

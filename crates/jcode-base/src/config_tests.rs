@@ -1819,3 +1819,54 @@ fn named_provider_user_agent_and_headers_parse_from_toml() {
         Some("profile")
     );
 }
+
+#[test]
+fn random_headers_and_rotation_parse_from_toml() {
+    let config: Config = toml::from_str(
+        r#"
+        [provider]
+        random_headers_rotation_requests = 2
+
+        [provider.random_headers]
+        x-gateway-user-id = ["gw-a", "gw-b"]
+
+        [providers.corp]
+        type = "openai-compatible"
+        base_url = "https://llm.corp.example/v1"
+        random_headers_rotation_requests = 5
+
+        [providers.corp.random_headers]
+        x-gateway-user-id = ["gw-c", "gw-d"]
+        x-route = ["r1", "r2"]
+        "#,
+    )
+    .expect("random_headers should parse");
+    assert_eq!(
+        config
+            .provider
+            .random_headers
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-a".to_string(), "gw-b".to_string()][..])
+    );
+    assert_eq!(config.provider.random_headers_rotation_requests, 2);
+    let profile = config.providers.get("corp").expect("profile should parse");
+    assert_eq!(
+        profile
+            .random_headers
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-c".to_string(), "gw-d".to_string()][..])
+    );
+    assert_eq!(profile.random_headers_rotation_requests, 5);
+}
+
+#[test]
+fn random_headers_default_empty_and_disabled() {
+    let config: Config = toml::from_str("[provider]\n").unwrap();
+    assert!(config.provider.random_headers.is_empty());
+    assert_eq!(config.provider.random_headers_rotation_requests, 0);
+    let profile = crate::config::NamedProviderConfig::default();
+    assert!(profile.random_headers.is_empty());
+    assert_eq!(profile.random_headers_rotation_requests, 0);
+}

@@ -62,6 +62,10 @@ pub(super) async fn run_stream_with_retries(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     http_header_overrides: HeaderMap,
+    random_header_candidates: std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    random_header_rotation: std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     conversation_id: String,
     request: Value,
     azure_responses: bool,
@@ -120,12 +124,24 @@ pub(super) async fn run_stream_with_retries(
             jcode_provider_core::fresh_transport_client()
         };
 
+        // Fresh pick per attempt so retries rotate values too; the guard is
+        // dropped before the awaited stream_response call.
+        let attempt_headers = {
+            let mut rotation = random_header_rotation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jcode_base::provider_catalog::effective_provider_http_header_overrides(
+                &http_header_overrides,
+                &random_header_candidates,
+                &mut rotation,
+            )
+        };
         match stream_response(
             attempt_client,
             api_base.clone(),
             auth.clone(),
             send_openrouter_headers,
-            http_header_overrides.clone(),
+            attempt_headers,
             &conversation_id,
             &request,
             azure_responses,
