@@ -916,6 +916,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         3,
         &|_| false,
         Some(("the bug", style)),
+        &[],
     );
     assert_eq!((cursor_line, cursor_col), (0, 3));
     let text = line_text(&lines[0]);
