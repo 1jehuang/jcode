@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_columns::closed_status_color;
 
 #[test]
 fn tenant_labels_use_email_and_never_fall_back_to_ids() {
@@ -110,6 +111,24 @@ fn session_status_colors_distinguish_live_closed_and_unconfirmed_offline() {
     snap.working_sessions = None;
     snap.active_turns = 1;
     check(&snap, "Connected", INPUT_TINT);
+}
+
+#[test]
+fn closed_sessions_turn_red_when_never_answered_or_failed() {
+    use jcode_serverless::gateway::SessionUsageSnapshot;
+    let row = |prompt: bool, tokens: Option<u64>| SessionUsageSnapshot {
+        last_prompt: prompt.then(|| "hi".into()),
+        tokens,
+        ..serde_json::from_value(serde_json::json!({
+            "tenant_id": "t", "session_id": "s", "provider": null,
+            "model": null, "tokens": null, "api_cost_usd": null
+        }))
+        .unwrap()
+    };
+    assert_eq!(closed_status_color(None), MUTED);
+    assert_eq!(closed_status_color(Some(&row(false, None))), MUTED);
+    assert_eq!(closed_status_color(Some(&row(true, Some(10)))), MUTED);
+    assert_eq!(closed_status_color(Some(&row(true, None))), BAD);
 }
 
 #[test]

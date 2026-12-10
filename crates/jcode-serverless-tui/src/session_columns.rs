@@ -15,6 +15,23 @@ pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     }
 }
 
+/// Closed sessions are gray when they ended normally, red when the last turn
+/// failed or prompts were accepted but no turn ever completed.
+pub(super) fn closed_status_color(
+    usage: Option<&jcode_serverless::gateway::SessionUsageSnapshot>,
+) -> ratatui::style::Color {
+    let Some(u) = usage else { return MUTED };
+    let never_answered = u.last_prompt.is_some()
+        && u.tokens.is_none()
+        && u.input_tokens.is_none()
+        && u.output_tokens.is_none();
+    if u.last_error.is_some() || never_answered {
+        BAD
+    } else {
+        MUTED
+    }
+}
+
 const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
 const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
@@ -596,7 +613,14 @@ pub(super) fn render_session_rows(
                 (idle::label(snap, tenant, session, now), WARN)
             }
             "live" => ("● Connected".into(), INPUT_TINT),
-            "closed" => (format!("Closed {age} ago"), MUTED),
+            "closed" => (
+                format!("Closed {age} ago"),
+                closed_status_color(
+                    snap.session_usage
+                        .iter()
+                        .find(|u| u.tenant_id == tenant && u.session_id == session),
+                ),
+            ),
             _ if width < 72 => ("Offline (?)".into(), BAD),
             _ => ("Offline · unknown".into(), BAD),
         };

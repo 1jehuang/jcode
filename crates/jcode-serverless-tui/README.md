@@ -20,7 +20,7 @@ The header's `Runtime` identifies the gateway answering the status request. The 
 
 The `EXEC ENV` column labels the last observed selected worker `[local]` when it belongs to the submitting client, or `[remote]` when it belongs to another environment. If locality is unknown, the dashboard shows just the worker name. `-` means no named worker was reported.
 
-Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray, and offline with unknown close time is red.
+Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray (red when its last turn failed or it accepted prompts but no turn ever completed), and offline with unknown close time is red.
 
 Dashboard colors: OpenAI, Anthropic, and Google routes are green, other login catalog providers are yellow, and custom endpoints are red. Hours left are red at or below 20%, yellow through 50%, and green above 50%. Free subscriptions are yellow, recognized paid tiers green, and other plan labels purple. The last prompt starts with its per-session submission number when known: `1>` through `9>` green, `10>` through `49>` yellow, and `50>` onward red. Older gateways still show the preview without a number. Missing values stay muted; prompt and error text remain readable without relying on color.
 
