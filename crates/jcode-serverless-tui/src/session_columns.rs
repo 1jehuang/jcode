@@ -169,9 +169,9 @@ impl Columns {
                 spans.push(bold(
                     prefix,
                     match n {
-                        0..=9 => GOOD,
+                        0..=9 => BAD,
                         10..=49 => WARN,
-                        _ => BAD,
+                        _ => GOOD,
                     },
                 ));
                 if remaining > 0 {
@@ -573,7 +573,7 @@ pub(super) fn render_session_rows(
             "RUNTIME/CLIENT",
             "TOKENS",
             "API EST $",
-            "PROVIDER/MODEL",
+            "MODEL/PROVIDER",
             "LAST PROMPT",
             "PLAN TITLE",
             if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
@@ -691,7 +691,7 @@ pub(super) fn render_session_rows(
                 .map(|t| t.provider.as_str())
         };
         let route = match (provider, usage.and_then(|u| u.model.as_deref())) {
-            (Some(p), Some(m)) => format!("{p}/{m}"),
+            (Some(p), Some(m)) => format!("{m}/{p}"),
             (Some(p), None) => p.into(),
             (None, Some(m)) => m.into(),
             _ => "-".into(),

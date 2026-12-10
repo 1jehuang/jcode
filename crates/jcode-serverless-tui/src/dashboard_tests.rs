@@ -235,10 +235,10 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     for value in [
         "TOKENS",
         "API EST $",
-        "PROVIDER/MODEL",
+        "MODEL/PROVIDER",
         "12K↑ 840↓",
         "$0.083",
-        "anthropic/son",
+        "sonnet/anth",
         "LAST PROMPT",
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
@@ -442,12 +442,12 @@ fn hours_and_subscription_colors_use_entitlement_values_before_clipping() {
 fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
     let mut snap = demo_snapshot();
     for (n, fg) in [
-        (1, GOOD),
-        (9, GOOD),
+        (1, BAD),
+        (9, BAD),
         (10, WARN),
         (49, WARN),
-        (50, BAD),
-        (999, BAD),
+        (50, GOOD),
+        (999, GOOD),
     ] {
         snap.session_usage[0].prompt_count = Some(n);
         let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
