@@ -308,7 +308,7 @@ impl UsageRecords {
             Ok(())
         };
         if let Err(e) = persist() {
-            eprintln!("gateway session usage write failed: {e:#}");
+            crate::gateway::oplog::log(format!("gateway session usage write failed: {e:#}"));
         }
         self.rows.insert(key, record);
     }

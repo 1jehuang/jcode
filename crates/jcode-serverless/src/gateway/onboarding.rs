@@ -175,7 +175,7 @@ fn update(tenant_dir: &Path, op: impl FnOnce(&mut Ledger, &SessionFiles)) -> Res
 
 fn log_err(result: Result<()>) {
     if let Err(error) = result {
-        eprintln!("gateway onboarding ledger write failed: {error:#}");
+        crate::gateway::oplog::log(format!("gateway onboarding ledger write failed: {error:#}"));
     }
 }
 

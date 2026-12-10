@@ -173,7 +173,7 @@ fn read_cpu_times() -> Option<(u64, u64)> {
     match read_cpu_times_result() {
         Ok(times) => Some(times),
         Err(error) => {
-            eprintln!("gateway CPU telemetry unavailable: {error:#}");
+            crate::gateway::oplog::log(format!("gateway CPU telemetry unavailable: {error:#}"));
             None
         }
     }
@@ -209,7 +209,7 @@ fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> Me
             let rss_kb: u64 = match rss.parse() {
                 Ok(value) => value,
                 Err(error) => {
-                    eprintln!("gateway invalid RSS sample for {comm}: {error}");
+                    crate::gateway::oplog::log(format!("gateway invalid RSS sample for {comm}: {error}"));
                     continue;
                 }
             };
@@ -362,12 +362,12 @@ impl GatewayMetrics {
         let mut rows: Vec<ClosedSessionSnapshot> =
             match std::fs::File::open(root.join("closed_sessions.json")) {
                 Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
-                    eprintln!("gateway closed session history unavailable: {error}");
+                    crate::gateway::oplog::log(format!("gateway closed session history unavailable: {error}"));
                     Vec::new()
                 }),
                 Err(error) => {
                     if error.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!("gateway closed session history unavailable: {error}");
+                        crate::gateway::oplog::log(format!("gateway closed session history unavailable: {error}"));
                     }
                     Vec::new()
                 }
@@ -409,7 +409,7 @@ impl GatewayMetrics {
         if before != self.closed_sessions.len()
             && let Err(error) = self.persist_closed()
         {
-            eprintln!("gateway closed session history write failed: {error:#}");
+            crate::gateway::oplog::log(format!("gateway closed session history write failed: {error:#}"));
         }
         self.total_worker_connections += 1;
         self.active_workers
@@ -446,7 +446,7 @@ impl GatewayMetrics {
             },
         );
         if let Err(error) = self.persist_closed() {
-            eprintln!("gateway closed session history write failed: {error:#}");
+            crate::gateway::oplog::log(format!("gateway closed session history write failed: {error:#}"));
         }
     }
 
@@ -488,7 +488,7 @@ impl GatewayMetrics {
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
-                eprintln!("gateway binary timestamp unavailable: {error:#}");
+                crate::gateway::oplog::log(format!("gateway binary timestamp unavailable: {error:#}"));
                 None
             }
         };
@@ -535,7 +535,7 @@ fn parse_meminfo_kb(value: &str, label: &str) -> u64 {
     match value.split_whitespace().next().unwrap_or("").parse() {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("gateway invalid {label} memory sample: {error}");
+            crate::gateway::oplog::log(format!("gateway invalid {label} memory sample: {error}"));
             0
         }
     }
@@ -610,7 +610,7 @@ pub(super) fn deployment_revision() -> String {
             format!("v{}", env!("CARGO_PKG_VERSION"))
         }
         Err(error) => {
-            eprintln!("gateway runtime version unavailable: {error}");
+            crate::gateway::oplog::log(format!("gateway runtime version unavailable: {error}"));
             format!("v{}", env!("CARGO_PKG_VERSION"))
         }
     }

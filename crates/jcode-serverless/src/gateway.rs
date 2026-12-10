@@ -25,6 +25,7 @@ pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
 mod metrics;
+pub mod oplog;
 mod onboarding;
 pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
 pub mod session_index;
@@ -472,7 +473,7 @@ impl ServerlessGateway {
                     let tid = match TenantId::remote(&cp.tenant_id) {
                         Ok(tid) => tid,
                         Err(error) => {
-                            eprintln!("gateway checkpoint tenant invalid: {error:#}");
+                            crate::gateway::oplog::log(format!("gateway checkpoint tenant invalid: {error:#}"));
                             continue;
                         }
                     };
@@ -485,7 +486,7 @@ impl ServerlessGateway {
                     ) {
                         Ok(ctx) => ctx,
                         Err(error) => {
-                            eprintln!("gateway checkpoint store unavailable: {error:#}");
+                            crate::gateway::oplog::log(format!("gateway checkpoint store unavailable: {error:#}"));
                             continue;
                         }
                     };
@@ -496,7 +497,7 @@ impl ServerlessGateway {
                             .unwrap_or_else(|e| e.into_inner())
                             .session_usage
                             .record(turn),
-                        Err(error) => eprintln!("gateway checkpoint recovery failed: {error:#}"),
+                        Err(error) => crate::gateway::oplog::log(format!("gateway checkpoint recovery failed: {error:#}")),
                     }
                 }
             });
@@ -519,7 +520,7 @@ impl ServerlessGateway {
                     )
                     .await
                     {
-                        eprintln!("gateway request failed: {error:#}");
+                        crate::gateway::oplog::log(format!("gateway request failed: {error:#}"));
                     }
                 });
             }
@@ -784,6 +785,30 @@ async fn handle_request(
                 .await
             }
         };
+    }
+
+    // Operator log tail, so production can be diagnosed without host access.
+    // Always requires a configured admin token.
+    if method == "GET" && (path == "/v1/admin/logs" || path.starts_with("/v1/admin/logs?")) {
+        let authorized = handlers.admin_token.as_ref().is_some_and(|expected| {
+            !expected.expose().is_empty()
+                && admin_token_hdr
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
+        });
+        if !authorized {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"admin token required",
+            )
+            .await;
+        }
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let (after, limit) = oplog::parse_query(query);
+        let json = serde_json::to_vec(&oplog::tail(after, limit))?;
+        return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
     if method == "GET" && path == "/v1/admin/status" {
@@ -1071,7 +1096,7 @@ async fn handle_request(
             if let Err(err) = std::fs::create_dir_all(&dir)
                 .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
             {
-                eprintln!("gateway could not persist account metadata: {err}");
+                crate::gateway::oplog::log(format!("gateway could not persist account metadata: {err}"));
             }
         }
         if let TenantId::Remote(ref id) = tenant_id {
@@ -1283,7 +1308,7 @@ async fn handle_request(
                 tokio::select! {
                     () = &mut attached => {},
                     result = idle.close_when_idle(socket) => {
-                        if let Err(error) = result { eprintln!("gateway idle shutdown: {error}"); }
+                        if let Err(error) = result { crate::gateway::oplog::log(format!("gateway idle shutdown: {error}")); }
                         attached.await;
                     }
                 }

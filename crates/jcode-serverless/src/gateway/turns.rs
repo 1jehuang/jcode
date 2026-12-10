@@ -388,7 +388,7 @@ pub(super) async fn handle_live_turn(
             respond(stream, "200 OK", "application/json", out.as_bytes()).await
         }
         Err((status, error)) => {
-            eprintln!("gateway turn failed ({status}): {error:#}");
+            crate::gateway::oplog::log(format!("gateway turn failed ({status}): {error:#}"));
             if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
                 let body = serde_json::to_vec(exhausted)?;
                 return errors

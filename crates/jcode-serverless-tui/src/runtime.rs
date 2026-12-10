@@ -25,6 +25,14 @@ pub(super) fn run() -> Result<()> {
         None => load_admin_token()?,
     };
 
+    if args.iter().any(|a| a == "--logs") {
+        return print_logs(
+            &gateway_url,
+            admin_token.as_deref(),
+            args.iter().any(|a| a == "--follow" || a == "-f"),
+        );
+    }
+
     let (snapshot, last_error) = if demo {
         (Some(demo_snapshot()), None)
     } else {
@@ -273,4 +281,28 @@ fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
         "--dump dimensions must be positive"
     );
     Ok(size)
+}
+
+/// `--logs [--follow]`: print the gateway's operator log via the admin API.
+fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Result<()> {
+    let mut after = 0;
+    loop {
+        let body = admin_get(
+            gateway_url,
+            admin_token,
+            &format!("/v1/admin/logs?after={after}&limit=2000"),
+            10,
+        )?;
+        for l in serde_json::from_slice::<Vec<jcode_serverless::gateway::oplog::LogLine>>(&body)? {
+            let at = chrono::DateTime::from_timestamp(l.at_unix_s as i64, 0)
+                .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S").to_string())
+                .unwrap_or_default();
+            println!("{at}  {}", l.line);
+            after = l.seq;
+        }
+        if !follow {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }

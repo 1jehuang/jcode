@@ -781,3 +781,32 @@ fn admin_session_path_rejects_traversal() {
         assert!(super::admin_session_path(root, bad).is_none(), "{bad}");
     }
 }
+
+#[tokio::test]
+async fn admin_logs_require_token_and_return_recent_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse().unwrap(),
+        dir.path().to_path_buf(),
+        "http://127.0.0.1:8787".to_string(),
+        TenantGrantSigner::new(SecretString::new("logs-key")),
+        GatewayHandlers {
+            admin_token: Some(SecretString::new("logs-admin")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    oplog::log("admin-logs-test marker sk-secret");
+    let denied = http_call(gw.addr(), "GET", "/v1/admin/logs", None, "").await;
+    assert!(denied.contains("403"), "{denied}");
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    let req = format!(
+        "GET /v1/admin/logs?limit=2000 HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: logs-admin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = String::new();
+    sock.read_to_string(&mut resp).await.unwrap();
+    assert!(resp.contains("200 OK") && resp.contains("admin-logs-test marker <redacted>"), "{resp}");
+    assert!(!resp.contains("sk-secret"));
+}

@@ -164,7 +164,7 @@ fn operator_limit(tenant: &str) -> u64 {
     // Reservations run every second: report a bad configuration once, not per slice.
     static WARNING: std::sync::Once = std::sync::Once::new();
     WARNING.call_once(|| {
-        eprintln!("Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance")
+        crate::gateway::oplog::log(format!("Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance"))
     });
     DEFAULT_LIMIT_MS
 }
@@ -327,7 +327,7 @@ impl Drop for Reservation {
                 Ok(())
             })
         }) {
-            eprintln!("usage reservation refund failed (prepaid usage retained): {error:#}");
+            crate::gateway::oplog::log(format!("usage reservation refund failed (prepaid usage retained): {error:#}"));
         }
     }
 }

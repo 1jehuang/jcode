@@ -31,7 +31,7 @@ fn sample_kib(label: &str, path: &Path) -> Option<u64> {
     match directory_kib(path) {
         Ok(size) => Some(size),
         Err(err) => {
-            eprintln!("gateway {label} disk usage unavailable: {err:#}");
+            crate::gateway::oplog::log(format!("gateway {label} disk usage unavailable: {err:#}"));
             None
         }
     }
@@ -72,7 +72,7 @@ impl DiskCache {
                     }));
                 }) {
                 Ok(_) => self.pending = Some(rx),
-                Err(err) => eprintln!("gateway disk sampler unavailable: {err}"),
+                Err(err) => crate::gateway::oplog::log(format!("gateway disk sampler unavailable: {err}")),
             }
         }
         self.sample.clone()
