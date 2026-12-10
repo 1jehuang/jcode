@@ -558,15 +558,8 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
-            // Registered unconditionally: outputs folded in an earlier turn
-            // or session cite ref ids, so the model needs the expand path even
-            // when `features.output_folding` is currently off.
-            Self::insert_tool_timed(
-                &mut m,
-                &mut timings,
-                "fold_expand",
-                fold_expand::FoldExpandTool::new,
-            );
+            // Unconditional: old folded outputs cite refs even when folding is now off.
+            fold_expand::register(&mut m, &mut timings);
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,

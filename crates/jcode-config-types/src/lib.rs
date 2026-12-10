@@ -1147,9 +1147,8 @@ pub struct FeatureConfig {
     /// expiry, harness prefix changes). First fills and missing telemetry are not
     /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
-    /// Fold large tool output before it enters session history (default:
-    /// false). Runs once at capture time, never rewrites history that was
-    /// already sent, so provider prompt caches stay valid.
+    /// Fold large tool output once at capture; sent history stays frozen, so
+    /// prompt caches stay valid (default: false).
     pub output_folding: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
