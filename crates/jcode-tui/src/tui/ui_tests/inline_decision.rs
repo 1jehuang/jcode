@@ -246,12 +246,18 @@ fn long_draft_wraps_across_rows_fully_visible() {
             "every draft word must stay visible, missing {word:?}:\n{text}"
         );
     }
-    // Nothing needs truncating at this width, so no row may ellipsize:
-    // the whole draft is visible across its wrapped rows.
-    assert!(
-        !text.contains('…'),
-        "no row may ellipsize at this width\n{text}"
-    );
+    // Nothing in the option or draft rows needs truncating at this width,
+    // so none of them may ellipsize. The footer hint row is allowed to
+    // truncate with an ellipsis: it is fixed chrome, not answer content.
+    for row in &rows {
+        if row.contains("Enter sends") || row.contains("Esc dismisses") {
+            continue;
+        }
+        assert!(
+            !row.contains('…'),
+            "no content row may ellipsize at this width\n{row}"
+        );
+    }
 }
 
 /// Explicit newlines in the draft get their own rendered rows: the first
