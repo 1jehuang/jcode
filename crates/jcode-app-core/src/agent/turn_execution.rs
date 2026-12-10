@@ -933,7 +933,8 @@ impl Agent {
         let mut text = format!("<system-reminder>\n{LATE_SKILL_ANNOUNCEMENT_MARKER} ");
         text.push_str(
             "They are not in the Available Skills list above but can be invoked with `/skillname` \
-             the same way:\n",
+             the same way, and the same auto-load rule applies: load a match with the \
+             `skill_manage` tool (action=\"load\") before improvising:\n",
         );
         for skill in &fresh {
             let description = skill

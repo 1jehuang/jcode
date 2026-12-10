@@ -72,7 +72,10 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> &str {
-        "Manage skills."
+        "Load and manage skills. Load a skill when its workflow matches the task: \
+         scan the Available Skills list in your instructions first and load matches \
+         yourself with action=\"load\" rather than waiting for the user to type /skillname \
+         or to ask for it. Actions: load, list, reload, reload_all, read."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -83,7 +86,7 @@ impl Tool for SkillTool {
                 "action": {
                     "type": "string",
                     "enum": ["load", "list", "reload", "reload_all", "read"],
-                    "description": "Action."
+                    "description": "Action. Use \"load\" to load a skill's full instructions when its description matches the task; \"list\" lists loaded and endorsed skills."
                 },
                 "name": {
                     "type": "string",
@@ -439,7 +442,31 @@ mod tests {
     #[test]
     fn test_tool_description() {
         let tool = create_test_tool();
-        assert!(tool.description().contains("skill"));
+        let description = tool.description();
+        assert!(description.contains("skill"));
+        // The model must be told to load a matching skill itself, not to wait
+        // for the user to type /skillname or ask for it.
+        assert!(
+            description.contains("do not wait") || description.contains("rather than"),
+            "{description}"
+        );
+        assert!(
+            description.contains("/skillname"),
+            "description should contrast proactive loading with the slash command: {description}"
+        );
+    }
+
+    #[test]
+    fn test_action_description_names_load_for_a_matching_task() {
+        let tool = create_test_tool();
+        let schema = tool.parameters_schema();
+        let action_description = schema["properties"]["action"]["description"]
+            .as_str()
+            .expect("action description");
+        assert!(
+            action_description.contains("load"),
+            "{action_description}"
+        );
     }
 
     #[test]

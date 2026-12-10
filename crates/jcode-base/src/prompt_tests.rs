@@ -96,6 +96,30 @@ fn skill_description_clipping_is_utf8_safe() {
 }
 
 #[test]
+fn available_skills_section_tells_the_model_to_load_matches_itself() {
+    let skills = vec![SkillInfo {
+        name: "pdf".to_string(),
+        description: "Read and edit PDFs".to_string(),
+    }];
+    let section = build_available_skills_section(&skills).expect("skills section");
+
+    // The section must direct the model to the tool call that loads a skill,
+    // not just to the user's slash command.
+    assert!(section.contains("skill_manage"), "{section}");
+    assert!(section.contains("action=\"load\""), "{section}");
+    // ...and must not require the user to name or approve the skill.
+    assert!(
+        section.contains("without asking permission") || section.contains("without the user having to name"),
+        "{section}"
+    );
+    // Both prompt builders surface the identical section.
+    let (full, _) = build_system_prompt_full(None, &skills, false, None, None);
+    let (split, _) = build_system_prompt_split(None, &skills, false, None, None);
+    assert!(full.contains(&section));
+    assert!(split.static_part.contains(&section));
+}
+
+#[test]
 fn full_and_split_prompt_builders_use_the_same_one_line_skill_descriptions() {
     let skills = vec![SkillInfo {
         name: "example".to_string(),

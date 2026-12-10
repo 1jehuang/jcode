@@ -198,7 +198,12 @@ fn build_available_skills_section(available_skills: &[SkillInfo]) -> Option<Stri
         return None;
     }
 
-    let mut section = "# Available Skills\n\nYou have access to the following skills that the user can invoke with `/skillname`:\n".to_string();
+    let mut section = "# Available Skills\n\n\
+You have skills installed. The user can invoke one with `/skillname`, but do not wait for that: \
+scan the descriptions below before starting a task and load any skill whose workflow matches \
+what the user asked for with the `skill_manage` tool (action=\"load\", name=\"<skill-name>\"). \
+Load it yourself, without asking permission first and without the user having to name it.\n"
+        .to_string();
     for skill in available_skills {
         section.push_str(&format!(
             "\n- `/{} ` - {}",
@@ -207,7 +212,9 @@ fn build_available_skills_section(available_skills: &[SkillInfo]) -> Option<Stri
         ));
     }
     section.push_str(
-        "\n\nWhen a user asks about available skills or capabilities, mention these skills.",
+        "\n\nLoad the matching skill first, then follow its instructions instead of improvising; \
+         name the skill you loaded. If none matches, work normally. When a user asks what you \
+         can do or which capabilities you have, also mention these skills.",
     );
     Some(section)
 }
