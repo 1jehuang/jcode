@@ -282,6 +282,10 @@ async fn decision_forwards_as_question_form_and_accept_maps_to_option() {
     );
     assert_eq!(choice_field["oneOf"][1]["const"], "No");
     assert!(choice_field["oneOf"][1].get("description").is_none());
+    // The custom-answer path: a schema-following client can select "Other"
+    // in the choice field and write the free-form text next to it.
+    assert_eq!(choice_field["oneOf"][2]["const"], "Other");
+    assert_eq!(choice_field["oneOf"][2]["title"], "Other");
     let custom_field = &schema["properties"]["question_0_custom"];
     assert_eq!(custom_field["type"], "string");
     assert_eq!(custom_field["title"], "Other");
@@ -333,6 +337,50 @@ async fn accept_custom_text_maps_to_free_form_answer() {
     let reply_id = elicitation["id"].clone();
     rig.client_says(&format!(
         r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"accept","content":{{"question_0":"Other","question_0_custom":"ship on Friday"}}}}}}"#
+    ))
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("decision forwarding timed out")
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn custom_text_wins_over_a_listed_choice() {
+    let mut rig = rig().await;
+    rig.initialize(json!({"clientCapabilities": {"elicitation": {"form": {}}} }))
+        .await;
+
+    // A client that fills both rows (e.g. prefill UIs) must deliver its
+    // written text, not the listed label it also left selected.
+    let (reader, writer) = spawn_asserting_daemon(
+        "dec-1",
+        DecisionChoice::Text {
+            text: "ship on Friday".into(),
+        },
+    );
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+
+    let runtime = rig.runtime.clone();
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                "tool-1".into(),
+                decision_options(),
+            )
+            .await
+    });
+
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    let reply_id = elicitation["id"].clone();
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{reply_id},"result":{{"action":"accept","content":{{"question_0":"Yes","question_0_custom":"ship on Friday"}}}}}}"#
     ))
     .await;
 

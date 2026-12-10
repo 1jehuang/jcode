@@ -65,13 +65,22 @@ impl JsonRpcMessage {
 
 /// Map a client's elicitation reply onto the daemon's decision choice.
 /// `question_0` selects an offered option; `question_0_custom` carries a
-/// free-form answer; anything else degrades to dismissed so the daemon's
-/// ask_user wait always completes.
+/// free-form answer and wins over the listed choice, so a client that
+/// fills both rows still delivers its written text; anything else
+/// degrades to dismissed so the daemon's ask_user wait always completes.
 fn choice_from_elicitation(
     result: &Value,
     options: &[crate::protocol::DecisionOption],
 ) -> crate::protocol::DecisionChoice {
     let content = result.get("content");
+    let custom = content
+        .and_then(|content| content.get("question_0_custom"))
+        .and_then(Value::as_str)
+        .filter(|custom| !custom.is_empty())
+        .map(str::to_string);
+    if let Some(custom) = custom {
+        return crate::protocol::DecisionChoice::Text { text: custom };
+    }
     let answer = content
         .and_then(|content| content.get("question_0"))
         .and_then(Value::as_str);
@@ -81,14 +90,6 @@ fn choice_from_elicitation(
         return crate::protocol::DecisionChoice::Option {
             index: index as u32 + 1,
         };
-    }
-    let custom = content
-        .and_then(|content| content.get("question_0_custom"))
-        .and_then(Value::as_str)
-        .filter(|custom| !custom.is_empty())
-        .map(str::to_string);
-    if let Some(custom) = custom {
-        return crate::protocol::DecisionChoice::Text { text: custom };
     }
     match answer {
         Some(answer) if !answer.is_empty() => crate::protocol::DecisionChoice::Text {
@@ -102,6 +103,32 @@ impl AcpRuntime {
     /// Whether the client advertised `clientCapabilities.elicitation.form`.
     pub(super) fn elicitation_form(&self) -> bool {
         self.elicitation_form.load(Ordering::SeqCst)
+    }
+
+    /// Forward a daemon decision to the client as its own task: the event
+    /// loop keeps reading daemon events (a decision timeout or turn end must
+    /// not wait on the client), and turn teardown cancels the pending
+    /// elicitation via `cancel_pending_requests`, which answers the daemon
+    /// decision as dismissed so the turn never hangs.
+    pub(super) fn spawn_decision_forwarding(
+        &self,
+        session: Arc<DaemonSession>,
+        request_id: String,
+        question: String,
+        tool_call_id: String,
+        options: Vec<crate::protocol::DecisionOption>,
+    ) {
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = runtime
+                .handle_decision_request(&session, request_id, question, tool_call_id, options)
+                .await
+            {
+                crate::logging::warn(&format!(
+                    "Decision forwarding to the ACP client failed: {err:#}"
+                ));
+            }
+        });
     }
 
     /// Forward an `ask_user` decision as an ACP `elicitation/create` form
@@ -129,7 +156,7 @@ impl AcpRuntime {
         // Paired question-tool form: a choice field and a sibling text field
         // whose name starts with the choice name, the pattern clients
         // recognize as their native question card with a free-form row.
-        let one_of: Vec<Value> = options
+        let mut one_of: Vec<Value> = options
             .iter()
             .map(|option| {
                 let mut entry = json!({
@@ -142,6 +169,13 @@ impl AcpRuntime {
                 entry
             })
             .collect();
+        // A spec-following client must be able to select a custom answer in
+        // `question_0`; the "Other" const is that path, paired with the
+        // `question_0_custom` free-form row below.
+        one_of.push(json!({
+            "const": "Other",
+            "title": "Other",
+        }));
         let params = json!({
             "sessionId": session.session_id,
             "toolCallId": tool_call_id,
