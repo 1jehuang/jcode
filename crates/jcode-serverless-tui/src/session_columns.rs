@@ -44,6 +44,8 @@ pub(super) fn closed_status_color(
 
 const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
 const COST_COLOR: ratatui::style::Color = WARN;
+/// Separates model and provider inside the shared route cell.
+const ROUTE_SEP: char = '\u{1f}';
 
 struct Columns([usize; 15]);
 
@@ -75,11 +77,11 @@ impl Columns {
         };
         let free = free.saturating_sub(error + usize::from(error > 0));
         let route = if width >= 110 && free >= 23 {
-            free.div_ceil(2).max(14)
+            (free * 2 / 3).max(14)
         } else {
             free.div_ceil(2)
         }
-        .min(38);
+        .min(44);
         Self([
             status,
             email,
@@ -184,6 +186,38 @@ impl Columns {
                     spans.push(s(" ", MUTED));
                     spans.push(s(preview, INK));
                     spans.push(s(" ".repeat(pad), MUTED));
+                }
+                continue;
+            }
+            // Model and provider share one slot as two sub-columns (model gets 3/5).
+            if i == 5
+                && let Some((model, provider)) = value.split_once(ROUTE_SEP)
+            {
+                // Providers are short names; models get everything else.
+                let provider_w = (size.saturating_sub(1) / 2).min(10);
+                let model_w = size.saturating_sub(provider_w + 1);
+                for (j, (text, w)) in [(model, model_w), (provider, provider_w)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if j == 1 {
+                        if w == 0 {
+                            break;
+                        }
+                        spans.push(s(" ", MUTED));
+                    }
+                    let text = clip_str(text, w);
+                    let pad = w.saturating_sub(text.width());
+                    let fg = match (heading, j) {
+                        (true, _) => HEADER,
+                        _ if text == "-" => MUTED,
+                        (false, 0) => INK,
+                        _ => route_color,
+                    };
+                    spans.push(if heading { bold(text, fg) } else { s(text, fg) });
+                    if pad != 0 {
+                        spans.push(s(" ".repeat(pad), MUTED));
+                    }
                 }
                 continue;
             }
@@ -618,7 +652,7 @@ pub(super) fn render_session_rows(
             "RUNTIME/CLIENT",
             "TOKENS",
             "API EST $",
-            "MODEL/PROVIDER",
+            "MODEL\u{1f}PROVIDER",
             "LAST PROMPT",
             "PLAN TITLE",
             if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
@@ -722,10 +756,10 @@ pub(super) fn render_session_rows(
                 .map(|t| t.provider.as_str())
         };
         let route = match (provider, usage.and_then(|u| u.model.as_deref())) {
-            (Some(p), Some(m)) => format!("{m}/{p}"),
-            (Some(p), None) => p.into(),
-            (None, Some(m)) => m.into(),
-            _ => "-".into(),
+            (Some(p), Some(m)) => format!("{m}{ROUTE_SEP}{p}"),
+            (Some(p), None) => format!("-{ROUTE_SEP}{p}"),
+            (None, Some(m)) => format!("{m}{ROUTE_SEP}-"),
+            _ => format!("-{ROUTE_SEP}-"),
         };
         let tokens = token_pair(
             usage.and_then(|u| u.input_tokens),

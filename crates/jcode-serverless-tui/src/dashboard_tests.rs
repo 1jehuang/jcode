@@ -237,11 +237,12 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     for value in [
         "TOKENS",
         "API EST $",
-        "MODEL/PROVIDER",
+        "MODEL",
+        "PROVIDER",
         "12K↑ 840↓",
         "$0.083",
-        "sonnet/anth",
-        "LAST PROMPT",
+        "sonnet",
+        "LAST PRO",
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
         "PLAN TITLE",
@@ -249,7 +250,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
-        "3> Run the",
+        "3> Run t",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
