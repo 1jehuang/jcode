@@ -35,6 +35,7 @@ pub(super) fn run() -> Result<()> {
     };
 
     let state = DashboardState {
+        notice: None,
         gateway_url: gateway_url.clone(),
         demo,
         snapshot,
@@ -140,9 +141,43 @@ pub(super) fn run() -> Result<()> {
         if event::poll(Duration::from_millis(150))?
             && let Event::Key(k) = event::read()?
             && k.kind == KeyEventKind::Press
-            && !view.on_key(k.code, k.modifiers, &mut do_refresh)
         {
-            break;
+            dashboard_lock(&shared).notice = None;
+            if k.code == KeyCode::Enter
+                && view.focus == Panel::Workers
+                && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5)
+            {
+                let target = snap.snapshot.as_ref().and_then(|s| {
+                    session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
+                        .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
+                });
+                if let Some((email, tenant, session)) = target {
+                    let result =
+                        transcript::fetch(&gateway_url, admin_token.as_deref(), &tenant, &session)
+                            .and_then(|saved| {
+                                transcript::to_session(
+                                    &saved,
+                                    &session,
+                                    &format!("{email} · {session}"),
+                                )
+                            })
+                            .and_then(|file| {
+                                terminal_mode.restore()?;
+                                let shown = transcript::replay(&file, &session);
+                                enable_raw_mode()?;
+                                terminal_mode.0 = true;
+                                execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+                                terminal.clear()?;
+                                shown
+                            });
+                    if let Err(error) = result {
+                        dashboard_lock(&shared).notice =
+                            Some(format!("View session {session}: {error:#}"));
+                    }
+                }
+            } else if !view.on_key(k.code, k.modifiers, &mut do_refresh) {
+                break;
+            }
         }
         if do_refresh {
             refresh_tx.send(()).context("dashboard poller stopped")?;
@@ -204,6 +239,7 @@ mod tests {
     #[test]
     fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
         let shared = Mutex::new(DashboardState {
+            notice: None,
             gateway_url: "http://unused".into(),
             demo: true,
             snapshot: Some(demo_snapshot()),

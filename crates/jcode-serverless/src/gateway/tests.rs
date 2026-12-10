@@ -761,3 +761,23 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         "{resp}"
     );
 }
+
+#[test]
+fn admin_session_path_rejects_traversal() {
+    let root = std::path::Path::new("/srv");
+    assert_eq!(
+        super::admin_session_path(root, "t-1/session_a_1").unwrap(),
+        root.join("tenants/t-1/sessions/session_a_1.json")
+    );
+    for bad in [
+        "t/../x",
+        "../t/s",
+        "t/s/extra",
+        "t/",
+        "/s",
+        "t/s.json",
+        "t%2F/s",
+    ] {
+        assert!(super::admin_session_path(root, bad).is_none(), "{bad}");
+    }
+}

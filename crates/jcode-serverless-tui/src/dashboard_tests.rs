@@ -45,6 +45,7 @@ fn all_tenant_tables_render_email_instead_of_opaque_ids() {
         providers: vec!["anthropic".into()],
     }];
     let mut state = DashboardState {
+        notice: None,
         snapshot: Some(snapshot),
         gateway_url: "demo".into(),
         demo: true,
@@ -200,6 +201,7 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
 #[test]
 fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let state = DashboardState {
+        notice: None,
         gateway_url: "http://ec2-serverless.internal:8788".to_string(),
         demo: true,
         snapshot: Some(demo_snapshot()),

@@ -11,6 +11,7 @@ mod onboarding;
 use onboarding::onboarding_lines;
 mod runtime;
 mod session_columns;
+mod transcript;
 #[cfg(test)]
 use session_columns::session_lines;
 mod widgets;
@@ -43,7 +44,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · e environments · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -287,6 +288,8 @@ pub struct DashboardState {
     billing: billing::Report,
     pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
+    /// One-shot message (e.g. a failed session view), cleared on the next key.
+    pub notice: Option<String>,
     pub last_fetch_unix_s: u64,
     pub poll_count: u64,
 }
@@ -510,10 +513,26 @@ pub fn load_admin_token() -> Result<Option<String>> {
 }
 
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
+    let body = admin_get(gateway_url, admin_token, "/v1/admin/status", 2)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// GET an admin endpoint over https (via curl) or plain http (local gateway).
+pub fn admin_get(
+    gateway_url: &str,
+    admin_token: Option<&str>,
+    path: &str,
+    timeout_s: u64,
+) -> Result<Vec<u8>> {
     if gateway_url.starts_with("https://") {
-        let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
+        let url = format!("{}{path}", gateway_url.trim_end_matches('/'));
         let mut cmd = jcode_env::command("curl");
-        cmd.args(["-skfS", "--max-time", "2"]);
+        cmd.args([
+            "-sksS",
+            "--fail-with-body",
+            "--max-time",
+            &timeout_s.to_string(),
+        ]);
         if let Some(tok) = admin_token {
             cmd.args([
                 "-H",
@@ -523,7 +542,10 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
         cmd.arg(&url);
         let out = cmd.output()?;
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let mut err = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if err.is_empty() {
+                err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            }
             anyhow::bail!(
                 "{}",
                 if err.is_empty() {
@@ -533,7 +555,7 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
                 }
             );
         }
-        return Ok(serde_json::from_slice(&out.stdout)?);
+        return Ok(out.stdout);
     }
 
     let addr = gateway_url
@@ -541,9 +563,9 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
         .unwrap_or(gateway_url)
         .trim_end_matches('/');
     let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut req = format!("GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\n");
+    stream.set_read_timeout(Some(Duration::from_secs(timeout_s)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(timeout_s)))?;
+    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
     if let Some(tok) = admin_token {
         req.push_str(&format!(
             "{}: {tok}\r\n",
@@ -553,18 +575,20 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
     req.push_str("Connection: close\r\n\r\n");
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
-    let (head, body) = raw
-        .split_once("\r\n\r\n")
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let body = raw[split + 4..].to_vec();
     if !head.starts_with("HTTP/1.1 200") {
-        anyhow::bail!(
-            "gateway returned {}",
-            head.lines().next().unwrap_or("error")
-        );
+        let status = head.lines().next().unwrap_or("error");
+        let detail = String::from_utf8_lossy(&body);
+        anyhow::bail!("gateway returned {status} {}", detail.trim());
     }
-    Ok(serde_json::from_str(body)?)
+    Ok(body)
 }
 
 fn panel_block(panel: Panel, view: &View) -> Block<'static> {
@@ -639,7 +663,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     }
 
     let mut row2: Spans = Vec::new();
-    if let Some(snap) = &state.snapshot {
+    if let Some(note) = &state.notice {
+        row2.push(s(note.clone(), WARN));
+    } else if let Some(snap) = &state.snapshot {
         let ok_pct = if snap.total_turns == 0 {
             100
         } else {

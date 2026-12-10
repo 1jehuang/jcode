@@ -52,6 +52,24 @@ const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
 
+/// Resolves `<tenant>/<session>` to a saved gateway session file, rejecting traversal.
+fn admin_session_path(storage_root: &std::path::Path, rest: &str) -> Option<std::path::PathBuf> {
+    let (tenant, session) = rest.split_once('/')?;
+    let ok = |v: &str| {
+        !v.is_empty()
+            && v.len() <= 128
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    (ok(tenant) && ok(session)).then(|| {
+        storage_root
+            .join("tenants")
+            .join(tenant)
+            .join("sessions")
+            .join(format!("{session}.json"))
+    })
+}
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -687,6 +705,48 @@ async fn handle_request(
         })
         .to_string();
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
+    }
+
+    // Operator transcript viewer. Unlike status, this always requires a configured token.
+    if method == "GET"
+        && let Some(rest) = path.strip_prefix("/v1/admin/session/")
+    {
+        let authorized = handlers.admin_token.as_ref().is_some_and(|expected| {
+            !expected.expose().is_empty()
+                && admin_token_hdr
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
+        });
+        if !authorized {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"admin token required",
+            )
+            .await;
+        }
+        let Some(file) = admin_session_path(&storage_root, rest) else {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"bad session path",
+            )
+            .await;
+        };
+        return match tokio::fs::read(&file).await {
+            Ok(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
+            Err(_) => {
+                respond(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain",
+                    b"no saved transcript",
+                )
+                .await
+            }
+        };
     }
 
     if method == "GET" && path == "/v1/admin/status" {

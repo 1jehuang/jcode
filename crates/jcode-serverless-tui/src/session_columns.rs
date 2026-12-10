@@ -421,7 +421,11 @@ pub(super) fn token_volume_color(text: &str, steps: [u64; 2]) -> ratatui::style:
 
 /// Cost cells follow the same convention as tokens: more usage is greener.
 pub(super) fn cost_volume_color(text: &str) -> ratatui::style::Color {
-    match text.trim_start_matches('<').trim_start_matches('$').parse::<f64>() {
+    match text
+        .trim_start_matches('<')
+        .trim_start_matches('$')
+        .parse::<f64>()
+    {
         Ok(n) if n < 0.10 => BAD,
         Ok(n) if n < 1.0 => WARN,
         Ok(_) => GOOD,
@@ -550,6 +554,47 @@ pub(super) fn account_lines(
     )
 }
 
+type SessionKey<'a> = (&'a str, &'a str);
+
+/// Row order shared by rendering and Enter: live sessions, then most recently closed.
+fn session_order(
+    snap: &GatewayStatusSnapshot,
+) -> (
+    std::collections::BTreeSet<SessionKey<'_>>,
+    Vec<(SessionKey<'_>, Option<u64>)>,
+) {
+    let live = live_sessions(snap);
+    // Old gateways only report recent turns. They establish session identity, not time of closure.
+    let mut offline = std::collections::BTreeMap::new();
+    for t in &snap.recent_turns {
+        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
+    }
+    for c in &snap.closed_sessions {
+        offline.insert(
+            (c.tenant_id.as_str(), c.session_id.as_str()),
+            c.closed_at_unix_s,
+        );
+    }
+    offline.retain(|key, _| !live.contains(key));
+    let mut offline: Vec<_> = offline.into_iter().collect();
+    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
+    (live, offline)
+}
+
+/// `(tenant, session)` of the row under `cursor` on the session pages.
+pub(super) fn selected_session(
+    snap: &GatewayStatusSnapshot,
+    cursor: usize,
+) -> Option<(String, String)> {
+    let (live, offline) = session_order(snap);
+    let count = live.len() + offline.len();
+    let (t, s) = live
+        .into_iter()
+        .chain(offline.into_iter().map(|(key, _)| key))
+        .nth(cursor.min(count.checked_sub(1)?))?;
+    Some((t.to_owned(), s.to_owned()))
+}
+
 pub(super) fn render_session_rows(
     snap: &GatewayStatusSnapshot,
     width: usize,
@@ -592,21 +637,7 @@ pub(super) fn render_session_rows(
         None,
         [MUTED; 2],
     )];
-    let live = live_sessions(snap);
-    // Old gateways only report recent turns. They establish session identity, not time of closure.
-    let mut offline = std::collections::BTreeMap::new();
-    for t in &snap.recent_turns {
-        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
-    }
-    for c in &snap.closed_sessions {
-        offline.insert(
-            (c.tenant_id.as_str(), c.session_id.as_str()),
-            c.closed_at_unix_s,
-        );
-    }
-    offline.retain(|key, _| !live.contains(key));
-    let mut offline: Vec<_> = offline.into_iter().collect();
-    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
+    let (live, offline) = session_order(snap);
     let count = live.len() + offline.len();
     if count == 0 {
         lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
