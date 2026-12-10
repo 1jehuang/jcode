@@ -1418,8 +1418,8 @@ fn gateway_provider_if_requested(
         && model != gateway.model()
     {
         gateway.set_model(model).with_context(|| format!(
-                "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
-            ))?;
+            "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
+        ))?;
     }
     Ok(Some(gateway))
 }

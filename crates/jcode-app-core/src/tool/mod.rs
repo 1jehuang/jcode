@@ -1482,6 +1482,19 @@ impl Registry {
     }
 }
 
+/// The shared MCP toggle flow (jcode-base `mcp_toggle`) talks to the registry
+/// through this trait so the toggle logic stays crate-independent.
+#[async_trait::async_trait]
+impl crate::mcp::mcp_toggle::ToolRegistrar for Registry {
+    async fn register_tool(&self, name: String, tool: Arc<dyn Tool>) {
+        self.register(name, tool).await;
+    }
+
+    async fn unregister_tools_for(&self, server_name: &str) {
+        self.unregister_mcp_server(server_name).await;
+    }
+}
+
 #[cfg(test)]
 #[path = "registry_mcp_allow_list_tests.rs"]
 mod mcp_allow_list_tests;

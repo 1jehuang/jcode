@@ -494,6 +494,30 @@ fn test_load_project_locals_merge_order() {
 }
 
 #[test]
+fn merge_keeps_config_flag_precedence_over_earlier_sources() {
+    // A higher-precedence file's explicit enabled/disabled flag must win
+    // over an earlier source's explicit flag; only saved /mcp toggles
+    // (global ~/.jcode/mcp.json, loaded first) are exempt. (4837151040)
+    let mut merged = McpConfig::default();
+    let mut project = McpServerConfig::default();
+    project.command = "project-bin".to_string();
+    project.enabled = Some(true);
+    merged.servers.insert("shared-name".to_string(), project);
+
+    let mut higher = McpServerConfig::default();
+    higher.command = "higher-bin".to_string();
+    higher.enabled = Some(false);
+    let mut incoming = std::collections::HashMap::new();
+    incoming.insert("shared-name".to_string(), higher);
+
+    McpConfig::merge_servers_preferring_runnable(&mut merged.servers, incoming);
+    assert!(
+        !merged.servers.get("shared-name").unwrap().is_enabled(),
+        "the higher-precedence disable must not be overridden by the earlier source's flag"
+    );
+}
+
+#[test]
 fn test_server_enabled_defaults_true() {
     // Existing configs without the flag keep current behavior (issue #436).
     let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
@@ -538,6 +562,49 @@ fn test_disabled_server_survives_save_roundtrip() {
     config.save_to_file(&path).unwrap();
     let reloaded = McpConfig::load_from_file(&path).unwrap();
     assert!(!reloaded.servers.get("off").unwrap().is_enabled());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_to_file_creates_fresh_file_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_to_file_preserves_existing_owner_only_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    std::fs::write(&path, json).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_to_file_preserves_existing_group_readable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let json = r#"{"servers":{"srv":{"command":"bin"}}}"#;
+    let config: McpConfig = serde_json::from_str(json).unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("mcp.json");
+    std::fs::write(&path, json).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    config.save_to_file(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
 }
 
 #[test]

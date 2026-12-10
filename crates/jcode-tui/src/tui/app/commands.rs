@@ -2,6 +2,10 @@
 mod git_status;
 use git_status::{build_git_status_message_for_dir, git_command_repo_dir};
 
+#[path = "commands_mcp_toggle.rs"]
+mod mcp_toggle;
+pub(super) use mcp_toggle::toggle_mcp_server_from_tui;
+
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
@@ -3507,6 +3511,105 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     false
+}
+
+pub(super) fn handle_mcp_command(app: &mut App, trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("/mcp") else {
+        return false;
+    };
+
+    if !rest.is_empty()
+        && !rest
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(false)
+    {
+        return false;
+    }
+
+    // The cached config snapshot comes from startup; a user may have edited
+    // mcp.json (or been told to add a server) while the TUI is open. Reload
+    // it here so /mcp status lists and /mcp enable|disable accept servers
+    // added since startup. Autocomplete still uses the same cache, which is
+    // refreshed here too (and after toggles), so it catches up as well.
+    // Kept on the /mcp path only: a single file read on an explicit command
+    // is cheap, while keypress paths stay cache-only. (Greptile 4307539757)
+    app.mcp_config = crate::mcp::McpConfig::load_for_dir(
+        app.session.working_dir.as_deref().map(std::path::Path::new),
+    );
+    app.command_suggestions_cache.replace(None);
+
+    let args = rest.trim();
+    if args.is_empty() || args == "status" {
+        // Connected-state counts come from the same cache the toggle path
+        // refreshes via `McpToggleCompleted`; without a refresh here a
+        // connection that finished after startup (or a completed toggle)
+        // would keep showing stale "not connected" status. (Greptile 4307823427)
+        app.refresh_mcp_server_names_blocking();
+        app.push_display_message(DisplayMessage::system(format_mcp_status(app)));
+        return true;
+    }
+
+    // Split off the action word only; the remainder is the server name taken
+    // verbatim (barring outer trim). MCP server names are arbitrary JSON keys,
+    // so collapsing tabs or runs of spaces like `split_whitespace().join(" ")`
+    // did would make `/mcp enable` unable to reach a configured name that
+    // contains them. (Greptile 4307823427)
+    let mut words = args.splitn(2, char::is_whitespace);
+    let Some(action) = words.next() else {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp status, /mcp enable <server>, /mcp disable <server>".to_string(),
+        ));
+        return true;
+    };
+    let server_name = words.next().unwrap_or("").trim();
+    if server_name.is_empty() {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp enable <server> or /mcp disable <server>".to_string(),
+        ));
+        return true;
+    }
+
+    match action {
+        "enable" => toggle_mcp_server_from_tui(app, server_name, true),
+        "disable" => toggle_mcp_server_from_tui(app, server_name, false),
+        _ => app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp status, /mcp enable <server>, /mcp disable <server>".to_string(),
+        )),
+    }
+    true
+}
+
+fn format_mcp_status(app: &App) -> String {
+    if app.mcp_config.servers.is_empty() {
+        return "MCP servers: none configured. Add servers to ~/.jcode/mcp.json.".to_string();
+    }
+
+    let mut connected: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (name, count) in &app.mcp_server_names {
+        connected.insert(name.as_str(), *count);
+    }
+
+    let mut servers: Vec<_> = app.mcp_config.servers.iter().collect();
+    servers.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut lines = Vec::with_capacity(servers.len() + 2);
+    lines.push("MCP servers:".to_string());
+    for (name, config) in servers {
+        let enabled = if config.is_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let connected_label = match connected.get(name.as_str()) {
+            Some(count) => format!("connected, {count} tool(s)"),
+            None => "not connected".to_string(),
+        };
+        lines.push(format!("• {name}: {enabled}, {connected_label}"));
+    }
+    lines.push("Use /mcp enable <server> or /mcp disable <server>.".to_string());
+    lines.join("\n")
 }
 
 pub(super) fn handle_usage_command(app: &mut App, trimmed: &str) -> bool {

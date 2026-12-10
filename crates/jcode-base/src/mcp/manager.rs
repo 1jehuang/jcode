@@ -417,6 +417,50 @@ impl McpManager {
         None
     }
 
+    /// Sync snapshot of connected server names and their tools, for callers
+    /// that cannot await (e.g. a TUI bus event handler). Uses `try_read` on
+    /// both inner maps so it is safe from inside an async runtime worker
+    /// (tokio's `blocking_read` panics there); when a map is momentarily
+    /// contended the snapshot simply omits it, and the next refresh catches
+    /// the state up. (Greptile 4817607161)
+    pub fn snapshot_connected_state(&self) -> (Vec<String>, Vec<(String, McpToolDef)>) {
+        let Ok(pool_handles) = self.pool_handles.try_read() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(owned_clients) = self.owned_clients.try_read() else {
+            return (Vec::new(), Vec::new());
+        };
+
+        // A stored entry can outlive its process exit; report only live
+        // connections, matching `connected_servers`. (4837673208)
+        let servers: Vec<String> = pool_handles
+            .iter()
+            .filter(|(_, handle)| !handle.is_closed())
+            .map(|(name, _)| name.clone())
+            .chain(
+                owned_clients
+                    .iter()
+                    .filter(|(_, client)| !client.handle().is_closed())
+                    .map(|(name, _)| name.clone()),
+            )
+            .collect();
+        let mut tools = Vec::new();
+        for (server_name, handle) in pool_handles.iter().filter(|(_, h)| !h.is_closed()) {
+            for tool in handle.tools() {
+                tools.push((server_name.clone(), tool));
+            }
+        }
+        for (server_name, client) in owned_clients
+            .iter()
+            .filter(|(_, c)| !c.handle().is_closed())
+        {
+            for tool in client.tools() {
+                tools.push((server_name.clone(), tool));
+            }
+        }
+        (servers, tools)
+    }
+
     /// Get all available tools from all connected servers
     pub async fn all_tools(&self) -> Vec<(String, McpToolDef)> {
         let mut tools = Vec::new();
@@ -475,6 +519,19 @@ impl McpManager {
             .into_iter()
             .map(|((server, _), tool)| (server, tool))
             .collect()
+    }
+
+    /// Get available tools from one connected server.
+    pub async fn tools_for_server(&self, server_name: &str) -> Vec<McpToolDef> {
+        if let Some(handle) = self.pool_handles.read().await.get(server_name) {
+            return handle.tools();
+        }
+
+        if let Some(client) = self.owned_clients.read().await.get(server_name) {
+            return client.tools();
+        }
+
+        Vec::new()
     }
 
     /// Call a tool on a specific server.
@@ -590,6 +647,14 @@ impl McpManager {
 
         // Reconnect everything
         self.connect_all().await
+    }
+
+    /// Reload only the in-memory config from disk without disconnecting
+    /// or reconnecting any servers. Use after a config file change (e.g.
+    /// enabling/disabling a server via the management tool) so the cached
+    /// config stays consistent with what was written.
+    pub fn reload_config(&mut self) {
+        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
     }
 
     /// Get config
@@ -931,5 +996,60 @@ done
         let starts = std::fs::read_to_string(&count).expect("read start count");
         assert_eq!(starts.lines().count(), 1, "server starts: {starts:?}");
         manager.disconnect_all().await;
+    }
+
+    /// `reload_config` re-reads the on-disk MCP config and replaces the
+    /// in-memory copy, so an edit made after construction becomes visible
+    /// without a reconnect. Mirrors the `issue_790` hermetic setup: an empty
+    /// `JCODE_HOME` plus a project-local `.mcp.json` so only the file under
+    /// test contributes to the loaded config.
+    #[test]
+    fn reload_config_refreshes_in_memory_config_from_disk() {
+        let _guard = crate::storage::lock_test_env();
+        let original_cwd = std::env::current_dir().expect("current cwd");
+        let previous_home = std::env::var_os("JCODE_HOME");
+        let home = tempfile::tempdir().expect("home tempdir");
+        let project = tempfile::tempdir().expect("project tempdir");
+        // Isolate global config: empty JCODE_HOME so only the project-local
+        // file we write below contributes to the loaded config.
+        crate::env::set_var("JCODE_HOME", home.path());
+
+        std::fs::write(
+            project.path().join(".mcp.json"),
+            r#"{"mcpServers":{"rlcfg_before":{"command":"before-bin"}}}"#,
+        )
+        .expect("write initial project config");
+
+        std::env::set_current_dir(project.path()).expect("set project cwd");
+        let mut manager = McpManager::new();
+        assert!(
+            manager.config().servers.contains_key("rlcfg_before"),
+            "initial config should reflect the on-disk project config"
+        );
+
+        // Rewrite the project-local config on disk (different server).
+        std::fs::write(
+            project.path().join(".mcp.json"),
+            r#"{"mcpServers":{"rlcfg_after":{"command":"after-bin"}}}"#,
+        )
+        .expect("write updated project config");
+
+        manager.reload_config();
+
+        std::env::set_current_dir(original_cwd).expect("restore cwd");
+        if let Some(previous_home) = previous_home {
+            crate::env::set_var("JCODE_HOME", previous_home);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+
+        assert!(
+            !manager.config().servers.contains_key("rlcfg_before"),
+            "stale server should be gone after reload_config"
+        );
+        assert!(
+            manager.config().servers.contains_key("rlcfg_after"),
+            "new server should appear after reload_config"
+        );
     }
 }
