@@ -29,7 +29,7 @@ use crate::tui::detect_kv_cache_problem;
 use crate::tui::info_widget::occasional_status_tip;
 use crate::tui::layout_utils;
 use crate::tui::session_facts;
-use jcode_tui_style::theme::{input_cell_style, input_text_style};
+use jcode_tui_style::theme::input_cell_style;
 use ratatui::{prelude::*, style::Modifier, widgets::Paragraph};
 
 fn shell_mode_color() -> Color {
