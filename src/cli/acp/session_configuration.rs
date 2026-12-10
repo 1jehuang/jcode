@@ -27,7 +27,7 @@ pub(super) fn acp_available_commands() -> Vec<Value> {
         json!({
             "type": "command",
             "name": "poke",
-            "description": "Control the auto-continuation loop: on/off/status/continue/pause (default: status)",
+            "description": "Control the auto-continuation loop: on/off/status/continue/pause. Bare /poke restarts it and continues now.",
             "input": { "type": "text", "hint": "on|off|status|continue|pause (optional)" },
         }),
     ]
