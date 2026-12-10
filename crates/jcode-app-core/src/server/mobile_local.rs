@@ -9,7 +9,9 @@
 use super::live_turn::{
     LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_tracked_live_turn_with_images,
 };
-use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
+use super::state::{
+    QueueOutcome, fanout_live_client_event, queue_soft_interrupt_with_images_for_session,
+};
 use super::{SessionAgents, SessionInterruptQueues};
 use crate::mobile_runner::{LiveSession, LocalSessionHost};
 use crate::protocol::ServerEvent;
@@ -123,7 +125,7 @@ impl DaemonSessions {
         if self.member_state(session_id).await != Some(true) {
             anyhow::bail!("that session cannot take a message right now; try again in a moment");
         }
-        if queue_soft_interrupt_with_images_for_session(
+        match queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
             images,
@@ -134,9 +136,10 @@ impl DaemonSessions {
         )
         .await
         {
-            Ok(())
-        } else {
-            anyhow::bail!("that session is busy and could not queue the message")
+            QueueOutcome::Delivered | QueueOutcome::PersistedOnly => Ok(()),
+            QueueOutcome::NotFound => {
+                anyhow::bail!("that session is busy and could not queue the message")
+            }
         }
     }
 }
