@@ -114,7 +114,10 @@ mod tests {
             .iter()
             .find(|l| l.line.starts_with("gateway turn failed: key"))
             .unwrap();
-        assert_eq!(ours.line, "gateway turn failed: key <redacted> Bearer <redacted> ok");
+        assert_eq!(
+            ours.line,
+            "gateway turn failed: key <redacted> Bearer <redacted> ok"
+        );
         assert!(tail(ours.seq, MAX_LINES).iter().all(|l| l.seq > ours.seq));
         assert_eq!(parse_query("after=5&limit=0"), (5, 1));
     }

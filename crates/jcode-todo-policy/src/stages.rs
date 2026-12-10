@@ -657,7 +657,11 @@ fn seed_lane_tasks(
             group: Some(lane.to_string()),
             stage: phase,
             // The shared context rides on the lane's first new item only.
-            details: if lane_is_new && added == 0 { details.clone() } else { None },
+            details: if lane_is_new && added == 0 {
+                details.clone()
+            } else {
+                None
+            },
             ..Default::default()
         });
         added += 1;
@@ -670,11 +674,18 @@ mod spawn_lane_tests {
     #[test]
     fn spawn_with_tasks_seeds_ordered_multi_item_lane() {
         let todos = vec![item("a", "pending", Some(1), Some("core"))];
-        let tasks = vec!["Write parser".to_string(), " ".to_string(), "Test parser".to_string()];
+        let tasks = vec![
+            "Write parser".to_string(),
+            " ".to_string(),
+            "Test parser".to_string(),
+        ];
         let (out, id) =
             ensure_spawn_lane_with_tasks(&todos, "parser", None, "x", Some("ctx"), "s1", &tasks);
         assert_eq!(id, "lane:1:parser");
-        let lane: Vec<_> = out.iter().filter(|t| t.group.as_deref() == Some("parser")).collect();
+        let lane: Vec<_> = out
+            .iter()
+            .filter(|t| t.group.as_deref() == Some("parser"))
+            .collect();
         assert_eq!(lane.len(), 2);
         assert_eq!(lane[0].content, "Write parser");
         assert_eq!(lane[0].details.as_deref(), Some("ctx"));
@@ -682,8 +693,7 @@ mod spawn_lane_tests {
         assert_eq!(lane[1].id, "s1-2");
         // Re-spawning the same lane adds only new tasks.
         let more = vec!["Test parser".to_string(), "Docs".to_string()];
-        let (out2, _) =
-            ensure_spawn_lane_with_tasks(&out, "parser", None, "x", None, "s9", &more);
+        let (out2, _) = ensure_spawn_lane_with_tasks(&out, "parser", None, "x", None, "s9", &more);
         assert_eq!(out2.len(), out.len() + 1);
         assert_eq!(out2.last().unwrap().content, "Docs");
     }
