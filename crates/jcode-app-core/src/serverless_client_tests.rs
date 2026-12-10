@@ -233,7 +233,7 @@ async fn only_missing_vault_conflict_invalidates_cached_grant() {
     mock_gateway_turn_error("409 Conflict", "session busy").await;
     assert!(cache.exists());
     let error = mock_gateway_turn_error("409 Conflict", "turn execution or persistence failed: selected serverless account is not in the uploaded vault").await;
-    assert!(error.contains("restart `jcode --serverless`"));
+    assert!(error.starts_with(MISSING_VAULT_ACCOUNT));
     assert!(!cache.exists());
 }
 

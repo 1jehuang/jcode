@@ -18,6 +18,10 @@ impl App {
             || self.pending_automatic_failover_route.is_some()
             || self.pending_automatic_failover_request_id.is_some()
             || error.contains("Session is not runnable here")
+            // Serverless vault misses are not model failures: every model
+            // switch still routes through the same stale vault and fails
+            // identically, so a Ctrl+Y offer only loops.
+            || error.contains("selected account is missing from the cloud vault")
         {
             return false;
         }
