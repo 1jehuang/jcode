@@ -77,20 +77,33 @@ mod tests {
 
     #[test]
     fn small_or_balanced_windows_are_quiet() {
-        let s = SyncWaitSample { sync_ms: 15_000, active_ms: 20_000 };
+        let s = SyncWaitSample {
+            sync_ms: 15_000,
+            active_ms: 20_000,
+        };
         assert!(sync_wait_nudge(&s, false).is_none());
-        let s = SyncWaitSample { sync_ms: 30_000, active_ms: 100_000 };
+        let s = SyncWaitSample {
+            sync_ms: 30_000,
+            active_ms: 100_000,
+        };
         assert!(sync_wait_nudge(&s, true).is_none());
     }
 
     #[test]
     fn high_ratio_produces_note_and_links_imbalance() {
-        let s = SyncWaitSample { sync_ms: 480_000, active_ms: 600_000 };
+        let s = SyncWaitSample {
+            sync_ms: 480_000,
+            active_ms: 600_000,
+        };
         assert_eq!(s.percent(), Some(80));
         let note = sync_wait_nudge(&s, true).unwrap();
         assert!(note.starts_with("Sync wait: 80% of recent working time (8m of 10m)"));
         assert!(note.contains("lane bottleneck"));
-        assert!(!sync_wait_nudge(&s, false).unwrap().contains("lane bottleneck"));
+        assert!(
+            !sync_wait_nudge(&s, false)
+                .unwrap()
+                .contains("lane bottleneck")
+        );
     }
 
     #[test]

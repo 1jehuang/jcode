@@ -318,9 +318,9 @@ fn test_same_provider_account_candidates_include_other_openai_accounts() {
         })
         .unwrap();
 
-        crate::auth::codex::set_active_account("openai-otter").unwrap();
+        crate::auth::codex::set_active_account("openai-1").unwrap();
         let candidates = MultiProvider::same_provider_account_candidates(ActiveProvider::OpenAI);
-        assert_eq!(candidates, vec!["openai-fox".to_string()]);
+        assert_eq!(candidates, vec!["openai-2".to_string()]);
     });
 }
 
@@ -734,7 +734,7 @@ fn test_anthropic_api_discovery_does_not_advertise_unverified_oauth_model() {
 }
 
 fn configure_catalog_pro_account() {
-    let label = "claude-otter";
+    let label = "claude-1";
     let mut auth = crate::auth::claude::JcodeAuthFile::default();
     auth.anthropic_accounts = vec![crate::auth::claude::AnthropicAccount {
         label: label.into(),

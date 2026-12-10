@@ -84,8 +84,16 @@ impl Config {
         Ok(Some(config))
     }
 
-    /// Save config to file
+    /// Save config to file.
+    ///
+    /// Multiple processes (client app plus the shared daemon) persist
+    /// preferences concurrently; a lock file next to the config serializes
+    /// their load-patch-save sequences, and the temp-file rename means a racing
+    /// writer can never leave a truncated mix of two configs behind.
     pub fn save(&self) -> anyhow::Result<()> {
+        // Per-path mutex + flock in `lock_store` serializes concurrent savers
+        // both inside this process and across processes.
+        let _cross_process = Self::cross_process_lock()?;
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
         // Ensure parent directory exists
@@ -94,9 +102,41 @@ impl Config {
         }
 
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        // `NamedTempFile::persist` renames over the destination path itself,
+        // which replaces a symlink instead of writing through it. Resolve the
+        // stored path so a config.toml symlinked into a dotfiles checkout keeps
+        // pointing at the real file after saves. The temp file must live in
+        // the RESOLVED file's directory: a rename across filesystems (tmpfs
+        // next to a symlinked dotfiles checkout on another volume) fails, and
+        // creating it beside the symlink would break the rename.
+        let persist_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let temp = tempfile::NamedTempFile::new_in(
+            persist_path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("No config parent"))?,
+        )?;
+        std::fs::write(temp.path(), &content)?;
+        temp.persist(&persist_path)
+            .map_err(|error| anyhow::anyhow!("Failed to replace config file: {error}"))?;
         Self::invalidate_cache();
         Ok(())
+    }
+
+    /// Cross-process lock over config.toml read-modify-write, using the
+    /// account-store sidecar convention: a `.config.toml.lock` next to the
+    /// config, never replaced (the data file is, via rename), so every process
+    /// flocks the same inode and client/daemon saves cannot interleave.
+    ///
+    /// `lock_store` rejects a symlinked home, but a symlinked `~/.jcode` is a
+    /// supported layout (dotfiles checkouts): resolve it first so saves keep
+    /// working there while the lock still pins the real directory. The
+    /// canonicalized path has no symlink components left, so the sidecar
+    /// checks below stay effective. (4837276929)
+    fn cross_process_lock() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
+        let home = crate::storage::jcode_dir()?;
+        let home = home.canonicalize().unwrap_or(home);
+        crate::auth::account_store::lock_store(&home, "config.toml")
+            .map_err(|e| anyhow::anyhow!("Could not lock config.toml for writing: {e}"))
     }
 
     /// Mark the process-cached config as stale and notify dependent caches.
@@ -150,7 +190,26 @@ impl Config {
     /// Update just the default model and provider in the config file.
     /// This reloads, patches, and saves so it doesn't clobber other fields.
     pub fn set_default_model(model: Option<&str>, provider: Option<&str>) -> anyhow::Result<()> {
+        Self::set_default_model_if_changed(model, provider).map(|_| ())
+    }
+
+    /// Update just the default model and provider in the config file, returning
+    /// whether the file was actually written.
+    pub fn set_default_model_if_changed(
+        model: Option<&str>,
+        provider: Option<&str>,
+    ) -> anyhow::Result<bool> {
         let mut cfg = Self::load_for_update()?;
+        if cfg.provider.default_model.as_deref() == model
+            && cfg.provider.default_provider.as_deref() == provider
+        {
+            crate::logging::info(&format!(
+                "Default model already saved: {}, provider: {}",
+                model.unwrap_or("(none)"),
+                provider.unwrap_or("(auto)")
+            ));
+            return Ok(false);
+        }
         cfg.provider.default_model = model.map(|s| s.to_string());
         cfg.provider.default_provider = provider.map(|s| s.to_string());
         cfg.save()?;
@@ -166,7 +225,7 @@ impl Config {
         {
             crate::logging::error(&format!("Could not sync account order: {error}"));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Update just the default provider in the config file.
@@ -867,6 +926,59 @@ mod issue_1056_tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn save_creates_temp_file_beside_resolved_target_not_beside_symlink() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let real_dir = tempfile::tempdir().unwrap();
+        let real_path = real_dir.path().join("config.toml");
+        std::fs::write(&real_path, "[features]\nmemory = false\n").unwrap();
+        let link_path = home.path().join("config.toml");
+        std::os::unix::fs::symlink(&real_path, &link_path).unwrap();
+        Config::set_update_channel(super::UpdateChannel::Preview).unwrap();
+        // A temp file created beside the symlink (in JCODE_HOME) instead of
+        // beside the resolved target would leak into the home dir; the save
+        // must only leave the real file (plus the lock sidecar) behind.
+        let leftovers: Vec<_> = std::fs::read_dir(home.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+            .filter(|name| name != "config.toml" && name != ".config.toml.lock")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "stray files in JCODE_HOME: {leftovers:?}"
+        );
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&real_path).unwrap()).unwrap();
+        assert_eq!(saved.features.update_channel, super::UpdateChannel::Preview);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn save_follows_config_symlink_instead_of_replacing_it() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let real_dir = tempfile::tempdir().unwrap();
+        let real_path = real_dir.path().join("config.toml");
+        std::fs::write(&real_path, "[features]\nmemory = false\n").unwrap();
+        let link_path = home.path().join("config.toml");
+        std::os::unix::fs::symlink(&real_path, &link_path).unwrap();
+        Config::set_update_channel(super::UpdateChannel::Preview).unwrap();
+        // The symlink must survive the save and now expose the new content.
+        assert!(
+            link_path
+                .symlink_metadata()
+                .expect("config symlink stat")
+                .file_type()
+                .is_symlink()
+        );
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&real_path).unwrap()).unwrap();
+        assert_eq!(saved.features.update_channel, super::UpdateChannel::Preview);
+        assert!(!saved.features.memory);
+    }
+
+    #[test]
     fn effort_update_preserves_profile_with_capitalized_bearer_auth() {
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
@@ -920,5 +1032,35 @@ reasoning_effort = "max"
 
         assert!(error.to_string().contains("Failed to parse config file"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
+    fn concurrent_saves_never_leave_a_corrupt_config() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(&path, "[provider]\ndefault_model = \"m0\"\n").unwrap();
+
+        // Many threads doing load-patch-save on the same config.toml. Without
+        // serialization and atomic replace, interleaved writes used to leave
+        // truncated TOML that later loads failed to parse.
+        let writers: Vec<_> = (1..=12)
+            .map(|seed| {
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        let model = format!("model-{seed}-{i}");
+                        Config::set_default_model_only(Some(&model)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        toml::from_str::<Config>(&content)
+            .unwrap_or_else(|error| panic!("config corrupted: {error}\n{content}"));
     }
 }
