@@ -33,7 +33,6 @@ pub(super) fn closed_status_color(
 }
 
 const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
-const OUTPUT_COLOR: ratatui::style::Color = ACCENT;
 const COST_COLOR: ratatui::style::Color = WARN;
 
 struct Columns([usize; 15]);
@@ -201,20 +200,12 @@ impl Columns {
                 {
                     spans.push(s(
                         input,
-                        if input.starts_with('?') {
-                            MUTED
-                        } else {
-                            INPUT_COLOR
-                        },
+                        token_volume_color(input, INPUT_STEPS),
                     ));
                     spans.push(s(" ", MUTED));
                     spans.push(s(
                         output,
-                        if output.starts_with('?') {
-                            MUTED
-                        } else {
-                            OUTPUT_COLOR
-                        },
+                        token_volume_color(output, OUTPUT_STEPS),
                     ));
                 }
                 (false, _) => {
@@ -224,7 +215,7 @@ impl Columns {
                         match i {
                             0 => color,
                             1 => HEADER,
-                            3 => INPUT_COLOR,
+                            3 => token_volume_color(value, INPUT_STEPS),
                             4 | 13 => COST_COLOR,
                             5 => route_color,
                             7 | 12 => ACCENT,
@@ -356,8 +347,8 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
     };
     let line = draw("12K↑ 840↓", "$0.083");
     for (value, color) in [
-        ("12K↑", INPUT_COLOR),
-        ("840↓", OUTPUT_COLOR),
+        ("12K↑", FAINT),
+        ("840↓", FAINT),
         ("$0.083", COST_COLOR),
     ] {
         assert!(
@@ -396,6 +387,48 @@ fn compact_tokens(n: u64) -> String {
         scale *= 1000;
     }
     unreachable!("u64 fits in exa units")
+}
+
+/// Heat thresholds (light, moderate, heavy). Output is far smaller than input
+/// for agent sessions, so it gets its own scale.
+const INPUT_STEPS: [u64; 3] = [100_000, 1_000_000, 10_000_000];
+const OUTPUT_STEPS: [u64; 3] = [2_000, 20_000, 200_000];
+
+/// Parse a compact token count such as `12.3K↑` back into an approximate value.
+fn parse_compact_tokens(text: &str) -> Option<u64> {
+    let t = text.trim_end_matches(['↑', '↓']).trim_end_matches(" total");
+    let (num, mult) = match t.chars().last()? {
+        'K' => (&t[..t.len() - 1], 1e3),
+        'M' => (&t[..t.len() - 1], 1e6),
+        'B' => (&t[..t.len() - 1], 1e9),
+        'T' => (&t[..t.len() - 1], 1e12),
+        'E' => (&t[..t.len() - 1], 1e18),
+        _ => (t, 1.0),
+    };
+    num.parse::<f64>().ok().map(|n| (n * mult) as u64)
+}
+
+/// Token cells are colored by volume: gray (tiny), green, yellow, red (heavy).
+pub(super) fn token_volume_color(text: &str, steps: [u64; 3]) -> ratatui::style::Color {
+    match parse_compact_tokens(text) {
+        None => MUTED,
+        Some(n) if n < steps[0] => FAINT,
+        Some(n) if n < steps[1] => GOOD,
+        Some(n) if n < steps[2] => WARN,
+        Some(_) => BAD,
+    }
+}
+
+#[test]
+fn token_cells_heat_by_volume() {
+    assert_eq!(token_volume_color("?↑", INPUT_STEPS), MUTED);
+    assert_eq!(token_volume_color("20.5K↑", INPUT_STEPS), FAINT);
+    assert_eq!(token_volume_color("485K↑", INPUT_STEPS), GOOD);
+    assert_eq!(token_volume_color("3.5M↑", INPUT_STEPS), WARN);
+    assert_eq!(token_volume_color("26.7M↑", INPUT_STEPS), BAD);
+    assert_eq!(token_volume_color("15↓", OUTPUT_STEPS), FAINT);
+    assert_eq!(token_volume_color("61.2K↓", OUTPUT_STEPS), WARN);
+    assert_eq!(token_volume_color("20.5K total", INPUT_STEPS), FAINT);
 }
 
 fn token_pair(input: Option<u64>, output: Option<u64>, total: Option<u64>) -> String {
