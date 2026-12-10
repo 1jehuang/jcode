@@ -2178,3 +2178,134 @@ fn configured_direct_headers_fall_back_to_global_provider_config() {
 
     jcode_base::config::Config::invalidate_cache();
 }
+
+#[tokio::test]
+async fn random_header_candidates_rotate_on_the_wire_and_beat_static() {
+    use std::io::{Read, Write};
+    let _guard = jcode_base::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _api_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "auto");
+
+    let mut seen = std::collections::BTreeSet::new();
+    for _round in 0..12 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (request_tx, request_rx) = std::sync::mpsc::channel::<String>();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .expect("read timeout");
+                let mut buf = vec![0u8; 65536];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = request_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                let body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            })
+            .await;
+        });
+
+        let _base = EnvVarGuard::set(
+            "JCODE_ANTHROPIC_API_BASE",
+            format!("http://127.0.0.1:{}/v1", addr.port()),
+        );
+        let _headers = EnvVarGuard::set("JCODE_ANTHROPIC_HEADERS", r#"{"x-tenant-id":"static"}"#);
+        let _random = EnvVarGuard::set(
+            "JCODE_ANTHROPIC_RANDOM_HEADERS",
+            r#"{"x-tenant-id":["tenant-a","tenant-b"]}"#,
+        );
+        let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "1");
+
+        jcode_base::config::Config::invalidate_cache();
+        let provider = AnthropicProvider::new();
+        let messages = vec![jcode_message_types::Message {
+            role: jcode_message_types::Role::User,
+            content: vec![jcode_message_types::ContentBlock::Text {
+                text: "hello".to_string(),
+                cache_control: None,
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        }];
+        let mut stream = provider
+            .complete(&messages, &[], "", None)
+            .await
+            .expect("complete should start");
+        use futures::StreamExt;
+        while let Some(event) = stream.next().await {
+            event.expect("stream event should parse");
+        }
+
+        let raw = request_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("capture server saw the request");
+        let tenant = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("x-tenant-id:"))
+            .expect("random header on the wire");
+        let value = tenant.split_once(':').map(|(_, v)| v.trim()).unwrap_or("");
+        assert!(
+            value == "tenant-a" || value == "tenant-b",
+            "pick must land in the candidate set:\n{raw}"
+        );
+        seen.insert(value.to_string());
+        let _ = provider;
+    }
+    assert_eq!(seen.len(), 2, "both candidates observed: {seen:?}");
+    assert!(!seen.contains("static"), "static value must never win");
+    jcode_base::config::Config::invalidate_cache();
+}
+
+#[test]
+fn configured_direct_random_headers_parse_env_and_rotation_window() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _random = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"x-tenant":["a","b"]}"#,
+    );
+    let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "10");
+    let transport = DirectTransportConfig::from_env();
+    assert_eq!(
+        transport
+            .random_headers
+            .get("x-tenant")
+            .map(|v| v.as_slice()),
+        Some(&["a".to_string(), "b".to_string()][..])
+    );
+    assert_eq!(transport.random_headers_rotation_requests, 10);
+    assert_eq!(
+        transport.random_headers_identity,
+        r#"{"x-tenant":["a","b"]}"#
+    );
+
+    let mut static_headers = reqwest::header::HeaderMap::new();
+    static_headers.insert(
+        reqwest::header::HeaderName::from_static("x-tenant"),
+        reqwest::header::HeaderValue::from_static("static"),
+    );
+    let first = effective_direct_headers(
+        &static_headers,
+        &transport.random_headers,
+        &transport.random_headers_identity,
+        transport.random_headers_rotation_requests,
+    );
+    let pick = first.get("x-tenant").unwrap().to_str().unwrap().to_string();
+    assert!(pick == "a" || pick == "b");
+    // Window of 10: the next request holds the same pick.
+    let second = effective_direct_headers(
+        &static_headers,
+        &transport.random_headers,
+        &transport.random_headers_identity,
+        transport.random_headers_rotation_requests,
+    );
+    assert_eq!(second.get("x-tenant").unwrap().to_str().unwrap(), pick);
+}

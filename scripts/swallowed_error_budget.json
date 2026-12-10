@@ -1,7 +1,7 @@
 {
-  "total": 3913,
+  "total": 3916,
   "totals_by_pattern": {
-    "dot_ok": 1602,
+    "dot_ok": 1605,
     "let_underscore": 1364,
     "unwrap_or_default": 947
   },
@@ -1622,7 +1622,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-provider-anthropic-runtime/src/lib.rs": {
-      "dot_ok": 13,
+      "dot_ok": 16,
       "let_underscore": 3,
       "unwrap_or_default": 1
     },
