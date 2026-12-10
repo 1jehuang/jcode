@@ -349,9 +349,9 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
             crate::import::imported_codex_session_id("codex-session-123"),
-            // The pinned test home runs outside the serverless runtime, so
-            // spawned windows pin the parent's runtime explicitly.
-            "--no-serverless".to_string(),
+            // SSE turn streaming made serverless the default resume mode for
+            // codex imports when no socket is provided.
+            "--serverless".to_string(),
         ]
     );
     assert!(title.contains("Codex"));
