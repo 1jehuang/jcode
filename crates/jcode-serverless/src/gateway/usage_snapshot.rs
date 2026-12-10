@@ -39,16 +39,21 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
         let Ok(tenant) = openat(&tenants, id, directory, Mode::empty()) else {
             continue;
         };
-        let email = openat(&tenant, "account.json", flags | OFlags::NONBLOCK, Mode::empty())
-            .ok()
-            .map(File::from)
-            .filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= CAP))
-            .and_then(|mut f| {
-                let mut raw = Vec::new();
-                f.read_to_end(&mut raw).ok()?;
-                let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-                Some(v["email"].as_str()?.trim().to_owned()).filter(|e| !e.is_empty())
-            });
+        let email = openat(
+            &tenant,
+            "account.json",
+            flags | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()
+        .map(File::from)
+        .filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= CAP))
+        .and_then(|mut f| {
+            let mut raw = Vec::new();
+            f.read_to_end(&mut raw).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            Some(v["email"].as_str()?.trim().to_owned()).filter(|e| !e.is_empty())
+        });
         let usage = match openat(tenant, "serverless-usage", directory, Mode::empty()) {
             Ok(fd) => Some(fd),
             Err(rustix::io::Errno::NOENT) => None,
