@@ -472,7 +472,7 @@ pub(in super::super) fn draw_input(
             prompt_len,
             &|kind, number| app.input_has_attachment(kind, number),
             voice_ghost(voice_preview.as_ref()),
-            &chips,
+            chips,
         )
     };
 
