@@ -25,6 +25,7 @@ class SnapshotTests(unittest.TestCase):
                         RUNNER_TEMP=tmp.name, GH_REPO='owner/repo', RELEASE_NOTES='$(false)',
                         GITHUB_OUTPUT=str(self.root / 'output'))
         self.git('init', '-qb', 'master')
+        self.git('remote', 'add', 'origin', str(self.root))
         (self.root / 'Cargo.toml').write_text('[package]\nversion="1.3.2"\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'fixture')
@@ -121,3 +122,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('scripts/check_release_ci.py "$SHA" --repo "$GH_REPO"', WORKFLOW)
         self.assertNotIn('--preview', WORKFLOW)
         self.assertEqual(WORKFLOW.count('contents: write'), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

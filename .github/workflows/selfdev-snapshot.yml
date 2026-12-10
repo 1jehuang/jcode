@@ -37,6 +37,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Exercise snapshot publication guards
+        run: python3 tests/test_selfdev_snapshot_workflow.py
       - name: Verify exact master commit
         id: source
         env:
@@ -119,18 +121,23 @@ jobs:
           cp target/aarch64-apple-darwin/release/jcode "dist/$ARTIFACT"
           cd dist
           codesign --force --sign - --identifier com.jcode.cli "$ARTIFACT"
+          codesign --verify "$ARTIFACT"
           tar czf "$ARTIFACT.tar.gz" "$ARTIFACT"
       - name: Verify build identity
         run: |
           set -euo pipefail
           [[ $(git rev-parse HEAD) == "$SHA" ]]
           git diff --exit-code -- Cargo.lock
-          "dist/$ARTIFACT" --no-update --no-selfdev --version | grep -F -- "$JCODE_BUILD_SEMVER ($(git rev-parse --short HEAD))"
+          short=$(git rev-parse --short HEAD)
+          stage=$(mktemp -d)
+          tar xzf "dist/$ARTIFACT.tar.gz" -C "$stage"
+          "$stage/$ARTIFACT" --no-update --no-selfdev --version | grep -F -- "$JCODE_BUILD_SEMVER ($short)"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}.tar.gz
           if-no-files-found: error
+          overwrite: true
 
   publish:
     needs: [verify, ci-gate, build]
@@ -163,7 +170,7 @@ jobs:
           sha256sum --check SHA256SUMS
           notes="$RUNNER_TEMP/snapshot-notes.md"
           printf 'Selfdev snapshot of %s.\n' "$SHA" > "$notes"
-          if [[ -n $RELEASE_NOTES ]]; then printf '\n%s\n' "$RELEASE_NOTES" >> "$notes"; fi
+          if [[ -n $RELEASE_NOTES ]]; then printf '\n%s\n' "$RELEASE_NOTES"; else git show -s --format=%s "$SHA"; fi >> "$notes"
           if [[ $state == missing ]]; then
             gh release create "$tag" --target "$SHA" --draft --prerelease --latest=false --title "Selfdev snapshot ${SHA:0:12}" --notes-file "$notes"
           fi
