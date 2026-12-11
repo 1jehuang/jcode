@@ -67,6 +67,62 @@ fn migrates_old_schema_without_treating_metadata_as_resume_entries() -> Result<(
 }
 
 #[test]
+fn first_upgrade_backfills_debug_flags_on_the_same_open() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_first_upgrade", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        // Simulate a pre-upgrade database: the index table exists with rows
+        // but no is_debug column and no marker table, as created by an older
+        // binary. save()'s connection already migrated the shared schema, so
+        // rewrite the table back to the old shape like the retry test does.
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;",
+        )?;
+    }
+    // The FIRST open after the upgrade must backfill: it adds the column
+    // (ALTER defaults every row to 0), inserts the pending marker, and then
+    // reads the marker back inside the same open, collecting the ids and
+    // writing the real flags before this call returns.
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "first upgrade open must backfill the debug flag"
+    );
+    // The marker must clear once the backfill commits, so later opens skip it.
+    let pending: i64 = connection.query_row(
+        "SELECT pending FROM session_index_migration_state WHERE key = 'is_debug_backfill'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 0);
+    Ok(())
+}
+
+#[test]
 fn save_populates_resume_index_before_any_resume_lookup() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir()?;
