@@ -153,11 +153,11 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         id_token: None,
         scopes: Vec::new(),
     };
-    save_claude_tokens_for_account(&refreshed, "claude-otter")?;
+    save_claude_tokens_for_account(&refreshed, "claude-1")?;
 
     let account = crate::auth::claude::list_accounts()?
         .into_iter()
-        .find(|account| account.label == "claude-otter")
+        .find(|account| account.label == "claude-1")
         .expect("claude account should exist");
     assert_eq!(account.access, "new_access");
     assert_eq!(account.refresh, "new_refresh");
@@ -173,8 +173,8 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
     for (label, email) in [
-        ("claude-otter", "otter@example.invalid"),
-        ("claude-fox", "fox@example.invalid"),
+        ("claude-1", "otter@example.invalid"),
+        ("claude-2", "fox@example.invalid"),
     ] {
         let assigned =
             crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
@@ -189,7 +189,7 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
         assert_eq!(assigned, label);
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
-    initial.active_anthropic_account = Some("claude-fox".to_string());
+    initial.active_anthropic_account = Some("claude-2".to_string());
     crate::auth::claude::save_auth_file(&initial)?;
     let otter_before = serde_json::to_value(&initial.anthropic_accounts[0])?;
     let refreshed = OAuthTokens {
@@ -199,19 +199,16 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
         id_token: None,
         scopes: Vec::new(),
     };
-    save_claude_tokens_for_account(&refreshed, "claude-fox")?;
+    save_claude_tokens_for_account(&refreshed, "claude-2")?;
     let saved = crate::auth::claude::load_auth_file()?;
     assert_eq!(saved.anthropic_accounts.len(), 2);
-    assert_eq!(
-        saved.active_anthropic_account.as_deref(),
-        Some("claude-fox")
-    );
+    assert_eq!(saved.active_anthropic_account.as_deref(), Some("claude-2"));
     assert_eq!(
         serde_json::to_value(&saved.anthropic_accounts[0])?,
         otter_before
     );
     let fox = &saved.anthropic_accounts[1];
-    assert_eq!(fox.label, "claude-fox");
+    assert_eq!(fox.label, "claude-2");
     assert_eq!(fox.access, refreshed.access_token);
     assert_eq!(fox.refresh, refreshed.refresh_token);
     assert_eq!(fox.expires, refreshed.expires_at);

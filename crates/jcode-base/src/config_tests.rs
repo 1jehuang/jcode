@@ -679,6 +679,7 @@ fn acp_config_defaults_to_standard_profile_and_full_tools() {
     let cfg = Config::default();
     assert_eq!(cfg.acp.profile, "standard");
     assert_eq!(cfg.acp.tool_profile, "full");
+    assert_eq!(cfg.acp.permission_mode, "jcode");
 }
 
 #[test]
@@ -1235,6 +1236,7 @@ fn populate_context_limits_from_config_ref_seeds_global_cache() {
                 reasoning_effort: None,
                 context_window: Some(1_000_000),
                 input: Vec::new(),
+                ..Default::default()
             }],
             ..Default::default()
         },
@@ -1271,6 +1273,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
                     reasoning_effort: None,
                     context_window: Some(131_072),
                     input: Vec::new(),
+                    ..Default::default()
                 },
                 NamedProviderModelConfig {
                     id: "/opt/models/issue421-ornith-35b-q4.gguf".to_string(),
@@ -1278,6 +1281,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
                     reasoning_effort: None,
                     context_window: Some(131_072),
                     input: Vec::new(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -1656,20 +1660,213 @@ fn tool_auto_background_timeout_configuration() {
         );
     }
 }
+include!("config_tests/browser_handoff.rs");
+
 #[test]
-fn browser_handoff_defaults_off_and_roundtrips() {
-    for contents in ["", "[tools]\n"] {
-        let config: Config = toml::from_str(contents).unwrap();
-        assert!(!config.tools.browser_handoff);
-    }
-    for enabled in [false, true] {
-        let config: Config =
-            toml::from_str(&format!("[tools]\nbrowser_handoff = {enabled}\n")).unwrap();
-        assert_eq!(config.tools.browser_handoff, enabled);
-        let restored: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.tools.browser_handoff, enabled);
-    }
+fn named_provider_model_reasoning_map_parses_from_toml() {
+    let _guard = crate::storage::lock_test_env();
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", dir.path());
+    Config::invalidate_cache();
+
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+[providers.gateway]
+type = "openai-compatible"
+base_url = "https://llm.example.com/v1"
+
+[[providers.gateway.models]]
+id = "my-model"
+
+[providers.gateway.models.reasoning_map]
+xhigh = { reasoningEffort = "xhigh" }
+high = { reasoningEffort = "high" }
+none = { reasoningEffort = "none" }
+medium = { disabled = true }
+low = { disabled = true }
+"#,
+    )
+    .unwrap();
+
+    let config = Config::load();
+    let profile = config
+        .providers
+        .get("gateway")
+        .expect("gateway profile parsed");
+    let model = profile
+        .models
+        .iter()
+        .find(|model| model.id == "my-model")
+        .expect("model entry parsed");
+    let map = model.reasoning_map.as_ref().expect("reasoning_map parsed");
+
+    assert_eq!(map.resolve("xhigh").as_deref(), Some("xhigh"));
+    assert_eq!(map.resolve("high").as_deref(), Some("high"));
+    assert_eq!(map.resolve("none").as_deref(), Some("none"));
+    assert_eq!(map.resolve("medium"), None, "disabled rung is rejected");
+    assert_eq!(map.resolve("low"), None, "disabled rung is rejected");
+    assert!(map.is_disabled("medium"));
+    assert!(map.is_disabled("low"));
+
+    // The CLI read-modify-write round-trip must keep the reasoning map.
+    Config::set_default_model(Some("keep-me"), None).expect("save");
+    let config = Config::load();
+    let profile = config
+        .providers
+        .get("gateway")
+        .expect("gateway profile still present after save");
+    let map = profile.models[0]
+        .reasoning_map
+        .as_ref()
+        .expect("reasoning_map survives config save");
+    assert_eq!(map.resolve("xhigh").as_deref(), Some("xhigh"));
+
+    restore_env_var("JCODE_HOME", prev_home);
+    Config::invalidate_cache();
+}
+
+#[test]
+fn named_provider_model_reasoning_map_rejects_unknown_rung_keys() {
+    let _guard = crate::storage::lock_test_env();
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", dir.path());
+    Config::invalidate_cache();
+
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+[providers.gateway]
+type = "openai-compatible"
+base_url = "https://llm.example.com/v1"
+
+[[providers.gateway.models]]
+id = "my-model"
+
+[providers.gateway.models.reasoning_map]
+turbo = { reasoningEffort = "ultra" }
+"#,
+    )
+    .unwrap();
+
+    let result = Config::load_strict();
+    assert!(
+        result.is_err(),
+        "unknown reasoning_map rung key must fail config parsing so typos surface"
+    );
+
+    restore_env_var("JCODE_HOME", prev_home);
+    Config::invalidate_cache();
 }
 
 #[path = "config_tests_additional_tests.rs"]
 mod additional_hibernation_environment_override_accepts_seconds_and_zero_but_not_invalid_values;
+
+#[test]
+fn provider_header_overrides_parse_from_toml() {
+    let config: Config = toml::from_str(
+        r#"
+        [provider]
+        user_agent = "corp-agent/9.9"
+
+        [provider.headers]
+        x-tenant-id = "tenant-42"
+        x-route = "openai"
+        "#,
+    )
+    .expect("[provider] user_agent and headers should parse");
+    assert_eq!(
+        config.provider.user_agent.as_deref(),
+        Some("corp-agent/9.9")
+    );
+    assert_eq!(
+        config
+            .provider
+            .headers
+            .get("x-tenant-id")
+            .map(String::as_str),
+        Some("tenant-42")
+    );
+    assert_eq!(
+        config.provider.headers.get("x-route").map(String::as_str),
+        Some("openai")
+    );
+}
+
+#[test]
+fn named_provider_user_agent_and_headers_parse_from_toml() {
+    let config: Config = toml::from_str(
+        r#"
+        [providers.corp]
+        type = "openai-compatible"
+        base_url = "https://llm.corp.example/v1"
+
+        user_agent = "profile-agent/2.0"
+
+        [providers.corp.headers]
+        x-route = "profile"
+        "#,
+    )
+    .expect("named provider user_agent and headers should parse");
+    let profile = config.providers.get("corp").expect("profile should parse");
+    assert_eq!(profile.user_agent.as_deref(), Some("profile-agent/2.0"));
+    assert_eq!(
+        profile.headers.get("x-route").map(String::as_str),
+        Some("profile")
+    );
+}
+
+#[test]
+fn random_headers_and_rotation_parse_from_toml() {
+    let config: Config = toml::from_str(
+        r#"
+        [provider]
+        random_headers_rotation_requests = 2
+
+        [provider.random_headers]
+        x-gateway-user-id = ["gw-a", "gw-b"]
+
+        [providers.corp]
+        type = "openai-compatible"
+        base_url = "https://llm.corp.example/v1"
+        random_headers_rotation_requests = 5
+
+        [providers.corp.random_headers]
+        x-gateway-user-id = ["gw-c", "gw-d"]
+        x-route = ["r1", "r2"]
+        "#,
+    )
+    .expect("random_headers should parse");
+    assert_eq!(
+        config
+            .provider
+            .random_headers
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-a".to_string(), "gw-b".to_string()][..])
+    );
+    assert_eq!(config.provider.random_headers_rotation_requests, 2);
+    let profile = config.providers.get("corp").expect("profile should parse");
+    assert_eq!(
+        profile
+            .random_headers
+            .get("x-gateway-user-id")
+            .map(|values| values.as_slice()),
+        Some(&["gw-c".to_string(), "gw-d".to_string()][..])
+    );
+    assert_eq!(profile.random_headers_rotation_requests, 5);
+}
+
+#[test]
+fn random_headers_default_empty_and_disabled() {
+    let config: Config = toml::from_str("[provider]\n").unwrap();
+    assert!(config.provider.random_headers.is_empty());
+    assert_eq!(config.provider.random_headers_rotation_requests, 0);
+    let profile = crate::config::NamedProviderConfig::default();
+    assert!(profile.random_headers.is_empty());
+    assert_eq!(profile.random_headers_rotation_requests, 0);
+}

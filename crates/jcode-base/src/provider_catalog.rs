@@ -805,6 +805,232 @@ fn inline_key_env_name(profile_name: &str) -> String {
     format!("JCODE_PROVIDER_{}_API_KEY", suffix)
 }
 
+/// Resolve the HTTP header overrides for provider requests from config.
+///
+/// Global `[provider].headers` / `[provider].user_agent` form the base; a named
+/// profile's own `headers` / `user_agent` win per header name. Precedence,
+/// lowest to highest:
+///
+/// 1. global `[provider].headers`
+/// 2. global `[provider].user_agent` (folded in as `User-Agent`)
+/// 3. profile `headers` (per header name)
+/// 4. profile `user_agent` (folded in as `User-Agent`)
+///
+/// Header names are matched case-insensitively (HTTP semantics), so a
+/// later level always replaces an earlier one regardless of the case the
+/// user wrote the key with (e.g. `user-agent` vs `User-Agent`).
+///
+/// Some gateways filter or authenticate by `User-Agent` and custom headers
+/// (e.g. corporate LLM proxies), so the result must be applied to every
+/// provider HTTP request last, overriding jcode's own defaults.
+pub fn merged_provider_header_overrides(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut merged = global.headers.clone();
+    if let Some(user_agent) = non_empty(global.user_agent.as_deref()) {
+        insert_header_case_insensitive(&mut merged, "User-Agent", user_agent);
+    }
+    if let Some(profile) = profile {
+        for (name, value) in &profile.headers {
+            insert_header_case_insensitive(&mut merged, name, value);
+        }
+        if let Some(user_agent) = non_empty(profile.user_agent.as_deref()) {
+            insert_header_case_insensitive(&mut merged, "User-Agent", user_agent);
+        }
+    }
+    merged
+}
+
+/// Upsert `name`/`value` replacing any existing entry whose name matches
+/// case-insensitively, keeping level precedence deterministic no matter what
+/// case the config key used.
+fn insert_header_case_insensitive(
+    merged: &mut std::collections::BTreeMap<String, String>,
+    name: &str,
+    value: &str,
+) {
+    merged.retain(|existing, _| !existing.eq_ignore_ascii_case(name));
+    merged.insert(name.to_string(), value.to_string());
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Merge global and profile random header candidates; the profile wins per
+/// header name (case-insensitive). Blank names, empty values, and empty
+/// candidate lists are dropped.
+pub fn merged_provider_random_header_candidates(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut merged = std::collections::BTreeMap::new();
+    for (name, values) in global.random_headers.iter().chain(
+        profile
+            .iter()
+            .flat_map(|profile| profile.random_headers.iter()),
+    ) {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let values: Vec<String> = values
+            .iter()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if values.is_empty() {
+            continue;
+        }
+        merged.retain(|existing: &String, _| !existing.eq_ignore_ascii_case(name));
+        merged.insert(name.to_string(), values);
+    }
+    merged
+}
+
+/// Validate merged random header candidates as HTTP name/value pairs,
+/// attributing errors to the given config source label.
+pub fn resolved_provider_random_header_candidates(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+    source_label: &str,
+) -> anyhow::Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let merged = merged_provider_random_header_candidates(global, profile);
+    for (name, values) in &merged {
+        reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|err| {
+                anyhow::anyhow!("{source_label} has invalid random header overrides: invalid provider header name '{name}': {err}")
+            })?;
+        for value in values {
+            reqwest::header::HeaderValue::from_str(value).map_err(|err| {
+                anyhow::anyhow!("{source_label} has invalid random header overrides: invalid value for provider header '{name}': {err}")
+            })?;
+        }
+    }
+    Ok(merged)
+}
+
+/// In-memory per-request rotation state: counts requests and re-picks a
+/// candidate every `every` outgoing requests (1 = pick every request, > 1 =
+/// keep the same pick for N consecutive requests).
+#[derive(Debug, Default)]
+pub struct RandomHeaderRotation {
+    /// Rotation window: 0 = disabled, 1 = per request, N = every N requests.
+    pub every: u64,
+    pub requests: u64,
+    pub current: Option<String>,
+}
+
+impl RandomHeaderRotation {
+    pub fn new(every: u64) -> Self {
+        Self {
+            every,
+            requests: 0,
+            current: None,
+        }
+    }
+
+    pub fn every(&self) -> u64 {
+        self.every
+    }
+
+    /// Count one outgoing request; call once before the per-name picks.
+    fn begin_request(&mut self) {
+        self.requests = self.requests.wrapping_add(1);
+    }
+
+    /// Return the current candidate pick for this request, re-picking
+    /// uniformly (O(1) index draw) when the rotation window elapses. No disk,
+    /// config, or env reads on this path.
+    fn pick(&mut self, candidates: &[String]) -> Option<String> {
+        use rand::seq::IndexedRandom;
+        let window = self.every.max(1);
+        let need_pick =
+            self.current.is_none() || self.requests.saturating_sub(1).is_multiple_of(window);
+        if need_pick {
+            self.current = candidates.choose(&mut rand::rng()).cloned();
+        }
+        self.current.clone()
+    }
+
+    pub fn reset(&mut self) {
+        self.requests = 0;
+        self.current = None;
+    }
+}
+
+/// Effective rotation window: the profile value when > 0, else the global one
+/// (0 = random headers disabled).
+pub fn effective_random_headers_rotation_requests(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+) -> u64 {
+    profile
+        .map(|profile| profile.random_headers_rotation_requests)
+        .filter(|value| *value > 0)
+        .unwrap_or(global.random_headers_rotation_requests)
+}
+
+/// Static overrides with the rotated random candidate per name inserted on
+/// top, so random headers win over same-named static entries. Rotation of 0
+/// disables random headers entirely (static overrides returned unchanged).
+pub fn effective_provider_http_header_overrides(
+    static_overrides: &reqwest::header::HeaderMap,
+    random_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    rotation: &mut RandomHeaderRotation,
+) -> reqwest::header::HeaderMap {
+    if rotation.every == 0 {
+        return static_overrides.clone();
+    }
+    let mut headers = static_overrides.clone();
+    rotation.begin_request();
+    for (name, values) in random_candidates {
+        // Names and values were validated at construction; skip defensively.
+        let (Ok(header_name), Some(value)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            rotation.pick(values),
+        ) else {
+            continue;
+        };
+        if let Ok(header_value) = reqwest::header::HeaderValue::from_str(&value) {
+            headers.insert(header_name, header_value);
+        }
+    }
+    headers
+}
+
+/// Parse merged provider header overrides into a `reqwest::header::HeaderMap`.
+///
+/// Later entries with the same header name replace earlier ones (upsert), so
+/// the result can be applied with `RequestBuilder::headers` to override any
+/// same-named header jcode set earlier on the request.
+pub fn parse_provider_header_overrides(
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<reqwest::header::HeaderMap> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in overrides {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|err| anyhow::anyhow!("invalid provider header name '{name}': {err}"))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|err| anyhow::anyhow!("invalid value for provider header '{name}': {err}"))?;
+        headers.insert(header_name, header_value);
+    }
+    Ok(headers)
+}
+
+/// Resolve and parse provider header overrides, attributing parse errors to
+/// the given config source label ("[provider]" or a profile name).
+pub fn resolved_provider_http_header_overrides(
+    global: &crate::config::ProviderConfig,
+    profile: Option<&crate::config::NamedProviderConfig>,
+    source_label: &str,
+) -> anyhow::Result<reqwest::header::HeaderMap> {
+    let merged = merged_provider_header_overrides(global, profile);
+    parse_provider_header_overrides(&merged)
+        .map_err(|err| anyhow::anyhow!("{source_label} has invalid header overrides: {err}"))
+}
+
 pub fn clear_anthropic_profile_env() {
     for key in [
         "JCODE_ANTHROPIC_API_BASE",
@@ -813,6 +1039,8 @@ pub fn clear_anthropic_profile_env() {
         "JCODE_ANTHROPIC_AUTH",
         "JCODE_ANTHROPIC_AUTH_HEADER",
         "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
         "JCODE_ANTHROPIC_MODEL",
     ] {
         crate::env::remove_var(key);
@@ -929,14 +1157,39 @@ pub fn apply_named_provider_profile_env_from_config(
                 crate::env::remove_var("JCODE_ANTHROPIC_AUTH_HEADER");
             }
         }
-        if profile.headers.is_empty() {
+        // Serialize the merged override map (global [provider] headers and
+        // user_agent as base, this profile's own values winning per header
+        // name) so the anthropic runtime's JCODE_ANTHROPIC_HEADERS parsing
+        // applies the same precedence as the OpenAI-compatible runtime.
+        let merged_headers = merged_provider_header_overrides(&config.provider, Some(profile));
+        if merged_headers.is_empty() {
             crate::env::remove_var("JCODE_ANTHROPIC_HEADERS");
         } else {
             crate::env::set_var(
                 "JCODE_ANTHROPIC_HEADERS",
-                serde_json::to_string(&profile.headers).map_err(|err| {
+                serde_json::to_string(&merged_headers).map_err(|err| {
                     anyhow::anyhow!("failed to serialize Anthropic-compatible headers: {err}")
                 })?,
+            );
+        }
+        let merged_random =
+            merged_provider_random_header_candidates(&config.provider, Some(profile));
+        let rotation = effective_random_headers_rotation_requests(&config.provider, Some(profile));
+        if merged_random.is_empty() {
+            crate::env::remove_var("JCODE_ANTHROPIC_RANDOM_HEADERS");
+            crate::env::remove_var("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION");
+        } else {
+            crate::env::set_var(
+                "JCODE_ANTHROPIC_RANDOM_HEADERS",
+                serde_json::to_string(&merged_random).map_err(|err| {
+                    anyhow::anyhow!(
+                        "failed to serialize Anthropic-compatible random headers: {err}"
+                    )
+                })?,
+            );
+            crate::env::set_var(
+                "JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION",
+                rotation.to_string(),
             );
         }
         return Ok(profile_name.to_string());
@@ -1230,6 +1483,10 @@ fn dedup_sources(sources: Vec<(String, String)>) -> Vec<(String, String)> {
 #[cfg(test)]
 #[path = "provider_catalog_tests.rs"]
 mod provider_catalog_tests;
+
+#[cfg(test)]
+#[path = "provider_catalog_header_tests.rs"]
+mod provider_catalog_header_tests;
 
 #[cfg(test)]
 #[path = "provider_catalog_muse_tests.rs"]
