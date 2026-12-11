@@ -259,7 +259,7 @@ impl App {
             }
             self.set_status_notice(match (enabled, email) {
                 (true, Some(email)) => format!(
-                    "Serverless on for {email}: {SERVERLESS_FREE_HOURS_PER_MONTH} free serverless session hours/month. Local sessions remain unrestricted. Takes effect next launch."
+                    "Serverless on for {email}: the serverless runtime is free. Local sessions remain unrestricted. Takes effect next launch."
                 ),
                 (true, None) => "Serverless on. Takes effect next launch.".to_string(),
                 (false, _) => {

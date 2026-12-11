@@ -834,10 +834,7 @@ fn serverless_page_lines(
         text("Tools still run on this computer by default.".into(), dim),
         Line::from(""),
         text(
-            format!(
-                "Free: {} serverless session hours per user per month.",
-                view.free_hours
-            ),
+            "The serverless runtime is free.".to_string(),
             Style::default().fg(rgb(120, 200, 140)),
         ),
         text("Local sessions remain unrestricted.".into(), dim),
@@ -972,7 +969,8 @@ mod serverless_allowance_tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("50 serverless session hours per user per month"));
+        assert!(rendered.contains("The serverless runtime is free."));
+        assert!(!rendered.contains("hours"));
         assert!(rendered.contains("Local sessions remain unrestricted."));
         assert!(!rendered.to_lowercase().contains("token"));
     }
