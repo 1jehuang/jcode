@@ -178,14 +178,7 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
 pub fn live_interleave_taker() -> Option<impl Fn() -> Vec<InterleaveRequest> + Send + Sync + 'static>
 {
     let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
-    Some(move || {
-        std::mem::take(
-            &mut progress
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .inbox,
-        )
-    })
+    Some(move || std::mem::take(&mut progress.lock().unwrap_or_else(|e| e.into_inner()).inbox))
 }
 
 impl TurnCancellations {
@@ -407,7 +400,13 @@ pub(super) async fn handle_interleave(
         .await;
     }
     let Ok(request) = serde_json::from_slice::<InterleaveRequest>(body) else {
-        return respond(stream, "400 Bad Request", "text/plain", b"invalid interleave").await;
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid interleave",
+        )
+        .await;
     };
     if request.content.trim().is_empty() && request.images.is_empty() {
         return respond(stream, "400 Bad Request", "text/plain", b"empty interleave").await;
@@ -526,7 +525,10 @@ mod tests {
         assert!(registry.interleave("a", "s", "t", request("hi")));
         assert!(!registry.interleave("b", "s", "t", request("other tenant")));
         let json = serde_json::to_string(&registry.progress("a", "s", "t").unwrap()).unwrap();
-        assert!(!json.contains("hi"), "inbox must not leak into progress: {json}");
+        assert!(
+            !json.contains("hi"),
+            "inbox must not leak into progress: {json}"
+        );
         let taken = with_live_progress(Arc::clone(&active.progress), async {
             let take = live_interleave_taker().unwrap();
             (take(), take())

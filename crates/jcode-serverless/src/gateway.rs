@@ -35,9 +35,8 @@ mod turn_stream;
 mod turns;
 mod usage;
 pub use cancellation::{
-    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter,
-    live_interleave_taker, live_text_reporter, live_usage_reporter,
-    report_live_usage,
+    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
+    live_text_reporter, live_usage_reporter, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -1194,12 +1193,8 @@ async fn handle_request(
     // calls used to fail with 403. Mint a gateway-internal grant that covers
     // the whole turn. It never leaves this host.
     let internal_grant = signer.issue(&tenant_id, &grant_provider, INTERNAL_TURN_GRANT_TTL_SECS);
-    let Ok(ctx) = TenantContext::remote(
-        tenant_id,
-        &storage_root,
-        proxy_endpoint,
-        internal_grant,
-    ) else {
+    let Ok(ctx) = TenantContext::remote(tenant_id, &storage_root, proxy_endpoint, internal_grant)
+    else {
         return respond(
             &mut stream,
             "500 Internal Server Error",

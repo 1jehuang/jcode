@@ -196,7 +196,8 @@ impl Agent {
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
             self.provider.set_session_id(&self.session.id);
-            self.provider.set_soft_interrupt_queue(self.soft_interrupt_queue());
+            self.provider
+                .set_soft_interrupt_queue(self.soft_interrupt_queue());
             let completion = self
                 .provider
                 .complete_split(
