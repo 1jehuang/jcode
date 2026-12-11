@@ -953,8 +953,10 @@ fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
                 context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
                 ..Default::default()
             });
-            let mut pool = crate::auth::account_pool::AccountPool::default();
-            pool.members = vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()];
+            let mut pool = crate::auth::account_pool::AccountPool {
+                members: vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()],
+                ..Default::default()
+            };
             for key in pool.members.clone() {
                 pool.set_priority(&key, 0);
             }
