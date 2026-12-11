@@ -199,7 +199,43 @@ pub(super) fn reload_wait_status_message(
     )
 }
 
+static SERVERLESS_CONNECT_ANNOUNCED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True while a serverless launch is still making its first connection.
+pub(crate) fn serverless_quiet_startup_active() -> bool {
+    !SERVERLESS_CONNECT_ANNOUNCED.load(std::sync::atomic::Ordering::Acquire)
+        && crate::tui::serverless_runtime_label().is_some()
+}
+
+/// Replace serverless startup chatter with one line once the session loads.
+pub(crate) fn announce_serverless_connected(app: &mut App) {
+    if !serverless_quiet_startup_active() {
+        return;
+    }
+    SERVERLESS_CONNECT_ANNOUNCED.store(true, std::sync::atomic::Ordering::Release);
+    let secs = app.app_started.elapsed().as_secs_f64();
+    let content = if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .is_ok_and(|v| !v.trim().is_empty())
+    {
+        format!("Connected to serverless in {secs:.1}s")
+    } else {
+        format!("Serverless unreachable, running locally ({secs:.1}s)")
+    };
+    app.push_display_message(DisplayMessage {
+        role: "system".to_string(),
+        content,
+        tool_calls: Vec::new(),
+        duration_secs: None,
+        title: None,
+        tool_data: None,
+    });
+}
+
 fn set_disconnect_status_message(app: &mut App, state: &mut RemoteRunState, content: String) {
+    if serverless_quiet_startup_active() {
+        return;
+    }
     if let Some(idx) = state.disconnect_msg_idx {
         let _ = app.replace_display_message_content(idx, content);
     } else {

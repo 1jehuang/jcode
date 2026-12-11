@@ -428,6 +428,15 @@ impl App {
     }
 
     pub(crate) fn set_remote_startup_phase(&mut self, phase: super::RemoteStartupPhase) {
+        // Serverless launches show one steady phase until connected, then a
+        // single "connected in Xs" line, instead of a run of state changes.
+        let phase = if super::remote::serverless_quiet_startup_active()
+            && !matches!(phase, super::RemoteStartupPhase::WaitingForReload)
+        {
+            super::RemoteStartupPhase::Connecting
+        } else {
+            phase
+        };
         let changed = self.remote_startup_phase.as_ref() != Some(&phase);
         self.remote_startup_phase = Some(phase);
         if changed || self.remote_startup_phase_started.is_none() {
