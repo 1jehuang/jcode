@@ -32,3 +32,7 @@ Press `u` for Accounts. Remaining/total hours and subscription come from the ten
 ## Viewing a session
 
 Press Enter on a row in Sessions, Accounts or Environments to open that session in `jcode replay`, the full read-only jcode TUI. Quit the replay with `q` to return to the dashboard. The transcript comes from the gateway's admin-only `GET /v1/admin/session/<tenant>/<session>`, which always requires a configured admin token. Common pasted credentials (`jck_live_`, `sk-`, `ghp_`, `AKIA` and similar) are masked before the file is written. The temporary copy is private to the user and deleted when the replay exits. Sessions that never saved a reply show an error in the header instead.
+
+## Onboarding dashboard
+
+`jcode-onboarding-tui` is the same binary launched under an onboarding name (or `jcode-serverless-tui --onboarding`). `scripts/update_serverless_dashboard.sh` installs it as a symlink, and `jcode-onboarding-dashboard.desktop` launches it. It shows only onboarding: people on the left (stuck first, then logged in with no prompt, then done), the selected person's full timeline on the right. `h/l` filters by state, `j/k` moves, `tab` focuses the timeline for scrolling, and Enter opens that person's latest onboarding session in `jcode replay`. It skips the AWS host, billing and history pollers.

@@ -10,3 +10,5 @@ trap 'rm -f -- "$stage"' EXIT
 install -m 755 -- "${CARGO_TARGET_DIR:-target}/selfdev/jcode-serverless-tui" "$stage"
 mv -fT -- "$stage" "$bin_dir/jcode-serverless-tui"
 printf 'Updated %s/jcode-serverless-tui\n' "$bin_dir"
+# The onboarding dashboard is the same binary selected by its launch name.
+ln -sfnT -- jcode-serverless-tui "$bin_dir/jcode-onboarding-tui"

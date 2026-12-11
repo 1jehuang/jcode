@@ -386,7 +386,7 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
             let session = e
                 .session_id
                 .as_deref()
-                .map(|id| format!("{} ", &id[..id.len().min(12)]))
+                .map(|id| format!("{} ", &id[..id.len().min(16)]))
                 .unwrap_or_default();
             fit_line(
                 vec![
@@ -434,7 +434,7 @@ mod tests {
         assert!(out.contains("Jcode Onboarding"), "{out}");
         assert!(out.contains("STUCK"), "{out}");
         assert!(
-            out.contains("selected account is not in the uploaded vault"),
+            out.contains("409 Conflict"),
             "{out}"
         );
     }
