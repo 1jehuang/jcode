@@ -111,10 +111,30 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?
     };
-    // Whether the is_debug column was added by this run: its ALTER
-    // backfills DEFAULT 0 for every pre-existing row, so each row's real
-    // flag must be re-read from its session file (see below).
+    // Whether the is_debug backfill must run: either the column was added by
+    // this run (its ALTER defaults every pre-existing row to 0), or a marker
+    // row says a previous run added the column but died before finishing the
+    // flag writes — without the marker that interrupted state would stick
+    // forever, since column presence alone would read as "already done".
     let mut backfill_debug_ids = Option::<Vec<String>>::None;
+    // Marker table and is_debug column add are atomic (same schema
+    // transaction), so a crash between the two cannot skip the backfill.
+    transaction.execute(
+        "CREATE TABLE IF NOT EXISTS session_index_migration_state (
+             key TEXT PRIMARY KEY NOT NULL,
+             pending INTEGER NOT NULL DEFAULT 1
+         )",
+        [],
+    )?;
+    let marker_pending = transaction
+        .query_row(
+            "SELECT pending FROM session_index_migration_state
+             WHERE key = 'is_debug_backfill'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
     for (column, declaration) in [
         ("saved", "INTEGER NOT NULL DEFAULT 0"),
         ("save_label", "TEXT"),
@@ -129,26 +149,35 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
                 [],
             )?;
             if column == "is_debug" {
-                backfill_debug_ids = Some({
-                    let mut statement =
-                        transaction.prepare("SELECT session_id FROM recent_sessions")?;
-                    statement
-                        .query_map([], |row| row.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                });
+                transaction.execute(
+                    "INSERT INTO session_index_migration_state (key, pending)
+                     VALUES ('is_debug_backfill', 1)
+                     ON CONFLICT(key) DO UPDATE SET pending = 1",
+                    [],
+                )?;
             }
         }
     }
+    if backfill_debug_ids.is_none() && marker_pending {
+        // A previous run added the column but did not finish the flag
+        // writes: re-collect the ids and retry. The reads and UPDATEs are
+        // idempotent, so a partially completed backfill is safe to redo.
+        backfill_debug_ids = Some({
+            let mut statement = transaction.prepare("SELECT session_id FROM recent_sessions")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        });
+    }
     transaction.commit()?;
     // Backfill the real is_debug flags OUTSIDE the schema transaction: the
-    // stub loader reads the whole snapshot file plus journal per row, which
-    // can take seconds on a large archive, and the schema transaction holds
-    // the shared connection's write lock, so local index callers would queue
-    // behind it and other-process writers could hit the busy timeout.
-    // Idempotent by construction: the flags are only read when the column was
-    // added in this run (a later open sees the column and never re-reads), and
-    // a missing/unreadable session file keeps the DEFAULT 0 value.
-    if let Some(ids) = backfill_debug_ids
+    // per-row file reads can take seconds on a large archive, and the schema
+    // transaction holds the shared connection's write lock, so local index
+    // callers would queue behind it and other-process writers could hit the
+    // busy timeout. The marker row stays pending until these UPDATEs commit,
+    // so a crash anywhere below leaves the backfill armed for the next open.
+    // A missing/unreadable session file keeps the DEFAULT 0 value.
+    if let Some(ids) = backfill_debug_ids.take()
         && !ids.is_empty()
     {
         let mut flags = Vec::with_capacity(ids.len());
@@ -170,17 +199,27 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
                 statement.execute(params![id, flag])?;
             }
         }
+        transaction.execute(
+            "UPDATE session_index_migration_state SET pending = 0
+             WHERE key = 'is_debug_backfill'",
+            [],
+        )?;
         transaction.commit()?;
+    } else if marker_pending {
+        // No rows needed the backfill (empty table or all files gone): still
+        // clear the marker so every future open skips the re-collection scan.
+        connection.execute(
+            "UPDATE session_index_migration_state SET pending = 0
+             WHERE key = 'is_debug_backfill'",
+            [],
+        )?;
     }
     Ok(connection)
 }
 
 /// Read a session's is_debug flag from its snapshot without building the
 /// full Session. There is no cheaper header-only reader in session.rs: the
-/// startup-stub loader's whole-file read is the lightest existing path. The
-/// journal is skipped: is_debug is set at creation and never flips in the
-/// journal, and a journal-only rename race only re-reads it on the next
-/// session save, which upserts the authoritative flag anyway.
+/// startup-stub loader's whole-file read is the lightest existing path.
 fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
     #[derive(serde::Deserialize)]
     struct DebugFlagStub {
@@ -191,7 +230,6 @@ fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
     let stub: DebugFlagStub = serde_json::from_slice(&bytes).ok()?;
     Some(stub.is_debug)
 }
-
 pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     with_connection(|connection| recent_with(connection, limit))
 }
