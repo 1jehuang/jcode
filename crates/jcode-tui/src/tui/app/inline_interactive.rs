@@ -2399,8 +2399,7 @@ impl App {
                 SessionPickerMode::Resume => {
                     if let Some(existing) = self.session_picker_overlay.as_ref() {
                         let mut picker = existing.borrow_mut();
-                        picker.reseed_grouped(server_groups, orphan_sessions);
-                        picker.apply_resume_project_scope_default();
+                        picker.reseed_resume_grouped(server_groups, orphan_sessions);
                     }
                     "Sessions loaded"
                 }

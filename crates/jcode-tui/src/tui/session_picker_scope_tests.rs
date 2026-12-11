@@ -1,6 +1,9 @@
 //! Focused project scope regression tests.
 use super::*;
 
+#[path = "session_picker_selection_intent_tests.rs"]
+mod selection_intent;
+
 #[test]
 fn test_resume_prefers_current_project_filter_when_it_has_sessions() {
     let mut here = make_session("here", "here", false, SessionStatus::Closed);
