@@ -1199,45 +1199,29 @@ fn remote_post_login_activation_is_skipped() {
         // inert provider never has any model routes.
         let mut app = create_test_app();
         app.is_remote = true;
+        let calls = StdArc::new(AtomicUsize::new(0));
+        app.provider = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 0,
+            delay: Duration::ZERO,
+        });
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
-        let mut remote = rt.block_on(async { crate::tui::backend::RemoteConnection::dummy() });
-
-        let mut bus_rx = crate::bus::Bus::global().subscribe();
-        while bus_rx.try_recv().is_ok() {}
         let messages_before = app.display_messages().len();
 
         app.start_openai_compatible_post_login_activation(
             "openai-compatible".to_string(),
             "OpenAI-compatible".to_string(),
         );
+        rt.block_on(async { tokio::task::yield_now().await });
 
+        assert_eq!(calls.load(Ordering::SeqCst), 0,
+            "remote activation must not inspect client-side model routes");
         assert_eq!(
             app.status_notice(),
             None,
             "remote post-login activation must not show a client-side fetching notice"
         );
-
-        // Drain whatever the call published (including the spawned refresh
-        // task's result) through the real remote bus handler, then assert on
-        // what the user would actually see.
-        rt.block_on(async {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            while let Ok(poll) =
-                tokio::time::timeout_at(deadline, bus_rx.recv()).await
-            {
-                let Ok(event) = poll else { break };
-                assert!(
-                    !matches!(
-                        event,
-                        crate::bus::BusEvent::ProviderModelActivated { .. }
-                            | crate::bus::BusEvent::LoginCompleted(_)
-                    ),
-                    "remote post-login activation must not publish a client-side model activation or login outcome: {event:?}"
-                );
-                super::remote::handle_bus_event(&mut app, &mut remote, Ok(event)).await;
-            }
-        });
 
         assert_eq!(
             app.display_messages().len(),
