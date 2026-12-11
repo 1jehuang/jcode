@@ -892,7 +892,6 @@ impl BridgeState {
                     .map(|session_id| SessionInfo {
                         user_connected: self.user_connected_sessions.contains(&session_id),
                         edit_stats: None,
-        todos: None,
                         parent_session_id: None,
                         agent_label: None,
                         swarm_status: None,
@@ -1745,7 +1744,6 @@ impl BridgeState {
                             session: SessionInfo {
                                 user_connected: self.user_connected_sessions.contains(&session_id),
                                 edit_stats: None,
-        todos: None,
                                 parent_session_id: None,
                                 agent_label: None,
                                 swarm_status: None,
@@ -2117,7 +2115,6 @@ impl BridgeState {
                         session: SessionInfo {
                             user_connected: self.user_connected_sessions.contains(&session_id),
                             edit_stats: None,
-        todos: None,
                             parent_session_id: None,
                             agent_label: None,
                             swarm_status: None,
