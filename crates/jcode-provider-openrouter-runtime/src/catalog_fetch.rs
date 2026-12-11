@@ -89,6 +89,11 @@ pub(super) async fn fetch_models_from_api(
     models_cache: Arc<RwLock<ModelsCache>>,
     cache_namespace: Option<String>,
 ) -> Result<Vec<ModelInfo>> {
+    // Fingerprint the ORIGINAL overrides + candidates: the reader hashes the
+    // same pair, so hashing the rotation-picked map would reject our own
+    // saved catalog after a restart.
+    let headers_fp =
+        http_header_overrides_fingerprint(&http_header_overrides, &random_header_candidates);
     let http_header_overrides = {
         let mut rotation = random_header_rotation
             .lock()
@@ -149,9 +154,7 @@ pub(super) async fn fetch_models_from_api(
     ollama_context::maybe_enrich(&client, &api_base, ns, &http_header_overrides, &mut models).await;
     // The saved catalog identity includes the header fingerprint so a changed
     // Authorization or routing header cannot silently reuse the previous
-    // header set's model list.
-    let headers_fp =
-        http_header_overrides_fingerprint(&http_header_overrides, &random_header_candidates);
+    // header set's model list. Computed from the original overrides above.
     if let Some(namespace) = ns {
         save_disk_cache_with_source_for_namespace_with_headers(
             namespace,

@@ -166,32 +166,24 @@ fn configured_direct_rotation_requests() -> u64 {
         .unwrap_or(config_fallback)
 }
 
-/// Process-global rotation state; reset when the bridged candidate set or
-/// window changes (profile switch).
-static RANDOM_HEADER_ROTATION: std::sync::Mutex<(
-    String,
-    u64,
-    jcode_base::provider_catalog::RandomHeaderRotation,
-)> = std::sync::Mutex::new((
-    String::new(),
-    0,
-    jcode_base::provider_catalog::RandomHeaderRotation {
-        every: 0,
-        requests: 0,
-        current: None,
-    },
-));
-
 /// Effective direct-request headers: static headers with a rotated random
-/// candidate per name inserted on top. Identity and window are captured once
-/// at transport construction; the request path only compares and picks.
+/// candidate per name inserted on top. Rotation state is owned by the
+/// transport (`DirectTransportConfig`), so per-profile transports stay
+/// isolated instead of sharing one process-global pick.
 fn effective_direct_headers(
     static_headers: &HeaderMap,
     candidates: &std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
     identity: &str,
     window: u64,
+    rotation_state: &std::sync::Arc<
+        std::sync::Mutex<(
+            String,
+            u64,
+            jcode_base::provider_catalog::RandomHeaderRotation,
+        )>,
+    >,
 ) -> HeaderMap {
-    let mut guard = RANDOM_HEADER_ROTATION
+    let mut guard = rotation_state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.0 != identity || guard.1 != window {
@@ -236,6 +228,16 @@ struct DirectTransportConfig {
     random_headers_identity: String,
     /// Rotation window captured once with the candidates.
     random_headers_rotation_requests: u64,
+    /// Per-transport rotation state: `(identity, window, rotation)` behind
+    /// `Arc<Mutex>` so cloned transports share one state per profile while
+    /// distinct transports stay isolated.
+    random_headers_rotation_state: std::sync::Arc<
+        std::sync::Mutex<(
+            String,
+            u64,
+            jcode_base::provider_catalog::RandomHeaderRotation,
+        )>,
+    >,
     auth_mode: String,
     auth_header: String,
 }
@@ -243,6 +245,7 @@ struct DirectTransportConfig {
 impl DirectTransportConfig {
     fn from_env() -> Self {
         let (random_headers, random_headers_identity) = configured_direct_random_headers();
+        let random_headers_rotation_requests = configured_direct_rotation_requests();
         Self {
             api_url: direct_api_url(),
             oauth_api_url: None,
@@ -250,7 +253,14 @@ impl DirectTransportConfig {
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
             random_headers,
             random_headers_identity,
-            random_headers_rotation_requests: configured_direct_rotation_requests(),
+            random_headers_rotation_requests,
+            random_headers_rotation_state: std::sync::Arc::new(std::sync::Mutex::new((
+                String::new(),
+                0,
+                jcode_base::provider_catalog::RandomHeaderRotation::new(
+                    random_headers_rotation_requests,
+                ),
+            ))),
             auth_mode: direct_auth_mode(),
             auth_header: jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
                 .unwrap_or_else(|_| "x-api-key".to_string()),
@@ -739,6 +749,11 @@ impl AnthropicProvider {
                 random_headers: std::sync::Arc::new(std::collections::BTreeMap::new()),
                 random_headers_identity: String::new(),
                 random_headers_rotation_requests: 0,
+                random_headers_rotation_state: std::sync::Arc::new(std::sync::Mutex::new((
+                    String::new(),
+                    0,
+                    jcode_base::provider_catalog::RandomHeaderRotation::default(),
+                ))),
                 auth_mode: "header".to_owned(),
                 auth_header: "x-api-key".to_owned(),
             },
@@ -2250,6 +2265,7 @@ async fn stream_response(
             &direct_transport.random_headers,
             &direct_transport.random_headers_identity,
             direct_transport.random_headers_rotation_requests,
+            &direct_transport.random_headers_rotation_state,
         ));
     }
     req = req.header("anthropic-version", API_VERSION).header(

@@ -395,7 +395,44 @@ fn effective_random_header_overrides_replace_static_entries() {
         assert!(value == "tenant-a" || value == "tenant-b");
         assert_eq!(effective.get("x-keep").unwrap(), "kept");
     }
-    assert!(rotation.current.is_some());
+    assert!(!rotation.current.is_empty());
+}
+
+#[test]
+fn random_header_rotation_holds_distinct_picks_per_header_name() {
+    // Two header names with disjoint candidate lists over a window of 3:
+    // each name must hold ITS OWN candidate, never the other name's value.
+    let static_overrides = reqwest::header::HeaderMap::new();
+    let mut candidates_map = std::collections::BTreeMap::new();
+    candidates_map.insert("x-a".to_string(), vec!["a1".to_string(), "a2".to_string()]);
+    candidates_map.insert("x-b".to_string(), vec!["b1".to_string(), "b2".to_string()]);
+    let mut rotation = RandomHeaderRotation::new(3);
+    for _ in 0..6 {
+        let effective = effective_provider_http_header_overrides(
+            &static_overrides,
+            &candidates_map,
+            &mut rotation,
+        );
+        let a = effective.get("x-a").unwrap().to_str().unwrap();
+        let b = effective.get("x-b").unwrap().to_str().unwrap();
+        assert!(a == "a1" || a == "a2", "x-a pick outside its list: {a}");
+        assert!(b == "b1" || b == "b2", "x-b pick outside its list: {b}");
+    }
+    // Within one window both names hold a stable per-name pick.
+    let first =
+        effective_provider_http_header_overrides(&static_overrides, &candidates_map, &mut rotation);
+    let second =
+        effective_provider_http_header_overrides(&static_overrides, &candidates_map, &mut rotation);
+    assert_eq!(
+        first.get("x-a").unwrap(),
+        second.get("x-a").unwrap(),
+        "window holds the per-name pick"
+    );
+    assert_eq!(
+        first.get("x-b").unwrap(),
+        second.get("x-b").unwrap(),
+        "window holds the per-name pick"
+    );
 }
 
 #[test]
