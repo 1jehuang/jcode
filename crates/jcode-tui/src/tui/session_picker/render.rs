@@ -778,14 +778,14 @@ impl SessionPicker {
             format!("  {}", filter_label),
             Style::default().fg(rgb(255, 180, 100)),
         ));
-        // These shortcuts insert search text while editing, so do not advertise
-        // them there or let their hint push the query out of a narrow header.
-        if !self.search_active {
-            title_parts.push(Span::styled(
-                " (s/S filter)",
-                Style::default().fg(rgb(80, 80, 80)),
-            ));
-        }
+        title_parts.push(Span::styled(
+            if self.search_active {
+                " (Ctrl+S filter)"
+            } else {
+                " (s/S filter)"
+            },
+            Style::default().fg(rgb(80, 80, 80)),
+        ));
 
         if self.hidden_test_count > 0 && !self.search_active {
             title_parts.push(Span::styled(
@@ -810,7 +810,7 @@ impl SessionPicker {
 
         title_parts.push(Span::styled(" ", Style::default()));
 
-        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
+        let mut help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
             vec![notice.to_string()]
         } else if self.search_submission_pending() {
             vec![
@@ -822,8 +822,10 @@ impl SessionPicker {
         } else if self.search_active && self.loading_message.is_some() {
             vec![
                 "type to filter".to_string(),
+                "Tab shortcuts".to_string(),
+                "Ctrl+S filter".to_string(),
                 "loading…".to_string(),
-                "Esc clear".to_string(),
+                "Esc clear/close".to_string(),
                 "Ctrl+C cancel".to_string(),
             ]
         } else if self.loading_message.is_some() {
@@ -849,7 +851,9 @@ impl SessionPicker {
         } else if self.search_active {
             vec![
                 "Enter open".to_string(),
-                "Esc clear".to_string(),
+                "Esc clear/close".to_string(),
+                "Ctrl+S filter".to_string(),
+                "Tab shortcuts".to_string(),
                 "Ctrl+W del word".to_string(),
                 "Ctrl+J/K move".to_string(),
             ]
@@ -879,6 +883,9 @@ impl SessionPicker {
             segs.push("h/l pane".to_string());
             segs
         };
+        if self.search_active && self.selected_live_claude_target().is_some() {
+            help_segments.insert(0, "Tab, T take over live Claude".to_string());
+        }
         let help = Self::fit_footer_help(&help_segments, area.width.saturating_sub(2) as usize);
 
         let border_dim: Color = rgb(70, 70, 70);
