@@ -3400,7 +3400,6 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
 
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
-use attachment_recovery_tests::recovery_attach;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
