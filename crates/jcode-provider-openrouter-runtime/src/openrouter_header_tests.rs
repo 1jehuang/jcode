@@ -646,8 +646,9 @@ fn random_header_candidates_keep_fingerprint_stable() {
         "x-tenant-id".to_string(),
         vec!["tenant-a".to_string(), "tenant-b".to_string()],
     )]);
-    let first = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
-    let second = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
+    let first = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 0);
+    let second =
+        crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 0);
     assert_eq!(
         first, second,
         "identical config must fingerprint identically"
@@ -656,7 +657,7 @@ fn random_header_candidates_keep_fingerprint_stable() {
         "x-tenant-id".to_string(),
         vec!["tenant-a".to_string(), "tenant-c".to_string()],
     )]);
-    let third = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &changed);
+    let third = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &changed, 0);
     assert_ne!(
         first, third,
         "changed candidates must change the fingerprint"
@@ -666,8 +667,21 @@ fn random_header_candidates_keep_fingerprint_stable() {
     let empty = crate::catalog_fetch::http_header_overrides_fingerprint(
         &overrides,
         &std::collections::BTreeMap::new(),
+        0,
     );
     assert_ne!(first, empty);
+    // The rotation setting is part of the identity: toggling rotation on/off
+    // (or changing the window) must invalidate a saved catalog fetched under
+    // the old setting.
+    let rotated =
+        crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 1);
+    assert_ne!(
+        first, rotated,
+        "changed rotation setting must change the fingerprint"
+    );
+    let rotated_same =
+        crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 1);
+    assert_eq!(rotated, rotated_same, "identical settings must match");
 }
 
 #[test]
@@ -687,7 +701,7 @@ fn catalog_fingerprint_survives_rotation_enabled_save_and_load() {
             vec!["r1".to_string(), "r2".to_string()],
         ),
     ]);
-    let saved = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
+    let saved = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 3);
     // Simulate the request-side mutation: rotation picks concrete values.
     let mut rotation = jcode_base::provider_catalog::RandomHeaderRotation::new(3);
     let picked = jcode_base::provider_catalog::effective_provider_http_header_overrides(
@@ -698,7 +712,8 @@ fn catalog_fingerprint_survives_rotation_enabled_save_and_load() {
     // The picked map differs from the original (concrete values), but the
     // reader-side fingerprint still matches the saved one because both hash
     // the ORIGINAL pair.
-    let loaded = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
+    let loaded =
+        crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates, 3);
     assert_eq!(
         saved, loaded,
         "save/load fingerprints must agree on originals"
