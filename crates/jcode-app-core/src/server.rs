@@ -80,7 +80,7 @@ mod worker_revive;
 
 pub(super) use self::await_members_state::AwaitMembersRuntime;
 use self::background_tasks::{
-    dispatch_background_task_completion, dispatch_background_task_progress,
+    any_session_streaming, dispatch_background_task_completion, dispatch_background_task_progress,
     dispatch_background_task_stalled, dispatch_swarm_await_completion,
     dispatch_swarm_batch_progress, dispatch_swarm_output_tail, dispatch_swarm_runtime_status,
     dispatch_swarm_todo_progress, dispatch_swarm_tool_activity, dispatch_ui_activity,
@@ -1542,7 +1542,7 @@ impl Server {
                 let enabled = power.prevent_sleep_while_streaming;
                 let block_lid = enabled && power.block_lid_close;
 
-                let active = enabled && Self::any_session_streaming(&swarm_members).await;
+                let active = enabled && any_session_streaming(&swarm_members).await;
                 if last_active != Some(active) {
                     crate::logging::info(&format!(
                         "power_inhibit: {} (streaming sessions {})",
@@ -1582,21 +1582,11 @@ impl Server {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                if Self::any_session_streaming(&swarm_members).await {
+                if any_session_streaming(&swarm_members).await {
                     crate::mobile_runner::touch_cloud_activity_marker();
                 }
             }
         });
-    }
-
-    /// Whether at least one session is currently in the "running" state, i.e.
-    /// actively streaming/processing a turn. This is the same signal that drives
-    /// the Waybar "N streaming" indicator.
-    async fn any_session_streaming(
-        swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    ) -> bool {
-        let members = swarm_members.read().await;
-        members.values().any(|member| member.status == "running")
     }
 
     /// Monitor the global Bus for FileTouch events and detect conflicts
@@ -1618,6 +1608,13 @@ impl Server {
         event_counter: Arc<std::sync::atomic::AtomicU64>,
         swarm_event_tx: broadcast::Sender<SwarmEvent>,
     ) {
+        let peer_swarm = live_turn::LiveTurnSwarmContext::new(
+            &swarm_members,
+            &swarms_by_id,
+            &event_history,
+            &event_counter,
+            &swarm_event_tx,
+        );
         let mut last_cleanup = Instant::now();
         // Per-recipient notice still waiting for injection, so bursts of peer
         // edits fold into one model-facing message.
@@ -1895,6 +1892,15 @@ impl Server {
                             edit.worker, edit.lane
                         ));
                     }
+                }
+                BusEvent::PeerMessageReceived(event) => {
+                    background_tasks::dispatch_peer_message(
+                        &event,
+                        &sessions,
+                        &soft_interrupt_queues,
+                        peer_swarm.clone(),
+                    )
+                    .await;
                 }
                 BusEvent::BackgroundTaskCompleted(task) => {
                     dispatch_background_task_completion(

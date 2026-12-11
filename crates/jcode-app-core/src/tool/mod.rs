@@ -366,6 +366,8 @@ struct McpPolicyIndex {
     history: HashMap<(String, String), HashSet<String>>,
 }
 
+type SharedClientTerminalEnv = Arc<StdRwLock<Vec<(String, String)>>>;
+
 /// Registry of available tools (Arc-wrapped for sharing)
 ///
 /// Clone creates a fresh CompactionManager so each subagent gets independent
@@ -373,6 +375,7 @@ struct McpPolicyIndex {
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -385,6 +388,7 @@ pub struct Registry {
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    client_terminal_env: SharedClientTerminalEnv,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -394,6 +398,7 @@ impl WeakRegistry {
         Some(Registry {
             tools: self.tools.upgrade()?,
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -405,6 +410,7 @@ impl Clone for Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -418,6 +424,8 @@ mod registry_touched_paths;
 
 #[path = "registry_lifecycle.rs"]
 mod registry_lifecycle;
+
+mod registry_mcp;
 
 impl Registry {
     /// Desktop opts in through its inline response renderer capability.
@@ -439,10 +447,11 @@ impl Registry {
         }
     }
 
-    fn downgrade(&self) -> WeakRegistry {
+    pub(crate) fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            client_terminal_env: Arc::clone(&self.client_terminal_env),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -478,6 +487,7 @@ impl Registry {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -622,6 +632,7 @@ impl Registry {
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            client_terminal_env: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
