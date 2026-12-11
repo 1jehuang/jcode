@@ -615,6 +615,63 @@ mod tests {
         );
     }
 
+    /// Regression for #1298. The removed ACP bridge resumed Grok sessions
+    /// with `session/resume` keyed by the daemon's current directory, so a cwd
+    /// change made Grok look in the wrong `~/.grok/sessions/<cwd>` folder and
+    /// fail with FS_NOT_FOUND. Turns are now stateless: a stale resume id from
+    /// another workspace, a new cwd and an empty Grok session store must still
+    /// produce a normal turn that carries the full history.
+    #[test]
+    fn turn_after_cwd_drift_ignores_stale_grok_session_and_sends_full_history() {
+        let original_cwd = std::env::current_dir().unwrap();
+        let drifted_cwd = unique_temp_dir("drifted-cwd");
+        let mut history = tool_round_trip_history();
+        history.push(Message::assistant_text("It is 21.5 degrees."));
+        history.push(Message::user("and in fahrenheit?"));
+        let capture = run_turn_against_fake_chat_proxy(
+            &history,
+            Some("grok-session-from-/mnt/c/Users/HASAKI"),
+            || std::env::set_current_dir(&drifted_cwd).unwrap(),
+        );
+        std::env::set_current_dir(&original_cwd).unwrap();
+        let _ = std::fs::remove_dir_all(&drifted_cwd);
+
+        assert!(
+            capture.items.iter().all(|item| !item.starts_with("ERROR")
+                && !item.contains("FS_NOT_FOUND")
+                && !item.contains("session/resume")),
+            "{:?}",
+            capture.items
+        );
+        assert!(
+            capture.items.iter().any(|item| item.contains("ok")),
+            "{:?}",
+            capture.items
+        );
+        assert_eq!(capture.requests.len(), 1, "{:?}", capture.requests);
+        let request = &capture.requests[0];
+        assert!(
+            request.starts_with("POST /v1/chat/completions "),
+            "{request}"
+        );
+        assert!(!request.contains("session/resume"), "{request}");
+        let body = request_body(request);
+        let roles: Vec<_> = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|message| message["role"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "assistant", "user"],
+            "{body:#}"
+        );
+        let wire = body.to_string();
+        assert!(wire.contains("Print degrees from local BE"), "{body:#}");
+        assert!(wire.contains("and in fahrenheit?"), "{body:#}");
+    }
+
     #[test]
     fn classifies_proxy_401_messages() {
         assert!(is_unauthorized_text(
