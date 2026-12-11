@@ -107,6 +107,16 @@ pub(super) fn apply_live_metadata(
         .find(|w| w.tenant_id == tenant && w.session_id == session)
         .and_then(|w| w.workdir.as_deref());
     set(file, "working_dir", workdir);
+    // Facts `jcode replay` shows on the overscroll line (see ReplayFacts).
+    let machine = usage
+        .and_then(|u| u.execution_env.clone())
+        .unwrap_or_else(|| "serverless".to_owned());
+    file["replay_facts"] = json!({
+        "machine": machine,
+        "cost_usd": usage.and_then(|u| u.api_cost_usd),
+        "input_tokens": usage.and_then(|u| u.input_tokens),
+        "output_tokens": usage.and_then(|u| u.output_tokens),
+    });
 }
 
 /// Older records only kept prompt/response text per turn.

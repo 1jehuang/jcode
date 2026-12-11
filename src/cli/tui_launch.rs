@@ -554,6 +554,9 @@ pub async fn run_replay_command(
     );
 
     let mut app = tui::App::new_for_replay(session);
+    if let Some(facts) = replay_facts_from_file(session_id_or_path) {
+        app.set_replay_facts(facts);
+    }
     if let Some(centered) = centered_override {
         app.set_centered(centered);
     }
@@ -1030,4 +1033,15 @@ mod cloud_resume_tests {
         assert!(resume_target_cloud_handoff(&target).is_none());
         assert!(cloud_resume_target_args(&target).is_none());
     }
+}
+
+/// Optional `replay_facts` object an exporter (e.g. the serverless dashboard)
+/// stored next to the session in a replay file. Absent for normal sessions.
+fn replay_facts_from_file(path: &str) -> Option<tui::ReplayFacts> {
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    serde_json::from_value(value.get("replay_facts")?.clone()).ok()
 }

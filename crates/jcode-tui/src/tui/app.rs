@@ -113,6 +113,7 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+pub use replay::ReplayFacts;
 mod replay_export;
 mod response_output;
 pub(crate) mod run_shell;
@@ -1349,6 +1350,8 @@ pub struct App {
     remote_client_instance_id: String,
     remote_provider_name: Option<String>,
     remote_provider_model: Option<String>,
+    /// Saved-session facts supplied alongside an offline replay file.
+    replay_facts: Option<replay::ReplayFacts>,
     /// Monotonic counter bumped each time the server pushes a fresh remote model
     /// catalog snapshot (`AvailableModelsUpdated`). The onboarding readiness
     /// validation uses this to wait for the post-login catalog refresh to land

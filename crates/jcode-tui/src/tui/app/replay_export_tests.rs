@@ -249,3 +249,21 @@ fn historical_frames_use_production_draw_and_never_current_todo_files() {
     assert_eq!(crate::todo::load_todos(&session.id).unwrap(), live);
     println!("HISTORICAL_EXPORT_VERIFIED");
 }
+
+#[test]
+fn replay_facts_feed_overscroll_machine_and_cost() {
+    use crate::tui::TuiState;
+    let session = crate::session::Session::create_with_id("offline_facts".into(), None, None);
+    let mut app = App::new_for_replay_silent(session);
+    assert_eq!(app.remote_machine(), None);
+    assert!(app.info_widget_data().usage_info.is_none());
+    app.set_replay_facts(crate::tui::ReplayFacts {
+        machine: Some("serverless".into()),
+        cost_usd: Some(1.25),
+        input_tokens: Some(10),
+        output_tokens: Some(2),
+    });
+    assert_eq!(app.remote_machine().as_deref(), Some("serverless"));
+    let usage = app.info_widget_data().usage_info.expect("cost");
+    assert_eq!(usage.total_cost, 1.25);
+}

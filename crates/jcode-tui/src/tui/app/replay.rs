@@ -11,6 +11,33 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use tokio::time::interval;
 
+/// Facts about a saved session that its transcript does not carry, recorded by
+/// whoever exported it (e.g. the serverless dashboard). Optional and display only.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ReplayFacts {
+    /// Where the session ran, shown as the machine badge (e.g. "serverless").
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// Cumulative API-equivalent cost of the session in USD.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+}
+
+impl App {
+    /// Attach exporter-supplied facts to an offline replay.
+    pub fn set_replay_facts(&mut self, facts: ReplayFacts) {
+        self.replay_facts = Some(facts);
+    }
+
+    pub(super) fn replay_facts(&self) -> Option<&ReplayFacts> {
+        self.replay_facts.as_ref()
+    }
+}
+
 pub(super) async fn run_replay(
     mut app: App,
     mut terminal: DefaultTerminal,
