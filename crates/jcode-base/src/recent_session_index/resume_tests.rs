@@ -431,6 +431,33 @@ fn interrupted_is_debug_backfill_retries_on_next_open() -> Result<()> {
     Ok(())
 }
 
+/// The backfill read must prefer the journal's newest is_debug over the
+/// snapshot: large sessions persist metadata-only saves in the journal.
+#[test]
+fn is_debug_backfill_applies_journal_overrides() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_journal", "Journal session");
+    debug_session.save()?;
+    let snapshot_path = crate::session::session_path(&debug_session.id)?;
+    let journal_path = crate::session::session_journal_path(&debug_session.id)?;
+    // The snapshot says non-debug (the DEFAULT a fresh ALTER would give it);
+    // a metadata-only journal save flipped it to debug. The stub deserializer
+    // only reads meta.is_debug, so a minimal journal entry is enough.
+    std::fs::write(
+        &journal_path,
+        "{\"meta\":{\"is_debug\":true}}\n{\"meta\":{\"is_debug\":true}}\n",
+    )?;
+    let flag = read_session_is_debug(&snapshot_path).expect("snapshot + journal readable");
+    assert!(flag, "the journal's is_debug must override the snapshot's");
+    // And the journal-less path keeps the snapshot value.
+    std::fs::remove_file(&journal_path)?;
+    let flag = read_session_is_debug(&snapshot_path).expect("snapshot readable");
+    assert!(!flag, "without a journal the snapshot flag stands");
+    Ok(())
+}
+
 #[test]
 fn stale_backfill_cannot_overwrite_a_newer_save() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
