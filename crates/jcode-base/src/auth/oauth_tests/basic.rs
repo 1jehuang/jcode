@@ -136,7 +136,8 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
 
-    crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+    let label = crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+        record_id: None,
         label: "claude-1".to_string(),
         access: "old_access".to_string(),
         refresh: "old_refresh".to_string(),
@@ -153,6 +154,7 @@ fn save_claude_tokens_preserves_existing_account_metadata() -> Result<()> {
         id_token: None,
         scopes: Vec::new(),
     };
+    crate::auth::claude::rename_account(&label, "claude-otter")?;
     save_claude_tokens_for_account(&refreshed, "claude-otter")?;
 
     let account = crate::auth::claude::list_accounts()?
@@ -178,6 +180,7 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
     ] {
         let assigned =
             crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                record_id: None,
                 label: label.to_string(),
                 access: format!("synthetic-old-access-{label}"),
                 refresh: format!("synthetic-old-refresh-{label}"),
@@ -186,7 +189,11 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
                 subscription_type: Some("pro".to_string()),
                 scopes: vec!["user:inference".to_string()],
             })?;
-        assert_eq!(assigned, label);
+        crate::auth::claude::rename_account(&assigned, label)?;
+        assert_eq!(
+            crate::auth::claude::list_accounts()?.last().unwrap().label,
+            label
+        );
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
     initial.active_anthropic_account = Some("claude-fox".to_string());
@@ -285,6 +292,7 @@ async fn claude_profile_subscription_metadata_merges_without_clobbering_tokens()
     let temp = tempfile::TempDir::new()?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let label = claude_auth::upsert_account(claude_auth::AnthropicAccount {
+        record_id: None,
         label: "profile-test".into(),
         access: "old_access".into(),
         refresh: "old_refresh".into(),

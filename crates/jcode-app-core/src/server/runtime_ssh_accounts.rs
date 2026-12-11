@@ -389,6 +389,7 @@ pub(super) async fn execute(
     let Some((operation, args)) = args.split_first() else {
         bail!("Missing account operation")
     };
+    let mut renamed_account = None;
     let message = match (operation.as_str(), args) {
         ("reset", args) => reset(agent, args).await?,
         ("usage", []) => {
@@ -429,6 +430,29 @@ pub(super) async fn execute(
         ("doctor", []) => doctor(None)?,
         ("doctor", [provider]) => doctor(Some(provider))?,
         ("settings", [provider]) => settings(provider)?,
+        ("rename", [provider, old_label, new_label]) => {
+            let previous_route = agent.session_route_api_method();
+            let renamed =
+                crate::auth::account_pins::rename_saved_account(provider, old_label, new_label)?;
+            crate::bus::Bus::global().publish_models_updated();
+            agent.follow_account_rename(provider, old_label, &renamed)?;
+            let method = if provider == "claude" {
+                "claude-oauth"
+            } else {
+                "openai-oauth"
+            };
+            let active_route_renamed = previous_route.as_deref()
+                == Some(format!("{method}@{old_label}").as_str())
+                && agent.session_route_api_method().as_deref()
+                    == Some(format!("{method}@{}", renamed.label).as_str());
+            renamed_account = Some(
+                json!({"provider":provider,"old_label":old_label,"pin":renamed,"active_route_renamed":active_route_renamed}),
+            );
+            format!(
+                "Renamed {provider} account {old_label} to {} on runtime host.",
+                renamed.label
+            )
+        }
         ("remove", [provider, label]) => {
             remove_account(agent.session_id(), provider, label, false).await?
         }
@@ -522,10 +546,11 @@ pub(super) async fn execute(
         }
         _ => bail!("Unsupported account operation or arguments. Nothing changed."),
     };
-    Ok((
-        json!({"scope": "runtime host", "operation": operation}),
-        message,
-    ))
+    let mut data = json!({"scope": "runtime host", "operation": operation});
+    if let Some(renamed) = renamed_account {
+        data["account_renamed"] = renamed;
+    }
+    Ok((data, message))
 }
 
 #[cfg(test)]
@@ -667,5 +692,172 @@ mod tests {
         assert_eq!(clear("none"), Some("none"));
         assert_eq!(clear("clear"), None);
         assert_eq!(clear("auto"), None);
+    }
+    #[tokio::test]
+    async fn account_rename_runtime_command_keeps_tokens_and_returns_no_credentials() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let label = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+            record_id: None,
+            label: "original".into(),
+            access_token: "private-offline-access".into(),
+            refresh_token: "private-offline-refresh".into(),
+            id_token: None,
+            account_id: Some("workspace".into()),
+            expires_at: Some(i64::MAX),
+            email: None,
+        })
+        .unwrap();
+        let original = crate::auth::account_pins::openai_pin(&label).unwrap();
+        let provider: Arc<dyn crate::provider::Provider> = Arc::new(NoInference);
+        let mut agent = Agent::new(provider, crate::tool::Registry::empty());
+        let (data, message) = execute(
+            &mut agent,
+            "ssh_account",
+            &[
+                "rename".into(),
+                "openai".into(),
+                label.clone(),
+                "Work Account".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(message.contains("Work Account"));
+        assert_eq!(data["operation"], "rename");
+        assert_eq!(data["account_renamed"]["active_route_renamed"], false);
+        let renamed: jcode_provider_core::AccountPin =
+            serde_json::from_value(data["account_renamed"]["pin"].clone()).unwrap();
+        assert_eq!(renamed.record_id, original.record_id);
+        let payload = serde_json::to_string(&data).unwrap();
+        assert!(!payload.contains("private-offline-access"));
+        assert!(!payload.contains("private-offline-refresh"));
+        let (credentials, label) = crate::auth::account_pins::load_openai(&original).unwrap();
+        assert_eq!(label, "Work Account");
+        assert_eq!(credentials.access_token, "private-offline-access");
+    }
+    #[derive(Clone)]
+    struct PinnedNoInference {
+        pin: jcode_provider_core::AccountPin,
+        api: bool,
+    }
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for PinnedNoInference {
+        async fn complete(
+            &self,
+            _: &[crate::message::Message],
+            _: &[crate::message::ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            panic!("Rename never infers")
+        }
+        fn name(&self) -> &str {
+            "OpenAI"
+        }
+        fn model(&self) -> String {
+            "gpt-rename-fixture".into()
+        }
+        fn set_model(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn fork(&self) -> Arc<dyn crate::provider::Provider> {
+            Arc::new(self.clone())
+        }
+        fn oauth_account_pin(&self) -> Option<jcode_provider_core::AccountPin> {
+            Some(self.pin.clone())
+        }
+        fn oauth_account_label(&self) -> Option<String> {
+            Some(
+                crate::auth::account_pins::resolve_openai(&self.pin)
+                    .unwrap_or_else(|_| self.pin.label.clone()),
+            )
+        }
+        fn set_oauth_account_pin(&self, pin: &jcode_provider_core::AccountPin) -> Result<()> {
+            anyhow::ensure!(
+                pin.record_id == self.pin.record_id,
+                "Different fixture identity"
+            );
+            Ok(())
+        }
+        fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+            Some(if self.api {
+                jcode_provider_core::ResolvedCredential::ApiKey
+            } else {
+                jcode_provider_core::ResolvedCredential::Oauth
+            })
+        }
+    }
+    #[tokio::test]
+    async fn account_rename_runtime_command_preserves_active_identity_and_api_billing() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        for api in [false, true] {
+            let label = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+                record_id: None,
+                label: "new-fixture".into(),
+                access_token: format!("offline-access-{api}"),
+                refresh_token: format!("offline-refresh-{api}"),
+                id_token: None,
+                account_id: Some(format!("workspace-{api}")),
+                expires_at: Some(i64::MAX),
+                email: None,
+            })
+            .unwrap();
+            let pin = crate::auth::account_pins::openai_pin(&label).unwrap();
+            let provider: Arc<dyn crate::provider::Provider> = Arc::new(PinnedNoInference {
+                pin: pin.clone(),
+                api,
+            });
+            let mut session =
+                crate::session::Session::create_with_id(format!("rename_server_{api}"), None, None);
+            session.model = Some("gpt-rename-fixture".into());
+            let route = if api {
+                "openai-api".into()
+            } else {
+                format!("openai-oauth@{label}")
+            };
+            session.route_api_method = Some(route.clone());
+            session.provider_key = Some(route.clone());
+            session.account_pins.insert("openai".into(), pin.clone());
+            let mut agent =
+                Agent::new_with_session(provider, crate::tool::Registry::empty(), session, None);
+            let new_name = if api {
+                "Renamed API Inactive"
+            } else {
+                "Renamed Subscription"
+            };
+            let (data, _) = execute(
+                &mut agent,
+                "ssh_account",
+                &["rename".into(), "openai".into(), label, new_name.into()],
+            )
+            .await
+            .unwrap();
+            assert_eq!(data["account_renamed"]["active_route_renamed"], !api);
+            assert_eq!(
+                agent.active_resolved_credential(),
+                Some(if api {
+                    jcode_provider_core::ResolvedCredential::ApiKey
+                } else {
+                    jcode_provider_core::ResolvedCredential::Oauth
+                })
+            );
+            assert_eq!(
+                agent.session_for_split().account_pins["openai"].label,
+                new_name,
+                "in-memory pin after rename"
+            );
+            let saved = crate::session::Session::load(agent.session_id()).unwrap();
+            assert_eq!(saved.account_pins["openai"].label, new_name);
+            assert_eq!(saved.account_pins["openai"].record_id, pin.record_id);
+            assert_eq!(saved.model.as_deref(), Some("gpt-rename-fixture"));
+            assert_eq!(
+                saved.route_api_method,
+                Some(if api {
+                    route
+                } else {
+                    format!("openai-oauth@{new_name}")
+                })
+            );
+        }
     }
 }

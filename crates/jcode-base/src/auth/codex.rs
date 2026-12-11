@@ -18,6 +18,9 @@ pub struct CodexCredentials {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenAiAccount {
+    /// Local record identity retained by refresh and relabel operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
     pub label: String,
     pub access_token: String,
     pub refresh_token: String,
@@ -56,6 +59,10 @@ struct LegacyTokens {
 }
 
 const ACCOUNT_LABEL_PREFIX: &str = "openai";
+
+#[path = "codex_refresh_cas.rs"]
+mod refresh_cas;
+pub(super) use refresh_cas::{capture_refresh_account, commit_refresh_account};
 
 /// Set the runtime override for the active account label.
 /// This allows `/account switch <label>` to take effect without rewriting the file.
@@ -171,8 +178,16 @@ pub fn load_auth_file() -> Result<JcodeOpenAiAuthFile> {
         JcodeOpenAiAuthFile::default()
     };
 
-    if relabel_accounts(&mut auth) {
-        crate::logging::info("Migrating legacy OpenAI account labels");
+    let mut migrated = false;
+    for account in &mut auth.openai_accounts {
+        if account.record_id.is_none() {
+            account.record_id = Some(uuid::Uuid::new_v4().to_string());
+            migrated = true;
+        }
+    }
+    let relabeled = relabel_accounts(&mut auth);
+    if migrated || relabeled {
+        crate::logging::info("Migrating OpenAI account labels and record identities");
         save_auth_file(&auth)?;
     }
 
@@ -250,10 +265,55 @@ pub fn set_active_account(label: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn upsert_account(account: OpenAiAccount) -> Result<String> {
+/// Rename a saved login without replacing its identity, credentials or selection.
+pub fn rename_account(old_label: &str, new_label: &str) -> Result<()> {
+    let new_label = new_label.trim();
+    if old_label != new_label {
+        crate::auth::account_store::validate_renamed_account_label(
+            ACCOUNT_LABEL_PREFIX,
+            new_label,
+        )?;
+    }
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
     let mut auth = load_auth_file()?;
+    crate::auth::account_store::rename_account(
+        &mut auth.openai_accounts,
+        &mut auth.active_openai_account,
+        old_label,
+        new_label,
+        |account| &account.label,
+        |account, label| account.label = label,
+    )?;
+    crate::auth::account_pool::save_renamed_account(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+        || save_auth_file(&auth),
+    )?;
+    crate::auth::account_store::rename_runtime_active_override(
+        ACCOUNT_LABEL_PREFIX,
+        old_label,
+        new_label,
+    );
+    Ok(())
+}
+
+pub fn upsert_account(mut account: OpenAiAccount) -> Result<String> {
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "openai-auth.json")?;
+    let mut auth = load_auth_file()?;
+    account.record_id = auth
+        .openai_accounts
+        .iter()
+        .find(|stored| {
+            stored.label == account.label
+                && ((account.record_id.is_some() && stored.record_id == account.record_id)
+                    || (!account.refresh_token.is_empty()
+                        && stored.refresh_token == account.refresh_token))
+        })
+        .and_then(|stored| stored.record_id.clone())
+        .or_else(|| Some(uuid::Uuid::new_v4().to_string()));
     let label = crate::auth::account_store::upsert_account(
         ACCOUNT_LABEL_PREFIX,
         &mut auth.openai_accounts,
@@ -378,6 +438,23 @@ pub fn load_credentials() -> Result<CodexCredentials> {
     }
 
     anyhow::bail!("No OpenAI tokens or API key found")
+}
+
+/// Identity of this saved login, preferring its ChatGPT workspace over email.
+pub fn account_identity(account: &OpenAiAccount) -> Option<String> {
+    let account_id = account
+        .account_id
+        .clone()
+        .or_else(|| account.id_token.as_deref().and_then(extract_account_id));
+    let email = account
+        .email
+        .clone()
+        .or_else(|| account.id_token.as_deref().and_then(extract_email));
+    // A login email can own multiple ChatGPT workspaces/subscriptions. The
+    // provider account ID identifies the workspace and survives token refresh.
+    crate::auth::account_store::account_identity(None, account_id.as_deref(), "").or_else(|| {
+        crate::auth::account_store::account_identity(email.as_deref(), None, &account.refresh_token)
+    })
 }
 
 pub fn load_oauth_credentials() -> Result<CodexCredentials> {
@@ -567,6 +644,7 @@ fn account_from_credentials(
     email: Option<String>,
 ) -> OpenAiAccount {
     OpenAiAccount {
+        record_id: None,
         label: label.to_string(),
         access_token: credentials.access_token.clone(),
         refresh_token: credentials.refresh_token.clone(),

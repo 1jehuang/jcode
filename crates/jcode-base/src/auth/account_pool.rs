@@ -328,6 +328,68 @@ fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
 
+pub(super) fn save_renamed_account(
+    provider: &str,
+    old: &str,
+    new: &str,
+    save_credentials: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
+    let path = path()?;
+    let before = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return save_credentials(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut pool: AccountPool = serde_json::from_slice(&before)?;
+    if old == new {
+        return save_credentials();
+    }
+    let old = account_key(provider, Some(old));
+    let new = account_key(provider, Some(new));
+    for keys in [&mut pool.members, &mut pool.excluded] {
+        keys.retain(|key| key != &new);
+        for key in keys.iter_mut().filter(|key| **key == old) {
+            key.clone_from(&new);
+        }
+    }
+    pool.priorities.remove(&new);
+    if let Some(priority) = pool.priorities.remove(&old) {
+        pool.priorities.insert(new.clone(), priority);
+    }
+    // Either credential label must retain its policy if the process stops between writes.
+    let mut staged = pool.clone();
+    for keys in [&mut staged.members, &mut staged.excluded] {
+        if let Some(index) = keys.iter().position(|key| key == &new) {
+            keys.insert(index, old.clone());
+        }
+    }
+    if let Some(priority) = pool.priorities.get(&new) {
+        staged.priorities.insert(old, *priority);
+    }
+    staged.save()?;
+    if let Err(error) = save_credentials() {
+        crate::storage::write_bytes(&path, &before).map_err(|rollback| {
+            anyhow::anyhow!("Account rename failed: {error}; pool restoration failed: {rollback}")
+        })?;
+        return Err(error);
+    }
+    #[cfg(all(test, unix))]
+    if jcode_env::var_os("JCODE_TEST_ACCOUNT_RENAME_CLEANUP_FAILURE").is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            crate::storage::jcode_dir()?,
+            std::fs::Permissions::from_mode(0o500),
+        )?;
+    }
+    if let Err(error) = pool.save() {
+        crate::logging::warn(&format!(
+            "Saved {provider} account was renamed; old account-pool alias cleanup deferred: {error}"
+        ));
+    }
+    Ok(())
+}
+
 impl AccountPool {
     pub fn priority(&self, key: &str) -> u32 {
         self.priorities
@@ -346,6 +408,15 @@ impl AccountPool {
 
     /// Missing or unreadable files mean "use defaults", never an error.
     pub fn load() -> Self {
+        let lock = crate::storage::jcode_dir()
+            .and_then(|home| super::account_store::lock_store(&home, FILE_NAME));
+        let _lock = match lock {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::debug(&format!("Cannot read account pool: {error}"));
+                return Self::default();
+            }
+        };
         path()
             .ok()
             .filter(|path| path.exists())
@@ -354,6 +425,7 @@ impl AccountPool {
     }
 
     pub fn save(&self) -> Result<()> {
+        let _lock = super::account_store::lock_store(&crate::storage::jcode_dir()?, FILE_NAME)?;
         crate::storage::write_json(&path()?, self)
     }
 
