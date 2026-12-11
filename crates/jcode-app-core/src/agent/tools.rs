@@ -236,10 +236,19 @@ mod tests {
         assert!(capped.contains("tool `custom` produced"));
     }
 
+    /// Env-mutating tests must not race each other or the default-gate test:
+    /// JCODE_* vars are process-global and tests run on parallel threads.
+    /// Uses the shared storage test-env lock so other suites respect it too.
+    fn folding_env_lock() -> crate::storage::TestEnvGuard {
+        crate::storage::lock_test_env()
+    }
+
     #[test]
     fn folding_gated_off_by_default() {
         // Default config keeps the feature off, so folding code never runs and
         // output passes through byte-identical.
+        let _env = folding_env_lock();
+        crate::config::invalidate_config_cache();
         let text = "line\n".repeat(1000);
         assert_eq!(fold_tool_output_for_history("bash", &text, false), text);
         assert!(!crate::config::Config::default().features.output_folding);
@@ -250,6 +259,48 @@ mod tests {
         // Errors are the one thing the model must see verbatim.
         let text = "line\n".repeat(1000);
         assert_eq!(fold_tool_output_for_history("bash", &text, true), text);
+    }
+
+    #[test]
+    fn folding_enabled_by_env_folds_redundant_output() {
+        // JCODE_OUTPUT_FOLDING is the env override; with a fresh isolated
+        // jcode home the config cache reads it and folding engages.
+        let _env = folding_env_lock();
+        struct EnvGuard {
+            home: Option<std::ffi::OsString>,
+            folding: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.home.take() {
+                    Some(v) => crate::env::set_var("JCODE_HOME", v),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+                match self.folding.take() {
+                    Some(v) => crate::env::set_var("JCODE_OUTPUT_FOLDING", v),
+                    None => crate::env::remove_var("JCODE_OUTPUT_FOLDING"),
+                }
+                crate::config::invalidate_config_cache();
+            }
+        }
+        let guard = EnvGuard {
+            home: crate::env::var_os("JCODE_HOME"),
+            folding: crate::env::var_os("JCODE_OUTPUT_FOLDING"),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", tmp.path());
+        crate::env::set_var("JCODE_OUTPUT_FOLDING", "1");
+        // The config cache throttles reloads for 500ms in dependency builds
+        // (cfg!(test) only zeroes the interval inside jcode-base itself), so
+        // force a reload to observe the fresh overlay values.
+        crate::config::invalidate_config_cache();
+        assert!(crate::folding::enabled());
+        let text = "WARN connection refused on port 5432, retrying\n".repeat(100);
+        let folded = fold_tool_output_for_history("bash", &text, false);
+        assert_ne!(folded, text);
+        assert!(folded.contains("(x 100)"));
+        assert!(folded.contains("[folded "));
+        drop(guard);
     }
 }
 

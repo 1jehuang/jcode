@@ -81,3 +81,123 @@ impl Tool for FoldExpandTool {
         Ok(ToolOutput::new(text).with_title("fold_expand"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::{Tool, ToolContext, ToolExecutionMode};
+    use serde_json::json;
+
+    struct HomeGuard {
+        previous: Option<std::ffi::OsString>,
+    }
+    impl HomeGuard {
+        fn new(path: &std::path::Path) -> Self {
+            let previous = crate::env::var_os("JCODE_HOME");
+            crate::env::set_var("JCODE_HOME", path);
+            Self { previous }
+        }
+    }
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            if let Some(previous) = self.previous.take() {
+                crate::env::set_var("JCODE_HOME", previous);
+            } else {
+                crate::env::remove_var("JCODE_HOME");
+            }
+        }
+    }
+
+    fn ctx() -> ToolContext {
+        ToolContext {
+            session_id: "fold-expand-test".to_string(),
+            message_id: "m".to_string(),
+            tool_call_id: "c".to_string(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: ToolExecutionMode::Direct,
+        }
+    }
+
+    fn isolated_home() -> (tempfile::TempDir, HomeGuard) {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = HomeGuard::new(tmp.path());
+        (tmp, guard)
+    }
+
+    #[tokio::test]
+    async fn register_adds_fold_expand_with_timing() {
+        let mut tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
+        let mut timings = Vec::new();
+        register(&mut tools, &mut timings);
+        assert!(tools.contains_key("fold_expand"));
+        assert_eq!(timings.len(), 1);
+        assert_eq!(timings[0].0, "fold_expand");
+    }
+
+    #[test]
+    fn tool_metadata_exposes_schema_and_description() {
+        let tool = FoldExpandTool::new();
+        assert!(tool.description().contains("fold ref"));
+        let schema = tool.parameters_schema();
+        assert!(schema.get("properties").is_some());
+        assert!(schema["properties"].get("ref").is_some());
+        assert_eq!(tool.name(), "fold_expand");
+    }
+
+    #[test]
+    fn home_guard_restores_previous_overlay_value() {
+        // With JCODE_HOME already set in the overlay, the guard must put that
+        // value back instead of removing the variable.
+        let _env = crate::storage::lock_test_env();
+        let previous = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", previous.path());
+        {
+            let (_tmp, _guard) = isolated_home();
+            let current = crate::env::var_os("JCODE_HOME").unwrap();
+            assert_ne!(current, previous.path().as_os_str());
+        }
+        let restored = crate::env::var_os("JCODE_HOME").unwrap();
+        assert_eq!(restored, previous.path().as_os_str());
+        crate::env::remove_var("JCODE_HOME");
+    }
+
+    #[tokio::test]
+    async fn execute_returns_ledger_content_for_valid_ref() {
+        let _env = crate::storage::lock_test_env();
+        let (_tmp, _guard) = isolated_home();
+        let text = "WARN down\n".repeat(200);
+        let folded = crate::folding::fold_tool_output("bash", &text, false);
+        assert!(folded.folded, "test text must fold");
+        let ref_id = folded.ref_id.unwrap();
+        let out = FoldExpandTool::new()
+            .execute(json!({ "ref": ref_id }), ctx())
+            .await
+            .unwrap();
+        assert_eq!(out.output, text);
+        assert_eq!(out.title.as_deref(), Some("fold_expand"));
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_unknown_ref() {
+        let _env = crate::storage::lock_test_env();
+        let (_tmp, _guard) = isolated_home();
+        let err = FoldExpandTool::new()
+            .execute(json!({ "ref": "0123456789abcdef-99.txt" }), ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no folded content found"));
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_malformed_input() {
+        let _env = crate::storage::lock_test_env();
+        let (_tmp, _guard) = isolated_home();
+        let err = FoldExpandTool::new()
+            .execute(json!({ "wrong": "field" }), ctx())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid fold_expand input"));
+    }
+}
