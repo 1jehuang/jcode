@@ -278,6 +278,11 @@ impl FileMentionCache {
 
     /// Record a file open so it ranks higher in future searches.
     pub fn record_file_open(&mut self, path: Arc<str>) {
+        // `~/` and `/` candidates come from raw filesystem completion, not
+        // the project index: they must leave ranking history untouched.
+        if path.starts_with('~') || path.starts_with('/') {
+            return;
+        }
         self.frecency.record(path.as_ref());
         self.history = SearchHistory::new();
     }
