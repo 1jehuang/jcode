@@ -1671,5 +1671,58 @@ fn browser_handoff_defaults_off_and_roundtrips() {
     }
 }
 
+#[test]
+fn output_folding_defaults_off_and_parses_true() {
+    assert!(!Config::default().features.output_folding);
+
+    let cfg: Config = toml::from_str("[features]\noutput_folding = true\n")
+        .expect("features.output_folding should parse");
+    assert!(cfg.features.output_folding);
+}
+
+#[test]
+fn output_folding_environment_override_uses_standard_boolean_values() {
+    let _guard = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
+    crate::env::set_var("JCODE_OUTPUT_FOLDING", "on");
+
+    let mut cfg = Config::default();
+    cfg.apply_env_overrides();
+    assert!(cfg.features.output_folding);
+
+    crate::env::set_var("JCODE_OUTPUT_FOLDING", "off");
+    cfg.apply_env_overrides();
+    assert!(!cfg.features.output_folding);
+
+    restore_env_var("JCODE_OUTPUT_FOLDING", previous);
+}
+
+#[test]
+fn display_string_reports_output_folding_state() {
+    let mut cfg = Config::default();
+    assert!(cfg.display_string().contains("Output folding: false"));
+    cfg.features.output_folding = true;
+    assert!(cfg.display_string().contains("Output folding: true"));
+}
+
+#[test]
+fn set_output_folding_persists_to_config_file() {
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", tmp.path());
+
+    crate::config::Config::set_output_folding(true).expect("set_output_folding should persist");
+    let saved = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+    assert!(saved.contains("output_folding = true"));
+
+    crate::config::Config::set_output_folding(false)
+        .expect("set_output_folding should persist off");
+    let saved = std::fs::read_to_string(tmp.path().join("config.toml")).unwrap();
+    assert!(saved.contains("output_folding = false"));
+
+    restore_env_var("JCODE_HOME", previous);
+}
+
 #[path = "config_tests_additional_tests.rs"]
 mod additional_hibernation_environment_override_accepts_seconds_and_zero_but_not_invalid_values;

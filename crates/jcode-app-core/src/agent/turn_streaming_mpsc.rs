@@ -1691,16 +1691,16 @@ impl Agent {
 
                 let is_native_tool = JCODE_NATIVE_TOOLS.contains(&tc.name.as_str());
 
-                if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
+                if let Some((content, is_err)) = sdk_tool_results.remove(&tc.id) {
                     // For native tools, ignore SDK errors and execute locally
-                    if !(is_native_tool && sdk_is_error) {
-                        let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
+                    if !(is_native_tool && is_err) {
+                        let content = cap_sdk_tool_content_for_history(&tc.name, content, is_err);
                         self.add_message(
                             Role::User,
                             vec![ContentBlock::ToolResult {
                                 tool_use_id: tc.id.clone(),
-                                content: sdk_content,
-                                is_error: if sdk_is_error { Some(true) } else { None },
+                                content,
+                                is_error: if is_err { Some(true) } else { None },
                             }],
                         );
                         tool_results_dirty = true;

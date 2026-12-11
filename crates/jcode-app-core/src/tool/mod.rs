@@ -33,6 +33,7 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+mod fold_expand;
 pub mod mcp;
 mod mcp_registration;
 mod memory;
@@ -557,6 +558,8 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
+            // Unconditional: old folded outputs cite refs even when folding is now off.
+            fold_expand::register(&mut m, &mut timings);
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,

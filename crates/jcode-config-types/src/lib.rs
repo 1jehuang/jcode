@@ -1147,6 +1147,9 @@ pub struct FeatureConfig {
     /// expiry, harness prefix changes). First fills and missing telemetry are not
     /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
+    /// Fold large tool output once at capture; sent history stays frozen, so
+    /// prompt caches stay valid (default: false).
+    pub output_folding: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
     /// Run sessions on the serverless runtime. `None` = never chose (off).
@@ -1167,6 +1170,7 @@ impl Default for FeatureConfig {
             message_timestamps: true,
             persist_memory_injections: false,
             kv_cache_miss_notices: true,
+            output_folding: false,
             update_channel: UpdateChannel::default(),
             serverless: None,
         }

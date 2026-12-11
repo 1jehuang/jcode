@@ -84,11 +84,11 @@ fn account_router_skips_known_exhausted_alternates_without_runtime_errors() {
         let _quota_cleanup = RemoteQuotaCleanup;
         crate::usage::set_remote_account_usage(
             vec![],
-            vec![exhausted_account_snapshot("openai-fox")],
+            vec![exhausted_account_snapshot("openai-2")],
         );
         assert_eq!(
             MultiProvider::same_provider_account_candidates(ActiveProvider::OpenAI),
-            vec!["openai-panda".to_string()]
+            vec!["openai-3".to_string()]
         );
         drop(provider);
     });
@@ -100,11 +100,11 @@ fn bound_account_router_checks_known_quota_before_sending_in_both_modes() {
         enter_test_runtime().block_on(async {
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-                bind_fixture_account(&provider, &attempts, "openai-otter", &[]);
+                bind_fixture_account(&provider, &attempts, "openai-1", &[]);
                 let _quota_cleanup = RemoteQuotaCleanup;
                 crate::usage::set_remote_account_usage(
                     vec![],
-                    vec![exhausted_account_snapshot("openai-otter")],
+                    vec![exhausted_account_snapshot("openai-1")],
                 );
                 let result = if split {
                     provider
@@ -127,7 +127,7 @@ impl Drop for AccountRoutingFixtureCleanup {
     fn drop(&mut self) {
         clear_provider_unavailable_for_account("openai-api");
         clear_provider_unavailable_for_account("anthropic-api");
-        for label in ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"] {
+        for label in ["openai-1", "openai-2", "openai-3", "openai-4"] {
             super::models::clear_openai_provider_unavailability_for_account_label(Some(label));
         }
     }
@@ -155,7 +155,7 @@ fn account_routing_fixture(
         auth::codex::set_active_account_override(Some(label.into()));
         clear_provider_unavailable_for_account("openai");
     }
-    let labels = ["openai-otter", "openai-fox", "openai-panda"];
+    let labels = ["openai-1", "openai-2", "openai-3"];
     crate::auth::account_pool::AccountPool {
         members: labels
             .iter()
@@ -171,7 +171,7 @@ fn account_routing_fixture(
     }
     .save()
     .expect("save fixture pool");
-    auth::codex::set_active_account_override(Some("openai-otter".into()));
+    auth::codex::set_active_account_override(Some("openai-1".into()));
     let attempts = Arc::new(Mutex::new(Vec::new()));
     *provider.openai.write().unwrap() = Some(Arc::new(AccountRoutingStreamProvider {
         attempts: Arc::clone(&attempts),
@@ -189,7 +189,7 @@ fn account_router_prompts_before_any_alternate_request_in_both_completion_modes(
         enter_test_runtime().block_on(async {
             for split in [false, true] {
                 let (provider, attempts, _cleanup) =
-                    account_routing_fixture(&[("openai-otter", "429 Too Many Requests")]);
+                    account_routing_fixture(&[("openai-1", "429 Too Many Requests")]);
                 let runtime = provider.openai_provider().unwrap();
                 let result = if split {
                     provider
@@ -202,25 +202,25 @@ fn account_router_prompts_before_any_alternate_request_in_both_completion_modes(
                 let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
                 assert_eq!(
                     prompt.target_route.as_deref(),
-                    Some("openai-oauth@openai-fox:gpt-5.4")
+                    Some("openai-oauth@openai-2:gpt-5.4")
                 );
-                assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+                assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-1")
                 );
                 assert!(Arc::ptr_eq(&runtime, &provider.openai_provider().unwrap()));
                 assert!(
                     super::models::provider_unavailability_detail_for_account_label(
                         "openai",
-                        Some("openai-otter")
+                        Some("openai-1")
                     )
                     .is_some()
                 );
                 assert!(
                     super::models::provider_unavailability_detail_for_account_label(
                         "openai",
-                        Some("openai-fox")
+                        Some("openai-2")
                     )
                     .is_none()
                 );
@@ -236,12 +236,12 @@ fn account_router_cached_failure_skips_spent_and_excluded_accounts_without_reque
             let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
             super::models::record_provider_unavailable_for_account_label(
                 "openai",
-                Some("openai-otter"),
+                Some("openai-1"),
                 "quota exhausted",
             );
             super::models::record_provider_unavailable_for_account_label(
                 "openai",
-                Some("openai-fox"),
+                Some("openai-2"),
                 "quota exhausted",
             );
             let error = provider
@@ -252,14 +252,14 @@ fn account_router_cached_failure_skips_spent_and_excluded_accounts_without_reque
             let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
             assert_eq!(
                 prompt.target_route.as_deref(),
-                Some("openai-oauth@openai-panda:gpt-5.4")
+                Some("openai-oauth@openai-3:gpt-5.4")
             );
             assert!(attempts.lock().unwrap().is_empty());
             assert!(!MultiProvider::is_failover_route_pool_approved(
-                "openai-oauth@openai-wolf:gpt-5.4"
+                "openai-oauth@openai-4:gpt-5.4"
             ));
             assert!(!MultiProvider::is_failover_route_pool_approved(
-                "openai-oauth@openai-fox:gpt-5.4"
+                "openai-oauth@openai-2:gpt-5.4"
             ));
         });
     });
@@ -270,7 +270,7 @@ fn account_router_does_not_rotate_invalid_requests() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             let (provider, attempts, _cleanup) =
-                account_routing_fixture(&[("openai-otter", "400 invalid encrypted_content")]);
+                account_routing_fixture(&[("openai-1", "400 invalid encrypted_content")]);
             let error = provider
                 .complete(&[], &[], "system", None)
                 .await
@@ -278,7 +278,7 @@ fn account_router_does_not_rotate_invalid_requests() {
                 .unwrap();
             assert_eq!(error.to_string(), "400 invalid encrypted_content");
             assert!(parse_failover_prompt_message(&error.to_string()).is_none());
-            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
             assert!(provider_unavailability_detail_for_account("openai").is_none());
         });
     });
@@ -290,7 +290,7 @@ fn account_router_respects_disabled_failover() {
         enter_test_runtime().block_on(async {
             crate::env::set_var("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false");
             let (provider, attempts, _cleanup) =
-                account_routing_fixture(&[("openai-otter", "429 Too Many Requests")]);
+                account_routing_fixture(&[("openai-1", "429 Too Many Requests")]);
             assert!(!has_eligible_alternate_account("openai"));
             let error = provider
                 .complete(&[], &[], "system", None)
@@ -298,7 +298,7 @@ fn account_router_respects_disabled_failover() {
                 .err()
                 .expect("surface account error when no cross-provider pool route exists");
             assert!(parse_failover_prompt_message(&error.to_string()).is_none());
-            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
         });
     });
 }
@@ -385,11 +385,11 @@ fn account_router_api_key_requests_ignore_and_preserve_oauth_cooldown() {
                             text.push_str(&delta);
                         }
                     }
-                    assert_eq!(text, "served by openai-otter");
-                    assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+                    assert_eq!(text, "served by openai-1");
+                    assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
                     assert_eq!(
                         auth::codex::active_account_label().as_deref(),
-                        Some("openai-otter")
+                        Some("openai-1")
                     );
                     assert!(
                         provider_unavailability_detail_for_account("openai")
@@ -425,12 +425,12 @@ fn account_router_api_key_limit_does_not_rotate_or_poison_oauth_accounts() {
                     parse_failover_prompt_message(&error.to_string()).is_none(),
                     "excluded API source must not initiate automatic pool routing"
                 );
-                assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+                assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-1")
                 );
-                for label in ["openai-otter", "openai-fox", "openai-panda"] {
+                for label in ["openai-1", "openai-2", "openai-3"] {
                     assert!(
                         super::models::provider_unavailability_detail_for_account_label(
                             "openai",
@@ -550,8 +550,8 @@ fn pinned_complete_can_cross_pool_boundary_for_context_or_disabled_same_provider
                     bind_fixture_account(
                         &provider,
                         &attempts,
-                        "openai-otter",
-                        &[("openai-otter", failure)],
+                        "openai-1",
+                        &[("openai-1", failure)],
                     );
                     let mut pool = crate::auth::account_pool::AccountPool::load();
                     pool.members.insert(1, "anthropic-api".into());
@@ -570,19 +570,19 @@ fn pinned_complete_can_cross_pool_boundary_for_context_or_disabled_same_provider
                     let route = prompt.target_route.expect("exact API route");
                     assert!(route.starts_with("claude-api:"), "{route}");
                     assert!(MultiProvider::is_failover_route_pool_approved(&route));
-                    assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+                    assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
                     assert_eq!(
                         provider.oauth_account_label().as_deref(),
-                        Some("openai-otter")
+                        Some("openai-1")
                     );
                     assert_eq!(
                         auth::codex::active_account_label().as_deref(),
-                        Some("openai-otter")
+                        Some("openai-1")
                     );
                     assert_eq!(
                         super::models::provider_unavailability_detail_for_account_label(
                             "openai",
-                            Some("openai-otter")
+                            Some("openai-1")
                         )
                         .is_some(),
                         !same_provider_enabled,
@@ -615,7 +615,7 @@ fn auto_subscription_failure_is_pinned_before_any_api_spending() {
             pool.save().unwrap();
             let original = Arc::new(BoundAccountRoutingProvider {
                 attempts: attempts.clone(),
-                failures: [("openai-otter".into(), "401 OAuth refresh rejected".into())].into(),
+                failures: [("openai-1".into(), "401 OAuth refresh rejected".into())].into(),
                 label: Mutex::new("unbound".into()),
                 mode: Mutex::new(CredentialMode::Auto),
             });
@@ -629,12 +629,12 @@ fn auto_subscription_failure_is_pinned_before_any_api_spending() {
             let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
             assert_eq!(
                 prompt.target_route.as_deref(),
-                Some("openai-oauth@openai-fox:gpt-5.4")
+                Some("openai-oauth@openai-2:gpt-5.4")
             );
-            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
             assert_eq!(
                 provider.oauth_account_label().as_deref(),
-                Some("openai-otter")
+                Some("openai-1")
             );
             assert_eq!(
                 provider.openai_provider().unwrap().credential_mode(),
@@ -657,11 +657,11 @@ fn auto_initial_account_skips_known_quota_before_sending_in_both_modes() {
                 provider.openai_provider().unwrap().set_credential_mode(CredentialMode::Auto).unwrap();
                 let _quota_cleanup = RemoteQuotaCleanup;
                 crate::usage::set_remote_account_usage(vec![], vec![
-                    exhausted_account_snapshot("openai-otter"),
-                    exhausted_account_snapshot("openai-fox"),
+                    exhausted_account_snapshot("openai-1"),
+                    exhausted_account_snapshot("openai-2"),
                 ]);
                 assert!(models::provider_unavailability_detail_for_account_label(
-                    "openai", Some("openai-otter")
+                    "openai", Some("openai-1")
                 ).is_none(), "quota is known without a prior request failure");
                 let original = provider.openai_provider().unwrap();
                 let result = if split {
@@ -670,11 +670,11 @@ fn auto_initial_account_skips_known_quota_before_sending_in_both_modes() {
                     provider.complete(&[], &[], "system", None).await
                 };
                 assert!(result.is_ok(), "initial Auto must choose the ready pool member, not prompt after binding the exhausted one");
-                assert_eq!(*attempts.lock().unwrap(), ["openai-panda"]);
-                assert_eq!(provider.oauth_account_label().as_deref(), Some("openai-panda"));
+                assert_eq!(*attempts.lock().unwrap(), ["openai-3"]);
+                assert_eq!(provider.oauth_account_label().as_deref(), Some("openai-3"));
                 assert_eq!(provider.credential_mode(), CredentialMode::OAuth);
                 assert_eq!(original.credential_mode(), CredentialMode::Auto);
-                assert_eq!(auth::codex::active_account_label().as_deref(), Some("openai-otter"));
+                assert_eq!(auth::codex::active_account_label().as_deref(), Some("openai-1"));
             }
         });
     });
@@ -686,7 +686,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-        for label in ["claude-otter", "claude-fox", "claude-panda"] {
+        for label in ["claude-1", "claude-2", "claude-3"] {
             auth::claude::upsert_account(auth::claude::AnthropicAccount {
                 label: label.into(),
                 access: "access".into(),
@@ -699,10 +699,10 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             .unwrap();
             models::clear_claude_provider_unavailability_for_account_label(Some(label));
         }
-        auth::claude::set_active_account_override(Some("claude-otter".into()));
+        auth::claude::set_active_account_override(Some("claude-1".into()));
         let pool = crate::auth::account_pool::AccountPool {
-            members: vec!["claude:claude-otter".into(), "claude:claude-fox".into()],
-            excluded: vec!["claude:claude-panda".into()],
+            members: vec!["claude:claude-1".into(), "claude:claude-2".into()],
+            excluded: vec!["claude:claude-3".into()],
             ..Default::default()
         };
         pool.save().unwrap();
@@ -716,7 +716,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let _quota_cleanup = RemoteQuotaCleanup;
         crate::usage::set_remote_account_usage(
             vec![serde_json::from_value(serde_json::json!({
-                "label": "claude-otter", "exhausted": false,
+                "label": "claude-1", "exhausted": false,
                 "five_hour_ratio": 0.1, "seven_day_ratio": 1.0,
                 "resets_at": "2999-01-01T00:00:00Z"
             }))
@@ -730,11 +730,11 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             provider
                 .selected_account_for_provider(ActiveProvider::Claude)
                 .as_deref(),
-            Some("claude-fox")
+            Some("claude-2")
         );
         assert_eq!(
             auth::claude::active_account_label().as_deref(),
-            Some("claude-otter")
+            Some("claude-1")
         );
         assert_eq!(original.credential_mode(), CredentialMode::Auto);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
@@ -752,7 +752,7 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
                 if case == "disabled" { "false" } else { "true" },
             );
             let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-            bind_fixture_account(&provider, &attempts, "openai-otter", &[]);
+            bind_fixture_account(&provider, &attempts, "openai-1", &[]);
             let original = provider.openai_provider().unwrap();
             original
                 .set_credential_mode(match case {
@@ -762,11 +762,11 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
                 })
                 .unwrap();
             let _quota_cleanup = RemoteQuotaCleanup;
-            let mut snapshots = vec![exhausted_account_snapshot("openai-otter")];
+            let mut snapshots = vec![exhausted_account_snapshot("openai-1")];
             if case == "no-ready" {
                 snapshots.extend([
-                    exhausted_account_snapshot("openai-fox"),
-                    exhausted_account_snapshot("openai-panda"),
+                    exhausted_account_snapshot("openai-2"),
+                    exhausted_account_snapshot("openai-3"),
                 ]);
             }
             crate::usage::set_remote_account_usage(vec![], snapshots);
@@ -774,9 +774,9 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
             pool.excluded.push("openai-api".into());
             if case == "excluded-targets" {
                 pool.members.retain(|member| {
-                    !matches!(member.as_str(), "openai:openai-fox" | "openai:openai-panda")
+                    !matches!(member.as_str(), "openai:openai-2" | "openai:openai-3")
                 });
-                pool.excluded.extend(["openai:openai-fox".into(), "openai:openai-panda".into()]);
+                pool.excluded.extend(["openai:openai-2".into(), "openai:openai-3".into()]);
             }
             pool.save().unwrap();
             provider
@@ -788,7 +788,7 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
                     .unwrap()
                     .oauth_account_label()
                     .as_deref(),
-                Some("openai-otter"),
+                Some("openai-1"),
                 "{case}"
             );
             assert_eq!(
@@ -802,7 +802,7 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
             assert!(attempts.lock().unwrap().is_empty());
             assert_eq!(
                 auth::codex::active_account_label().as_deref(),
-                Some("openai-otter")
+                Some("openai-1")
             );
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         }
@@ -815,12 +815,12 @@ fn exact_target_readiness_rejects_dead_refresh_and_unavailable_model() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let (_provider, _attempts, _cleanup) = account_routing_fixture(&[]);
-        let route = "openai-oauth@openai-fox:gpt-5.4";
-        auth::codex::upsert_account_from_tokens("openai-fox", "expired", "", None, Some(1))
+        let route = "openai-oauth@openai-2:gpt-5.4";
+        auth::codex::upsert_account_from_tokens("openai-2", "expired", "", None, Some(1))
             .unwrap();
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
         auth::codex::upsert_account_from_tokens(
-            "openai-fox",
+            "openai-2",
             "expired",
             "dead-refresh-fox",
             None,
@@ -835,7 +835,7 @@ fn exact_target_readiness_rejects_dead_refresh_and_unavailable_model() {
         .unwrap();
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
         auth::codex::upsert_account_from_tokens(
-            "openai-fox",
+            "openai-2",
             "fresh",
             "new-refresh-fox",
             None,
@@ -844,14 +844,14 @@ fn exact_target_readiness_rejects_dead_refresh_and_unavailable_model() {
         .unwrap();
         assert!(MultiProvider::is_failover_route_pool_approved(route));
         super::models::record_model_unavailable_for_scope(
-            "openai-fox",
+            "openai-2",
             "gpt-5.4",
             "model access denied",
         );
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
-        super::models::clear_model_unavailable_for_scope("openai-fox", "gpt-5.4");
+        super::models::clear_model_unavailable_for_scope("openai-2", "gpt-5.4");
         assert!(!MultiProvider::is_failover_route_pool_approved(
-            "openai-oauth@openai-fox:not-a-model"
+            "openai-oauth@openai-2:not-a-model"
         ));
     });
 }
@@ -886,8 +886,8 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 bind_fixture_account(
                     &provider,
                     &attempts,
-                    "openai-fox",
-                    &[("openai-fox", "429 quota exhausted")],
+                    "openai-2",
+                    &[("openai-2", "429 quota exhausted")],
                 );
                 let sibling = provider.fork();
                 let result = if split {
@@ -900,24 +900,24 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 let error = result.err().unwrap();
                 let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
                 let route = prompt.target_route.unwrap();
-                assert_eq!(route, "openai-oauth@openai-panda:gpt-5.4");
-                assert_eq!(*attempts.lock().unwrap(), ["openai-fox"]);
+                assert_eq!(route, "openai-oauth@openai-1:gpt-5.4");
+                assert_eq!(*attempts.lock().unwrap(), ["openai-2"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
-                    Some("openai-fox")
+                    Some("openai-2")
                 );
-                assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-fox"));
+                assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-2"));
                 assert!(
                     super::models::provider_unavailability_detail_for_account_label(
                         "openai",
-                        Some("openai-fox")
+                        Some("openai-2")
                     )
                     .is_some()
                 );
                 assert!(
                     super::models::provider_unavailability_detail_for_account_label(
                         "openai",
-                        Some("openai-otter")
+                        Some("openai-1")
                     )
                     .is_none()
                 );
@@ -925,15 +925,15 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 provider.set_model(&route).unwrap();
                 let mut stream = provider.complete(&[], &[], "system", None).await.unwrap();
                 assert!(stream.next().await.unwrap().is_ok());
-                assert_eq!(*attempts.lock().unwrap(), ["openai-fox", "openai-panda"]);
+                assert_eq!(*attempts.lock().unwrap(), ["openai-2", "openai-1"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
-                    Some("openai-panda")
+                    Some("openai-1")
                 );
-                assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-fox"));
+                assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-2"));
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-1")
                 );
             }
         });
@@ -982,8 +982,8 @@ fn pool_order_can_choose_explicit_api_before_same_vendor_oauth() {
             bind_fixture_account(
                 &provider,
                 &attempts,
-                "openai-otter",
-                &[("openai-otter", "429 quota exhausted")],
+                "openai-1",
+                &[("openai-1", "429 quota exhausted")],
             );
             let mut pool = crate::auth::account_pool::AccountPool::load();
             pool.members.insert(1, "openai-api".into());
@@ -1002,7 +1002,7 @@ fn pool_order_can_choose_explicit_api_before_same_vendor_oauth() {
                 "exact metered identity should follow configured order: {route}"
             );
             assert!(MultiProvider::is_failover_route_pool_approved(&route));
-            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
             pool.members.retain(|key| key != "openai-api");
             pool.excluded.push("openai-api".into());
             pool.save().unwrap();
@@ -1015,9 +1015,9 @@ fn pool_order_can_choose_explicit_api_before_same_vendor_oauth() {
             let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
             assert_eq!(
                 prompt.target_route.as_deref(),
-                Some("openai-oauth@openai-fox:gpt-5.4")
+                Some("openai-oauth@openai-2:gpt-5.4")
             );
-            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert_eq!(*attempts.lock().unwrap(), ["openai-1"]);
         });
     });
 }
@@ -1026,7 +1026,7 @@ fn pool_order_can_choose_explicit_api_before_same_vendor_oauth() {
 fn missing_or_excluded_pins_never_fallback() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
-            for label in ["missing", "openai-wolf"] {
+            for label in ["missing", "openai-4"] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
                 bind_fixture_account(
                     &provider,
@@ -1047,7 +1047,7 @@ fn missing_or_excluded_pins_never_fallback() {
                 assert_eq!(provider.oauth_account_label().as_deref(), Some(label));
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-1")
                 );
             }
         });
@@ -1060,23 +1060,23 @@ fn timer_target_revalidation_rejects_deleted_excluded_and_cooled_accounts() {
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let (_provider, _attempts, _cleanup) = account_routing_fixture(&[]);
-        let route = "openai-oauth@openai-fox:gpt-5.4";
+        let route = "openai-oauth@openai-2:gpt-5.4";
         assert!(MultiProvider::is_failover_route_pool_approved(route));
         let mut pool = crate::auth::account_pool::AccountPool::load();
-        pool.members.retain(|member| member != "openai:openai-fox");
-        pool.excluded.push("openai:openai-fox".into());
+        pool.members.retain(|member| member != "openai:openai-2");
+        pool.excluded.push("openai:openai-2".into());
         pool.save().unwrap();
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
-        pool.excluded.retain(|member| member != "openai:openai-fox");
+        pool.excluded.retain(|member| member != "openai:openai-2");
         pool.save().unwrap();
         super::models::record_provider_unavailable_for_account_label(
             "openai",
-            Some("openai-fox"),
+            Some("openai-2"),
             "429 quota exhausted",
         );
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
-        super::models::clear_openai_provider_unavailability_for_account_label(Some("openai-fox"));
-        auth::codex::remove_account("openai-fox").unwrap();
+        super::models::clear_openai_provider_unavailability_for_account_label(Some("openai-2"));
+        auth::codex::remove_account("openai-2").unwrap();
         assert!(!MultiProvider::is_failover_route_pool_approved(route));
         assert!(!MultiProvider::is_failover_route_pool_approved(
             "openai-oauth:gpt-5.4"

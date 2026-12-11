@@ -352,7 +352,10 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
 fn sse_events(response: &str) -> Vec<serde_json::Value> {
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    assert!(headers.contains("Content-Type: text/event-stream"), "{headers}");
+    assert!(
+        headers.contains("Content-Type: text/event-stream"),
+        "{headers}"
+    );
     body.lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .map(|data| serde_json::from_str(data).unwrap())
