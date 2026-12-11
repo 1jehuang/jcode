@@ -861,6 +861,21 @@ fn worker_marker(ctx: &jcode_serverless::TenantContext, session_id: &str) -> Opt
 
 /// Start a `ServerlessGateway` backed by the real `Agent` loop and
 /// reverse-connected `remote_exec` workers.
+static AGENT_GATEWAY_PROCESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Record that this process hosts gateway agent loops. Such agents have no
+/// local jcode server, so daemon-backed tools must say so instead of telling
+/// the model to start a server it can never reach.
+pub fn mark_agent_gateway_process() {
+    AGENT_GATEWAY_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True inside the serverless agent gateway process.
+pub fn is_agent_gateway_process() -> bool {
+    AGENT_GATEWAY_PROCESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub async fn start_agent_gateway(
     bind_addr: SocketAddr,
     storage_root: PathBuf,
@@ -868,6 +883,7 @@ pub async fn start_agent_gateway(
     signer: TenantGrantSigner,
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
+    mark_agent_gateway_process();
     let worker_attach: WorkerAttachHandler =
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
