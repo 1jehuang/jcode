@@ -949,6 +949,31 @@ async fn direct_key_login_notifies_daemon_even_when_validation_fails() {
     );
 }
 
+struct ScopedEnvVar {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = jcode_env::var_os(key);
+        crate::env::set_var(key, value);
+        Self { key, previous }
+    }
+
+    fn clear(key: &'static str) -> Self {
+        let previous = jcode_env::var_os(key);
+        crate::env::remove_var(key);
+        Self { key, previous }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        set_or_clear_env(self.key, self.previous.take());
+    }
+}
+
 /// A failed post-login validation must not leave the provider saved as the
 /// default. `maybe_persist_default_provider_after_login` returns early once a
 /// default exists, so a mistyped key would otherwise stick as the saved choice
@@ -960,9 +985,13 @@ async fn failed_post_login_validation_does_not_save_default_provider() {
     let _home = ScopedLoginTestHome::new(temp.path());
     let fake = FakeDaemonSocket::start().await;
     // Point the native OpenAI Responses API at a closed port so validation
-    // fails fast without touching the network.
-    let prev_base = jcode_env::var_os("OPENAI_BASE_URL");
-    crate::env::set_var("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+    // fails fast without touching the network. Override `JCODE_OPENAI_API_BASE`
+    // as well because `resolve_api_base` checks it before `OPENAI_BASE_URL`,
+    // and clear `JCODE_DEFAULT_PROVIDER` so `Config::load()` only sees the file.
+    let _jcode_base = ScopedEnvVar::set("JCODE_OPENAI_API_BASE", "http://127.0.0.1:1/v1");
+    let _openai_base = ScopedEnvVar::set("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+    let _openai_api_base = ScopedEnvVar::clear("OPENAI_API_BASE");
+    let _default_provider = ScopedEnvVar::clear("JCODE_DEFAULT_PROVIDER");
 
     let provider = crate::provider_catalog::resolve_login_provider("openai-api")
         .expect("resolve openai-api");
@@ -973,7 +1002,6 @@ async fn failed_post_login_validation_does_not_save_default_provider() {
     };
 
     let outcome = run_login_provider(provider, None, options).await;
-    set_or_clear_env("OPENAI_BASE_URL", prev_base);
 
     assert!(
         outcome.is_err(),
