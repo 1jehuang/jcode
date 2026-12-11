@@ -398,9 +398,13 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
-        let _ = tx.send(ServerEvent::StatusDetail {
+        if let Err(error) = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
-        });
+        }) {
+            crate::logging::debug(&format!(
+                "Could not report session release wait for message id={id}: {error}"
+            ));
+        }
         let (completion_report, push_body, push_title, push_dir) = {
             let agent = report_agent.lock().await;
             (
@@ -875,4 +879,25 @@ pub(super) fn move_tool_to_background(
         "SERVER_BACKGROUND_TOOL_RESULT id={} session={} signalled={} ack_queued={}",
         id, session_control.session_id, signalled, ack_queued
     ));
+}
+
+/// Execute only with this runtime's non-cloneable turn reservation.
+pub(in crate::server) async fn process_reserved_message_streaming_mpsc(
+    agent: &mut Agent,
+    lease: &crate::agent::TurnLease,
+    content: &str,
+    images: Vec<(String, String)>,
+    system_reminder: Option<String>,
+    event_tx: mpsc::UnboundedSender<ServerEvent>,
+) -> Result<()> {
+    process_reserved_message_with_role(
+        agent,
+        lease,
+        content,
+        images,
+        system_reminder,
+        event_tx,
+        None,
+    )
+    .await
 }
