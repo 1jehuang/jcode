@@ -452,8 +452,7 @@ async fn dropping_run_future_kills_grandchild_process_group() {
         .expect("pid");
     let mut gone = false;
     for _ in 0..50 {
-        // SAFETY: signal 0 only probes for process existence.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        let alive = jcode_sys::pid_exists(pid);
         // A killed grandchild may linger briefly as a zombie until reaped.
         let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .map(|stat| stat.contains(") Z"))
