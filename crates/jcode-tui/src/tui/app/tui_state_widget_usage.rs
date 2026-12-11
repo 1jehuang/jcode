@@ -52,6 +52,34 @@ impl App {
             account_hint: None,
         };
 
+        // A serverless wrapper can fail over without changing the local active
+        // login. Resolve usage only for its served (or explicitly pinned) label.
+        if !route.is_remote && self.provider.name() == "serverless" {
+            use crate::tui::info_widget::{AuthMethod, UsageProvider};
+            use crate::usage::MultiAccountProviderKind;
+            let (provider, kind) = match auth_method {
+                AuthMethod::AnthropicOAuth => (
+                    UsageProvider::Anthropic,
+                    MultiAccountProviderKind::Anthropic,
+                ),
+                AuthMethod::OpenAIOAuth => {
+                    (UsageProvider::OpenAI, MultiAccountProviderKind::OpenAI)
+                }
+                AuthMethod::AnthropicApiKey | AuthMethod::OpenAIApiKey => {
+                    return Some(cost_based_usage());
+                }
+                _ => return None,
+            };
+            return Some(remote_oauth_widget_usage_for_route(
+                provider,
+                None,
+                self.provider.serving_oauth_account_label().as_deref(),
+                provider == UsageProvider::OpenAI && self.usage_reset.openai_quota_rejected,
+                output_tps,
+                |label| crate::usage::cached_account_usage_status_snapshot(kind, label),
+            ));
+        }
+
         match route.provider {
             WidgetProviderKind::Copilot => Some(crate::tui::info_widget::UsageInfo {
                 provider: crate::tui::info_widget::UsageProvider::Copilot,

@@ -18,9 +18,23 @@ fn server_is_unavailable(err: &anyhow::Error) -> bool {
     })
 }
 
+const GATEWAY_HOSTED_NO_SERVER: &str = "swarm is unavailable in this serverless-hosted session: the agent runs in the serverless gateway, which has no jcode server, and `jcode server start` on the workspace machine cannot reach it. Do the work directly, or run headless workers with `jcode run` via bash.";
+
+fn server_unavailable_message() -> &'static str {
+    server_unavailable_message_for(crate::serverless_runtime::is_agent_gateway_process())
+}
+
+fn server_unavailable_message_for(gateway_hosted: bool) -> &'static str {
+    if gateway_hosted {
+        GATEWAY_HOSTED_NO_SERVER
+    } else {
+        SERVER_NOT_RUNNING
+    }
+}
+
 fn map_socket_connection_error(err: anyhow::Error) -> anyhow::Error {
     if server_is_unavailable(&err) {
-        anyhow::anyhow!(SERVER_NOT_RUNNING)
+        anyhow::anyhow!(server_unavailable_message())
     } else {
         err
     }
@@ -174,7 +188,18 @@ pub(super) async fn send_request_with_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{SERVER_NOT_RUNNING, connect_swarm_socket};
+    use super::{
+        GATEWAY_HOSTED_NO_SERVER, SERVER_NOT_RUNNING, connect_swarm_socket,
+        server_unavailable_message_for,
+    };
+
+    #[test]
+    fn gateway_hosted_sessions_do_not_suggest_starting_a_local_server() {
+        assert_eq!(server_unavailable_message_for(false), SERVER_NOT_RUNNING);
+        let hosted = server_unavailable_message_for(true);
+        assert_eq!(hosted, GATEWAY_HOSTED_NO_SERVER);
+        assert!(!hosted.contains("start it with jcode server start"));
+    }
 
     #[tokio::test]
     async fn missing_daemon_socket_has_actionable_error() {

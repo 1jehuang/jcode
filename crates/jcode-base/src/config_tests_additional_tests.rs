@@ -4,7 +4,7 @@ use super::*;
 fn hibernation_environment_override_accepts_seconds_and_zero_but_not_invalid_values() {
     let _lock = crate::storage::lock_test_env();
     let key = "JCODE_HIBERNATION_IDLE_SECS";
-    let previous = std::env::var_os(key);
+    let previous = jcode_env::var_os(key);
     for (value, expected) in [("60", 60), (" 0 ", 0), ("-1", 1800), ("invalid", 1800)] {
         crate::env::set_var(key, value);
         let mut config = Config::default();
@@ -27,8 +27,8 @@ fn gemini_config_reload_does_not_export_sticky_environment_overrides() {
         crate::auth::gemini::cloud_project().as_deref(),
         Some("project-a")
     );
-    assert!(std::env::var_os("JCODE_GEMINI_FORCE_OAUTH").is_none());
-    assert!(std::env::var_os("GOOGLE_CLOUD_PROJECT").is_none());
+    assert!(jcode_env::var_os("JCODE_GEMINI_FORCE_OAUTH").is_none());
+    assert!(jcode_env::var_os("GOOGLE_CLOUD_PROJECT").is_none());
 
     cfg.provider.gemini_force_oauth = false;
     cfg.provider.gemini_project = Some("project-b".into());

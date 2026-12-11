@@ -951,7 +951,7 @@ async fn run_native_claude_api_checks(
 ///
 /// `antigravity` activates the `Antigravity` runtime and routes through the
 /// `antigravity:` model-switch prefix; its live-catalog routes carry the
-/// `https` api_method (parsed as [`ModelRouteApiMethod::AntigravityHttps`]) and
+/// `https` api_method (parsed as [`ModelRouteApiMethod::Antigravity`]) and
 /// the `Antigravity` provider label.
 fn native_antigravity_wiring_contract() -> WiringContract {
     WiringContract {

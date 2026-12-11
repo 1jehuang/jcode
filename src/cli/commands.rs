@@ -322,7 +322,7 @@ fn run_cloud_sessions_configure(
         config.api_token = Some(value);
     }
     if let Some(var) = non_empty(api_token_env) {
-        let value = std::env::var(&var)
+        let value = jcode_env::var(&var)
             .map_err(|err| anyhow::anyhow!("failed to read {var} for --api-token-env: {err}"))?;
         let value = non_empty(Some(value))
             .ok_or_else(|| anyhow::anyhow!("{var} for --api-token-env was empty"))?;
@@ -512,12 +512,12 @@ fn resolve_sync_sessions_dir(override_path: Option<&str>) -> Result<PathBuf> {
 
 fn expand_home_path(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(stripped);
     }
     if path == "~"
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home;
     }
@@ -1351,7 +1351,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         return Ok(PathBuf::from(path));
     }
 
-    if let Some(path) = std::env::var_os("JCODE_JADE_SESSIONS_HELPER")
+    if let Some(path) = jcode_env::var_os("JCODE_JADE_SESSIONS_HELPER")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
     {
@@ -1363,7 +1363,7 @@ fn resolve_jade_sessions_helper(override_path: Option<&str>) -> Result<PathBuf> 
         candidates.push(cwd.join("../jade/scripts/jade_sessions.py"));
         candidates.push(cwd.join("jade/scripts/jade_sessions.py"));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         candidates.push(home.join("jade/scripts/jade_sessions.py"));
     }
 
@@ -1799,22 +1799,6 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListReport {
-    provider: String,
-    selected_model: String,
-    models: Vec<String>,
-    routes: Vec<ModelListRouteReport>,
-}
-
-#[derive(Debug, Serialize)]
-struct ModelListRouteReport {
-    provider: String,
-    model: String,
-    method: String,
-    available: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -2322,6 +2306,7 @@ pub async fn run_single_message_command(
     choice: &super::provider_init::ProviderChoice,
     model: Option<&str>,
     resume_session: Option<&str>,
+    effort: Option<&str>,
     message: &str,
     emit_json: bool,
     emit_ndjson: bool,
@@ -2363,6 +2348,13 @@ pub async fn run_single_message_command(
     if let Err(error) = restore_agent_session_if_requested(&mut agent, resume_session) {
         agent.mark_closed();
         return Err(error);
+    }
+
+    if let Some(effort) = effort
+        && let Err(error) = agent.set_reasoning_effort(effort)
+    {
+        agent.mark_closed();
+        return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
     run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await
@@ -2437,7 +2429,7 @@ async fn run_single_message_with_agent(
 }
 
 fn run_command_auto_poke_enabled() -> bool {
-    std::env::var("JCODE_RUN_AUTO_POKE")
+    jcode_env::var("JCODE_RUN_AUTO_POKE")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2450,7 +2442,7 @@ fn run_command_auto_poke_enabled() -> bool {
 /// Enabled by default; set `JCODE_RUN_MCP=0` (or `false`/`off`/`no`) to skip MCP
 /// registration for latency-sensitive scripting. (#390)
 fn run_command_mcp_enabled() -> bool {
-    std::env::var("JCODE_RUN_MCP")
+    jcode_env::var("JCODE_RUN_MCP")
         .ok()
         .map(|value| {
             let value = value.trim().to_ascii_lowercase();
@@ -2463,7 +2455,7 @@ fn run_command_mcp_enabled() -> bool {
 /// tools before running the single turn. Override with `JCODE_RUN_MCP_WAIT_MS`
 /// (0 disables the wait).
 fn run_command_mcp_cold_wait() -> std::time::Duration {
-    let ms = std::env::var("JCODE_RUN_MCP_WAIT_MS")
+    let ms = jcode_env::var("JCODE_RUN_MCP_WAIT_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(5000);
@@ -2538,7 +2530,7 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
 }
 
 fn run_command_auto_poke_max_turns() -> Option<usize> {
-    std::env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
+    jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|value| *value > 0)
@@ -2579,10 +2571,13 @@ async fn run_single_message_command_plain_with_auto_poke(
         };
         agent.run_once_as(origin, &next_message).await?;
         turns_completed += 1;
+        let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                eprintln!("Auto-poke skipped: auto-poke is off.");
+            }
             break;
         }
-        let todos = run_todos(agent.session_id());
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             agent.session_id(),
@@ -2690,8 +2685,8 @@ async fn run_single_message_command_plain_with_auto_poke(
                 }
                 next_message = message;
                 eprintln!(
-                    "{} incomplete todo(s). We poked the agent for you. Set JCODE_RUN_AUTO_POKE=0 to disable.",
-                    count
+                    "{count} incomplete todo(s). {}",
+                    incomplete_budget.countdown()
                 );
             }
             None => break,
@@ -2720,10 +2715,13 @@ async fn run_single_message_command_capture_with_auto_poke(
         };
         outputs.push(agent.run_once_capture_as(origin, &next_message).await?);
         turns_completed += 1;
+        let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                eprintln!("Auto-poke skipped: auto-poke is off.");
+            }
             break;
         }
-        let todos = run_todos(agent.session_id());
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             agent.session_id(),
@@ -2827,6 +2825,10 @@ async fn run_single_message_command_capture_with_auto_poke(
                     break;
                 }
                 next_message = message;
+                eprintln!(
+                    "{count} incomplete todo(s). {}",
+                    incomplete_budget.countdown()
+                );
             }
             None => break,
         }
@@ -2912,10 +2914,16 @@ async fn run_single_message_command_ndjson(
             break;
         }
         turns_completed += 1;
+        let todos = run_todos(&session_id);
         if !run_command_auto_poke_enabled() {
+            if todos.iter().any(crate::todo::is_incomplete_todo) {
+                write_json_line(
+                    &mut stdout,
+                    &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id, "reason":"disabled"}),
+                )?;
+            }
             break;
         }
-        let todos = run_todos(&session_id);
         let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
             crate::background::global(),
             &session_id,
@@ -3077,6 +3085,8 @@ async fn run_single_message_command_ndjson(
                     &mut stdout,
                     &serde_json::json!({
                         "type": "auto_poke",
+                        "attempt": incomplete_budget.attempts_used(),
+                        "attempts_remaining": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(incomplete_budget.attempts_used()),
                         "session_id": session_id,
                         "incomplete_todos": count,
                         "message": next_message,

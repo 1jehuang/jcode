@@ -161,7 +161,7 @@ fn private_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } {
+        if metadata.uid() != jcode_sys::geteuid() {
             bail!("OAuth credential directory is not owned by the current user");
         }
     }
@@ -177,7 +177,7 @@ fn secure_file(file: &File, _path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.nlink() != 1 {
+        if metadata.uid() != jcode_sys::geteuid() || metadata.nlink() != 1 {
             bail!("OAuth credential file must be owned by this user and not hard-linked");
         }
         // Repair legacy permissive files through the already-open descriptor.
