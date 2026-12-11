@@ -114,13 +114,14 @@ fn resume_card_stays_anchored_when_preview_bands_change() {
         },
     );
     terminal.draw(|frame| picker.render(frame)).unwrap();
-    let (lines, _) = super::super::super::ui::viewport::pinned_todo_band_lines_for_payload(
-        Some(&payload),
-        false,
-        crate::config::config().display.diff_mode,
-        119,
-        47,
-    );
+    let (lines, _) =
+        super::super::super::ui::viewport::todo_margins::pinned_todo_band_lines_for_payload(
+            Some(&payload),
+            false,
+            crate::config::config().display.diff_mode,
+            119,
+            47,
+        );
     assert!(
         !lines.is_empty(),
         "fixture must exercise the pinned todo band"

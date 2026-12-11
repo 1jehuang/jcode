@@ -48,6 +48,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 #[cfg(test)]
 use unicode_width::UnicodeWidthStr;
+#[path = "ui_agent_footer.rs"]
+mod agent_footer;
 #[path = "ui_animations.rs"]
 mod animations;
 pub(crate) use animations::{
@@ -2917,9 +2919,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         (chat_area, None)
     };
 
-    // Worker activity belongs in pinned todo lanes. The retired bottom swarm
-    // strip must not return when todos are absent or the swarm is focused.
-
     // Calculate pending messages (queued + interleave) for numbering and layout
     let pending_count = input_ui::pending_prompt_count(app);
     let queue_width = if pending_count > 0 {
@@ -3017,7 +3016,15 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         + inline_ui_gap_height
         + input_height
         + overscroll_height
-        + donut_height; // status + queued + swarm strip + notification + inline UI + gap + input + overscroll + donut
+        + donut_height;
+    let agent_footer = agent_footer::for_chat(
+        app,
+        chat_area,
+        fixed_height,
+        swarm_page_active || side_panel_fullscreen || inline_block_height > 0,
+    );
+    let agent_footer_height = agent_footer.len() as u16;
+    let fixed_height = fixed_height + agent_footer_height;
     let available_height = chat_area.height;
     let stable_fixed_height = fixed_height;
     let overflows = |prepared: &PreparedChatFrame| {
@@ -3093,18 +3100,14 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     }
     let prep_elapsed = prep_start.elapsed();
     let clear_start = terminal_clear_start(app, &prepared);
-    // The pinned todo band consumes transcript rows too, including in a fresh
-    // session. Reserve it before packing the view so the first todo update
-    // cannot squeeze the user prompt out of the messages area.
-    let pinned_band_height = {
-        let width = chat_area
-            .width
-            .saturating_sub(u16::from(chat_scrollbar_visible));
-        let width = width.saturating_sub(left_aligned_content_inset(width, app.centered_mode()));
-        viewport::pinned_todo_band_lines(app, width, available_height.saturating_sub(fixed_height))
-            .0
-            .len()
-    };
+    let pinned_todo_band = viewport::pinned_band::for_chat(
+        app,
+        chat_area,
+        fixed_height,
+        agent_footer_height,
+        chat_scrollbar_visible,
+    );
+    let pinned_band_height = pinned_todo_band.0.len();
     // A fresh cloud transcript is short even on a tall terminal. Keep enough
     // packed rows for the cloud card stack instead of hiding directory counts
     // above an otherwise unused lower half of the screen.
@@ -3178,8 +3181,9 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                 Constraint::Length(inline_block_height),  // 5 Inline UI
                 Constraint::Length(inline_ui_gap_height), // 6 Inline UI/input spacing
                 Constraint::Length(input_height),         // 7 Input
-                Constraint::Length(overscroll_height),    // 8 Overscroll status line
-                Constraint::Length(donut_height),         // 9 Donut animation
+                Constraint::Length(agent_footer_height),  // 8 Agents beneath input
+                Constraint::Length(overscroll_height),    // 9 Overscroll status line
+                Constraint::Length(donut_height),         // 10 Donut animation
             ]
         } else {
             vec![
@@ -3191,8 +3195,9 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                 Constraint::Length(inline_block_height),  // 5 Inline UI
                 Constraint::Length(inline_ui_gap_height), // 6 Inline UI/input spacing
                 Constraint::Length(input_height),         // 7 Input
-                Constraint::Length(overscroll_height),    // 8 Overscroll status line
-                Constraint::Length(donut_height),         // 9 Donut animation
+                Constraint::Length(agent_footer_height),  // 8 Agents beneath input
+                Constraint::Length(overscroll_height),    // 9 Overscroll status line
+                Constraint::Length(donut_height),         // 10 Donut animation
             ]
         })
         .split(chat_area);
@@ -3354,6 +3359,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             messages_area,
             prepared.clone(),
             chat_scrollbar_visible,
+            pinned_todo_band,
         );
         chat_scrollbar = scrollbar;
         margins
@@ -3455,13 +3461,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         &mut debug_capture,
     );
 
-    if overscroll_height > 0 {
-        input_ui::draw_overscroll_status(frame, app, chunks[8]);
-    }
-
-    if donut_height > 0 {
-        animations::draw_idle_animation(frame, app, chunks[9]);
-    }
+    agent_footer::draw(frame, app, &chunks[8..], agent_footer);
     let chrome_elapsed = chrome_start.elapsed();
 
     // Draw info widget overlays (skip during idle animation - they look out of place)

@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
 /// Keep pinning deterministic without modifying the developer's config.
-fn with_pinned_todos_config(f: impl FnOnce()) {
+pub(super) fn with_pinned_todos_config(f: impl FnOnce()) {
     // Always acquire environment before render state. App construction under
     // with_temp_jcode_home takes these locks in this same order.
     let _env_lock = crate::storage::lock_test_env();
@@ -241,6 +241,7 @@ fn pinned_todos_do_not_duplicate_passive_swarm_gallery_at_any_width() {
             runtime: Default::default(),
         };
         let state = TestState {
+            input: "PLACEMENT_COMPOSER".into(),
             pinned_todos_payload: Some(todo_payload()),
             swarm_members: vec![member],
             ..Default::default()
@@ -262,8 +263,22 @@ fn pinned_todos_do_not_duplicate_passive_swarm_gallery_at_any_width() {
             .draw(|frame| crate::tui::ui::draw(frame, &state))
             .unwrap();
         let text = terminal_text(&terminal);
-        assert!(!text.contains("placement-worker"), "{text}");
+        assert_eq!(text.matches("placement-worker").count(), 1, "{text}");
         assert_eq!(text.matches("Pinned regression task").count(), 1, "{text}");
+        let rows: Vec<_> = text.lines().collect();
+        let prompt = rows
+            .iter()
+            .position(|row| row.contains("PLACEMENT_COMPOSER"))
+            .unwrap();
+        let worker = rows
+            .iter()
+            .position(|row| row.contains("placement-worker"))
+            .unwrap();
+        let todo = rows
+            .iter()
+            .position(|row| row.contains("Pinned regression task"))
+            .unwrap();
+        assert!(todo < prompt && worker > prompt, "{text}");
     });
 }
 

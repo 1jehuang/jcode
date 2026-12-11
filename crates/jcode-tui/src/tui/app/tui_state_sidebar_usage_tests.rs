@@ -32,6 +32,8 @@ fn snapshot() -> AccountUsageSnapshot {
         five_hour_ratio: Some(1.0),
         secondary_label: Some("7-day".into()),
         seven_day_ratio: Some(0.0),
+        five_hour_resets_at: Some("2099-01-01T00:00:00Z".into()),
+        seven_day_resets_at: Some("2099-01-06T00:00:00Z".into()),
         resets_at: Some("2099-01-01T00:00:00Z".into()),
         error: None,
     }
@@ -88,8 +90,8 @@ fn remote_sidebar_usage_uses_bound_label_not_global_account() {
         assert_eq!(info.five_hour, 1.0);
         assert_eq!(info.seven_day, 0.0);
         assert_eq!(info.output_tps, Some(42.0));
-        assert!(info.five_hour_resets_at.is_none());
-        assert!(info.seven_day_resets_at.is_none());
+        assert_eq!(info.five_hour_resets_at, snapshot().five_hour_resets_at);
+        assert_eq!(info.seven_day_resets_at, snapshot().seven_day_resets_at);
     }
 }
 
@@ -157,7 +159,7 @@ fn remote_sidebar_usage_preserves_weekly_only_and_unavailable_snapshots() {
         assert!(info.primary_limit_label.is_none());
         assert_eq!(info.secondary_limit_label.as_deref(), Some("7-day"));
         assert_eq!(info.seven_day, 0.0);
-        assert_eq!(info.seven_day_resets_at, usage.resets_at);
+        assert_eq!(info.seven_day_resets_at, usage.seven_day_resets_at);
         for error in ["HTTP 429", "HTTP 401", "connection failed"] {
             usage.error = Some(error.into());
             let info = remote_oauth_widget_usage(provider, Some(&usage), false, None);
@@ -214,4 +216,144 @@ fn remote_anthropic_widget_missing_usage_never_falls_back_to_local_getter() {
         .widget_usage_info(route, AuthMethod::AnthropicApiKey)
         .unwrap();
     assert_eq!(api.provider, UsageProvider::CostBased);
+}
+
+#[derive(Clone)]
+struct SelectedClaudeAccount(&'static str);
+
+#[async_trait::async_trait]
+impl crate::provider::Provider for SelectedClaudeAccount {
+    async fn complete(
+        &self,
+        _messages: &[crate::message::Message],
+        _tools: &[crate::message::ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> anyhow::Result<crate::provider::EventStream> {
+        anyhow::bail!("This fixture must not call a provider")
+    }
+    fn name(&self) -> &str {
+        "claude"
+    }
+    fn model(&self) -> String {
+        "claude-sonnet-4-6".into()
+    }
+    fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        Some(jcode_provider_core::ResolvedCredential::Oauth)
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        Some("requested-old-account".into())
+    }
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        Some(self.0.into())
+    }
+    fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        std::sync::Arc::new(self.clone())
+    }
+}
+
+#[test]
+fn selected_claude_panel_tracks_serving_account_and_never_borrows_other_quota() {
+    use crate::tui::TuiState;
+    const CHILD: &str = "JCODE_SELECTED_PANEL_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let tmp = root.path().join("tmp");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        let name = format!(
+            "{}::selected_claude_panel_tracks_serving_account_and_never_borrows_other_quota",
+            module_path!()
+        );
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                name.split_once("::").unwrap().1,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env("JCODE_HOME", home)
+            .env("TMPDIR", tmp)
+            .env("JCODE_TEST_SESSION", "1")
+            .env_remove("JCODE_SOCKET")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
+        return;
+    }
+    assert_eq!(jcode_env::var("JCODE_TEST_SESSION").as_deref(), Ok("1"));
+    let quota = |label: &str, ratio: f32, error: Option<&str>| {
+        serde_json::from_value(serde_json::json!({
+        "label": label, "exhausted": false, "primary_label": "5-hour", "five_hour_ratio": ratio,
+        "secondary_label": "Weekly", "seven_day_ratio": 0.2, "resets_at": "2099-01-01T00:00:00Z", "error": error
+    })).unwrap()
+    };
+    crate::usage::set_remote_account_usage(
+        vec![quota("work", 0.75, None), quota("personal", 0.1, None)],
+        Vec::new(),
+    );
+    let mut app = super::super::tests::create_test_app();
+    app.session.route_api_method = Some("claude-oauth@requested-old-account".into());
+    for (account, ratio) in [("work", 0.75), ("personal", 0.1)] {
+        app.provider = std::sync::Arc::new(SelectedClaudeAccount(account));
+        let data = app.info_widget_data();
+        assert_eq!(data.oauth_account_label.as_deref(), Some(account));
+        let usage = data.usage_info.unwrap();
+        assert!(usage.available);
+        assert_eq!(usage.five_hour, ratio);
+    }
+    app.provider = std::sync::Arc::new(SelectedClaudeAccount("work"));
+    for reports in [
+        vec![quota("personal", 0.1, None)],
+        vec![quota("work", 0.75, Some("stale probe failed"))],
+        Vec::new(),
+    ] {
+        crate::usage::set_remote_account_usage(reports, Vec::new());
+        let data = app.info_widget_data();
+        assert_eq!(data.oauth_account_label.as_deref(), Some("work"));
+        assert!(!data.usage_info.unwrap().available);
+    }
+    app.is_remote = true;
+    app.remote_provider_name = Some("Anthropic".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+    app.remote_provider_oauth_account_label = Some("personal".into());
+    crate::usage::set_remote_account_usage(
+        vec![quota("work", 0.75, None), quota("personal", 0.1, None)],
+        Vec::new(),
+    );
+    let remote = app.info_widget_data();
+    assert_eq!(remote.oauth_account_label.as_deref(), Some("personal"));
+    assert_eq!(remote.usage_info.unwrap().five_hour, 0.1);
+    crate::usage::clear_remote_account_usage();
+    assert!(!app.info_widget_data().usage_info.unwrap().available);
+}
+
+#[test]
+fn legacy_remote_reset_is_used_only_for_a_single_known_window() {
+    for (provider, _) in providers() {
+        let mut usage = snapshot();
+        usage.five_hour_resets_at = None;
+        usage.seven_day_resets_at = None;
+        let both = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert!(both.five_hour_resets_at.is_none());
+        assert!(both.seven_day_resets_at.is_none());
+        usage.seven_day_ratio = None;
+        let primary = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert_eq!(primary.five_hour_resets_at, usage.resets_at);
+        assert!(primary.seven_day_resets_at.is_none());
+        usage.five_hour_ratio = None;
+        usage.seven_day_ratio = Some(0.5);
+        let secondary = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        assert_eq!(secondary.seven_day_resets_at, usage.resets_at);
+        assert!(secondary.five_hour_resets_at.is_none());
+    }
 }

@@ -701,7 +701,7 @@ fn handle_subagent_command(app: &mut App, trimmed: &str) -> bool {
     let rest = trimmed.strip_prefix("/subagent").unwrap_or_default().trim();
     if rest.is_empty() {
         app.push_display_message(DisplayMessage::error(
-            "Usage: /subagent [--type <kind>] [--model <name>] [--continue <session_id>] <prompt>"
+            "Usage: /subagent [--type general] [--model <name>] [--continue <session_id>] <prompt>"
                 .to_string(),
         ));
         return true;
@@ -711,7 +711,7 @@ fn handle_subagent_command(app: &mut App, trimmed: &str) -> bool {
         Ok(spec) => launch_manual_subagent(app, spec),
         Err(error) => {
             app.push_display_message(DisplayMessage::error(format!(
-                "{}\nUsage: /subagent [--type <kind>] [--model <name>] [--continue <session_id>] <prompt>",
+                "{}\nUsage: /subagent [--type general] [--model <name>] [--continue <session_id>] <prompt>",
                 error
             )));
         }

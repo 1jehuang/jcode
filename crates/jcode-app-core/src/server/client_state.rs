@@ -1,6 +1,6 @@
+pub(super) use super::model_refresh::spawn_model_prefetch_update;
 use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
-use crate::bus::Bus;
 use crate::message::{ContentBlock, Role};
 use crate::protocol::{
     HistoryMessage, ServerEvent, SessionActivitySnapshot, TokenUsageTotals, encode_event,
@@ -10,7 +10,7 @@ use crate::session::{Session, SessionStatus};
 use crate::transport::WriteHalf;
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,6 @@ pub(super) enum HistoryPayloadMode {
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
 
-const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
 #[path = "history_timing.rs"]
@@ -61,25 +60,6 @@ fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTot
 
 fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
     (totals.messages_with_token_usage > 0).then_some((totals.input_tokens, totals.output_tokens))
-}
-
-static LAST_ATTACH_MODEL_PREFETCH: LazyLock<StdMutex<HashMap<String, Instant>>> =
-    LazyLock::new(|| StdMutex::new(HashMap::new()));
-
-fn should_debounce_attach_model_prefetch(provider_name: &str) -> bool {
-    let Ok(mut guard) = LAST_ATTACH_MODEL_PREFETCH.lock() else {
-        return false;
-    };
-
-    let now = Instant::now();
-    if let Some(last_run) = guard.get(provider_name)
-        && now.duration_since(*last_run) < Duration::from_secs(ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS)
-    {
-        return true;
-    }
-
-    guard.insert(provider_name.to_string(), now);
-    false
 }
 
 #[path = "history_provider_label.rs"]
@@ -1313,54 +1293,6 @@ async fn write_event(writer: &Arc<Mutex<WriteHalf>>, event: &ServerEvent) -> Res
 #[cfg(test)]
 #[path = "history_provider_tests.rs"]
 mod tests;
-
-pub(super) fn spawn_model_prefetch_update(provider: Arc<dyn Provider>, agent: Arc<Mutex<Agent>>) {
-    super::model_refresh::ensure_periodic_refresh(&provider);
-    tokio::spawn(async move {
-        let (provider_name, initial_models) = {
-            let agent_guard = agent.lock().await;
-            (
-                agent_guard.provider_name(),
-                agent_guard.available_models_display(),
-            )
-        };
-
-        let needs_capability_refresh = provider.model_capabilities_need_refresh();
-        // Nonempty names may be built-in fallbacks, not a discovered catalog.
-        // Let each provider apply its own freshness policy rather than making
-        // static defaults permanently suppress discovery for the whole picker.
-
-        if should_debounce_attach_model_prefetch(&provider_name) {
-            crate::logging::info(&format!(
-                "Skipping attach-time model prefetch for {} because a recent refresh already ran",
-                provider_name
-            ));
-            return;
-        }
-
-        if let Err(error) = provider.prefetch_models().await {
-            crate::logging::debug(&format!(
-                "Attach-time model prefetch failed for {provider_name}: {error}"
-            ));
-            // A unified provider can fail after other runtimes refreshed.
-            // Publish those successful discoveries rather than hiding them.
-        }
-
-        let refreshed = {
-            let agent_guard = agent.lock().await;
-            (
-                agent_guard.available_models_display(),
-                agent_guard.model_routes(),
-            )
-        };
-
-        if !needs_capability_refresh && refreshed.0 == initial_models && refreshed.1.is_empty() {
-            return;
-        }
-
-        Bus::global().publish_models_updated();
-    });
-}
 
 #[cfg(test)]
 #[path = "client_state_tests.rs"]

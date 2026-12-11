@@ -129,27 +129,14 @@ impl App {
                     ));
                 }
 
-                let usage = crate::usage::get_sync();
-                Some(crate::tui::info_widget::UsageInfo {
-                    provider: crate::tui::info_widget::UsageProvider::Anthropic,
-                    primary_limit_label: Some("5-hour".to_string()),
-                    five_hour: usage.five_hour,
-                    five_hour_resets_at: usage.five_hour_resets_at.clone(),
-                    secondary_limit_label: Some("Weekly".to_string()),
-                    seven_day: usage.seven_day,
-                    seven_day_resets_at: usage.seven_day_resets_at.clone(),
-                    spark: None,
-                    spark_resets_at: None,
-                    total_cost: 0.0,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: None,
-                    cache_write_tokens: None,
+                Some(remote_oauth_widget_usage_for_route(
+                    crate::tui::info_widget::UsageProvider::Anthropic,
+                    None,
+                    self.provider.serving_oauth_account_label().as_deref(),
+                    false,
                     output_tps,
-                    limit_reached: false,
-                    available: usage.last_error.is_none(),
-                    account_hint: None,
-                })
+                    crate::usage::get_anthropic_usage_for_label_sync,
+                ))
             }
             WidgetProviderKind::OpenAI => {
                 match auth_method {

@@ -5,14 +5,14 @@ pub(crate) use copy_badge_layout::{
 };
 
 #[path = "ui_viewport_pinned_band.rs"]
-mod pinned_band;
+pub(super) mod pinned_band;
+#[cfg(test)]
 pub(crate) use pinned_band::pinned_todo_band_lines;
 
 use super::*;
 #[path = "ui_viewport_todo_margins.rs"]
-mod todo_margins;
+pub(crate) mod todo_margins;
 pub(crate) use todo_margins::compute_visible_margins;
-pub(crate) use todo_margins::pinned_todo_band_lines_for_payload;
 
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
@@ -188,6 +188,7 @@ pub(super) fn draw_messages(
     area: Rect,
     prepared: Arc<PreparedChatFrame>,
     show_native_scrollbar: bool,
+    pinned_todos: (Vec<Line<'static>>, Option<usize>),
 ) -> (info_widget::Margins, Option<super::NativeScrollbar>) {
     let (render_area, scrollbar_area) =
         super::split_native_scrollbar_area(area, show_native_scrollbar);
@@ -211,10 +212,8 @@ pub(super) fn draw_messages(
 
     let total_lines = prepared.total_wrapped_lines();
     let viewport_height = render_area.height as usize;
-    // Pinned todo band (display.pin_todos): the full todo card rendered beneath
-    // the sticky previous-prompt preview, including at the top of the transcript.
-    let (pinned_todo_band, pinned_todo_more_line) =
-        pinned_todo_band_lines(app, text_render_area.width, render_area.height);
+    // Keep the checklist budget reserved before packing the transcript.
+    let (pinned_todo_band, pinned_todo_more_line) = pinned_todos;
     let pinned_todo_band_rows = pinned_todo_band.len() as u16;
     let max_scroll = compute_max_scroll_with_prompt_preview(
         total_lines,

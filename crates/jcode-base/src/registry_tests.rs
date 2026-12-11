@@ -36,6 +36,127 @@ fn test_registry_find_by_name() {
 }
 
 #[test]
+fn registry_keys_never_clobber_another_daemons_id() {
+    let mut registry = ServerRegistry::default();
+    let first = test_server_info("shared");
+    let mut second = first.clone();
+    second.id = "another-id".into();
+    second.socket = PathBuf::from("/test/second.sock");
+    let mut third = test_server_info(&first.id);
+    third.socket = PathBuf::from("/test/third.sock");
+    for info in [first.clone(), second.clone(), third.clone()] {
+        registry.register(info);
+    }
+    assert_eq!(registry.servers.len(), 3);
+    for info in [&first, &second, &third] {
+        assert_eq!(registry.find_by_name(&info.id).unwrap().socket, info.socket);
+    }
+    assert!(registry.find_by_name("shared").is_none());
+    registry.add_session("shared", "ambiguous");
+    assert!(
+        registry
+            .servers
+            .values()
+            .all(|info| info.sessions.is_empty())
+    );
+    registry.add_session(&second.id, "worker");
+    assert_eq!(
+        registry.find_by_name(&second.id).unwrap().sessions,
+        ["worker"]
+    );
+    registry.remove_session(&second.id, "worker");
+    registry.unregister(&first.id);
+    assert_eq!(registry.find_by_name("shared").unwrap().id, second.id);
+    assert_eq!(registry.servers.len(), 2);
+}
+
+#[test]
+fn registry_registration_preserves_ids_for_both_name_collision_orders() {
+    let mut first = test_server_info("id-b");
+    first.id = "id-a".into();
+    first.socket = PathBuf::from("/test/first.sock");
+    let mut second = test_server_info("other");
+    second.id = "id-b".into();
+    second.socket = PathBuf::from("/test/second.sock");
+    for entries in [
+        [first.clone(), second.clone()],
+        [second.clone(), first.clone()],
+    ] {
+        let mut registry = ServerRegistry::default();
+        for entry in entries {
+            registry.register(entry);
+        }
+        assert_eq!(
+            registry.servers.len(),
+            2,
+            "friendly keys must not consume incoming IDs"
+        );
+        assert_eq!(
+            registry.find_by_name(&first.id).unwrap().socket,
+            first.socket
+        );
+        assert_eq!(
+            registry.find_by_name(&second.id).unwrap().socket,
+            second.socket
+        );
+        assert_eq!(registry.find_by_name("other").unwrap().id, second.id);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_registry_publishers_and_stale_cleanup_preserve_each_other() {
+    let _guard = lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut primary = test_server_info("shared");
+    primary.socket = home.path().join("primary.sock");
+    primary.sessions = vec!["primary-session".into()];
+    let mut secondary = primary.clone();
+    secondary.id = "server_secondary".into();
+    secondary.socket = home.path().join("secondary.sock");
+    secondary.sessions = vec!["secondary-session".into()];
+    let mut legacy = ServerRegistry::default();
+    legacy.servers.insert(primary.name.clone(), primary.clone());
+    legacy.save().await.unwrap();
+    let mut stale_snapshot = ServerRegistry::load().await.unwrap();
+    let (a, b) = tokio::join!(
+        register_server(primary.clone()),
+        register_server(secondary.clone())
+    );
+    a.unwrap();
+    b.unwrap();
+    stale_snapshot.cleanup_stale().await.unwrap();
+    let live = list_servers().await.unwrap();
+    assert_eq!(live.len(), 2);
+    for info in [&primary, &secondary] {
+        assert_eq!(
+            find_server_by_socket_sync(&info.socket).unwrap().sessions,
+            info.sessions
+        );
+    }
+    let registry = ServerRegistry::load().await.unwrap();
+    assert!(!registry.servers.contains_key("shared"));
+    assert!(registry.find_by_name("shared").is_none());
+    primary.git_hash = "reloaded".into();
+    register_server(primary.clone()).await.unwrap();
+    assert_eq!(list_servers().await.unwrap().len(), 2);
+    unregister_server(&primary.id).await.unwrap();
+    let survivor = list_servers().await.unwrap();
+    assert_eq!(survivor.len(), 1);
+    assert_eq!(survivor[0].id, secondary.id);
+    assert!(
+        ServerRegistry::load()
+            .await
+            .unwrap()
+            .servers
+            .contains_key("shared")
+    );
+    // A shutdown from a retired ID cannot remove the surviving namesake.
+    unregister_server(&primary.id).await.unwrap();
+    assert_eq!(list_servers().await.unwrap().len(), 1);
+}
+
+#[test]
 fn find_server_by_socket_sync_returns_matching_server() {
     let _guard = lock_test_env();
     let temp_home = tempfile::tempdir().expect("temp home");
@@ -102,6 +223,7 @@ async fn cleanup_stale_preserves_live_socket_paths() {
         sessions: Vec::new(),
     });
 
+    registry.save().await.expect("save stale registry");
     let removed = registry.cleanup_stale().await.expect("cleanup stale");
     assert_eq!(removed, vec!["old".to_string()]);
     assert!(

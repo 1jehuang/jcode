@@ -1598,7 +1598,7 @@ fn overscroll_is_runtime_placeholder(provider: &str) -> bool {
     )
 }
 
-fn overscroll_provider_display(provider: &str) -> String {
+pub(crate) fn overscroll_provider_display(provider: &str) -> String {
     match provider.to_ascii_lowercase().as_str() {
         // Keep provider labels credential-neutral: the adjacent auth chip
         // (`overscroll_auth_label`) reports OAuth vs API key from the canonical
@@ -1619,7 +1619,7 @@ fn overscroll_provider_display(provider: &str) -> String {
     }
 }
 
-fn overscroll_auth_label(
+pub(crate) fn overscroll_auth_label(
     method: crate::tui::info_widget::AuthMethod,
 ) -> Option<(&'static str, Color)> {
     use crate::tui::info_widget::AuthMethod;

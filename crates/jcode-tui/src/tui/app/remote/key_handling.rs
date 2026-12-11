@@ -611,7 +611,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             let rest = trimmed.strip_prefix("/subagent").unwrap_or_default().trim();
             if rest.is_empty() {
                 app.push_display_message(DisplayMessage::error(
-                            "Usage: /subagent [--type <kind>] [--model <name>] [--continue <session_id>] <prompt>",
+                            "Usage: /subagent [--type general] [--model <name>] [--continue <session_id>] <prompt>",
                         ));
                 return Ok(());
             }
@@ -625,7 +625,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 }
                 Err(error) => {
                     app.push_display_message(DisplayMessage::error(format!(
-                                "{}\nUsage: /subagent [--type <kind>] [--model <name>] [--continue <session_id>] <prompt>",
+                                "{}\nUsage: /subagent [--type general] [--model <name>] [--continue <session_id>] <prompt>",
                                 error
                             )));
                 }

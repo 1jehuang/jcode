@@ -976,6 +976,8 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
     let _pin = PinTodosEnvGuard::enable();
     let mut app = create_test_app();
     let session_id = app.session.id.clone();
+    app.swarm_enabled = true;
+    app.input = "COMPOSER_BOUNDARY".into();
     let mut a = pinned_band_todo("a", "stage one alpha", "in_progress");
     a.stage = Some(1);
     a.group = Some("alpha lane".into());
@@ -993,13 +995,15 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
         serde_json::from_value(serde_json::json!({
             "session_id": "session_skunk_1792409785894_1068c05fb6cec63b",
             "friendly_name": "skunk", "status": "running", "status_age_secs": 7,
+            "report_back_to_session_id": session_id,
+            "runtime": {"live_status": {"phase": "running_tool", "tool_name": "bash", "tool_intent": "counting to 40"}},
             "todo_items": [{"content": "count", "status": "in_progress",
-                "tool_intents": [{"tool_name": "bash", "intent": "counting to 40", "status": "running"}]}]
+                "tool_intents": [{"tool_name": "bash", "intent": "counting to 40", "status": "running", "progress": {"current": 3, "total": 40}}]}]
         }))
         .unwrap(),
         serde_json::from_value(serde_json::json!({
             "session_id": "session_raccoon_1792409785942_de9eb8af240e42b7",
-            "friendly_name": "raccoon", "status": "completed"
+            "friendly_name": "raccoon", "status": "completed", "report_back_to_session_id": session_id
         }))
         .unwrap(),
     ];
@@ -1042,7 +1046,12 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
             "lane row at {width}:\n{text}"
         );
         if width == 100 {
-            assert!(alpha.contains("counting to 40"), "live activity:\n{text}");
+            let rows: Vec<_> = text.lines().collect();
+            let prompt = rows.iter().position(|row| row.contains("COMPOSER_BOUNDARY")).unwrap();
+            let live = rows.iter().position(|row| row.contains("counting to 40")).unwrap();
+            assert!(live > prompt && rows[live].contains("bash") && rows[live].contains("3/40"), "{text}");
+            assert_eq!(text.matches("counting to 40").count(), 1, "{text}");
+            assert!(!joined.contains("counting to 40"), "activity stays below composer: {text}");
         }
     }
 

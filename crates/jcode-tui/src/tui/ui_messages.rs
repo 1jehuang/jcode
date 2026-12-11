@@ -24,7 +24,7 @@ mod todo_payload_cache_tests;
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
 pub(crate) use todo_stages::animate_lane_spinners;
-use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
+use todo_stages::render_todo_item_line;
 
 use super::*;
 #[path = "ui_messages_cache.rs"]
@@ -1266,7 +1266,21 @@ fn render_todos_message_with_cap(
     let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
-    let (todos, plan, goals, agents, background_tasks) = payload.into_parts();
+    let (todos, plan, goals, mut agents, background_tasks) = payload.into_parts();
+    if !cap_width {
+        // Live telemetry moves below input; keep task progress, failures and waits.
+        for agent in &mut agents {
+            agent.live_status = None;
+            if !matches!(
+                agent.status.as_str(),
+                "failed" | "crashed" | "stopped" | "cancelled" | "blocked" | "waiting_network"
+            ) {
+                agent.activity = None;
+            }
+            agent.age_secs = None;
+            agent.activity_age_secs = None;
+        }
+    }
 
     // Pinned todos are viewport chrome, not a centered transcript card. Using
     // the code-block preference here makes short plans float in the middle of
@@ -1340,11 +1354,12 @@ fn render_todos_message_with_cap(
         if crate::todo::stages::has_stages(todos.iter()) {
             // Stage grid: groups become lanes inside each stage, so they are
             // drawn as column headers instead of goal sections.
-            lines.push(render_todo_stage_status_header(
+            lines.push(todo_stages::render_todo_stage_status_header(
                 &all_refs,
                 &agents,
                 base_indent,
                 inner_width,
+                cap_width,
             ));
             let goal = todo_card_goal_for_group(&goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
@@ -1358,11 +1373,12 @@ fn render_todos_message_with_cap(
                 active_first,
             );
         } else if has_groups {
-            lines.push(render_todo_stage_status_header(
+            lines.push(todo_stages::render_todo_stage_status_header(
                 &all_refs,
                 &agents,
                 base_indent,
                 inner_width,
+                cap_width,
             ));
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
             for todo in &todos {
@@ -1412,11 +1428,12 @@ fn render_todos_message_with_cap(
             }
         } else {
             let goal = todo_card_goal_for_group(&goals, None);
-            lines.push(render_todo_stage_status_header(
+            lines.push(todo_stages::render_todo_stage_status_header(
                 &all_refs,
                 &agents,
                 base_indent,
                 inner_width,
+                cap_width,
             ));
             if goal.is_some() {
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
@@ -1638,28 +1655,6 @@ fn push_todo_count_pips(
     for _ in 0..open_pips {
         spans.push(Span::styled("○", Style::default().fg(rgb(90, 90, 105))));
     }
-}
-
-/// Overall card header: progress pips (numbered per stage) plus the roster
-/// of swarm agent emoji working on this list.
-fn render_todo_stage_status_header(
-    todos: &[&crate::todo::TodoItem],
-    agents: &[TodoCardAgent],
-    base_indent: &str,
-    inner_width: usize,
-) -> Line<'static> {
-    let mut spans = Vec::new();
-    let roster = agent_roster_spans(todos, agents);
-    let blocked = todo_stages::blocked_phase_spans(todos, agents);
-    let side: usize = roster
-        .iter()
-        .chain(blocked.iter())
-        .map(|span| span.content.width())
-        .sum();
-    push_stage_pips(&mut spans, todos, inner_width.saturating_sub(side));
-    spans.extend(blocked);
-    spans.extend(roster);
-    todo_card_line(spans, base_indent, inner_width)
 }
 
 fn push_todo_item_lines(

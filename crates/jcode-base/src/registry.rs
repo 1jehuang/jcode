@@ -4,7 +4,7 @@
 //!
 //! Tracks running servers in `~/.jcode/servers.json` for discovery by clients.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ impl ServerInfo {
 /// The server registry file
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ServerRegistry {
-    /// Map from server name to server info
+    /// Friendly-name keys, or immutable IDs when friendly names collide.
     #[serde(flatten)]
     pub servers: HashMap<String, ServerInfo>,
 }
@@ -69,44 +69,53 @@ impl ServerRegistry {
     /// Save the registry to disk
     pub async fn save(&self) -> Result<()> {
         let path = registry_path()?;
-
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await?;
-            if let Err(e) = crate::platform::set_directory_permissions_owner_only(parent) {
-                crate::logging::info(&format!(
-                    "Registry save: failed to harden directory permissions for {}: {}",
-                    parent.display(),
-                    e
-                ));
-            }
-        }
-
-        let content = serde_json::to_string_pretty(self)?;
-        fs::write(&path, content).await?;
-        if let Err(e) = crate::platform::set_permissions_owner_only(&path) {
-            crate::logging::info(&format!(
-                "Registry save: failed to harden file permissions for {}: {}",
-                path.display(),
-                e
-            ));
-        }
-        Ok(())
+        crate::storage::write_json_secret(&path, self)
     }
 
     /// Register a server
     pub fn register(&mut self, info: ServerInfo) {
-        self.servers.insert(info.name.clone(), info);
+        self.servers = std::mem::take(&mut self.servers)
+            .into_values()
+            .filter(|existing| existing.id != info.id && existing.socket != info.socket)
+            .map(|existing| (existing.id.clone(), existing))
+            .collect();
+        self.servers.insert(info.id.clone(), info);
+        self.refresh_keys();
     }
 
-    /// Unregister a server by name
-    pub fn unregister(&mut self, name: &str) {
-        self.servers.remove(name);
+    fn refresh_keys(&mut self) {
+        let mut names = HashMap::new();
+        for existing in self.servers.values() {
+            *names.entry(existing.name.clone()).or_insert(0) += 1;
+        }
+        let ids: std::collections::HashSet<_> =
+            self.servers.values().map(|info| info.id.clone()).collect();
+        // Old daemons unregister by name. Neither colliding daemon may own that key.
+        let existing = std::mem::take(&mut self.servers);
+        for info in existing.into_values() {
+            let key = if names[&info.name] == 1 && !ids.contains(&info.name) {
+                &info.name
+            } else {
+                &info.id
+            };
+            self.servers.insert(key.clone(), info);
+        }
     }
 
-    /// Find a server by name
+    /// Unregister only the daemon with this immutable ID, including legacy entries.
+    pub fn unregister(&mut self, id: &str) {
+        self.servers.retain(|_, info| info.id != id);
+        self.refresh_keys();
+    }
+
+    /// Resolve an immutable ID or an unambiguous friendly name.
     pub fn find_by_name(&self, name: &str) -> Option<&ServerInfo> {
-        self.servers.get(name)
+        if let Some(info) = self.servers.values().find(|info| info.id == name) {
+            return Some(info);
+        }
+        let mut matches = self.servers.values().filter(|info| info.name == name);
+        let info = matches.next()?;
+        matches.next().is_none().then_some(info)
     }
 
     /// Get all servers sorted by started_at (newest first)
@@ -123,6 +132,12 @@ impl ServerRegistry {
     /// the same published socket after a reboot or reload while an older
     /// registry entry still references it.
     pub async fn cleanup_stale(&mut self) -> Result<Vec<String>> {
+        let (registry, removed) = update_registry(Self::remove_stale).await?;
+        *self = registry;
+        Ok(removed)
+    }
+
+    fn remove_stale(&mut self) -> Vec<String> {
         let mut removed = Vec::new();
 
         // First pass: remove entries whose process is dead
@@ -162,16 +177,17 @@ impl ServerRegistry {
             }
         }
 
-        if !removed.is_empty() {
-            self.save().await?;
-        }
-
-        Ok(removed)
+        self.refresh_keys();
+        removed
     }
 
     /// Add a session to a server
     pub fn add_session(&mut self, server_name: &str, session_name: &str) {
-        if let Some(info) = self.servers.get_mut(server_name)
+        let id = self.find_by_name(server_name).map(|info| info.id.clone());
+        if let Some(info) = self
+            .servers
+            .values_mut()
+            .find(|info| Some(&info.id) == id.as_ref())
             && !info.sessions.contains(&session_name.to_string())
         {
             info.sessions.push(session_name.to_string());
@@ -180,10 +196,54 @@ impl ServerRegistry {
 
     /// Remove a session from a server
     pub fn remove_session(&mut self, server_name: &str, session_name: &str) {
-        if let Some(info) = self.servers.get_mut(server_name) {
+        let id = self.find_by_name(server_name).map(|info| info.id.clone());
+        if let Some(info) = self
+            .servers
+            .values_mut()
+            .find(|info| Some(&info.id) == id.as_ref())
+        {
             info.sessions.retain(|s| s != session_name);
         }
     }
+}
+
+async fn update_registry<T>(
+    change: impl FnOnce(&mut ServerRegistry) -> T,
+) -> Result<(ServerRegistry, T)> {
+    let path = registry_path()?;
+    fs::create_dir_all(path.parent().context("No registry directory")?).await?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    crate::platform::set_permissions_owner_only(&path.with_extension("lock"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                anyhow::ensure!(started.elapsed().as_secs() < 30, "Server registry busy");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    let mut registry = ServerRegistry::load().await?;
+    let result = change(&mut registry);
+    registry.save().await?;
+    Ok((registry, result))
+}
+
+/// Publish this daemon without replacing another writer's registry snapshot.
+pub async fn register_server(info: ServerInfo) -> Result<()> {
+    update_registry(|registry| {
+        registry.remove_stale();
+        registry.register(info);
+    })
+    .await?;
+    Ok(())
 }
 
 /// Get the path to the registry file
@@ -216,17 +276,14 @@ fn is_process_running(pid: u32) -> bool {
 }
 
 /// Unregister a server from the registry
-pub async fn unregister_server(name: &str) -> Result<()> {
-    let mut registry = ServerRegistry::load().await?;
-    registry.unregister(name);
-    registry.save().await?;
+pub async fn unregister_server(id: &str) -> Result<()> {
+    update_registry(|registry| registry.unregister(id)).await?;
     Ok(())
 }
 
 /// List all running servers
 pub async fn list_servers() -> Result<Vec<ServerInfo>> {
-    let mut registry = ServerRegistry::load().await?;
-    registry.cleanup_stale().await?;
+    let (registry, _) = update_registry(ServerRegistry::remove_stale).await?;
     Ok(registry.servers_by_time().into_iter().cloned().collect())
 }
 

@@ -10,8 +10,9 @@ fn roster_groups_working_agents_before_finished_ones() {
         assigned(todo("1", "queued", "pending", None), "fox"),
         assigned(todo("2", "finished", "completed", None), "sheep"),
     ];
-    let rows = render(&todos, &agents, 120);
-    let header = &rows[0];
+    let refs: Vec<_> = todos.iter().collect();
+    let header = render_todo_stage_status_header(&refs, &agents, "", 120, true).to_string();
+    assert!(!render(&todos, &agents, 120)[0].contains('🦊'));
     let fox = header.find('🦊').unwrap();
     let done = header.find("· ✓").unwrap();
     let sheep = header.find('🐑').unwrap();
@@ -21,11 +22,10 @@ fn roster_groups_working_agents_before_finished_ones() {
         agent("fox", "completed", None, None),
         agent("sheep", "completed", None, None),
     ];
-    let rows = render(&todos, &all_done, 120);
+    let header = render_todo_stage_status_header(&refs, &all_done, "", 120, true).to_string();
     assert!(
-        rows[0].contains("✓ 🦊🐑") && !rows[0].contains('·'),
-        "{:?}",
-        rows[0]
+        header.contains("✓ 🦊🐑") && !header.contains('·'),
+        "{header}"
     );
 }
 

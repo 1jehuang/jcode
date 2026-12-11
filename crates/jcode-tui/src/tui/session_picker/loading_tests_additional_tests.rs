@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn same_named_daemons_keep_their_own_session_groups() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", root.path());
+    let sessions_dir = root.path().join("sessions");
+    std::fs::create_dir(&sessions_dir).unwrap();
+    let mut registry = crate::registry::ServerRegistry::default();
+    for (name, hash) in [("primary", "new"), ("secondary", "old")] {
+        let id = format!("session_{name}_1770000000000");
+        std::fs::write(
+            sessions_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&serde_json::json!({
+                "created_at": chrono::Utc::now(), "updated_at": chrono::Utc::now(),
+                "messages": [{"role": "user", "content": [{"type": "text", "text": name}]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        registry.register(crate::registry::ServerInfo {
+            id: format!("server_shared_{name}"),
+            name: "shared".into(),
+            icon: "🌷".into(),
+            socket: root.path().join(format!("{name}.sock")),
+            debug_socket: root.path().join(format!("{name}-debug.sock")),
+            git_hash: hash.into(),
+            version: "test".into(),
+            pid: std::process::id(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            sessions: vec![name.into()],
+        });
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(registry.save()).unwrap();
+    invalidate_session_list_cache();
+    let (groups, orphans) = load_sessions_grouped().unwrap();
+    assert!(orphans.is_empty());
+    assert_eq!(groups.len(), 2);
+    for (name, hash) in [("primary", "new"), ("secondary", "old")] {
+        let group = groups.iter().find(|group| group.git_hash == hash).unwrap();
+        assert_eq!(group.sessions.len(), 1);
+        assert_eq!(group.sessions[0].short_name, name);
+    }
+    invalidate_session_list_cache();
+}
+
+#[test]
 fn fork_intent_snapshot_uses_first_genuine_request_and_keeps_inherited_search() {
     let mut messages = vec![fork_intent_message("original announcement needle")];
     for _ in 0..500 {

@@ -65,7 +65,8 @@ pub(crate) use git::{edited_paths_from_tool_call, resolve_edited_path};
 pub use graph::{GraphEdge, GraphNode, build_graph_topology, graph_node_score};
 pub(crate) use memory_utils::is_traceworthy_memory_event;
 use memory_utils::{memory_active_summary, memory_last_trace_summary, memory_state_detail};
-use model::{overview_runtime_height, render_model_info, render_model_widget, runtime_has_data};
+pub(super) use model::overview_runtime_height as model_info_height;
+use model::{render_model_info, render_model_widget, runtime_has_data};
 use swarm_background::{render_background_compact, render_background_widget, render_swarm_widget};
 use text::clip;
 pub(crate) use tips::occasional_status_tip;
@@ -81,11 +82,6 @@ pub(super) fn changes_section_height(data: &InfoWidgetData) -> u16 {
         return git::dual_git_height(dual);
     }
     data.git_info.as_ref().map(changes_height).unwrap_or(0)
-}
-
-/// Overview rows used by the Runtime section, mirroring [`render_sections`].
-pub(super) fn model_info_height(data: &InfoWidgetData) -> u16 {
-    overview_runtime_height(data)
 }
 
 /// Types of info widgets that can be displayed
@@ -718,6 +714,8 @@ pub struct InfoWidgetData {
     pub provider_name: Option<String>,
     /// Authentication method used to access the model
     pub auth_method: AuthMethod,
+    /// Saved OAuth account actually serving this session, when known.
+    pub oauth_account_label: Option<String>,
     /// Upstream provider (e.g., which OpenRouter provider served the request: fireworks, etc.)
     pub upstream_provider: Option<String>,
     /// Active connection type (websocket/https/etc.)
@@ -790,8 +788,7 @@ impl InfoWidgetData {
             WidgetKind::WorkspaceMap => !self.workspace_rows.is_empty(),
             WidgetKind::Overview => {
                 let mut sections = 0usize;
-                // Status-line facts (model, context %, branch) never count:
-                // the overview only joins detail sections.
+                // Session identity and runtime details form one section.
                 if runtime_has_data(self) {
                     sections += 1;
                 }
@@ -810,7 +807,9 @@ impl InfoWidgetData {
                     || self
                         .usage_info
                         .as_ref()
-                        .map(|u| u.available || u.limit_reached)
+                        .map(|u| {
+                            u.available || u.limit_reached || u.provider == UsageProvider::Anthropic
+                        })
                         .unwrap_or(false)
                 {
                     sections += 1;
@@ -856,7 +855,9 @@ impl InfoWidgetData {
                     || self
                         .usage_info
                         .as_ref()
-                        .map(|u| u.available || u.limit_reached)
+                        .map(|u| {
+                            u.available || u.limit_reached || u.provider == UsageProvider::Anthropic
+                        })
                         .unwrap_or(false)
             }
             WidgetKind::KvCache => self.cache_hit_info.is_some(),
@@ -2071,8 +2072,6 @@ fn render_sections(
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    // Detail layer only: model identity, context %, and branch/counts live on
-    // the overscroll status line and are never repeated here.
     lines.extend(render_model_info(data, inner));
 
     // Memory info

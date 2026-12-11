@@ -49,6 +49,7 @@ pub(super) fn pinned_todo_card_has_lines(
 
 /// Pinned todo band for an arbitrary todo payload. Shared by the live chat
 /// viewport and the `/resume` preview so both render the band identically.
+#[cfg(test)]
 pub(crate) fn pinned_todo_band_lines_for_payload(
     payload: Option<&str>,
     expanded: bool,
@@ -56,14 +57,28 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
     width: u16,
     viewport_height: u16,
 ) -> (Vec<Line<'static>>, Option<usize>) {
+    pinned_todo_band_lines_with_footer(payload, expanded, diff_mode, width, viewport_height, 0)
+}
+
+pub(super) fn pinned_todo_band_lines_with_footer(
+    payload: Option<&str>,
+    expanded: bool,
+    diff_mode: crate::config::DiffDisplayMode,
+    width: u16,
+    viewport_height: u16,
+    footer_height: u16,
+) -> (Vec<Line<'static>>, Option<usize>) {
     if width < 16 || viewport_height < 3 {
         return (Vec::new(), None);
     }
 
     PINNED_TODO_LAST_MAX.store(0, std::sync::atomic::Ordering::Relaxed);
 
-    // Band budget: about a third of the viewport.
-    let budget = ((viewport_height as usize) / 3).clamp(2, 12);
+    // Agent rows have their own budget; only physical space caps the checklist.
+    let checklist_height = usize::from(viewport_height.saturating_add(footer_height));
+    let budget = (checklist_height / 3)
+        .clamp(2, 12)
+        .min(usize::from(viewport_height.saturating_sub(1)));
     let content_budget = budget.max(2);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let normal = project_pinned_todo_card(payload, diff_mode, width, false, |rows| {
@@ -91,7 +106,9 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
         if expanded {
             // Expanded bands get a larger budget but stay bounded so a long plan
             // cannot swallow the transcript. Overflow scrolls with the wheel.
-            let expanded_budget = ((viewport_height as usize) * 2 / 3).max(content_budget);
+            let expanded_budget = (checklist_height * 2 / 3)
+                .max(content_budget)
+                .min(usize::from(viewport_height.saturating_sub(1)));
             let window = expanded_budget.saturating_sub(1).max(1);
             let total = card_lines.len();
             let max_offset = total.saturating_sub(window);

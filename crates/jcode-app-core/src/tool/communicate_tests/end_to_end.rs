@@ -407,6 +407,230 @@ async fn communicate_spawn_reports_completion_back_to_spawner() {
     server_task.abort();
 }
 
+struct ManualSubagentProvider(std::sync::Mutex<String>);
+
+#[async_trait]
+impl Provider for ManualSubagentProvider {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system: &str,
+        resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        DelayedTestProvider {
+            delay: Duration::from_millis(100),
+        }
+        .complete(messages, tools, system, resume_session_id)
+        .await
+    }
+
+    fn name(&self) -> &str {
+        "test"
+    }
+    fn model(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+    fn set_model(&self, model: &str) -> Result<()> {
+        *self.0.lock().unwrap() = model.to_string();
+        Ok(())
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self(std::sync::Mutex::new(self.model())))
+    }
+}
+
+async fn manual_subagent_result(
+    client: &mut RawClient,
+    request_id: u64,
+) -> (String, Option<String>) {
+    let event = client
+        .read_until(
+            Duration::from_secs(10),
+            |event| matches!(event, ServerEvent::ToolDone { name, .. } if name == "subagent"),
+        )
+        .await
+        .expect("manual subagent tool result");
+    let ServerEvent::ToolDone { output, error, .. } = event else {
+        unreachable!()
+    };
+    client
+        .wait_for_done(request_id)
+        .await
+        .expect("manual request done");
+    (output, error)
+}
+
+#[tokio::test]
+async fn manual_subagent_command_spawns_and_continue_wakes_the_same_worker() {
+    let _env_lock = crate::storage::lock_test_env();
+    let runtime_dir = tempfile::TempDir::new().unwrap();
+    let repo_dir = std::env::current_dir().unwrap();
+    let socket_path = runtime_dir.path().join("manual.sock");
+    let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    let _home = EnvGuard::set("JCODE_HOME", runtime_dir.path());
+    let _tmp = EnvGuard::set("TMPDIR", runtime_dir.path());
+    let _test = EnvGuard::set("JCODE_TEST_SESSION", "1");
+    let _socket = EnvGuard::set("JCODE_SOCKET", &socket_path);
+    let _swarm = EnvGuard::remove("JCODE_SWARM_ID");
+    let config_path = runtime_dir.path().join("config.toml");
+    std::fs::write(&config_path, "[agents]\nswarm_spawn_mode = 'headless'\n").unwrap();
+    crate::config::invalidate_config_cache();
+    let server = Arc::new(Server::new(Arc::new(ManualSubagentProvider(
+        std::sync::Mutex::new("manual-parent".into()),
+    ))));
+    let mut server_task = tokio::spawn(async move { server.run().await });
+    wait_for_server_socket(&socket_path, &mut server_task)
+        .await
+        .unwrap();
+    let mut client = RawClient::connect(&socket_path).await.unwrap();
+    client.subscribe(&repo_dir).await.unwrap();
+    let parent = client.session_id().await.unwrap();
+    client
+        .send_request(Request::SetSubagentModel {
+            id: 90,
+            model: Some("manual-pinned".into()),
+        })
+        .await
+        .unwrap();
+    client.wait_for_done(90).await.unwrap();
+
+    let mut existing_worker = String::new();
+    for (id, model, expected_model) in [
+        (100, None, "manual-pinned"),
+        (102, Some("manual-selected".to_string()), "manual-selected"),
+    ] {
+        if model.is_some() {
+            std::fs::write(&config_path, "[agents]\nswarm_spawn_mode = 'headless'\nswarm_model_selection = true\nswarm_model_allowlist = ['manual-selected']\n").unwrap();
+            crate::config::invalidate_config_cache();
+        } else {
+            assert!(!crate::config::config().agents.swarm_model_selection);
+        }
+        client
+            .send_request(Request::RunSubagent {
+                id,
+                prompt: "Review these changes".into(),
+                subagent_type: "general".into(),
+                model,
+                session_id: None,
+            })
+            .await
+            .unwrap();
+        let (output, error) = manual_subagent_result(&mut client, id).await;
+        assert!(error.is_none(), "{output}");
+        let worker = output
+            .strip_prefix("Spawned new agent: ")
+            .and_then(|text| text.lines().next())
+            .unwrap()
+            .to_string();
+        let members = wait_for_member_status(&mut client, &parent, &worker, "ready")
+            .await
+            .unwrap();
+        let member = members
+            .iter()
+            .find(|member| member.session_id == worker)
+            .unwrap();
+        assert_eq!(
+            member.report_back_to_session_id.as_deref(),
+            Some(parent.as_str())
+        );
+        existing_worker = worker.clone();
+        let before = crate::session::Session::load(&worker).unwrap();
+        assert_eq!(before.model.as_deref(), Some(expected_model));
+
+        client
+            .send_request(Request::RunSubagent {
+                id: id + 1,
+                prompt: "Also inspect the tests".into(),
+                subagent_type: "general-purpose".into(),
+                model: Some("unapproved-model-must-not-replace-worker".into()),
+                session_id: Some(worker.clone()),
+            })
+            .await
+            .unwrap();
+        let (output, error) = manual_subagent_result(&mut client, id + 1).await;
+        assert!(error.is_none(), "{output}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let after = crate::session::Session::load(&worker).unwrap();
+            if after.messages.len() > before.messages.len() {
+                assert_eq!(after.model, before.model);
+                assert_eq!(after.provider_key, before.provider_key);
+                assert_eq!(after.parent_id.as_deref(), Some(parent.as_str()));
+                assert!(
+                    after.messages.iter().any(|message| message
+                        .content_preview()
+                        .contains("Also inspect the tests"))
+                );
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "continuation did not wake worker"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let after = wait_for_member_status(&mut client, &parent, &worker, "ready")
+            .await
+            .unwrap();
+        assert_eq!(
+            after.len(),
+            members.len(),
+            "continuation must not spawn another worker"
+        );
+    }
+
+    for (id, kind, model, expected) in [
+        (110, "reviewer", None, "Unsupported subagent type"),
+        (
+            111,
+            "general",
+            Some("unapproved-model".to_string()),
+            "swarm_model_allowlist",
+        ),
+    ] {
+        let before = client.comm_list(&parent).await.unwrap().len();
+        client
+            .send_request(Request::RunSubagent {
+                id,
+                prompt: "Review these changes".into(),
+                subagent_type: kind.into(),
+                model,
+                session_id: None,
+            })
+            .await
+            .unwrap();
+        let (output, error) = manual_subagent_result(&mut client, id).await;
+        assert!(error.is_some() && output.contains(expected), "{output}");
+        assert_eq!(client.comm_list(&parent).await.unwrap().len(), before);
+    }
+    let mut outsider = RawClient::connect(&socket_path).await.unwrap();
+    outsider.subscribe(&repo_dir).await.unwrap();
+    let outsider_id = outsider.session_id().await.unwrap();
+    let before = outsider.comm_list(&outsider_id).await.unwrap().len();
+    outsider
+        .send_request(Request::RunSubagent {
+            id: 120,
+            prompt: "Cannot reach another swarm".into(),
+            subagent_type: "general".into(),
+            model: None,
+            session_id: Some(existing_worker),
+        })
+        .await
+        .unwrap();
+    let (_, error) = manual_subagent_result(&mut outsider, 120).await;
+    assert!(
+        error.is_some(),
+        "continuation must retain swarm relationship scope"
+    );
+    assert_eq!(
+        outsider.comm_list(&outsider_id).await.unwrap().len(),
+        before
+    );
+    server_task.abort();
+    let _ = server_task.await;
+}
+
 #[tokio::test]
 async fn communicate_spawn_with_seeded_lane_and_summary_work_end_to_end() {
     let _env_lock = crate::storage::lock_test_env();
