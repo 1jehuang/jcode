@@ -524,6 +524,15 @@ pub(super) fn apply_replay_event(
                     }
                     app.last_stream_activity = Some(Instant::now());
                 }
+            } else if let crate::protocol::ServerEvent::Done { .. } = server_event {
+                // The timeline numbers Done per finished reply, while
+                // StartProcessing advances per assistant message (tool rounds
+                // included). Settle the turn replay actually started, or the
+                // terminal is ignored as unrelated and the final reply is lost.
+                let done = crate::protocol::ServerEvent::Done {
+                    id: app.current_message_id.unwrap_or(*replay_turn_id),
+                };
+                app.handle_server_event(done, remote);
             } else {
                 app.handle_server_event(server_event.clone(), remote);
             }
@@ -713,5 +722,53 @@ mod tests {
         assert!(matches!(scheduled[1].1, ReplayEvent::StartProcessing));
         assert!(matches!(scheduled[2].1, ReplayEvent::Server(_)));
         assert!(matches!(scheduled[3].1, ReplayEvent::Server(_)));
+    }
+
+    #[test]
+    fn final_reply_after_tool_rounds_is_committed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let t = |t, kind| TimelineEvent { t, kind };
+        let timeline = vec![
+            t(0, TimelineEventKind::UserMessage { text: "go".into() }),
+            t(10, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                20,
+                TimelineEventKind::ToolStart {
+                    name: "bash".into(),
+                    input: serde_json::json!({}),
+                },
+            ),
+            t(
+                30,
+                TimelineEventKind::ToolDone {
+                    name: "bash".into(),
+                    output: "ok".into(),
+                    is_error: false,
+                },
+            ),
+            t(40, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                50,
+                TimelineEventKind::StreamText {
+                    text: "FINAL REPLY".into(),
+                    speed: 80,
+                },
+            ),
+            t(60, TimelineEventKind::Done),
+        ];
+        let mut app =
+            super::App::new_for_replay_silent(crate::session::Session::create(None, None));
+        let mut remote = super::ReplayRemoteState::default();
+        let mut turn = 0;
+        for (_, event) in crate::replay::timeline_to_replay_events(&timeline) {
+            super::apply_replay_event(&mut app, &mut remote, &event, &mut turn, None);
+        }
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("FINAL REPLY")),
+            "final reply missing from replay transcript"
+        );
     }
 }
