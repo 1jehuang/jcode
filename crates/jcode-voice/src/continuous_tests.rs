@@ -1,28 +1,4 @@
 #[test]
-fn deliberate_retry_cannot_reset_rolling_audio_or_classification_usage() {
-    for (seconds, classifications) in [(1, 10), (3600, 1)] {
-        let config = ContinuousConfig {
-            max_audio_seconds_per_hour: seconds,
-            max_classifications_per_hour: classifications,
-            ..Default::default()
-        };
-        let original = ContinuousBudget::default();
-        let retry = original.clone();
-        let now = Instant::now();
-        assert!(original.0.lock().unwrap().reserve(now, 16_000, &config));
-        drop(original);
-        assert!(!retry.0.lock().unwrap().reserve(now, 1, &config));
-        assert!(
-            retry
-                .0
-                .lock()
-                .unwrap()
-                .reserve(now + Duration::from_secs(3600), 1, &config)
-        );
-    }
-}
-
-#[test]
 fn recovery_is_bounded_and_never_retries_known_permanent_errors() {
     for error in [
         VoiceError::Network,
@@ -102,7 +78,7 @@ use super::*;
 #[test]
 #[ignore = "Requires synthetic JCODE_TEST_CONTINUOUS_PCM and configured Nari/Jev accounts, no real microphone"]
 fn real_continuous_synthetic_audio_produces_one_gated_request() {
-    let fixture = std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
+    let fixture = jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
     assert!(std::path::Path::new(&fixture).is_file());
     let key = crate::nari_api_key().unwrap();
     let recording = ContinuousRecording::start_auto(
@@ -294,26 +270,6 @@ fn silent_external_capture_has_heartbeat_suppresses_and_stops_without_network() 
 }
 
 #[test]
-fn rolling_budgets_reserve_before_upload_and_expire() {
-    let cfg = ContinuousConfig {
-        max_audio_seconds_per_hour: 1,
-        max_classifications_per_hour: 2,
-        ..Default::default()
-    };
-    let mut budget = Budget::default();
-    let now = Instant::now();
-    assert!(budget.reserve(now, 8000, &cfg));
-    assert!(!budget.reserve(now, 8001, &cfg));
-    assert!(budget.reserve(now, 8000, &cfg));
-    assert!(!budget.reserve(now, 1, &cfg));
-    assert!(!budget.reserve(now + Duration::from_secs(3599), 1, &cfg));
-    assert!(budget.reserve(now + Duration::from_secs(3600), 16000, &cfg));
-    let mut budget = Budget::default();
-    assert!(budget.reserve(now, 1, &cfg));
-    assert!(budget.reserve(now, 1, &cfg));
-    assert!(!budget.reserve(now, 1, &cfg));
-}
-#[test]
 fn gate_response_is_typed_and_fail_closed() {
     for bad in [
         serde_json::json!({}),
@@ -493,6 +449,56 @@ fn maximum_utterance_is_bounded() {
     let out = s.push(&vec![3000; 400000]);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].len(), 320000);
+}
+#[test]
+fn speech_over_steady_background_noise_still_endpoints() {
+    let mut s = Segmenter::default();
+    // Steady ambient noise (~0.024 RMS, above the 0.018 base floor).
+    let bg = vec![800i16; 16000 * 3];
+    let _ = s.push(&bg);
+    assert!(!s.active, "steady background noise should settle as idle");
+    // User speaks louder (~0.12 RMS) for 500ms, then stops back to ambient noise.
+    assert!(s.push(&vec![4000i16; 8000]).is_empty());
+    assert!(s.active);
+    let out = s.push(&vec![800i16; (PAUSE_MS + COMMIT_GRACE_MS + 200) * 16]);
+    assert_eq!(
+        out.len(),
+        1,
+        "utterance must end when speech returns to background noise"
+    );
+    assert!(!s.active);
+}
+#[test]
+fn brief_noise_spike_during_trailing_silence_does_not_prevent_endpoint() {
+    let mut s = Segmenter::default();
+    assert!(s.push(&vec![3000i16; 6400]).is_empty());
+    assert!(s.active);
+    // 600ms quiet, then a 40ms click (below 60ms resume threshold), then 800ms quiet.
+    let mut tail = vec![0i16; 600 * 16];
+    tail.extend(vec![3000i16; 40 * 16]);
+    tail.extend(vec![0i16; 800 * 16]);
+    let out = s.push(&tail);
+    assert_eq!(
+        out.len(),
+        1,
+        "brief click should not reset trailing silence"
+    );
+    assert!(!s.active);
+}
+#[test]
+fn reset_utterance_preserves_learned_noise_floor() {
+    let mut s = Segmenter::default();
+    let _ = s.push(&vec![800i16; 16000 * 3]);
+    assert!(!s.active);
+    let floor_before = s.noise_floor;
+    assert!(floor_before > 0.015);
+    s.reset_utterance();
+    assert_eq!(s.noise_floor, floor_before);
+    assert!(s.push(&vec![800i16; 16000]).is_empty());
+    assert!(
+        !s.active,
+        "background noise must stay idle after TTS/rotation reset"
+    );
 }
 #[test]
 fn conservative_gate() {
@@ -675,7 +681,7 @@ fn manual_trigger_sends_only_recent_speech() {
 #[test]
 #[ignore = "Live latency probe: JCODE_TEST_CONTINUOUS_PCM raw 16 kHz s16le, uses Nari and Jev accounts"]
 fn live_latency_profile() {
-    let pcm = std::fs::read(std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
+    let pcm = std::fs::read(jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
@@ -721,13 +727,13 @@ fn live_latency_profile() {
 #[test]
 #[ignore = "Live probe: does an idle Nari session survive and stay fast? Uses Nari account"]
 fn live_nari_idle_probe() {
-    let pcm = std::fs::read(std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
+    let pcm = std::fs::read(jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap()).unwrap();
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     let key = crate::nari_api_key().unwrap();
-    let idle: Vec<u64> = std::env::var("JCODE_TEST_NARI_IDLE")
+    let idle: Vec<u64> = jcode_env::var("JCODE_TEST_NARI_IDLE")
         .unwrap_or_else(|_| "0,30,120".into())
         .split(',')
         .map(|s| s.parse().unwrap())
@@ -764,12 +770,12 @@ fn live_nari_idle_probe() {
 #[test]
 #[ignore = "Live latency e2e: JCODE_TEST_CONTINUOUS_PCM, Nari/Jev accounts, no real microphone"]
 fn live_e2e_latency() {
-    let fixture = std::env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
-    let rounds: usize = std::env::var("JCODE_TEST_ROUNDS")
+    let fixture = jcode_env::var("JCODE_TEST_CONTINUOUS_PCM").unwrap();
+    let rounds: usize = jcode_env::var("JCODE_TEST_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(3);
-    let warm = std::env::var("JCODE_TEST_WARM").map_or(true, |v| v != "0");
+    let warm = jcode_env::var("JCODE_TEST_WARM").map_or(true, |v| v != "0");
     let marker = std::env::temp_dir().join(format!("jcode-e2e-{}", std::process::id()));
     let key = crate::nari_api_key().unwrap();
     // Pace 100 ms chunks in real time, stamp the speech end, then feed silence.

@@ -149,7 +149,7 @@ async fn replay_has_no_live_startup_widgets_or_todo_completion_actions() {
 #[test]
 fn historical_frames_use_production_draw_and_never_current_todo_files() {
     const CHILD: &str = "JCODE_TEST_HISTORICAL_EXPORT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.toml"),
@@ -157,7 +157,7 @@ fn historical_frames_use_production_draw_and_never_current_todo_files() {
         )
         .unwrap();
         let name = std::thread::current().name().unwrap().to_owned();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .env("JCODE_HOME", home.path())
@@ -248,4 +248,22 @@ fn historical_frames_use_production_draw_and_never_current_todo_files() {
     // Export must not mutate the user's current todo files.
     assert_eq!(crate::todo::load_todos(&session.id).unwrap(), live);
     println!("HISTORICAL_EXPORT_VERIFIED");
+}
+
+#[test]
+fn replay_facts_feed_overscroll_machine_and_cost() {
+    use crate::tui::TuiState;
+    let session = crate::session::Session::create_with_id("offline_facts".into(), None, None);
+    let mut app = App::new_for_replay_silent(session);
+    assert_eq!(app.remote_machine(), None);
+    assert!(app.info_widget_data().usage_info.is_none());
+    app.set_replay_facts(crate::tui::ReplayFacts {
+        machine: Some("serverless".into()),
+        cost_usd: Some(1.25),
+        input_tokens: Some(10),
+        output_tokens: Some(2),
+    });
+    assert_eq!(app.remote_machine().as_deref(), Some("serverless"));
+    let usage = app.info_widget_data().usage_info.expect("cost");
+    assert_eq!(usage.total_cost, 1.25);
 }

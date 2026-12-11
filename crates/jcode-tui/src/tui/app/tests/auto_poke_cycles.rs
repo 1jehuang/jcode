@@ -1,5 +1,5 @@
 #[test]
-fn default_auto_poke_does_not_recheck_completed_confidence_or_ownership() {
+fn default_auto_poke_rechecks_undelivered_goal_but_not_completed_confidence() {
     with_temp_jcode_home(|| {
         assert!(!crate::config::config().features.todo_gate_digest);
         for confidence in [
@@ -26,25 +26,59 @@ fn default_auto_poke_does_not_recheck_completed_confidence_or_ownership() {
             crate::todo::save_goals(
                 &app.session.id,
                 &[crate::todo::TodoGoal {
-                    delivery_state: Some(crate::todo::DeliveryState::ChangeMade),
+                    delivery_state: Some(crate::todo::DeliveryState::Undelivered),
                     ..Default::default()
                 }],
             )
             .expect("save weak ownership");
             assert!(app.schedule_auto_poke_followup_if_needed());
-            assert_eq!(
-                app.queued_messages,
-                vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
-            );
+            assert_eq!(app.queued_messages.len(), 1);
+            assert!(app.queued_messages[0].contains("still undelivered"));
             assert!(!app.todo_confidence_spike_challenged);
-            assert_eq!(app.todo_completion_gate_attempts, 0);
+            assert_eq!(app.todo_completion_gate_attempts, 1);
             assert!(
                 !app.display_messages()
                     .iter()
-                    .any(|message| message.content.contains("Double-checking")
-                        || message.content.contains("Checking end-to-end"))
+                    .any(|message| message.content.contains("Double-checking"))
             );
         }
+    });
+}
+
+#[test]
+fn paused_login_does_not_hide_an_independent_undelivered_goal() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.auto_poke_incomplete_todos = true;
+        crate::todo::save_todos(
+            &app.session.id,
+            &[crate::todo::TodoItem {
+                id: "login".into(),
+                group: Some("account".into()),
+                status: "pending".into(),
+                requires_user_auth: Some(crate::todo::TodoUserAuth {
+                    reason: "Only the user can log in".into(),
+                }),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        crate::todo::save_goals(
+            &app.session.id,
+            &[crate::todo::TodoGoal {
+                group: Some("offline".into()),
+                delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        assert!(app.schedule_turn_end_followups_after_response(true));
+        assert_eq!(app.queued_messages.len(), 1);
+        assert!(app.queued_messages[0].contains("offline"));
+        app.queued_messages.clear();
+        app.pending_queued_dispatch = false;
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        assert!(app.queued_messages.is_empty());
     });
 }
 
@@ -73,7 +107,7 @@ fn auto_poke_stays_armed_when_a_turn_has_no_todos() {
                 content: "Finish the thing".to_string(),
                 status: "pending".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
                 ..Default::default()
             }],
         )
@@ -87,7 +121,7 @@ fn auto_poke_stays_armed_when_a_turn_has_no_todos() {
 }
 
 #[test]
-fn auto_poke_retries_three_times_until_incomplete_todos_change() {
+fn auto_poke_counts_down_and_restores_the_unchanged_todo_budget() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.auto_poke_incomplete_todos = true;
@@ -96,7 +130,7 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
             content: content.to_string(),
             status: "pending".to_string(),
             priority: "high".to_string(),
-            confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+            confidence: Some(crate::todo::ConfidenceState::Plausible),
             ..Default::default()
         };
 
@@ -106,15 +140,19 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
         // Simulate dispatch and completion of the automatically poked turn.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
-        for expected in 2..=3 {
+        for expected in 2..=crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS {
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.auto_poke_attempts, expected);
+            let left = 10 - expected;
+            let notice = &app.display_messages().last().unwrap().content;
+            assert!(notice.contains(&format!("{expected}/10")), "{notice}");
+            assert!(notice.contains(&format!("{left} left")), "{notice}");
             app.queued_messages.clear();
             app.pending_queued_dispatch = false;
         }
         assert!(
             !app.schedule_auto_poke_followup_if_needed(),
-            "an unchanged list must stop after three attempts"
+            "an unchanged list must stop once the retry budget is exhausted"
         );
 
         app.save_input_for_reload(&app.session.id);
@@ -124,8 +162,13 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
         reloaded.auto_poke_incomplete_todos = true;
         reloaded.auto_poke_default_on = true;
         reloaded.apply_restored_reload_input(restored);
-        assert_eq!(reloaded.auto_poke_attempts, 3);
+        assert_eq!(reloaded.auto_poke_attempts, 10);
         assert!(!reloaded.schedule_auto_poke_followup_if_needed());
+        let notice = &reloaded.display_messages().last().unwrap().content;
+        assert!(
+            notice.starts_with("Auto-poke skipped:") && notice.contains("10"),
+            "{notice}"
+        );
         app = reloaded;
 
         crate::todo::save_todos(&app.session.id, &[pending("Review worker result")])
@@ -135,6 +178,11 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
             "changing the todo list must re-arm the automatic nudge"
         );
         assert_eq!(app.auto_poke_attempts, 1);
+        let notice = &app.display_messages().last().unwrap().content;
+        assert!(
+            notice.contains("1/10") && notice.contains("9 left"),
+            "{notice}"
+        );
 
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
@@ -157,8 +205,8 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
             content: "Done".to_string(),
             status: "completed".to_string(),
             priority: "high".to_string(),
-            confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-            completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
+            confidence: Some(crate::todo::ConfidenceState::Verified),
+            completion_confidence: Some(crate::todo::ConfidenceState::Verified),
             waiting_reason: None,
             requires_user_auth: None,
             waiting_on: Vec::new(),
@@ -176,7 +224,7 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -284,7 +332,7 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -317,7 +365,7 @@ fn peer_auto_poke_is_shown_and_suppresses_duplicate_local_poke() {
                 content: "Send the email".to_string(),
                 status: "pending".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
                 ..Default::default()
             }],
         )

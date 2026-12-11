@@ -9,7 +9,7 @@ use std::time::Instant;
 fn with_temp_home<T>(f: impl FnOnce(&Path) -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let previous_home = std::env::var("JCODE_HOME").ok();
+    let previous_home = jcode_env::var("JCODE_HOME").ok();
     crate::env::set_var("JCODE_HOME", temp.path());
     std::fs::create_dir_all(temp.path().join("sessions")).expect("create sessions dir");
 
@@ -262,7 +262,7 @@ fn timestamped_session_collection_respects_recent_limit_without_mtime_stat() {
 #[test]
 #[ignore = "local performance benchmark over the real ~/.jcode session corpus"]
 fn bench_real_session_search_corpus() {
-    if std::env::var("JCODE_SESSION_SEARCH_BENCH_REAL")
+    if jcode_env::var("JCODE_SESSION_SEARCH_BENCH_REAL")
         .ok()
         .as_deref()
         != Some("1")
@@ -380,6 +380,63 @@ fn metadata_is_searchable_and_returned_with_locator() {
         assert_eq!(results[0].kind, SearchResultKind::Metadata);
         assert_eq!(results[0].message_index, None);
         assert!(results[0].snippet.contains("Save label: project-pegasus"));
+    });
+}
+
+#[test]
+fn session_search_prefers_todo_plan_title_over_prompt_title() {
+    with_temp_home(|home| {
+        let mut session = save_test_session(
+            "todo-title-session",
+            vec![(
+                Role::User,
+                vec![text("tel lme baotu os architecutre unique-needle-xyz")],
+            )],
+        );
+        session.save().expect("save session");
+        assert!(
+            session
+                .title
+                .as_deref()
+                .is_some_and(|t| t.contains("tel lme baotu")),
+            "expected prompt fallback title"
+        );
+
+        let plan = crate::todo::TodoPlan {
+            title: Some("Bootstrap rust-kernel Repository".to_string()),
+            user_intention: Some("Scaffold a Rust framekernel".to_string()),
+            ..Default::default()
+        };
+        crate::todo::save_plan(&session.id, &plan).expect("save todo plan");
+
+        let options = SearchOptions::for_test("current-session");
+        let results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].title.as_deref(),
+            Some("Bootstrap rust-kernel Repository")
+        );
+
+        // Metadata hits should render the todo plan title as Title:.
+        let meta_results = run_search(home, "todo-title-session", &options);
+        assert!(
+            meta_results
+                .iter()
+                .any(|r| r.kind == SearchResultKind::Metadata
+                    && r.title.as_deref() == Some("Bootstrap rust-kernel Repository")
+                    && r.snippet
+                        .contains("Title: Bootstrap rust-kernel Repository")),
+            "expected todo plan title in metadata snippet"
+        );
+
+        // Explicit custom_title still takes precedence over todo plan title.
+        session.custom_title = Some("Explicit Custom Name".to_string());
+        session.save().expect("save custom title");
+        let custom_results = run_search(home, "unique-needle-xyz", &options);
+        assert_eq!(
+            custom_results[0].title.as_deref(),
+            Some("Explicit Custom Name")
+        );
     });
 }
 

@@ -65,7 +65,10 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
             ContentBlock::Text { text, .. } => Some(text.trim_start()),
             _ => None,
         })
-        .is_some_and(|text| text.starts_with("<system-reminder>"))
+        .is_some_and(|text| {
+            // Tagged auto-pokes still render as a system notice on reload.
+            text.starts_with("<system-reminder>") && !crate::todo::is_auto_poke_message(text)
+        })
 }
 
 /// True when a stored user message is a synthetic auto-poke continuation

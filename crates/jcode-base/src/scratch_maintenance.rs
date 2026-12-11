@@ -33,7 +33,7 @@ pub struct ScratchPruneReport {
 }
 
 fn retention_from_env() -> Option<Duration> {
-    let days = std::env::var(SCRATCH_RETENTION_ENV)
+    let days = jcode_env::var(SCRATCH_RETENTION_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_SCRATCH_RETENTION_DAYS);
@@ -92,7 +92,7 @@ fn prune_due(dir: &Path) -> bool {
 }
 
 fn mark_pruned(dir: &Path) {
-    let _ = std::fs::write(dir.join(PRUNE_MARKER), b"");
+    let _ = jcode_storage::touch_stamp(&dir.join(PRUNE_MARKER));
 }
 
 /// Core of [`prune_stale_scratch`], parameterized for unit testing.

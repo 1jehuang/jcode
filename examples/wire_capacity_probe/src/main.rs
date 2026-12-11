@@ -2,55 +2,25 @@
 //! Run optimized, pinned to one CPU when possible. CPU and allocation modes are separate:
 //! `wire_capacity_probe cpu [rounds]` and `wire_capacity_probe alloc`.
 use serde_json::{Value, json};
-#[cfg(feature = "allocation-meter")]
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 #[cfg(feature = "allocation-meter")]
-struct Meter;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-static REQUESTED: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "allocation-meter")]
-fn allocated(size: usize) {
-    CALLS.fetch_add(1, Relaxed);
-    REQUESTED.fetch_add(size, Relaxed);
-    let live = LIVE.fetch_add(size, Relaxed) + size;
-    PEAK.fetch_max(live, Relaxed);
-}
-#[cfg(feature = "allocation-meter")]
-unsafe impl GlobalAlloc for Meter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Relaxed) {
-            allocated(layout.size());
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ENABLED.load(Relaxed) {
-            LIVE.fetch_sub(layout.size(), Relaxed);
-        }
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, size) };
-        if !next.is_null() && ENABLED.load(Relaxed) {
-            // realloc's old and new allocation need not coexist. Report logical
-            // live bytes, not allocator RSS or an assumed copying peak.
-            LIVE.fetch_sub(layout.size(), Relaxed);
-            allocated(size);
-        }
-        next
-    }
-}
-#[cfg(feature = "allocation-meter")]
 #[global_allocator]
-static ALLOC: Meter = Meter;
+static ALLOC: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
+
+/// Runs `f`, returning (calls, requested bytes, retained bytes, peak live bytes).
+#[cfg(feature = "allocation-meter")]
+fn metered<R>(f: impl FnOnce() -> R) -> (R, (u64, u64, i64, i64)) {
+    jcode_alloc_counter::start_global();
+    let result = f();
+    let m = jcode_alloc_counter::stop_global_detailed();
+    (result, (m.counts.calls, m.counts.bytes, m.live, m.peak))
+}
+#[cfg(not(feature = "allocation-meter"))]
+fn metered<R>(_: impl FnOnce() -> R) -> (R, (u64, u64, i64, i64)) {
+    unreachable!("allocation mode requires the allocation-meter feature")
+}
 
 struct Growth(Vec<u8>);
 impl Write for Growth {
@@ -190,21 +160,15 @@ fn main() {
         }
         if allocation {
             for method in std::iter::once(Method::Baseline).chain(methods.iter().copied()) {
-                CALLS.store(0, Relaxed);
-                REQUESTED.store(0, Relaxed);
-                LIVE.store(0, Relaxed);
-                PEAK.store(0, Relaxed);
-                ENABLED.store(true, Relaxed);
-                let bytes = encode(&value, method);
-                ENABLED.store(false, Relaxed);
+                let (bytes, m) = metered(|| encode(&value, method));
                 println!(
                     "alloc {name} {method:?} len={} cap={} calls={} requested={} retained={} peak={}",
                     bytes.len(),
                     bytes.capacity(),
-                    CALLS.load(Relaxed),
-                    REQUESTED.load(Relaxed),
-                    LIVE.load(Relaxed),
-                    PEAK.load(Relaxed)
+                    m.0,
+                    m.1,
+                    m.2,
+                    m.3
                 );
                 drop(bytes);
             }
@@ -285,6 +249,7 @@ mod tests {
 
     #[test]
     fn growth_preserves_partial_serialization_errors_and_single_pass() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         struct Failing<'a>(&'a AtomicUsize);
         impl serde::Serialize for Failing<'_> {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

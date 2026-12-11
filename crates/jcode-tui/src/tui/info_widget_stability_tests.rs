@@ -1,10 +1,10 @@
 use super::*;
 use crate::tui::info_widget::InfoWidgetData;
 
-/// Build widget data that yields a stable overview widget (model + queue line etc).
+/// Build widget data that yields a stable overview widget (upstream provider + queue mode).
 fn sample_data() -> InfoWidgetData {
     InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     }
@@ -16,7 +16,7 @@ fn sample_data() -> InfoWidgetData {
 fn rich_data() -> InfoWidgetData {
     use crate::tui::info_widget::{BackgroundInfo, UsageInfo, UsageProvider};
     InfoWidgetData {
-        session_name: Some("sauropod".to_string()),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         background_info: Some(BackgroundInfo {
             running_count: 2,
@@ -44,6 +44,13 @@ fn flat_content_is_perfectly_stable() {
     let content: Vec<u16> = vec![20; 200];
     let report = measure_scroll(&content, 100, 20, &sample_data());
     assert!(report.frames > 10, "expected many scroll frames");
+    assert!(
+        report
+            .widgets
+            .iter()
+            .any(|widget| widget.frames_present > 0),
+        "fixture must place a widget: {report:#?}"
+    );
     assert_eq!(
         report.total_content_travel, 0,
         "uniform content should produce zero content-relative travel, got {:#?}",

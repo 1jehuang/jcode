@@ -542,6 +542,9 @@ struct CommunicateInput {
     initial_message: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    /// Spawn: ordered todos to seed into the worker's lane.
+    #[serde(default)]
+    tasks: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
@@ -707,6 +710,11 @@ impl Tool for CommunicateTool {
                 "prompt": {
                     "type": "string",
                     "description": "Extra spawn context, not lane tasks."
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Spawn: ordered todos seeded into the lane. Give each worker a multi-item lane, not one tiny task."
                 },
                 "limit": {
                     "type": "integer",
@@ -1234,7 +1242,7 @@ impl Tool for CommunicateTool {
                 let (lane_id, seeded_count) = {
                     let todos = crate::todo::load_todos(&ctx.session_id).unwrap_or_default();
                     let title = derive_swarm_task_label(&label).unwrap_or_else(|| label.clone());
-                    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane(
+                    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane_with_tasks(
                         &todos,
                         &label,
                         params.phase,
@@ -1247,6 +1255,7 @@ impl Tool for CommunicateTool {
                             }
                             format!("lane-{n}")
                         },
+                        params.tasks.as_deref().unwrap_or_default(),
                     );
                     if updated != todos {
                         crate::todo::save_todos(&ctx.session_id, &updated)?;

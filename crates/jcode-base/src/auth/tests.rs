@@ -66,7 +66,7 @@ fn auth_status_default_all_not_configured() {
 #[test]
 fn auth_status_check_fast_includes_bedrock_probe() {
     let _lock = crate::storage::lock_test_env();
-    let prev_bedrock_enable = std::env::var_os("JCODE_BEDROCK_ENABLE");
+    let prev_bedrock_enable = jcode_env::var_os("JCODE_BEDROCK_ENABLE");
 
     crate::env::set_var("JCODE_BEDROCK_ENABLE", "1");
     AuthStatus::invalidate_cache();
@@ -119,7 +119,7 @@ fn full_and_fast_auth_status_match_for_shared_probe_fields() {
         "JCODE_CURSOR_CLI_PATH",
     ]
     .into_iter()
-    .map(|key| (key, std::env::var_os(key)))
+    .map(|key| (key, jcode_env::var_os(key)))
     .collect::<Vec<_>>();
 
     crate::env::set_var("JCODE_HOME", temp.path().join("jcode-home"));
@@ -205,7 +205,7 @@ fn full_and_fast_auth_status_document_cursor_cli_exception() {
         "JCODE_CURSOR_CLI_PATH",
     ]
     .into_iter()
-    .map(|key| (key, std::env::var_os(key)))
+    .map(|key| (key, jcode_env::var_os(key)))
     .collect::<Vec<_>>();
     let mock_cli = write_mock_cursor_agent(
         temp.path(),
@@ -476,10 +476,10 @@ fn auth_status_check_fast_ignores_expired_full_cache() {
 fn copilot_recent_token_exchange_failure_is_not_auto_usable() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_copilot_token = std::env::var_os("COPILOT_GITHUB_TOKEN");
-    let prev_gh_token = std::env::var_os("GH_TOKEN");
-    let prev_github_token = std::env::var_os("GITHUB_TOKEN");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_copilot_token = jcode_env::var_os("COPILOT_GITHUB_TOKEN");
+    let prev_gh_token = jcode_env::var_os("GH_TOKEN");
+    let prev_github_token = jcode_env::var_os("GITHUB_TOKEN");
 
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::remove_var("COPILOT_GITHUB_TOKEN");
@@ -548,7 +548,7 @@ fn openrouter_like_status_is_provider_specific() {
     ];
     let saved = keys
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
     for key in keys {
         crate::env::remove_var(key);
@@ -595,7 +595,7 @@ fn openrouter_status_excludes_shared_compatible_transport() {
     ];
     let saved = keys
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
 
     for key in keys {
@@ -642,7 +642,7 @@ fn azure_readiness_distinguishes_credentials_from_deployment_validation() {
         crate::auth::azure::USE_ENTRA_ENV,
     ]
     .into_iter()
-    .map(|key| (key, std::env::var_os(key)))
+    .map(|key| (key, jcode_env::var_os(key)))
     .collect::<Vec<_>>();
 
     crate::env::set_var("JCODE_HOME", temp.path());
@@ -708,10 +708,10 @@ fn azure_readiness_distinguishes_credentials_from_deployment_validation() {
 #[test]
 fn cursor_status_is_available_when_api_key_exists_without_cli() {
     let _lock = crate::storage::lock_test_env();
-    let prev_access_token = std::env::var_os("CURSOR_ACCESS_TOKEN");
-    let prev_refresh_token = std::env::var_os("CURSOR_REFRESH_TOKEN");
-    let prev_api_key = std::env::var_os("CURSOR_API_KEY");
-    let prev_cli_path = std::env::var_os("JCODE_CURSOR_CLI_PATH");
+    let prev_access_token = jcode_env::var_os("CURSOR_ACCESS_TOKEN");
+    let prev_refresh_token = jcode_env::var_os("CURSOR_REFRESH_TOKEN");
+    let prev_api_key = jcode_env::var_os("CURSOR_API_KEY");
+    let prev_cli_path = jcode_env::var_os("JCODE_CURSOR_CLI_PATH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
 
     crate::env::remove_var("CURSOR_ACCESS_TOKEN");
@@ -737,10 +737,10 @@ fn cursor_status_is_available_when_api_key_exists_without_cli() {
 #[test]
 fn cursor_status_is_available_for_native_auth_without_cli() {
     let _lock = crate::storage::lock_test_env();
-    let prev_access_token = std::env::var_os("CURSOR_ACCESS_TOKEN");
-    let prev_refresh_token = std::env::var_os("CURSOR_REFRESH_TOKEN");
-    let prev_api_key = std::env::var_os("CURSOR_API_KEY");
-    let prev_cli_path = std::env::var_os("JCODE_CURSOR_CLI_PATH");
+    let prev_access_token = jcode_env::var_os("CURSOR_ACCESS_TOKEN");
+    let prev_refresh_token = jcode_env::var_os("CURSOR_REFRESH_TOKEN");
+    let prev_api_key = jcode_env::var_os("CURSOR_API_KEY");
+    let prev_cli_path = jcode_env::var_os("JCODE_CURSOR_CLI_PATH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
 
     crate::env::set_var(
@@ -769,8 +769,8 @@ fn cursor_status_is_available_for_native_auth_without_cli() {
 #[test]
 fn cursor_status_is_available_for_authenticated_cli_session() {
     let _lock = crate::storage::lock_test_env();
-    let prev_api_key = std::env::var_os("CURSOR_API_KEY");
-    let prev_cli_path = std::env::var_os("JCODE_CURSOR_CLI_PATH");
+    let prev_api_key = jcode_env::var_os("CURSOR_API_KEY");
+    let prev_cli_path = jcode_env::var_os("JCODE_CURSOR_CLI_PATH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
     let mock_cli = write_mock_cursor_agent(
         temp.path(),
@@ -796,8 +796,8 @@ fn configured_api_key_source_uses_valid_overrides() {
     let _lock = crate::storage::lock_test_env();
     let key_var = "JCODE_OPENAI_COMPAT_API_KEY_NAME";
     let file_var = "JCODE_OPENAI_COMPAT_ENV_FILE";
-    let prev_key = std::env::var(key_var).ok();
-    let prev_file = std::env::var(file_var).ok();
+    let prev_key = jcode_env::var(key_var).ok();
+    let prev_file = jcode_env::var(file_var).ok();
 
     crate::env::set_var(key_var, "GROQ_API_KEY");
     crate::env::set_var(file_var, "groq.env");
@@ -830,8 +830,8 @@ fn configured_api_key_source_rejects_invalid_values() {
     let _lock = crate::storage::lock_test_env();
     let key_var = "JCODE_OPENAI_COMPAT_API_KEY_NAME";
     let file_var = "JCODE_OPENAI_COMPAT_ENV_FILE";
-    let prev_key = std::env::var(key_var).ok();
-    let prev_file = std::env::var(file_var).ok();
+    let prev_key = jcode_env::var(key_var).ok();
+    let prev_file = jcode_env::var(file_var).ok();
 
     crate::env::set_var(key_var, "bad-key");
     crate::env::set_var(file_var, "../bad.env");
@@ -871,7 +871,7 @@ fn anthropic_api_provider_reports_api_key_independently_of_oauth() {
     std::fs::create_dir_all(&xdg).expect("create temp xdg config");
     let saved = ["JCODE_HOME", "XDG_CONFIG_HOME", "HOME", "ANTHROPIC_API_KEY"]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
 
     crate::env::set_var("JCODE_HOME", temp.path().join("jcode-home"));
@@ -925,7 +925,7 @@ fn claude_oauth_provider_reports_oauth_independently_of_api_key() {
     std::fs::create_dir_all(&xdg).expect("create temp xdg config");
     let saved = ["JCODE_HOME", "XDG_CONFIG_HOME", "HOME", "ANTHROPIC_API_KEY"]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
 
     crate::env::set_var("JCODE_HOME", temp.path().join("jcode-home"));
