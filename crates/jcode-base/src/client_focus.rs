@@ -9,7 +9,7 @@
 use anyhow::{Context, Result};
 use std::sync::{Mutex, OnceLock};
 
-fn last_focused_session_write_cache() -> &'static Mutex<Option<String>> {
+fn client_session_write_cache() -> &'static Mutex<Option<String>> {
     static CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
@@ -28,22 +28,55 @@ pub fn remember_last_focused_session(session_id: &str) -> Result<()> {
     }
     std::fs::write(&path, session_id).context("failed to persist last focused jcode session")?;
 
-    if let Ok(cache) = last_focused_session_write_cache().lock()
+    // Best effort: lets a global voice hold map a focused terminal window to
+    // exactly this client's session, even with several CLIs open.
+    if let Err(error) = remember_current_client_session(session_id) {
+        crate::logging::warn(&format!("Cannot record focused client session: {error:#}"));
+    }
+
+    Ok(())
+}
+
+/// Record which session this TUI client process is showing without updating
+/// the global last-focused session marker. Used when an unfocused background
+/// client attaches or reloads so it never steals focus routing from the
+/// foreground window.
+pub fn remember_current_client_session(session_id: &str) -> Result<()> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Ok(());
+    }
+    if let Ok(cache) = client_session_write_cache().lock()
         && cache.as_deref() == Some(session_id)
     {
         return Ok(());
     }
-    // Best effort: lets a global voice hold map a focused terminal window to
-    // exactly this client's session, even with several CLIs open.
-    if let Err(error) = remember_client_session(std::process::id(), session_id) {
-        crate::logging::warn(&format!("Cannot record focused client session: {error:#}"));
-    }
-
-    if let Ok(mut cache) = last_focused_session_write_cache().lock() {
+    remember_client_session(std::process::id(), session_id)?;
+    if let Ok(mut cache) = client_session_write_cache().lock() {
         *cache = Some(session_id.to_string());
     }
-
     Ok(())
+}
+
+/// Last modification time of the global last-focused session marker, if any.
+/// Used by focus caches to detect focus/tab switches without re-walking `/proc`.
+pub fn last_focused_session_modified() -> Option<std::time::SystemTime> {
+    let modified = || -> Result<std::time::SystemTime> {
+        let path = last_focused_session_path()?;
+        Ok(std::fs::metadata(path)?.modified()?)
+    };
+    match modified() {
+        Ok(time) => Some(time),
+        Err(error) => {
+            if !error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                crate::logging::debug(&format!("Cannot stat focused session marker: {error:#}"));
+            }
+            None
+        }
+    }
 }
 
 pub fn last_focused_session() -> Result<Option<String>> {
@@ -102,6 +135,17 @@ fn remember_client_session(pid: u32, session_id: &str) -> Result<()> {
             }
         }
     }
+    // Keep the plain session marker compatible with existing readers. The
+    // sidecar lets external dictation reach clients on dedicated daemons.
+    let sockets = crate::storage::jcode_dir()?.join("client_sockets");
+    crate::storage::ensure_dir(&sockets)?;
+    let socket = jcode_env::var_os("JCODE_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::storage::runtime_dir().join("jcode.sock"));
+    std::fs::write(
+        sockets.join(pid.to_string()),
+        socket.as_os_str().as_encoded_bytes(),
+    )?;
     std::fs::write(dir.join(pid.to_string()), session_id)?;
     Ok(())
 }
@@ -126,6 +170,51 @@ pub fn registered_client_session(pid: u32) -> Option<String> {
         }
     };
     (!session_id.is_empty()).then_some(session_id)
+}
+
+/// Socket of a live local client displaying this session, when registered.
+/// Never route an unknown session to an arbitrary dedicated daemon.
+pub fn socket_for_session(session_id: &str) -> Option<std::path::PathBuf> {
+    let dir = match crate::storage::jcode_dir() {
+        Ok(dir) => dir.join("client_sockets"),
+        Err(_) => {
+            crate::logging::debug("Cannot locate client socket directory");
+            return None;
+        }
+    };
+    clients_showing_session(session_id)
+        .into_iter()
+        .find_map(|pid| read_client_socket(&dir, pid))
+}
+
+fn read_client_socket(dir: &std::path::Path, pid: u32) -> Option<std::path::PathBuf> {
+    let bytes = match std::fs::read(dir.join(pid.to_string())) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::debug(&format!(
+                    "Cannot read client socket registration: {}",
+                    error.kind()
+                ));
+            }
+            return None;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        (!bytes.is_empty()).then(|| std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        match String::from_utf8(bytes) {
+            Ok(path) => (!path.is_empty()).then(|| path.into()),
+            Err(_) => {
+                crate::logging::debug("Client socket registration contains invalid UTF-8");
+                None
+            }
+        }
+    }
 }
 
 /// PIDs of other live local TUI clients whose registered session is
@@ -211,8 +300,61 @@ mod tests {
         assert_eq!(found, vec![10, 11]);
         assert!(clients_showing_session_in(dir.path(), " ", 13, |_| true).is_empty());
     }
+
+    #[test]
+    fn remember_current_client_session_does_not_clobber_last_focused_session() {
+        let _guard = crate::storage::lock_test_env();
+        let prev = jcode_env::var_os("JCODE_HOME");
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        if let Ok(mut cache) = super::client_session_write_cache().lock() {
+            *cache = None;
+        }
+
+        let active_dir = temp.path().join("active_pids");
+        std::fs::create_dir_all(&active_dir).expect("create active_pids");
+        std::fs::write(active_dir.join("session_focused_1"), "111").expect("active focused");
+        std::fs::write(active_dir.join("session_bg_2"), "222").expect("active bg");
+
+        super::remember_last_focused_session("session_focused_1").expect("remember focused");
+        super::remember_current_client_session("session_bg_2").expect("remember current only");
+
+        assert_eq!(
+            super::last_focused_session().expect("read last focused"),
+            Some("session_focused_1".to_string()),
+            "background client session update must not overwrite last_focused_session"
+        );
+        assert_eq!(
+            super::registered_client_session(std::process::id()),
+            Some("session_bg_2".to_string()),
+            "per-PID client session marker should still be updated"
+        );
+        assert!(super::last_focused_session_modified().is_some());
+
+        if let Some(prev) = prev {
+            crate::env::set_var("JCODE_HOME", prev);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+    }
 }
 
 fn last_focused_session_path() -> Result<std::path::PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("last_focused_client_session"))
+}
+
+#[cfg(test)]
+mod socket_tests {
+    #[test]
+    fn dedicated_socket_marker_roundtrips_and_missing_markers_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(super::read_client_socket(dir.path(), 42), None);
+        std::fs::write(dir.path().join("42"), "/tmp/jcode-serverless-42.sock").unwrap();
+        assert_eq!(
+            super::read_client_socket(dir.path(), 42),
+            Some(std::path::PathBuf::from("/tmp/jcode-serverless-42.sock"))
+        );
+        std::fs::write(dir.path().join("42"), "").unwrap();
+        assert_eq!(super::read_client_socket(dir.path(), 42), None);
+    }
 }

@@ -517,6 +517,48 @@ fn detects_request_payload_too_large_errors() {
     ));
 }
 
+#[test]
+fn provider_limit_errors_select_the_right_recovery() {
+    for (error, context, payload) in [
+        (
+            "HTTP 429: token limit exceeded for tokens per minute",
+            false,
+            false,
+        ),
+        ("Request too large for tokens per min (TPM)", false, false),
+        (
+            "HTTP 429: rate limit exceeded for this context window",
+            false,
+            false,
+        ),
+        ("upstream returned 413", false, true),
+        ("HTTP 400: image is too large", false, false),
+        (
+            "HTTP 413: request too large, body length limit exceeded",
+            false,
+            true,
+        ),
+        (
+            "HTTP 413: request too large: prompt is too long for context window",
+            true,
+            false,
+        ),
+        ("token limit exceeded", true, false),
+        ("CONTEXT_LENGTH_EXCEEDED", true, false),
+        ("prompt_too_large", true, false),
+        ("The chat context is too large.", true, false),
+        ("HTTP 413 request too large: prompt_too_large", true, false),
+        ("token limit exceeded by 413 tokens", true, false),
+    ] {
+        assert_eq!(is_context_limit_error(error), context, "{error}");
+        assert_eq!(
+            is_request_payload_too_large_error(error),
+            payload,
+            "{error}"
+        );
+    }
+}
+
 fn image_msg(data_len: usize) -> Message {
     Message {
         role: Role::User,
@@ -642,4 +684,14 @@ fn strip_large_images_strips_all_when_single_image_exceeds_budget() {
     let stripped = emergency_strip_large_images(&mut messages, 2000);
     assert_eq!(stripped, 1);
     assert!(matches!(messages[0].content[0], ContentBlock::Text { .. }));
+}
+
+#[test]
+fn emergency_summary_distinguishes_provider_rejection_below_local_budget() {
+    let below = build_emergency_summary_text(None, 12, 65_000, 200_000, &[]);
+    assert!(below.contains("~65k tokens when the provider rejected it for context overflow."));
+    assert!(!below.contains("exceeded the 200k limit"));
+
+    let above = build_emergency_summary_text(None, 12, 210_000, 200_000, &[]);
+    assert!(above.contains("~210k tokens which exceeded the 200k limit."));
 }

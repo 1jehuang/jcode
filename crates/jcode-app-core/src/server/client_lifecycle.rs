@@ -82,21 +82,9 @@ const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
 mod subscribe_context;
 use subscribe_context::*;
 
-fn event_for_transport(
-    mut event: ServerEvent,
-    supports_turn_identity: bool,
-) -> Option<ServerEvent> {
-    if supports_turn_identity {
-        return Some(event);
-    }
-    loop {
-        event = match event {
-            ServerEvent::TurnEvent { event, .. } => *event,
-            ServerEvent::TurnStarted { .. } | ServerEvent::TurnState { .. } => return None,
-            event => return Some(event),
-        };
-    }
-}
+#[path = "transport_events.rs"]
+mod transport_events;
+use transport_events::event_for_transport;
 
 struct ProcessingMessage {
     jarvis_voice: bool,
@@ -640,8 +628,10 @@ pub(super) async fn handle_client(
             bus_event = bus_rx.recv(), if client_subscribed => {
                 match bus_event {
                     Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled {
-                            let _ = client_event_tx.send(ServerEvent::ModelUsageUpdated { route });
+                        if model_usage_updates_enabled
+                            && client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err()
+                        {
+                            crate::logging::debug("Client disconnected before model usage update");
                         }
                     }
                     Ok(BusEvent::ModelsUpdated) => {
@@ -975,9 +965,18 @@ pub(super) async fn handle_client(
                             let result = crate::tool::sdk::configure(locked.session_id(), &client_connection_id, tools, client_event_tx.clone());
                             if result.is_ok() {
                                 locked.invalidate_sdk_tools();
+                                let jarvis_effort = locked.apply_jarvis_default_reasoning_effort();
                                 // Queue the acknowledgment before releasing the session lock,
                                 // so a second client cannot start a new-policy call first.
                                 let _ = client_event_tx.send(ServerEvent::Ack { id });
+                                if let Some(effort) = jarvis_effort {
+                                    let _ = client_event_tx.send(ServerEvent::ReasoningEffortChanged {
+                                        id: 0,
+                                        effort,
+                                        model: None,
+                                        error: None,
+                                    });
+                                }
                                 continue;
                             }
                             result.map(|()| ServerEvent::Ack { id })
@@ -1536,6 +1535,7 @@ pub(super) async fn handle_client(
             Request::Subscribe {
                 id,
                 system_prompt,
+                tool_allowlist,
                 supports_pdf_panels: requested_pdf_panels,
                 supports_user_response: requested_user_response,
                 supports_server_failover: requested_server_failover,
@@ -1564,14 +1564,11 @@ pub(super) async fn handle_client(
                     });
                     continue;
                 }
-                // Overrides are creation-only. In particular, never apply one to
-                // a target attachment or a repeated Subscribe on this connection.
-                if let Some(prompt) = new_session_system_prompt(
-                    provisional_session,
-                    target_session_id.as_deref(),
-                    system_prompt.as_deref(),
-                ) {
-                    agent.lock().await.set_system_prompt(prompt);
+                if let Err(error) = apply_creation_overrides(&agent, provisional_session, target_session_id.as_deref(), tool_allowlist, system_prompt.as_deref()).await {
+                    if let Err(send_error) = client_event_tx.send(ServerEvent::Error { id, message: error.to_string(), retry_after_secs: None }) {
+                        crate::logging::debug(&format!("Client disconnected before creation policy rejection: {send_error}"));
+                    }
+                    break;
                 }
                 // Every Subscribe carries an authoritative snapshot. An empty
                 // snapshot must clear terminal vars inherited by the daemon
@@ -1945,6 +1942,16 @@ pub(super) async fn handle_client(
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     last_available_models_snapshot = Some(snapshot);
                 }
+                let resumed_id = client_session_id.clone();
+                tokio::spawn(async move {
+                    let pending = crate::background::global()
+                        .take_reload_pending_completions(&resumed_id)
+                        .await;
+                    for completed in pending {
+                        crate::bus::Bus::global()
+                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
+                    }
+                });
             }
 
             Request::ResumeAllSessions { id } => {
@@ -2386,6 +2393,13 @@ pub(super) async fn handle_client(
                             serde_json::to_value(crate::subscription_api::fetch_subscription_me().await?)?
                         } else { serde_json::json!({"signed_in": false, "status": "not_signed_in"}) };
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
+                    }
+                    if parsed == jcode_harness_api::RuntimeCommand::Usage {
+                        // Account usage never needs the session lock, so it
+                        // stays available while a turn is retrying.
+                        let (anthropic, openai) = super::account_usage::runtime_snapshot().await;
+                        let message = super::runtime_commands::usage_report(&anthropic, &openai);
+                        return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
                     }
                     let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
                     super::runtime_commands::execute(&mut guard, parsed, &args, swarm_enabled, serde_json::Value::Null).await
@@ -3419,29 +3433,9 @@ pub(super) async fn handle_client(
     connection_result
 }
 
-/// A single coalesced refresh, with bounded polling while a turn holds the agent.
-/// Keep retrying until idle rather than losing the last catalog update of a turn.
-#[derive(Default)]
-struct ModelCatalogRetry {
-    deadline: Option<tokio::time::Instant>,
-    attempts: u32,
-}
-
-impl ModelCatalogRetry {
-    fn queue(&mut self) {
-        self.deadline.get_or_insert_with(tokio::time::Instant::now);
-    }
-
-    fn busy(&mut self) {
-        let millis = 100u64 << self.attempts.min(4);
-        self.attempts = self.attempts.saturating_add(1);
-        self.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(millis));
-    }
-
-    fn complete(&mut self) {
-        *self = Self::default();
-    }
-}
+#[path = "model_catalog_retry.rs"]
+mod model_catalog_retry;
+use model_catalog_retry::ModelCatalogRetry;
 
 #[cfg(test)]
 #[path = "client_lifecycle_catalog_retry_tests.rs"]

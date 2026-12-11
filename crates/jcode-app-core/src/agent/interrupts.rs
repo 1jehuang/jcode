@@ -524,6 +524,37 @@ impl Agent {
         Ok(NoToolCallOutcome::Break)
     }
 
+    /// Record a user message a remote agent loop injected mid-turn, as if the
+    /// local loop had injected it, and return the client notification.
+    pub(super) fn record_relayed_soft_interrupt(
+        &mut self,
+        content: String,
+        client_ids: Vec<String>,
+    ) -> ServerEvent {
+        logging::info(&format!(
+            "AGENT_SOFT_INTERRUPT_RELAYED session={} content_bytes={} client_ids={}",
+            self.session_id(),
+            content.len(),
+            client_ids.len()
+        ));
+        self.add_message_with_display_role(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: content.clone(),
+                cache_control: None,
+            }],
+            soft_interrupt_session_display_role(SoftInterruptSource::User),
+        );
+        self.persist_session_best_effort("relayed soft interrupt");
+        ServerEvent::SoftInterruptInjected {
+            content,
+            display_role: soft_interrupt_protocol_display_role(SoftInterruptSource::User),
+            point: "remote".to_string(),
+            tools_skipped: None,
+            client_ids,
+        }
+    }
+
     pub(super) fn take_post_tool_soft_interrupt(&mut self) -> PostToolInterruptOutcome {
         let injected = self.inject_soft_interrupts();
         if !injected.is_empty() {

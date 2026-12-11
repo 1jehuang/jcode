@@ -222,6 +222,15 @@ For manual dispatch, send a wire-level `configure_tools` request via
 `client.submitToolResult(sessionId, callId, result)`. Do not manually answer calls
 that already have an `execute` callback.
 
+### Large tool results
+
+`run()` joins tool output automatically. When consuming raw events, append each
+`tool_output_delta.delta` by session and call ID, then append `tool_done.output`
+and clear that call's buffer. Small results arrive entirely in `tool_done`.
+Each output fragment is at most 8 KiB of UTF-8 before JSON escaping.
+Wire clients opt in with `supports_tool_output_delta: true` in `hello`; older
+clients continue to receive the full result in one frame. Both SDKs opt in.
+
 ### Web search
 
 The built-in `websearch` tool uses the model provider's own server-side search

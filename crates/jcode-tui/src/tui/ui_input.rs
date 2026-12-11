@@ -1,11 +1,18 @@
+#[path = "ui_input_suggestion_geometry.rs"]
+mod suggestion_geometry;
+use suggestion_geometry::{command_suggestion_window_start, command_suggestions_overlay_rect};
+
 #[path = "ui_input/command_suggestions.rs"]
 mod command_suggestions;
 use command_suggestions::*;
+#[path = "ui_input/serverless_badge.rs"]
+mod serverless_badge;
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
-pub(super) use status_rendering::build_notification_spans;
-pub(super) use status_rendering::draw_input;
-pub(super) use status_rendering::draw_status;
+pub(super) use status_rendering::last_response_age_for_footer;
+pub(super) use status_rendering::{
+    build_notification_spans, composer_text_hint, draw_input, draw_status,
+};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -66,64 +73,6 @@ fn shell_mode_hint(mode: ComposerMode) -> Option<&'static str> {
 
 fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
-}
-
-fn command_suggestion_window_start(selected: usize, suggestion_count: usize) -> usize {
-    if suggestion_count <= app::COMMAND_SUGGESTION_VISIBLE_LIMIT {
-        0
-    } else {
-        selected
-            .saturating_add(1)
-            .saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT)
-            .min(suggestion_count.saturating_sub(app::COMMAND_SUGGESTION_VISIBLE_LIMIT))
-    }
-}
-
-/// Where the command-suggestion popover should render, given the input chunk.
-///
-/// Suggestions are an overlay: they never participate in the vertical layout,
-/// so opening the palette never moves the transcript, the status line, or the
-/// pinned footer. Preferred position is directly below the input (over blank
-/// rows / the pinned footer); when the input sits at the bottom of the screen
-/// the popover flips above the input, covering the last transcript rows
-/// instead of reflowing them.
-fn command_suggestions_overlay_rect(
-    input_area: Rect,
-    line_count: u16,
-    frame_area: Rect,
-) -> Option<Rect> {
-    if line_count == 0 || input_area.width == 0 {
-        return None;
-    }
-    let below_start = input_area.y.saturating_add(input_area.height);
-    let space_below = frame_area.bottom().saturating_sub(below_start);
-    if space_below >= line_count {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            line_count,
-        ));
-    }
-    let space_above = input_area.y.saturating_sub(frame_area.y);
-    let above_rows = line_count.min(space_above);
-    if above_rows >= line_count.min(space_below.max(1)) && above_rows > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            input_area.y - above_rows,
-            input_area.width,
-            above_rows,
-        ));
-    }
-    if space_below > 0 {
-        return Some(Rect::new(
-            input_area.x,
-            below_start,
-            input_area.width,
-            space_below,
-        ));
-    }
-    None
 }
 
 /// Whether the command palette is active for the current composer state.
@@ -435,7 +384,24 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
     previews
 }
 
+#[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
+    draw_queued_aligned(frame, app, area, start_num, Alignment::Right);
+}
+
+pub(super) fn draw_queued_aligned(
+    frame: &mut Frame,
+    app: &dyn TuiState,
+    area: Rect,
+    start_num: usize,
+    alignment: Alignment,
+) {
+    #[derive(Clone, Copy)]
+    enum QueuedMsgType {
+        Pending,
+        Interleave,
+        Queued,
+    }
     let mut items: Vec<(QueuedMsgType, &str)> = Vec::new();
     if app.is_processing() {
         for msg in app.pending_soft_interrupts() {
@@ -461,44 +427,41 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
     }
 
     let pending_count = items.len();
-    let lines: Vec<Line> = items
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(i, (msg_type, msg))| {
-            let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
-            let distance = pending_count.saturating_sub(i);
-            let num_color = rainbow_prompt_color(distance);
-            let (indicator, indicator_color, msg_color, dim) = match msg_type {
-                QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
-                QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
-                QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
-            };
-            let mut msg_style = Style::default().fg(msg_color);
-            if dim {
-                msg_style = msg_style.dim();
-            }
-            Line::from(vec![
-                Span::styled(format!("{}", start_num + i), Style::default().fg(num_color)),
-                Span::raw(" "),
-                Span::styled(indicator, Style::default().fg(indicator_color)),
-                Span::raw(" "),
-                Span::styled(normalized_msg, msg_style),
-            ])
-        })
-        .collect();
-
-    let paragraph = if app.centered_mode() {
-        Paragraph::new(
-            lines
-                .iter()
-                .map(|line| line.clone().alignment(Alignment::Center))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        Paragraph::new(lines)
+    let Some(&(msg_type, msg)) = items.first() else {
+        return;
     };
-    frame.render_widget(paragraph, area);
+    let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let distance = pending_count;
+    let num_color = rainbow_prompt_color(distance);
+    let (indicator, indicator_color, msg_color, dim) = match msg_type {
+        QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
+        QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
+        QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
+    };
+    let mut msg_style = Style::default().fg(msg_color);
+    if dim {
+        msg_style = msg_style.dim();
+    }
+    let extra = if pending_count > 1 {
+        format!(" +{}", pending_count - 1)
+    } else {
+        String::new()
+    };
+    let preview = Line::from(vec![
+        Span::styled(format!("{start_num} "), Style::default().fg(num_color)),
+        Span::styled(indicator, Style::default().fg(indicator_color)),
+        Span::raw(" "),
+        Span::styled(normalized_msg, msg_style),
+    ]);
+    let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+        &preview,
+        usize::from(area.width).saturating_sub(extra.len()),
+    );
+    line.spans.push(Span::styled(extra, msg_style));
+    frame.render_widget(Paragraph::new(line).alignment(alignment), area);
 }
 
 fn format_stream_tokens(tokens: u64) -> String {
@@ -699,11 +662,17 @@ pub(super) fn live_processing_status_line(
 ) -> Line<'static> {
     let single_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let elapsed = format_elapsed(status.elapsed_ms as f32 / 1000.0);
+    let normalized_detail = status
+        .status_detail
+        .as_deref()
+        .and_then(normalize_status_detail)
+        .filter(|detail| crate::protocol::parse_turn_step_detail(detail).is_none())
+        .filter(|detail| {
+            !(status.phase == "streaming"
+                && matches!(detail.as_str(), "opening websocket" | "verifying websocket"))
+        });
     let transport = collect_transport_context_labels(
-        status
-            .status_detail
-            .as_deref()
-            .and_then(normalize_status_detail),
+        normalized_detail,
         status
             .connection_type
             .as_deref()
@@ -723,6 +692,13 @@ pub(super) fn live_processing_status_line(
         )),
     };
     let mut spans = match status.phase.as_str() {
+        "serverless_wait" => vec![
+            Span::styled(spinner, Style::default().fg(ai_color())),
+            Span::styled(
+                format!(" waiting for serverless reply… {elapsed}"),
+                Style::default().fg(dim_color()),
+            ),
+        ],
         "running" => {
             let mut spans = vec![
                 Span::styled(spinner, Style::default().fg(ai_color())),
@@ -746,12 +722,24 @@ pub(super) fn live_processing_status_line(
             ai_color(),
         ),
         "streaming" => {
-            let mut label =
+            let phase_label = if status.stream_message_ended {
+                let step = status
+                    .status_detail
+                    .as_deref()
+                    .and_then(crate::protocol::parse_turn_step_detail)
+                    .unwrap_or("response received, waiting for server");
+                format!("{}…", single_line(step))
+            } else {
+                "streaming…".to_string()
+            };
+            let liveness =
                 streaming_liveness_label(elapsed.clone(), stale_secs, status.stream_message_ended);
+            let mut label = format!("{phase_label} {liveness}");
             if let Some(tps) = status.output_tps_milli {
                 label.push_str(&format!(" · {:.1} tps", tps as f64 / 1000.0));
             }
-            streaming_status_spans(spinner, label, status.stream_message_ended, false, "")
+            let has_warning = !status.stream_message_ended && stale_secs.is_some_and(|s| s > 2.0);
+            streaming_status_spans(spinner, label, status.stream_message_ended, has_warning, "")
         }
         "sending" | "thinking" | "connecting" => {
             let label = if status.phase == "connecting" {
@@ -827,8 +815,10 @@ fn live_status_snapshot(app: &dyn TuiState, elapsed: f32) -> crate::protocol::Sw
     let (input, output) = app.streaming_tokens();
     crate::protocol::SwarmLiveStatus {
         elapsed_ms: (elapsed * 1000.0) as u64,
-        input_tokens: Some(input),
-        output_tokens: Some(output),
+        // 0 means the provider has not reported usage yet. Treat it as absent
+        // so the status line does not show a misleading "↑0 ↓0".
+        input_tokens: (input > 0).then_some(input),
+        output_tokens: (output > 0).then_some(output),
         output_tps_milli: app.output_tps().map(|tps| (tps * 1000.0) as u64),
         connection_type: app.connection_type(),
         status_detail: app.status_detail(),
@@ -1083,8 +1073,16 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
+    let provider = if provider.eq_ignore_ascii_case("serverless") {
+        crate::provider::provider_for_model(&model)
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        provider
+    };
+    let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
-        machine: app.remote_machine(),
+        machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
             app.working_dir().as_deref(),
@@ -1092,6 +1090,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         branch: overscroll_git_branch(&data),
         git: overscroll_git_info(&data).cloned(),
         context: overscroll_context_usage(&data),
+        cost: overscroll_cost(&data),
         account_remaining: overscroll_account_remaining(&data),
         auth: overscroll_auth_label(data.auth_method),
         provider: (!provider.is_empty() && !overscroll_is_runtime_placeholder(&provider))
@@ -1109,6 +1108,10 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         Alignment::Center
     } else {
         Alignment::Right
+    };
+    let area = match serverless {
+        Some(label) => serverless_badge::render(frame, &label, area),
+        None => area,
     };
     let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
     if spans.is_empty() {
@@ -1146,6 +1149,7 @@ pub(crate) fn preview_overscroll_line_for_host(
         branch: overscroll_git_branch(data),
         git: overscroll_git_info(data).cloned(),
         context: overscroll_context_usage(data),
+        cost: overscroll_cost(data),
         account_remaining: overscroll_account_remaining(data),
         auth: overscroll_auth_label(data.auth_method),
         provider: data
@@ -1188,6 +1192,7 @@ struct OverscrollFacts {
     branch: Option<String>,
     git: Option<crate::tui::info_widget::GitInfo>,
     context: Option<(usize, usize)>,
+    cost: Option<f32>,
     account_remaining: Option<u8>,
     auth: Option<(&'static str, Color)>,
     provider: Option<String>,
@@ -1244,6 +1249,19 @@ fn overscroll_fact_spans(
         let Some(machine) = &facts.machine else {
             return Vec::new();
         };
+        let is_serverless = machine.to_ascii_lowercase().starts_with("serverless");
+        if is_serverless {
+            let icon = Style::default().fg(rgb(142, 134, 178));
+            let label = Style::default().fg(rgb(162, 154, 194));
+            let mut spans = vec![Span::styled("☁ ", icon)];
+            if levels.machine == 0 {
+                spans.push(Span::styled(overscroll_truncate_label(machine, 24), label));
+                if facts.dir.is_some() {
+                    spans.push(Span::styled("  ", muted));
+                }
+            }
+            return spans;
+        }
         let cloud = Style::default().fg(rgb(170, 200, 255));
         let mut spans = vec![Span::styled("☁ ", cloud)];
         if levels.machine == 0 {
@@ -1320,6 +1338,10 @@ fn overscroll_fact_spans(
             spans.push(overscroll_context_percentage(used, limit));
         }
         out.push(spans);
+    }
+
+    if let Some(cost) = facts.cost {
+        out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
     }
 
     if levels.auth == 0
@@ -1585,7 +1607,7 @@ fn overscroll_is_placeholder(model: &str) -> bool {
 fn overscroll_is_runtime_placeholder(provider: &str) -> bool {
     matches!(
         provider.trim().to_ascii_lowercase().as_str(),
-        "remote" | "replay" | "test-harness"
+        "remote" | "serverless" | "replay" | "test-harness"
     )
 }
 
@@ -1663,6 +1685,17 @@ fn overscroll_context_usage(
         .unwrap_or(crate::provider::DEFAULT_CONTEXT_LIMIT)
         .max(1);
     Some((used_tokens, limit))
+}
+
+fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<f32> {
+    let info = data.usage_info.as_ref()?;
+    (matches!(
+        info.provider,
+        crate::tui::info_widget::UsageProvider::CostBased
+    ) && info.available
+        && info.total_cost.is_finite()
+        && info.total_cost >= 0.0)
+        .then_some(info.total_cost)
 }
 
 /// The tightest subscription window determines the remaining account allowance.
@@ -2146,53 +2179,9 @@ fn wrap_input_text_with_ghost<'a>(
 mod voice_preview;
 use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 
-fn send_mode_indicator(app: &dyn TuiState) -> (&'static str, Color) {
-    let mode = composer_mode(app.input(), app.is_remote_mode());
-    if mode.is_shell() {
-        ("$", shell_mode_color())
-    } else if app.next_prompt_new_session_armed() {
-        ("↗", rgb(120, 200, 255))
-    } else if app.queue_mode() {
-        ("⏳", queued_color())
-    } else if let Some(ref conn) = app.connection_type() {
-        let lower = conn.to_lowercase();
-        if lower.contains("websocket") {
-            ("󰌘", rgb(100, 200, 180))
-        } else if lower.contains("subprocess") || lower.contains("cli") {
-            ("󰆍", rgb(180, 160, 220))
-        } else {
-            ("󰖟", rgb(140, 180, 255))
-        }
-    } else {
-        ("", asap_color())
-    }
-}
-
-fn draw_send_mode_indicator(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let indicator_area = Rect {
-        x: area.x,
-        y: area.y + area.height.saturating_sub(1),
-        width: area.width,
-        height: 1,
-    };
-
-    let (icon, color) = send_mode_indicator(app);
-    if !icon.is_empty() {
-        let line = Line::from(Span::styled(icon, Style::default().fg(color)));
-        let paragraph = Paragraph::new(line).alignment(Alignment::Right);
-        frame.render_widget(paragraph, indicator_area);
-    }
-}
-
-#[derive(Clone, Copy)]
-enum QueuedMsgType {
-    Pending,
-    Interleave,
-    Queued,
-}
+#[path = "send_mode_indicator.rs"]
+mod send_mode_indicator;
+use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 
 /// The usable text width of one composer row, i.e. the width used by
 /// `wrap_input_segments` when the composer is rendered into `area_width`.

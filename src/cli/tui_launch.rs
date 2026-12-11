@@ -134,15 +134,29 @@ mod turn_envelope_tests {
     }
 }
 
-pub async fn run_tui_client(
-    resume_session: Option<String>,
-    startup_hints: Option<setup_hints::StartupHints>,
-    server_spawning: bool,
-    fresh_spawn: bool,
-    remote_working_dir: Option<String>,
-    onboarding_sim: bool,
-    update_sim: bool,
-) -> Result<()> {
+#[derive(Default)]
+pub struct TuiLaunchOptions {
+    pub resume_session: Option<String>,
+    pub startup_hints: Option<setup_hints::StartupHints>,
+    pub server_spawning: bool,
+    pub fresh_spawn: bool,
+    pub remote_working_dir: Option<String>,
+    pub onboarding_sim: bool,
+    pub update_sim: bool,
+    pub initial_model_spec: Option<String>,
+}
+
+pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
+    let TuiLaunchOptions {
+        resume_session,
+        startup_hints,
+        server_spawning,
+        fresh_spawn,
+        remote_working_dir,
+        onboarding_sim,
+        update_sim,
+        initial_model_spec,
+    } = options;
     startup_profile::mark("tui_client_enter");
     let (terminal, tui_runtime) = init_tui_runtime()?;
     startup_profile::mark("tui_terminal_init");
@@ -154,14 +168,14 @@ pub async fn run_tui_client(
     if let Some(ref session_id) = resume_session {
         set_current_session(session_id);
     }
-    let native_ssh = std::env::var_os("JCODE_SSH_REMOTE").is_some();
+    let native_ssh = jcode_env::var_os("JCODE_SSH_REMOTE").is_some();
     if !native_ssh {
         spawn_session_signal_watchers();
     }
     super::companion_autostart::spawn_if_needed(native_ssh);
 
     if native_ssh {
-        let host = std::env::var("JCODE_SSH_REMOTE").unwrap_or_default();
+        let host = jcode_env::var("JCODE_SSH_REMOTE").unwrap_or_default();
         let label = resume_session.as_deref().unwrap_or("new session");
         crate::process_title::set_client_remote_display_title(
             &host,
@@ -199,6 +213,9 @@ pub async fn run_tui_client(
     startup_profile::mark("terminal_title");
 
     let mut app = tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn);
+    if let Some(model_spec) = initial_model_spec {
+        app.set_initial_model_spec(model_spec);
+    }
     if should_show_server_spawning(server_spawning).await {
         app.set_server_spawning();
     }
@@ -537,6 +554,9 @@ pub async fn run_replay_command(
     );
 
     let mut app = tui::App::new_for_replay(session);
+    if let Some(facts) = replay_facts_from_file(session_id_or_path) {
+        app.set_replay_facts(facts);
+    }
     if let Some(centered) = centered_override {
         app.set_centered(centered);
     }
@@ -582,7 +602,7 @@ fn cloud_resume_target_args(
         return None;
     };
     let mut args = vec!["--ssh".into(), host];
-    if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+    if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
         args.extend(["--ssh-binary".into(), binary]);
     }
     if let Some(dir) = working_dir {
@@ -972,7 +992,7 @@ mod cloud_resume_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let target = jcode_tui_session_picker::ResumeTarget::JcodeSession {
             session_id: "cloud-picker-test".into(),
@@ -1013,4 +1033,15 @@ mod cloud_resume_tests {
         assert!(resume_target_cloud_handoff(&target).is_none());
         assert!(cloud_resume_target_args(&target).is_none());
     }
+}
+
+/// Optional `replay_facts` object an exporter (e.g. the serverless dashboard)
+/// stored next to the session in a replay file. Absent for normal sessions.
+fn replay_facts_from_file(path: &str) -> Option<tui::ReplayFacts> {
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    serde_json::from_value(value.get("replay_facts")?.clone()).ok()
 }

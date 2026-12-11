@@ -14,9 +14,16 @@
 //!
 //! Uses the Anthropic Messages API directly without the Python SDK.
 //! This provides better control and eliminates the Python dependency.
+#![deny(unsafe_code)]
+
+#[cfg(test)]
+mod tenant_tests;
 
 mod reasoning_request;
 mod usage_recording;
+
+#[cfg(test)]
+mod tenant_native_tests;
 
 mod catalog;
 
@@ -66,9 +73,9 @@ const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_URL_OAUTH: &str = "https://api.anthropic.com/v1/messages?beta=true";
 
 fn direct_api_url() -> String {
-    let base = std::env::var("JCODE_ANTHROPIC_API_BASE")
+    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
         .ok()
-        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .or_else(|| jcode_env::var("ANTHROPIC_BASE_URL").ok())
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
     match base {
@@ -79,7 +86,7 @@ fn direct_api_url() -> String {
 }
 
 fn configured_direct_headers() -> Result<HeaderMap> {
-    let Some(raw) = std::env::var("JCODE_ANTHROPIC_HEADERS")
+    let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
@@ -99,11 +106,11 @@ fn configured_direct_headers() -> Result<HeaderMap> {
 }
 
 fn direct_auth_mode() -> String {
-    std::env::var("JCODE_ANTHROPIC_AUTH")
+    jcode_env::var("JCODE_ANTHROPIC_AUTH")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
-            if std::env::var("ANTHROPIC_AUTH_TOKEN")
+            if jcode_env::var("ANTHROPIC_AUTH_TOKEN")
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty())
             {
@@ -119,8 +126,8 @@ fn direct_auth_mode() -> String {
 #[derive(Clone)]
 struct DirectTransportConfig {
     api_url: String,
-    #[cfg(test)]
     oauth_api_url: Option<String>,
+    tenant: bool,
     headers: std::result::Result<HeaderMap, String>,
     auth_mode: String,
     auth_header: String,
@@ -130,18 +137,18 @@ impl DirectTransportConfig {
     fn from_env() -> Self {
         Self {
             api_url: direct_api_url(),
-            #[cfg(test)]
             oauth_api_url: None,
+            tenant: false,
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
             auth_mode: direct_auth_mode(),
-            auth_header: std::env::var("JCODE_ANTHROPIC_AUTH_HEADER")
+            auth_header: jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
                 .unwrap_or_else(|_| "x-api-key".to_string()),
         }
     }
 }
 
 fn active_anthropic_profile_models() -> Option<Vec<String>> {
-    let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
+    let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") else {
         return None;
     };
     let profile = jcode_base::config::config().providers.get(&profile_name)?;
@@ -376,38 +383,6 @@ async fn ensure_oauth_preflight(
         reqwest::header::HeaderValue::from_static("oauth-2025-04-20"),
     );
 
-    let mut all_ok = true;
-    all_ok &= record_oauth_preflight_result(
-        "bootstrap",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "bootstrap",
-            "https://api.anthropic.com/api/claude_cli/bootstrap",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "account settings",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "account settings",
-            "https://api.anthropic.com/api/oauth/account/settings",
-        )
-        .await,
-    );
-    all_ok &= record_oauth_preflight_result(
-        "grove",
-        oauth_preflight_get(
-            client,
-            &headers,
-            "grove",
-            "https://api.anthropic.com/api/claude_code_grove",
-        )
-        .await,
-    );
-
     let eval = OAuthEvalRequest {
         attributes: OAuthEvalAttributes {
             id: device_id.clone(),
@@ -429,17 +404,41 @@ async fn ensure_oauth_preflight(
         url: String::new(),
     };
 
-    all_ok &= record_oauth_preflight_result(
-        "eval",
+    // These calls are nonessential bootstrap traffic. Run them concurrently so
+    // a slow or unreachable endpoint costs at most one per-request timeout
+    // instead of stacking four sequential timeouts before the real request.
+    let (bootstrap, settings, grove, eval_result) = tokio::join!(
+        oauth_preflight_get(
+            client,
+            &headers,
+            "bootstrap",
+            "https://api.anthropic.com/api/claude_cli/bootstrap",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "account settings",
+            "https://api.anthropic.com/api/oauth/account/settings",
+        ),
+        oauth_preflight_get(
+            client,
+            &headers,
+            "grove",
+            "https://api.anthropic.com/api/claude_code_grove",
+        ),
         oauth_preflight_post_json(
             client,
             &headers,
             "eval",
             "https://api.anthropic.com/api/eval/sdk-zAZezfDKGoZuXXKe",
             &eval,
-        )
-        .await,
+        ),
     );
+    let mut all_ok = true;
+    all_ok &= record_oauth_preflight_result("bootstrap", bootstrap);
+    all_ok &= record_oauth_preflight_result("account settings", settings);
+    all_ok &= record_oauth_preflight_result("grove", grove);
+    all_ok &= record_oauth_preflight_result("eval", eval_result);
 
     done_flag.store(true, Ordering::Relaxed);
     if all_ok {
@@ -480,6 +479,7 @@ struct CachedCredentials {
 
 /// Direct Anthropic API provider
 pub struct AnthropicProvider {
+    tenant: Option<jcode_base::provider::external::TenantNativeProviderSpec>,
     client: Client,
     model: Arc<std::sync::RwLock<String>>,
     reasoning_effort: Arc<std::sync::RwLock<Option<String>>>,
@@ -539,7 +539,10 @@ impl AnthropicProvider {
         is_oauth: bool,
         selected_model: String,
     ) -> String {
-        if !is_oauth || !selected_model.to_ascii_lowercase().contains("fable") {
+        if self.tenant.is_some()
+            || !is_oauth
+            || !selected_model.to_ascii_lowercase().contains("fable")
+        {
             return selected_model;
         }
         let Ok(usage) = jcode_base::usage::fetch_usage_for_access_token(token).await else {
@@ -588,8 +591,63 @@ impl AnthropicProvider {
         self.set_credential_mode(mode)
     }
 
+    /// Build a native Messages transport without consulting local credentials.
+    /// OAuth lifecycle is exclusively owned by the caller's auth proxy.
+    pub fn new_tenant(
+        spec: jcode_base::provider::external::TenantNativeProviderSpec,
+    ) -> Result<Self> {
+        spec.validate()?;
+        let endpoint = spec.endpoint.clone();
+        Ok(Self {
+            client: Client::new(),
+            model: Arc::new(std::sync::RwLock::new(spec.model.clone())),
+            reasoning_effort: Arc::new(std::sync::RwLock::new(None)),
+            service_tier: Arc::new(std::sync::RwLock::new(None)),
+            credentials: Arc::new(RwLock::new(None)),
+            credential_mode: Arc::new(RwLock::new(if spec.oauth {
+                AnthropicCredentialMode::OAuth
+            } else {
+                AnthropicCredentialMode::ApiKey
+            })),
+            oauth_account: std::sync::RwLock::new(None),
+            request_credential: Arc::new(AtomicU8::new(0)),
+            max_tokens_override: None,
+            oauth_session_id: Uuid::new_v4().to_string(),
+            oauth_preflight_done: Arc::new(AtomicBool::new(true)),
+            direct_transport: DirectTransportConfig {
+                api_url: endpoint.clone().unwrap_or_else(|| {
+                    if spec.oauth {
+                        API_URL_OAUTH.to_owned()
+                    } else {
+                        API_URL.to_owned()
+                    }
+                }),
+                oauth_api_url: endpoint,
+                tenant: true,
+                headers: Ok(HeaderMap::new()),
+                auth_mode: "header".to_owned(),
+                auth_header: "x-api-key".to_owned(),
+            },
+            profile_api_key: None,
+            profile_models: None,
+            tenant: Some(spec),
+        })
+    }
+
+    fn request_metadata(&self) -> ApiMetadata {
+        if let Some(spec) = &self.tenant {
+            ApiMetadata { user_id: json!({
+                "device_id": Uuid::new_v5(&Uuid::NAMESPACE_DNS, self.oauth_session_id.as_bytes()).simple().to_string(),
+                "account_uuid": spec.account_id.as_deref().unwrap_or("unknown-account"),
+                "session_id": self.oauth_session_id,
+            }).to_string() }
+        } else {
+            oauth_request_metadata(&self.oauth_session_id)
+        }
+    }
+
     pub fn new() -> Self {
-        let model = std::env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
+        let model = jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
             if Self::is_usage_exhausted() {
                 "claude-sonnet-4-6".to_string()
             } else {
@@ -609,7 +667,7 @@ impl AnthropicProvider {
             }
         }
 
-        let max_tokens_override = std::env::var("JCODE_ANTHROPIC_MAX_TOKENS")
+        let max_tokens_override = jcode_env::var("JCODE_ANTHROPIC_MAX_TOKENS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok());
         let reasoning_effort = jcode_base::config::config()
@@ -620,11 +678,12 @@ impl AnthropicProvider {
             .map(|effort| Self::store_effort_for_model(&model, &effort));
 
         let direct_transport = DirectTransportConfig::from_env();
-        let profile_api_key = std::env::var_os("JCODE_ANTHROPIC_API_BASE")
+        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
             .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
         let profile_models = active_anthropic_profile_models();
 
         Self {
+            tenant: None,
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(std::sync::RwLock::new(model)),
             reasoning_effort: Arc::new(std::sync::RwLock::new(reasoning_effort)),
@@ -645,6 +704,10 @@ impl AnthropicProvider {
     }
 
     fn direct_api_key(&self) -> Result<String> {
+        if let Some(spec) = &self.tenant {
+            anyhow::ensure!(!spec.oauth, "tenant credential is OAuth, not API key");
+            return Ok(spec.access_token.clone());
+        }
         match &self.profile_api_key {
             Some(Ok(key)) => Ok(key.clone()),
             Some(Err(err)) => anyhow::bail!(err.clone()),
@@ -852,7 +915,8 @@ impl AnthropicProvider {
         // `display.show_thinking` is a request to *see* the model's reasoning.
         // Anthropic only streams thinking summaries when a thinking request is
         // present, so opting into the display must also opt into generating it.
-        let show_thinking = jcode_base::config::config().display.show_thinking;
+        let show_thinking =
+            self.tenant.is_none() && jcode_base::config::config().display.show_thinking;
         self.build_reasoning_request_parts_inner(model, is_oauth, show_thinking)
     }
 
@@ -954,6 +1018,9 @@ impl AnthropicProvider {
     }
 
     async fn resolve_access_token(&self) -> Result<(String, bool)> {
+        if let Some(spec) = &self.tenant {
+            return Ok((spec.access_token.clone(), spec.oauth));
+        }
         let mode = *self.credential_mode.read().await;
 
         // Explicit API-key mode: use the direct API key and surface an error if
@@ -995,11 +1062,17 @@ impl AnthropicProvider {
     }
 
     fn oauth_refresh_label(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
         self.oauth_account_label()
             .or_else(auth::claude::active_account_label)
     }
 
     fn catalog_scope_for_route(&self, oauth: bool) -> String {
+        if self.tenant.is_some() {
+            return format!("tenant-session::{}", self.oauth_session_id);
+        }
         if oauth && let Some(label) = self.oauth_account_label() {
             format!("oauth::{label}")
         } else {
@@ -1008,6 +1081,10 @@ impl AnthropicProvider {
     }
 
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
+        if let Some(spec) = &self.tenant {
+            anyhow::ensure!(spec.oauth, "tenant credential is API key, not OAuth");
+            return Ok((spec.access_token.clone(), true));
+        }
         // A removed explicit account must fail closed, even with a fresh cache.
         if let Some(label) = self.oauth_account_label() {
             let mut cached = self.credentials.write().await;
@@ -1126,6 +1203,7 @@ impl AnthropicProvider {
     }
 
     pub(crate) fn set_credential_mode(&self, mode: AnthropicCredentialMode) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant credential mode is immutable");
         match mode {
             AnthropicCredentialMode::Auto => {}
             AnthropicCredentialMode::ApiKey => {
@@ -1198,10 +1276,24 @@ impl AnthropicProvider {
         )
     }
 
+    fn server_tools_for_request(&self, first_party: bool, tools: &[ToolDefinition]) -> Vec<Value> {
+        if self.tenant.is_some() {
+            if !native_web_search::session_offers_websearch(tools) {
+                return Vec::new();
+            }
+            native_web_search::server_tools_with_config(
+                &jcode_base::config::WebSearchConfig::default(),
+                first_party,
+            )
+        } else {
+            native_web_search::server_tools_for_request(first_party, tools)
+        }
+    }
+
     /// True when requests go to Anthropic's own Messages API rather than a
     /// custom gateway, which may not implement server tools.
     fn first_party_api(&self) -> bool {
-        self.direct_transport.api_url == API_URL
+        self.tenant.is_some() || self.direct_transport.api_url == API_URL
     }
 
     /// Convert our ContentBlock to Anthropic API format
@@ -1353,7 +1445,7 @@ impl Provider for AnthropicProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
-        if is_oauth {
+        if is_oauth && self.tenant.is_none() {
             ensure_oauth_preflight(
                 &self.client,
                 &token,
@@ -1373,7 +1465,7 @@ impl Provider for AnthropicProvider {
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
-        let server_tools = native_web_search::server_tools_for_request(
+        let server_tools = self.server_tools_for_request(
             // OAuth always targets api.anthropic.com, regardless of a gateway
             // base URL configured for API-key use.
             is_oauth || self.first_party_api(),
@@ -1393,7 +1485,7 @@ impl Provider for AnthropicProvider {
             messages: format_messages_with_identity(api_messages, is_oauth),
             tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
             metadata: if is_oauth {
-                Some(oauth_request_metadata(&self.oauth_session_id))
+                Some(self.request_metadata())
             } else {
                 None
             },
@@ -1482,6 +1574,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
+        anyhow::ensure!(self.tenant.is_none(), "tenant account is vault-managed");
         if let Some(label) = label {
             auth::claude::load_credentials_for_account(label)?;
         }
@@ -1506,6 +1599,9 @@ impl Provider for AnthropicProvider {
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
         if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
         {
             return None;
@@ -1565,10 +1661,11 @@ impl Provider for AnthropicProvider {
         } else {
             model
         };
-        if !self
-            .profile_models
-            .as_ref()
-            .is_some_and(|models| models.iter().any(|configured| configured == model))
+        if self.tenant.is_none()
+            && !self
+                .profile_models
+                .as_ref()
+                .is_some_and(|models| models.iter().any(|configured| configured == model))
             && !jcode_base::provider::known_anthropic_model_ids()
                 .iter()
                 .any(|known| known == model)
@@ -1600,6 +1697,9 @@ impl Provider for AnthropicProvider {
     }
 
     fn available_models_for_switching(&self) -> Vec<String> {
+        if self.tenant.is_some() {
+            return vec![self.model()];
+        }
         // Include both routes for model resolution. The picker reads each
         // route's scoped snapshot and never copies these IDs across routes.
         jcode_base::provider::known_anthropic_model_ids()
@@ -1668,19 +1768,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        let model = self.model();
-        if !Self::model_supports_reasoning_effort(&model) {
-            return vec![];
-        }
-        let mut efforts = vec!["none", "low", "medium", "high"];
-        if Self::model_supports_xhigh_effort(&model) {
-            efforts.push("xhigh");
-        }
-        if Self::model_supports_max_effort(&model) {
-            efforts.push("max");
-        }
-        efforts.push("swarm");
-        efforts
+        jcode_provider_core::anthropic_selectable_efforts(&self.model())
     }
 
     fn service_tier(&self) -> Option<String> {
@@ -1738,6 +1826,13 @@ impl Provider for AnthropicProvider {
     }
 
     fn context_window(&self) -> usize {
+        if self.tenant.is_some() {
+            return jcode_provider_core::context_limit_for_model_with_provider(
+                &self.model(),
+                Some("claude"),
+            )
+            .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT);
+        }
         context_window::resolve(&self.model())
     }
 
@@ -1749,11 +1844,12 @@ impl Provider for AnthropicProvider {
         // Deferred loading and `tool_reference` are first-party Messages API
         // features. Custom gateways (JCODE_ANTHROPIC_API_URL) may proxy a
         // different backend that rejects the fields, so keep them eager there.
-        self.direct_transport.api_url == API_URL
+        self.tenant.is_some() || self.direct_transport.api_url == API_URL
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            tenant: self.tenant.clone(),
             client: self.client.clone(),
             model: Arc::new(std::sync::RwLock::new(
                 self.model
@@ -1799,7 +1895,7 @@ impl Provider for AnthropicProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
-        if is_oauth {
+        if is_oauth && self.tenant.is_none() {
             ensure_oauth_preflight(
                 &self.client,
                 &token,
@@ -1819,7 +1915,7 @@ impl Provider for AnthropicProvider {
         let api_model = strip_1m_suffix(&model).to_string();
 
         // Format request
-        let server_tools = native_web_search::server_tools_for_request(
+        let server_tools = self.server_tools_for_request(
             // OAuth always targets api.anthropic.com, regardless of a gateway
             // base URL configured for API-key use.
             is_oauth || self.first_party_api(),
@@ -1839,7 +1935,7 @@ impl Provider for AnthropicProvider {
             messages: format_messages_with_identity(api_messages, is_oauth),
             tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
             metadata: if is_oauth {
-                Some(oauth_request_metadata(&self.oauth_session_id))
+                Some(self.request_metadata())
             } else {
                 None
             },
@@ -1967,14 +2063,16 @@ async fn stream_response(
     model_name: &str,
     oauth_session_id: &str,
     direct_transport: &DirectTransportConfig,
+    compression_mode: jcode_provider_core::request_compression::CompressionMode,
     response_accepted: &mut bool,
     usage_label: Option<&str>,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
-    if std::env::var("JCODE_ANTHROPIC_DEBUG")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    if !direct_transport.tenant
+        && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
+            .map(|v| v == "1")
+            .unwrap_or(false)
         && let Ok(json) = serde_json::to_string_pretty(request)
     {
         jcode_base::logging::info(&format!("Anthropic request payload:\n{}", json));
@@ -1989,14 +2087,15 @@ async fn stream_response(
     let connect_start = std::time::Instant::now();
     let stream_idle_timeout = jcode_base::provider::stream_idle_timeout();
     // Build request with appropriate auth headers
-    let url = if is_oauth {
+    let url = if direct_transport.tenant {
+        direct_transport.api_url.as_str()
+    } else if is_oauth {
         API_URL_OAUTH
     } else {
         direct_transport.api_url.as_str()
     };
     // Local HTTP regressions exercise the real OAuth retry loop without
     // permitting a production environment override of the OAuth endpoint.
-    #[cfg(test)]
     let url = if is_oauth {
         direct_transport.oauth_api_url.as_deref().unwrap_or(url)
     } else {
@@ -2064,18 +2163,14 @@ async fn stream_response(
         req = req.header("anthropic-beta", beta_header);
     }
 
-    let req = jcode_provider_core::request_compression::json_body(
-        req,
-        url,
-        request,
-        jcode_base::provider::request_compression_mode(),
-    )?;
+    let req =
+        jcode_provider_core::request_compression::json_body(req, url, request, compression_mode)?;
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
         req,
         stream_idle_timeout,
     )
     .await
-    .context("Failed to send request to Anthropic API")?;
+    .context(stream_retries::AnthropicSendFailure)?;
 
     let connect_ms = connect_start.elapsed().as_millis();
     jcode_base::logging::info(&format!(
@@ -2084,7 +2179,10 @@ async fn stream_response(
         response.status()
     ));
 
-    if is_oauth && (response.status().is_success() || response.status().as_u16() == 429) {
+    if !direct_transport.tenant
+        && is_oauth
+        && (response.status().is_success() || response.status().as_u16() == 429)
+    {
         // Model responses already return real subscription limits, including
         // quota walls. Keep those visible even when usage lookups are throttled.
         // Recording them avoids a separate, heavily throttled usage lookup
@@ -2104,6 +2202,8 @@ async fn stream_response(
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
+        let retry_after =
+            retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!("Anthropic API error ({}): {}", status, error_text),
             retry_after,
@@ -2244,203 +2344,9 @@ struct SseStreamState {
     warned_model_substitution: bool,
 }
 
-/// Process an SSE event and return StreamEvents if applicable
-fn process_sse_event(
-    event: &SseEvent,
-    state: &mut SseStreamState,
-    is_oauth: bool,
-) -> Vec<StreamEvent> {
-    let mut events = Vec::new();
-
-    match event.event_type.as_str() {
-        "message_start" => {
-            // Extract usage from message_start (includes cache info)
-            if let Ok(parsed) = serde_json::from_str::<MessageStartEvent>(&event.data) {
-                // The server echoes the model that actually served the request.
-                // Log it so we can confirm there was no silent server-side
-                // substitution (and surface it under JCODE_LOG_SERVED_MODEL).
-                if let Some(served) = parsed
-                    .message
-                    .model
-                    .as_deref()
-                    .filter(|model| !model.trim().is_empty())
-                {
-                    if state.served_model.as_deref() != Some(served) {
-                        events.push(StreamEvent::ResolvedModel {
-                            model: served.to_string(),
-                        });
-                    }
-                    state.served_model = Some(served.to_string());
-                    jcode_base::logging::info(&format!("Anthropic served model={}", served));
-                    if std::env::var("JCODE_LOG_SERVED_MODEL").is_ok() {
-                        eprintln!("[anthropic] served model={served}");
-                    }
-                    // Anthropic can silently alias an unavailable/retired model
-                    // id to a different model (observed: claude-fable-5 ->
-                    // claude-haiku-4-5). That is a correctness hazard: the user
-                    // believes they are on the requested flagship. Warn loudly
-                    // once per stream when the served base id differs.
-                    let served_base = strip_1m_suffix(served).to_ascii_lowercase();
-                    if !state.requested_model_base.is_empty()
-                        && !state.warned_model_substitution
-                        && served_base != state.requested_model_base
-                    {
-                        state.warned_model_substitution = true;
-                        jcode_base::logging::warn(&format!(
-                            "Anthropic served a DIFFERENT model than requested: requested '{}', served '{}'. The requested model is likely unavailable and is being substituted server-side.",
-                            state.requested_model_base, served_base
-                        ));
-                        events.push(StreamEvent::StatusDetail {
-                            detail: format!(
-                                "⚠ Anthropic served '{}' instead of requested '{}' (requested model unavailable)",
-                                served_base, state.requested_model_base
-                            ),
-                        });
-                    }
-                }
-                if let Some(usage) = parsed.message.usage {
-                    usage_recording::update_usage(state, usage);
-                }
-            }
-        }
-        "content_block_start" => {
-            if let Ok(parsed) = serde_json::from_str::<ContentBlockStartEvent>(&event.data) {
-                match parsed.content_block {
-                    ApiContentBlockStart::Text { .. } => {
-                        // Text block starting - nothing to emit yet
-                    }
-                    ApiContentBlockStart::Thinking { _thinking, .. } => {
-                        state.current_thinking_block = true;
-                        events.push(StreamEvent::ThinkingStart);
-                        if !_thinking.is_empty() {
-                            events.push(StreamEvent::ThinkingDelta(_thinking));
-                        }
-                    }
-                    ApiContentBlockStart::RedactedThinking { .. } => {
-                        state.current_thinking_block = true;
-                        events.push(StreamEvent::ThinkingStart);
-                    }
-                    ApiContentBlockStart::ToolUse { id, name } => {
-                        let mapped_name = if is_oauth {
-                            map_tool_name_from_oauth(&name)
-                        } else {
-                            name.clone()
-                        };
-                        // Start accumulating tool use
-                        state.current_tool_use = Some(ToolUseAccumulator {
-                            input_json: String::new(),
-                        });
-                        events.push(StreamEvent::ToolUseStart {
-                            id,
-                            name: mapped_name,
-                        });
-                    }
-                    ApiContentBlockStart::Unknown => {
-                        // Server tool blocks are kept verbatim for replay; any
-                        // other newer block type is ignored. Parsing succeeded
-                        // either way, so the rest of the stream stays intact.
-                        match native_web_search::server_block_start(&event.data) {
-                            native_web_search::ServerBlockStart::Streaming(acc) => {
-                                state.current_server_block = Some(acc);
-                            }
-                            native_web_search::ServerBlockStart::Complete(item) => {
-                                events.push(StreamEvent::ProviderNative {
-                                    provider: jcode_message_types::provider_native::PROVIDER_NATIVE_ANTHROPIC
-                                        .to_string(),
-                                    item,
-                                });
-                            }
-                            native_web_search::ServerBlockStart::Other => {
-                                jcode_base::logging::warn(
-                                    "Anthropic stream sent an unrecognized content_block_start type; ignoring the block",
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        "content_block_delta" => {
-            if let Ok(parsed) = serde_json::from_str::<ContentBlockDeltaEvent>(&event.data) {
-                match parsed.delta {
-                    ApiDelta::Text { text } => {
-                        events.push(StreamEvent::TextDelta(text));
-                    }
-                    ApiDelta::InputJson { partial_json } => {
-                        if let Some(block) = state.current_server_block.as_mut() {
-                            block.push_input(&partial_json);
-                            return events;
-                        }
-                        if let Some(tool) = state.current_tool_use.as_mut() {
-                            tool.input_json.push_str(&partial_json);
-                        }
-                        events.push(StreamEvent::ToolInputDelta(partial_json));
-                    }
-                    ApiDelta::Thinking { thinking } => {
-                        events.push(StreamEvent::ThinkingDelta(thinking));
-                    }
-                    ApiDelta::Signature { signature } => {
-                        events.push(StreamEvent::ThinkingSignatureDelta(signature));
-                    }
-                }
-            }
-        }
-        "content_block_stop" => {
-            if let Some(block) = state.current_server_block.take() {
-                events.push(StreamEvent::ProviderNative {
-                    provider: jcode_message_types::provider_native::PROVIDER_NATIVE_ANTHROPIC
-                        .to_string(),
-                    item: block.finish(),
-                });
-                return events;
-            }
-            // If we were accumulating a tool_use, it's complete now
-            if state.current_tool_use.take().is_some() {
-                events.push(StreamEvent::ToolUseEnd);
-            } else if state.current_thinking_block {
-                state.current_thinking_block = false;
-                events.push(StreamEvent::ThinkingEnd);
-            }
-        }
-        "message_delta" => {
-            if let Ok(parsed) = serde_json::from_str::<MessageDeltaEvent>(&event.data) {
-                if let Some(usage) = parsed.usage {
-                    usage_recording::update_usage(state, usage);
-                }
-                if let Some(stop_reason) = parsed.delta.stop_reason {
-                    events.push(StreamEvent::MessageEnd {
-                        stop_reason: Some(stop_reason),
-                    });
-                }
-            }
-        }
-        "message_stop" => {
-            // Final message stop - we may have already sent MessageEnd via message_delta
-        }
-        "ping" => {
-            // Keepalive. Surface it as a phase event instead of swallowing it:
-            // during silent reasoning phases (adaptive thinking with hidden or
-            // summarized display) pings can be the only upstream traffic, and
-            // downstream consumers (the TUI stall guard) need to see *some*
-            // event to know the stream is alive (issue #451).
-            events.push(StreamEvent::ConnectionPhase {
-                phase: jcode_message_types::ConnectionPhase::Streaming,
-            });
-        }
-        "error" => {
-            jcode_base::logging::error(&format!("Anthropic stream error: {}", event.data));
-            events.push(StreamEvent::Error {
-                message: event.data.clone(),
-                retry_after_secs: None,
-            });
-        }
-        _ => {
-            // Unknown event type, ignore
-        }
-    }
-
-    events
-}
+#[path = "sse_event_processing.rs"]
+mod sse_event_processing;
+use sse_event_processing::process_sse_event;
 
 // ============================================================================
 // API Types

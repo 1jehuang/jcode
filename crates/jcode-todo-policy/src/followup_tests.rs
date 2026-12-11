@@ -31,6 +31,14 @@ fn kind(decision: &Decision) -> Option<FollowUpKind> {
     decision.follow_up.as_ref().map(|f| f.kind)
 }
 
+fn assert_skipped(decision: Decision, reason: &str) {
+    assert!(decision.follow_up.is_none());
+    assert!(
+        decision.notice.as_deref().unwrap().contains(reason),
+        "{decision:?}"
+    );
+}
+
 #[test]
 fn completely_blocked_pauses_retries_but_not_independent_work() {
     let mut blocked = todo("no-way-forward", "pending");
@@ -42,7 +50,7 @@ fn completely_blocked_pauses_retries_but_not_independent_work() {
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "permanently unavailable");
     }
     state.long_session_review_due = false;
     state.todos.push(todo("independent", "pending"));
@@ -139,7 +147,7 @@ fn goal_that_cannot_complete_stops_only_its_own_todos_without_spending_budget() 
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "deleted upstream");
     }
     assert!(is_incomplete_todo(&abandoned));
     assert!(todo_goal_cannot_complete(&abandoned, &state.goals));
@@ -201,11 +209,11 @@ fn running_dependencies_pause_without_consuming_budget_or_reviews() {
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_eq!(policy.decide(&state), Decision::default());
+    assert_skipped(policy.decide(&state), "10 automatic retries");
     state.running_background_tasks = vec!["build".into()];
     state.long_session_review_due = true;
     for _ in 0..10 {
-        assert_eq!(policy.decide(&state), Decision::default());
+        assert_skipped(policy.decide(&state), "running task build");
     }
     state.running_background_tasks.clear();
     state.long_session_review_due = false;
@@ -235,7 +243,10 @@ fn mixed_dependencies_poke_only_actionable_todos() {
         .follow_up
         .expect("independent work should continue");
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
-    assert!(follow_up.message.starts_with("You have 1 incomplete todo."));
+    assert!(
+        crate::unwrap_auto_poke_reminder(&follow_up.message)
+            .starts_with("You have 1 incomplete todo.")
+    );
     assert!(follow_up.message.contains("write-tests"));
     assert!(!follow_up.message.contains("blocked-validation"));
     assert!(is_auto_poke_message(&follow_up.message));
@@ -262,9 +273,9 @@ fn dependencies_only_block_when_runtime_confirms_running() {
 #[test]
 fn disabled_policy_never_follows_up() {
     let mut policy = FollowUpPolicy::new(false);
-    assert_eq!(
+    assert_skipped(
         policy.decide(&snapshot(vec![todo("a", "pending")])),
-        Decision::default()
+        "auto-poke is off",
     );
     policy.enable();
     assert_eq!(
@@ -274,7 +285,7 @@ fn disabled_policy_never_follows_up() {
 }
 
 #[test]
-fn pokes_open_work_three_times_per_distinct_state() {
+fn pokes_count_down_ten_attempts_per_distinct_state() {
     let mut policy = FollowUpPolicy::new(true);
     let open = snapshot(vec![todo("a", "pending"), todo("b", "in_progress")]);
     let first = policy.decide(&open);
@@ -282,21 +293,28 @@ fn pokes_open_work_three_times_per_distinct_state() {
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
     assert!(is_auto_poke_message(&follow_up.message));
     assert!(follow_up.notice.contains("2 incomplete todos"));
-    for _ in 1..INCOMPLETE_TODO_MAX_ATTEMPTS {
-        assert_eq!(
-            kind(&policy.decide(&open)),
-            Some(FollowUpKind::IncompleteTodos)
+    assert!(follow_up.notice.contains("1/10: 9 left"));
+    for attempt in 2..=10 {
+        let next = policy.decide(&open).follow_up.unwrap();
+        assert_eq!(next.kind, FollowUpKind::IncompleteTodos);
+        assert!(
+            next.notice
+                .contains(&format!("{attempt}/10: {} left", 10 - attempt))
         );
     }
-    // Three attempts without progress exhaust the budget, without disabling it.
-    assert_eq!(policy.decide(&open), Decision::default());
-    assert_eq!(policy.decide(&open), Decision::default());
+    // Ten attempts without progress exhaust the budget, without disabling it.
+    assert_skipped(policy.decide(&open), "10 automatic retries");
+    assert_skipped(policy.decide(&open), "10 automatic retries");
     assert!(policy.is_enabled());
     // Progress re-arms the poke.
     let progressed = snapshot(vec![todo("a", "completed"), todo("b", "in_progress")]);
-    assert_eq!(
-        kind(&policy.decide(&progressed)),
-        Some(FollowUpKind::IncompleteTodos)
+    assert!(
+        policy
+            .decide(&progressed)
+            .follow_up
+            .unwrap()
+            .notice
+            .contains("1/10: 9 left")
     );
 }
 
@@ -314,7 +332,7 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
                 Some(FollowUpKind::IncompleteTodos)
             );
         }
-        assert_eq!(policy.decide(&open), Decision::default());
+        assert_skipped(policy.decide(&open), "10 automatic retries");
         policy.decide(&clear);
     }
     for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
@@ -323,7 +341,7 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_eq!(policy.decide(&open), Decision::default());
+    assert_skipped(policy.decide(&open), "10 automatic retries");
     policy.reset_cycle();
     assert_eq!(
         kind(&policy.decide(&open)),
@@ -331,9 +349,9 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
     );
     policy.disable();
     policy.reset_cycle();
-    assert_eq!(policy.decide(&open), Decision::default());
+    assert_skipped(policy.decide(&open), "auto-poke is off");
     let changed = snapshot(vec![todo("changed", "pending")]);
-    assert_eq!(policy.decide(&changed), Decision::default());
+    assert_skipped(policy.decide(&changed), "auto-poke is off");
 }
 
 #[test]
@@ -416,7 +434,7 @@ fn default_policy_skips_all_quality_reviews_but_keeps_open_work_pokes() {
         let state = TodoSnapshot {
             todos: vec![item],
             goals: vec![TodoGoal {
-                delivery_state: Some(DeliveryState::ChangeMade),
+                delivery_state: Some(DeliveryState::Delivered),
                 ..Default::default()
             }],
             long_session_review_due: true,
@@ -435,6 +453,152 @@ fn default_policy_skips_all_quality_reviews_but_keeps_open_work_pokes() {
             Some(FollowUpKind::IncompleteTodos)
         );
     }
+}
+
+#[test]
+fn default_delivery_poke_tracks_outcome_even_after_final_answer_or_without_items() {
+    for todos in [vec![], vec![done("attempt", ConfidenceState::Verified)]] {
+        let mut policy = FollowUpPolicy::new(true);
+        let mut s = snapshot(todos);
+        s.goals.push(TodoGoal {
+            verification_state: Some(crate::VerificationState::CheckedEndToEnd),
+            ..Default::default()
+        });
+        for state in [
+            DeliveryState::Undelivered,
+            DeliveryState::PartiallyDelivered,
+        ] {
+            s.goals[0].delivery_state = Some(state);
+            let poke = policy.decide_after_turn(&s, true).follow_up.unwrap();
+            assert_eq!(poke.kind, FollowUpKind::Ownership);
+            assert!(poke.message.contains("still undelivered"));
+            assert!(
+                policy.decide(&s).follow_up.is_none(),
+                "unchanged gap must not loop"
+            );
+        }
+        s.goals[0].delivery_state = Some(DeliveryState::Delivered);
+        assert!(policy.decide_after_turn(&s, true).follow_up.is_none());
+    }
+}
+
+#[test]
+fn default_delivery_poke_respects_stops_cancellation_and_opt_out() {
+    let goal = TodoGoal {
+        delivery_state: Some(DeliveryState::PartiallyDelivered),
+        ..Default::default()
+    };
+    let mut s = snapshot(vec![todo("withdrawn", "cancelled")]);
+    s.goals.push(goal.clone());
+    assert!(
+        FollowUpPolicy::new(true)
+            .decide_after_turn(&s, true)
+            .follow_up
+            .is_none()
+    );
+    s.todos.clear();
+    assert!(FollowUpPolicy::new(false).decide(&s).follow_up.is_none());
+    s.goals[0].cannot_complete = Some("source no longer exists".into());
+    assert!(FollowUpPolicy::new(true).decide(&s).follow_up.is_none());
+    s.goals[0] = TodoGoal {
+        iteration_maturity: Some(crate::IterationMaturity::PlateauConfirmed),
+        stopping_evidence: Some("one approach plateaued; next approach remains".into()),
+        ..goal.clone()
+    };
+    assert_eq!(
+        kind(&FollowUpPolicy::new(true).decide(&s)),
+        Some(FollowUpKind::Ownership)
+    );
+    s.goals[0] = TodoGoal {
+        iteration_maturity: Some(crate::IterationMaturity::BudgetExhausted),
+        stopping_evidence: Some("user's time limit reached".into()),
+        ..goal
+    };
+    assert_eq!(
+        kind(&FollowUpPolicy::new(true).decide(&s)),
+        Some(FollowUpKind::Ownership)
+    );
+    s.goals[0].stopping_evidence = None;
+    assert_eq!(
+        kind(&FollowUpPolicy::new(true).decide(&s)),
+        Some(FollowUpKind::Ownership)
+    );
+}
+
+#[test]
+fn delivery_poke_continues_after_new_completed_todos_even_when_still_partially_delivered() {
+    let mut policy = FollowUpPolicy::new(true);
+    let mut s = snapshot(vec![done("phase 1", ConfidenceState::Verified)]);
+    s.todos[0].group = Some("graph integration".into());
+    s.goals.push(TodoGoal {
+        group: Some("graph integration".into()),
+        delivery_state: Some(DeliveryState::PartiallyDelivered),
+        verification_state: Some(crate::VerificationState::CheckedEndToEnd),
+        ..Default::default()
+    });
+
+    // Each turn adds and completes new todo work while the goal honestly stays
+    // partially_delivered. This is forward progress, not a stall, even beyond
+    // MAX_GATE_ATTEMPTS milestones.
+    for step in 2..=(MAX_GATE_ATTEMPTS + 3) {
+        let poke = policy.decide_after_turn(&s, true).follow_up.unwrap();
+        assert_eq!(poke.kind, FollowUpKind::Ownership);
+        assert!(poke.message.contains("partially_delivered"));
+
+        // Repeating or merely reordering the same completed todos must stop.
+        assert!(policy.decide_after_turn(&s, true).follow_up.is_none());
+        let mut reordered = s.clone();
+        reordered.todos.reverse();
+        assert!(
+            policy
+                .decide_after_turn(&reordered, true)
+                .follow_up
+                .is_none()
+        );
+
+        let mut next = done(&format!("phase {step}"), ConfidenceState::Verified);
+        next.group = Some("graph integration".into());
+        s.todos.push(next);
+    }
+
+    // Final milestone still pokes after new completed todo work.
+    assert_eq!(
+        kind(&policy.decide_after_turn(&s, true)),
+        Some(FollowUpKind::Ownership)
+    );
+}
+
+#[test]
+fn delivered_goal_only_cycles_do_not_consume_future_retry_budgets() {
+    let mut policy = FollowUpPolicy::new(true);
+    let mut s = snapshot(vec![]);
+    s.goals.push(TodoGoal::default());
+    for _ in 0..=MAX_GATE_ATTEMPTS {
+        s.goals[0].delivery_state = Some(DeliveryState::Undelivered);
+        assert_eq!(kind(&policy.decide(&s)), Some(FollowUpKind::Ownership));
+        s.goals[0].delivery_state = Some(DeliveryState::Delivered);
+        assert!(policy.decide(&s).follow_up.is_none());
+    }
+}
+
+#[test]
+fn delivery_poke_targets_independent_goal_while_a_worker_is_running() {
+    let mut active = todo("waiting", "in_progress");
+    active.group = Some("worker goal".into());
+    active.assigned_to = Some("worker".into());
+    let mut s = snapshot(vec![active]);
+    s.running_workers.push("worker".into());
+    for label in ["worker goal", "parent goal"] {
+        s.goals.push(TodoGoal {
+            group: Some(label.into()),
+            delivery_state: Some(DeliveryState::PartiallyDelivered),
+            ..Default::default()
+        });
+    }
+    let poke = FollowUpPolicy::new(true).decide(&s).follow_up.unwrap();
+    assert_eq!(poke.kind, FollowUpKind::Ownership);
+    assert!(poke.message.contains("parent goal"));
+    assert!(!poke.message.contains("worker goal"));
 }
 
 #[test]
@@ -533,7 +697,7 @@ fn ownership_gate_asks_once_per_distinct_gap() {
     let state = TodoSnapshot {
         todos: vec![done("ship", ConfidenceState::Verified)],
         goals: vec![TodoGoal {
-            delivery_state: Some(DeliveryState::ChangeMade),
+            delivery_state: Some(DeliveryState::Undelivered),
             ..Default::default()
         }],
         ..Default::default()
@@ -616,9 +780,9 @@ fn disable_sticks_until_enabled() {
     let mut policy = FollowUpPolicy::new(true);
     policy.disable();
     assert!(!policy.is_enabled());
-    assert_eq!(
+    assert_skipped(
         policy.decide(&snapshot(vec![todo("a", "pending")])),
-        Decision::default()
+        "auto-poke is off",
     );
 }
 
@@ -692,7 +856,7 @@ fn delivered_final_does_not_bypass_work_or_quality_gates() {
     review.long_session_review_due = true;
     let mut ownership = snapshot(vec![done("ship", ConfidenceState::Verified)]);
     ownership.goals.push(TodoGoal {
-        delivery_state: Some(DeliveryState::ChangeMade),
+        delivery_state: Some(DeliveryState::Undelivered),
         ..Default::default()
     });
     let mut spike = done("ship", ConfidenceState::Verified);
@@ -804,4 +968,11 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
         "{}",
         followup.message
     );
+}
+
+#[test]
+fn incomplete_budget_accepts_legacy_todo_item_fingerprint() {
+    let legacy = r#"{"fingerprint":[{"content":"x","status":"pending","priority":"high","id":"a"}],"attempts":2}"#;
+    let budget: IncompleteTodoBudget = serde_json::from_str(legacy).expect("legacy budget");
+    assert_eq!(budget.attempts_used(), 2);
 }
