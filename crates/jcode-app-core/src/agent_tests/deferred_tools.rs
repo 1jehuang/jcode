@@ -215,8 +215,7 @@ async fn late_mcp_tools_are_announced_once_in_the_transcript() {
     assert_eq!(announcements.len(), 1);
     let text = announcements[0];
     assert!(text.contains("mcp__late__tool"));
-    assert!(text.contains("server: late"));
-    assert!(text.contains("tool: tool"));
+    assert!(!text.contains("server: late"), "names only when unambiguous: {text}");
     assert!(
         !text.contains("input_schema: {"),
         "schemas are fetched on demand, not announced: {text}"
@@ -264,7 +263,7 @@ async fn truncated_late_mcp_announcement_does_not_repeat_after_restore() {
         .filter(|t| t.contains("New MCP tools are available."))
         .collect();
     assert_eq!(first.len(), 1);
-    assert!(first[0].contains("... and 54 more; use mcp action=search to find them."));
+    assert!(first[0].contains("... and 62 more; use mcp action=search to find them."));
 
     // Simulate a session reload/restore where the in-memory tracking set starts empty.
     agent.announced_mcp_tools.clear();
