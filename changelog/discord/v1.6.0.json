@@ -1,0 +1,10 @@
+{
+  "changelog_sha256": "7e224e14f115ab8b4aa877f281c59ae1a494e847683feff521cf6ec53330fbbc",
+  "messages": [
+    "# jcode v1.6.0: Live serverless streaming and reliable API bridge sessions\n\n### Highlights\n- Serverless turns stream assistant text and token counts live, and the status line matches local sessions\n- API bridge clients can wait for MCP discovery to settle, restrict a session to read-only or allowlisted tools, and read each turn's outcome from turn_done\n- Headless runs accept --effort to pick a reasoning level, and the CLI lists the levels each model supports\n\n### Visual & UI\n- Context notices color-code their token cost by severity\n- Queued follow-up messages appear beside the prompt instead of above it\n- Swarm waits show which workers are still running instead of reporting a timeout, and departed workers show their final status\n- Auto-poke explains why it skipped a nudge and counts down the remaining unchanged-work retries\n- Credential and quota failures show the masked account router inline",
+    "### Improvements\n- Bridge clients can opt into lossless tool output fragments instead of receiving large results in one line\n- Bridge jobs can cancel and archive their session when they close stdin\n- Downstream decoders can test against published NDJSON fixtures checked against the stdio bridge\n- The default serverless OpenAI model works with ChatGPT logins\n- A new usage command exposes the account router to harness clients\n- Switching to Antigravity carries recent conversation into the first turn\n\n### Fixes\n- Serverless turns re-upload your local accounts and retry when the selected account is missing, instead of failing\n- Hosted turns orphaned by a local server reload are superseded instead of returning a conflict error\n- ACP sessions keep tool progress, usage and live sessions when the provider returns a 503\n- Tool restrictions chosen at session creation persist across sessions and cannot be bypassed through delegated execution\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.6.0>"
+  ],
+  "attachments": [
+    "v1.6.0-before-after.png"
+  ]
+}
