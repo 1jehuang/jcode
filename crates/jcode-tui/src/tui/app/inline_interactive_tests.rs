@@ -862,3 +862,5 @@ fn provider_allowlist_keeps_only_exact_active_route_when_model_and_provider_over
         ]
     );
 }
+#[path = "inline_interactive/ssh_agent_model_tests.rs"]
+mod ssh_agent_models;

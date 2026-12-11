@@ -210,36 +210,7 @@ mod recovery_queue_guard_tests {
     }
 }
 
-/// Everything a plain Enter does with the composer contents in a remote
-/// session: slash commands, shell commands, and prompts. Shared by the key
-/// handler and by the turn-end dispatcher for commands queued with Ctrl+Enter.
-pub(in crate::tui::app) async fn submit_remote_enter_input(
-    app: &mut App,
-    remote: &mut RemoteConnection,
-) -> Result<()> {
-    if app.activate_picker_from_preview() {
-        return Ok(());
-    }
-    if !app.input.is_empty() {
-        let command = input::expand_paste_placeholders(app, &app.input)
-            .trim()
-            .to_string();
-        if !app_mod::commands_cloud::check_cloud_handoff_input(app, &command) {
-            return Ok(());
-        }
-        if app.cloud_handoff_blocks_work()
-            && app_mod::commands_cloud::parse_cloud_command(app.input.trim()).is_none()
-        {
-            app.set_status_notice(
-                "Cloud handoff pending. Use /cloud cancel before submitting more work.",
-            );
-            return Ok(());
-        }
-        let prepared = input::take_prepared_input(app);
-        return submit_prepared_remote_enter_input(app, remote, prepared).await;
-    }
-    Ok(())
-}
+pub(in crate::tui::app) use super::input_dispatch::submit_remote_enter_input;
 
 /// Already-expanded input shares Enter's wire-backed handlers without touching
 /// the composer or consulting the laptop's skill catalog in SSH mode.
@@ -327,6 +298,15 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         if super::ssh_sessions::handle_command(app, remote, trimmed).await? {
             return Ok(());
         }
+        if trimmed.split_whitespace().next() == Some("/agents") && !prepared.images.is_empty() {
+            super::input_dispatch::restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Send or stash attached images before configuring agent models");
+            return Ok(());
+        }
+        if app_mod::commands::handle_agents_command(app, trimmed) {
+            return Ok(());
+        }
+
         if let Some((command, args)) = ssh_runtime_command(trimmed)
             && (crate::tui::is_ssh_remote() || command == "poke")
         {
@@ -556,10 +536,6 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
 
         if app_mod::commands::handle_usage_command(app, trimmed) {
-            return Ok(());
-        }
-
-        if app_mod::commands::handle_agents_command(app, trimmed) {
             return Ok(());
         }
 

@@ -788,6 +788,38 @@ pub(in crate::tui::app) fn stage_turn_for_remote_tick_loop(app: &mut App, input:
     true
 }
 
+/// Everything a plain Enter does with the composer contents in a remote
+/// session: slash commands, shell commands, and prompts. Shared by the key
+/// handler and by the turn-end dispatcher for commands queued with Ctrl+Enter.
+pub(in crate::tui::app) async fn submit_remote_enter_input(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+) -> Result<()> {
+    if app.activate_picker_from_preview() {
+        return Ok(());
+    }
+    if !app.input.is_empty() {
+        let command = input::expand_paste_placeholders(app, &app.input)
+            .trim()
+            .to_string();
+        if !app_mod::commands_cloud::check_cloud_handoff_input(app, &command) {
+            return Ok(());
+        }
+        if app.cloud_handoff_blocks_work()
+            && app_mod::commands_cloud::parse_cloud_command(app.input.trim()).is_none()
+        {
+            app.set_status_notice(
+                "Cloud handoff pending. Use /cloud cancel before submitting more work.",
+            );
+            return Ok(());
+        }
+        let prepared = input::take_prepared_input(app);
+        return super::key_handling::submit_prepared_remote_enter_input(app, remote, prepared)
+            .await;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod ssh_slash_tests {
     use super::*;

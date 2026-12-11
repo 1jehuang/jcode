@@ -88,19 +88,7 @@ pub(super) fn save_agent_model_override(
     target: AgentModelTarget,
     model: Option<&str>,
 ) -> anyhow::Result<()> {
-    let mut cfg = crate::config::Config::load();
-    let value = model
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    match target {
-        AgentModelTarget::Swarm => cfg.agents.swarm_model = value,
-        AgentModelTarget::Review => cfg.autoreview.model = value,
-        AgentModelTarget::Judge => cfg.autojudge.model = value,
-        AgentModelTarget::Memory => cfg.agents.memory_model = value,
-        AgentModelTarget::Ambient => cfg.ambient.model = value,
-    }
-    cfg.save()
+    crate::config::Config::set_agent_model_default(agent_model_target_slug(target), model)
 }
 
 pub(super) fn model_entry_base_name(entry: &PickerEntry) -> String {
@@ -233,6 +221,9 @@ pub(super) fn normalize_agent_model_summary(
 }
 
 pub(super) fn agent_model_default_summary(target: AgentModelTarget, app: &App) -> String {
+    if crate::tui::is_ssh_remote() {
+        return "server default".to_string();
+    }
     let summary = match target {
         AgentModelTarget::Swarm => load_agent_model_override(target)
             .or_else(|| app.session.subagent_model.clone())
@@ -545,4 +536,30 @@ mod tests {
         assert_eq!(selection.routed_model_spec(), "grok-build:grok-4.6");
         serde_json::to_string(&selection).expect("Grok Build route selection must serialize");
     }
+}
+
+pub(crate) fn agent_models_picker_view(
+    picker: &InlineInteractiveState,
+) -> Option<AgentModelsPickerView> {
+    if picker.kind != PickerKind::Model {
+        return None;
+    }
+    if picker.is_agent_target_picker() {
+        return Some(AgentModelsPickerView::Targets);
+    }
+    picker.entries.iter().find_map(|entry| match entry.action {
+        PickerAction::AgentModelChoice { target, .. } => {
+            Some(AgentModelsPickerView::Models(target))
+        }
+        _ => None,
+    })
+}
+
+/// Which `/agents` view is open, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentModelsPickerView {
+    /// The role list (swarm, review, judge, memory, ambient).
+    Targets,
+    /// The model list for one role.
+    Models(crate::tui::AgentModelTarget),
 }
