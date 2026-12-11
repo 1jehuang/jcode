@@ -52,6 +52,28 @@ fn sorted_paths(matches: &[FileMatch]) -> Vec<String> {
 }
 
 #[test]
+fn filesystem_candidates_cache_hits_within_ttl_and_expires_after() {
+    let _env_guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = lock_home_env(Some(home.path()));
+    let mut cache = FileMentionCache::with_cwd(home.path());
+    std::fs::write(home.path().join("alpha.txt"), "a").unwrap();
+    let query = "~/";
+    let first = cache.candidates(query);
+    assert_eq!(sorted_paths(&first), vec!["~/alpha.txt"]);
+
+    // Within TTL: file removed on disk but the cached list is served.
+    std::fs::remove_file(home.path().join("alpha.txt")).unwrap();
+    let cached = cache.candidates(query);
+    assert_eq!(sorted_paths(&cached), vec!["~/alpha.txt"]);
+
+    // Expired: force the stored timestamp past the TTL and rescan.
+    cache.fs_cache_at -= super::cache::FS_CACHE_TTL + Duration::from_millis(1);
+    let expired = cache.candidates(query);
+    assert!(expired.is_empty());
+}
+
+#[test]
 fn filesystem_candidates_home_root_lists_entries() {
     let _env_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
