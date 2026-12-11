@@ -13,38 +13,12 @@ pub struct TuiRuntimeState {
 const INHERITED_MODES_ENV: &str = "JCODE_TUI_INHERITED_MODES";
 const INHERITED_THEME_ENV: &str = "JCODE_TUI_INHERITED_THEME";
 
-// Crossterm's Windows implementation enables Win32 console mouse input but does
-// not emit the VT mouse-tracking modes. Windows Terminal and other ConPTY hosts
-// use those VT modes to decide whether a wheel detent is a mouse event or should
-// be translated into Up/Down keys in the alternate screen. Without this second
-// signal, wheel scrolling can accidentally browse prompt history instead of the
-// chat transcript even though crossterm reports mouse capture as enabled.
-#[cfg(any(windows, test))]
-//
-// Only request SGR (1006) encoding. Hosts that honor urxvt mode 1015 emit
-// `ESC[67;x;yM` reports that ConPTY's input parser cannot translate back into
-// Win32 mouse events, so they leaked into the prompt as literal text.
-const WINDOWS_VT_MOUSE_ENABLE: &[u8] = b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
-#[cfg(any(windows, test))]
-const WINDOWS_VT_MOUSE_DISABLE: &[u8] = b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
-
-#[cfg(windows)]
-fn sync_windows_vt_mouse_capture(enabled: bool) -> io::Result<()> {
-    let sequence = if enabled {
-        WINDOWS_VT_MOUSE_ENABLE
-    } else {
-        WINDOWS_VT_MOUSE_DISABLE
-    };
-    let stdout = io::stdout();
-    let mut stdout = stdout.lock();
-    stdout.write_all(sequence)?;
-    stdout.flush()
-}
-
-#[cfg(not(windows))]
-fn sync_windows_vt_mouse_capture(_enabled: bool) -> io::Result<()> {
-    Ok(())
-}
+// Windows mouse capture (VT tracking modes + in-place console-mode bit)
+// is owned by `jcode_tui_style::terminal_modes`: crossterm's Windows
+// `EnableMouseCapture` replaces the whole stdin console mode and drops
+// `ENABLE_VIRTUAL_TERMINAL_INPUT`, after which escape bytes echo as
+// literal `^[` sequences. Never route mouse commands through crossterm
+// on Windows.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct InheritedTerminalModes {
@@ -414,8 +388,7 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
             crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
         }
         if modes.mouse_capture {
-            crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
-            if let Err(err) = sync_windows_vt_mouse_capture(true) {
+            if let Err(err) = jcode_tui_style::terminal_modes::enable_mouse_capture() {
                 crate::logging::warn(&format!(
                     "failed to enable Windows VT mouse tracking: {err}"
                 ));
@@ -438,8 +411,7 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
             crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
         }
         if modes.mouse_capture {
-            crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
-            if let Err(err) = sync_windows_vt_mouse_capture(true) {
+            if let Err(err) = jcode_tui_style::terminal_modes::enable_mouse_capture() {
                 crate::logging::warn(&format!(
                     "failed to enable Windows VT mouse tracking: {err}"
                 ));
@@ -454,7 +426,7 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
         is_resuming,
         inherited_terminal,
         inherited_modes_raw.as_deref().unwrap_or("none"),
-        crossterm::terminal::is_raw_mode_enabled().unwrap_or(false),
+        jcode_tui_style::terminal_modes::is_raw_mode_enabled().unwrap_or(false),
         modes.mouse_capture,
         modes.keyboard_enhanced,
         modes.focus_change,
@@ -476,7 +448,7 @@ fn cleanup_tui_runtime(state: &TuiRuntimeState, restore_terminal: bool) {
         "EVENT event=TUI_TERMINAL_MODES phase=cleanup pid={} restore_terminal={} raw_mode={} mouse_capture={} keyboard_enhanced={} focus_change={}",
         std::process::id(),
         restore_terminal,
-        crossterm::terminal::is_raw_mode_enabled().unwrap_or(false),
+        jcode_tui_style::terminal_modes::is_raw_mode_enabled().unwrap_or(false),
         state.mouse_capture,
         state.keyboard_enhanced,
         state.focus_change,
@@ -496,12 +468,11 @@ fn cleanup_tui_runtime(state: &TuiRuntimeState, restore_terminal: bool) {
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange);
         }
         if state.mouse_capture {
-            if let Err(error) = sync_windows_vt_mouse_capture(false) {
+            if let Err(error) = jcode_tui_style::terminal_modes::disable_mouse_capture() {
                 crate::logging::warn(&format!(
                     "failed to disable Windows VT mouse capture: {error}"
                 ));
             }
-            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
         }
         if state.keyboard_enhanced {
             tui::disable_keyboard_enhancement();
@@ -539,7 +510,7 @@ fn export_tui_exec_handoff(state: &TuiRuntimeState) {
     crate::logging::info(&format!(
         "EVENT event=TUI_TERMINAL_MODES phase=exec_handoff pid={} raw_mode={} modes={} theme={}",
         std::process::id(),
-        crossterm::terminal::is_raw_mode_enabled().unwrap_or(false),
+        jcode_tui_style::terminal_modes::is_raw_mode_enabled().unwrap_or(false),
         modes.encode(),
         theme,
     ));
@@ -569,7 +540,7 @@ fn write_session_resume_hint(mut writer: impl Write, session_id: &str) -> io::Re
 fn init_tui_terminal_resume() -> Result<ratatui::DefaultTerminal> {
     use ratatui::{Terminal, backend::CrosstermBackend};
 
-    crossterm::terminal::enable_raw_mode()
+    jcode_tui_style::terminal_modes::enable_raw_mode()
         .map_err(|e| anyhow::anyhow!("failed to enable raw mode on resume: {}", e))?;
 
     let backend = CrosstermBackend::new(io::stdout());
@@ -673,12 +644,14 @@ fn signal_cleanup_terminal_modes_to(mut writer: impl Write) -> bool {
             return false;
         }
 
-        let _ = crossterm::terminal::disable_raw_mode();
+        // Mouse VT sequence goes to real stdout inside terminal_modes;
+        // `writer` here is always stdout (see signal_cleanup_stream).
+        let _ = jcode_tui_style::terminal_modes::disable_mouse_capture();
+        let _ = jcode_tui_style::terminal_modes::disable_raw_mode();
         let _ = crossterm::execute!(
             writer,
             crossterm::event::DisableBracketedPaste,
             crossterm::event::DisableFocusChange,
-            crossterm::event::DisableMouseCapture,
             crossterm::terminal::LeaveAlternateScreen,
             crossterm::cursor::Show
         );
@@ -838,27 +811,6 @@ mod tests {
             focus_change: true,
         };
         assert_eq!(InheritedTerminalModes::decode(&modes.encode()), Some(modes));
-    }
-
-    #[test]
-    fn windows_vt_mouse_modes_enable_and_disable_the_same_tracking_protocols() {
-        let enable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_ENABLE);
-        let disable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_DISABLE);
-        assert!(
-            !enable.contains("?1015h"),
-            "urxvt mouse encoding leaks raw reports through ConPTY"
-        );
-        assert!(disable.contains("?1015l"), "still clear stale urxvt mode");
-        for mode in ["1000", "1002", "1003", "1006"] {
-            assert!(
-                enable.contains(&format!("?{mode}h")),
-                "enable sequence must turn on VT mouse mode {mode}"
-            );
-            assert!(
-                disable.contains(&format!("?{mode}l")),
-                "disable sequence must turn off VT mouse mode {mode}"
-            );
-        }
     }
 
     #[test]

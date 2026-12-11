@@ -617,6 +617,18 @@ impl App {
 
 pub(super) use terminal_reports::strip_terminal_control_sequences;
 
+/// Windows safety net: if the stdin console mode lost raw/VT-input (e.g.
+/// legacy crossterm mouse commands or an external mode rewrite), escape
+/// bytes echo as literal `^[` text and OSC replies arrive as keys.
+/// Re-assert the TUI mode before the burst is interpreted; the scrub
+/// below then drops any reply bytes that already leaked through.
+fn ensure_windows_tui_input_mode() {
+    if jcode_tui_style::terminal_modes::windows_tui_input_active() == Some(false) {
+        crate::logging::warn("Windows console lost raw/VT input mode; re-asserting TUI input mode");
+        jcode_tui_style::terminal_modes::ensure_windows_vt_input(true);
+    }
+}
+
 /// Remove late OSC 10/11 color replies that the terminal delivered as keys.
 ///
 /// Some terminals (Orca's Electron terminal, #970) answer the startup
@@ -627,6 +639,7 @@ pub(super) use terminal_reports::strip_terminal_control_sequences;
 /// insertion contains the whole sequence, so it has to be recognized in the
 /// accumulated buffer instead.
 fn scrub_osc_color_replies(app: &mut App) {
+    ensure_windows_tui_input_mode();
     if !app.input.contains("rgb") {
         return;
     }

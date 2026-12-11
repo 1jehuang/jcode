@@ -4775,6 +4775,7 @@ dependencies = [
  "anyhow",
  "crossterm 0.29.0",
  "jcode-env",
+ "jcode-tui-style",
  "libc",
  "qrcode",
 ]
@@ -5003,8 +5004,10 @@ dependencies = [
 name = "jcode-tui-style"
 version = "0.1.0"
 dependencies = [
+ "crossterm 0.29.0",
  "jcode-env",
  "jcode-logging",
+ "jcode-sys",
  "ratatui 0.30.0",
 ]
 
