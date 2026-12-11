@@ -133,6 +133,10 @@ impl OpenRouterProvider {
                             == crate::catalog_fetch::http_header_overrides_fingerprint(
                                 &self.http_header_overrides,
                                 &self.random_header_candidates,
+                                self.random_header_rotation
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .every(),
                             )
                     })
             })
