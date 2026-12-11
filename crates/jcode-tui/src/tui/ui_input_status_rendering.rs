@@ -424,12 +424,6 @@ pub(in super::super) fn draw_input(
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
 
-    let mode = composer_mode(input_text, app.is_remote_mode());
-    // Command suggestions render later as an overlay pass
-    // (`draw_command_suggestions_overlay`), never inline: they must not shift
-    // the input rows or anything below them.
-    let has_suggestions = command_suggestions_active(app, &app.command_suggestions());
-
     let (prompt_char, caret_color) = input_prompt(app);
     let num_str = format!("{}", next_prompt);
     let prompt_len = input_prompt_len(app, next_prompt);

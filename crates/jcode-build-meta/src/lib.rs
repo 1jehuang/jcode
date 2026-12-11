@@ -134,7 +134,11 @@ fn provenance_tag(release: bool, hash: &str, dirty: bool) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(16)
         .collect();
-    let hash = if hash.is_empty() { "unknown".into() } else { hash };
+    let hash = if hash.is_empty() {
+        "unknown".into()
+    } else {
+        hash
+    };
     match (release, dirty) {
         (true, _) => format!("release.{hash}"),
         (false, true) => format!("{hash}.dirty"),
