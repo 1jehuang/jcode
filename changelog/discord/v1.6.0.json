@@ -5,6 +5,10 @@
     "### Improvements\n- Bridge clients can opt into lossless tool output fragments instead of receiving large results in one line\n- Bridge jobs can cancel and archive their session when they close stdin\n- Downstream decoders can test against published NDJSON fixtures checked against the stdio bridge\n- The default serverless OpenAI model works with ChatGPT logins\n- A new usage command exposes the account router to harness clients\n- Switching to Antigravity carries recent conversation into the first turn\n\n### Fixes\n- Serverless turns re-upload your local accounts and retry when the selected account is missing, instead of failing\n- Hosted turns orphaned by a local server reload are superseded instead of returning a conflict error\n- ACP sessions keep tool progress, usage and live sessions when the provider returns a 503\n- Tool restrictions chosen at session creation persist across sessions and cannot be bypassed through delegated execution\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.6.0>"
   ],
   "attachments": [
-    "v1.6.0-before-after.png"
+    "v1.6.0-context-notice-token-cost.png",
+    "v1.6.0-queued-followups-beside-prompt.png",
+    "v1.6.0-swarm-await-still-working.png",
+    "v1.6.0-auto-poke-skip-and-countdown.png",
+    "v1.6.0-account-router-inline.png"
   ]
 }

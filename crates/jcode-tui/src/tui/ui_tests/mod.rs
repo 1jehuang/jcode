@@ -5,6 +5,7 @@ mod codemode_preview;
 mod compact_agent_dms;
 mod preview_redraw_schedule;
 mod queued_reminders;
+mod release_screenshots;
 mod resume_parity;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
@@ -120,6 +121,7 @@ fn native_scrollbar_visibility_requires_overflow() {
 
 #[derive(Clone, Default)]
 struct TestState {
+    auth: Option<crate::auth::AuthStatus>,
     session_picker: Option<std::rc::Rc<std::cell::RefCell<session_picker::SessionPicker>>>,
     unfocused: bool,
     input: String,
@@ -411,7 +413,7 @@ impl crate::tui::TuiState for TestState {
         self.centered_mode
     }
     fn auth_status(&self) -> crate::auth::AuthStatus {
-        Default::default()
+        self.auth.clone().unwrap_or_default()
     }
     fn update_cost(&mut self) {}
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {
