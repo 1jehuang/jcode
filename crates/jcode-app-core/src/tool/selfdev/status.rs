@@ -12,7 +12,7 @@ pub fn selfdev_status_output() -> Result<ToolOutput> {
     ));
 
     if let Some(repo_dir) = build::get_repo_dir() {
-        let output = std::process::Command::new("git")
+        let output = jcode_env::command("git")
             .args(["status", "--porcelain"])
             .current_dir(&repo_dir)
             .output()
@@ -94,6 +94,54 @@ pub fn selfdev_status_output() -> Result<ToolOutput> {
         "**Path:** {}\n",
         server::debug_socket_path().display()
     ));
+
+    if let Some(release_status) = build::read_linux_release_status() {
+        status.push_str("\n## Linux Release Publish\n\n");
+        let failed = release_status.state == "failed"
+            || release_status.macos_status.as_deref() == Some("failed")
+            || release_status.discord_status.as_deref() == Some("failed");
+        if failed {
+            status.push_str("**WARNING:** Last self-dev release publish, macOS build, or Discord announcement failed!\n");
+        }
+        status.push_str(&format!(
+            "**State:** {} (step: `{}`)\n",
+            release_status.state, release_status.step
+        ));
+        let short_sha = &release_status.sha[..release_status.sha.len().min(9)];
+        if let Some(tag) = release_status.tag.as_deref() {
+            status.push_str(&format!("**Target:** {} (`{}`)\n", tag, short_sha));
+        } else {
+            status.push_str(&format!("**Commit:** `{}`\n", short_sha));
+        }
+        if let Some(macos) = release_status.macos_status.as_deref() {
+            status.push_str(&format!("**macOS:** {}\n", macos));
+        }
+        if let Some(discord) = release_status.discord_status.as_deref() {
+            status.push_str(&format!("**Discord:** {}\n", discord));
+        }
+        if let Some(detail) = release_status.detail.as_deref() {
+            status.push_str(&format!("**Detail:** {}\n", detail));
+        }
+        if let Some(updated_at) = release_status.updated_at.as_deref() {
+            status.push_str(&format!("**Updated:** {}\n", updated_at));
+        }
+        if let Some(log_file) = release_status.log_file.as_deref() {
+            status.push_str(&format!("**Log:** `{}`\n", log_file));
+        }
+    }
+
+    if let Some(path) = build::linux_release_status_path()
+        && let Some(watch) = build::read_linux_release_status_from(
+            &path.with_file_name("release-watch").join("latest.json"),
+        )
+    {
+        status.push_str(&format!(
+            "\n## Background release monitor\n\n**{}** (`{}`): {}\n",
+            watch.state,
+            watch.sha.chars().take(9).collect::<String>(),
+            watch.detail.as_deref().unwrap_or(""),
+        ));
+    }
 
     if let Some(reload_state) = server::ReloadState::load() {
         status.push_str("\n## Reload State\n\n");
@@ -215,87 +263,5 @@ pub fn selfdev_status_output() -> Result<ToolOutput> {
 impl SelfDevTool {
     pub(super) async fn do_status(&self) -> Result<ToolOutput> {
         selfdev_status_output()
-    }
-
-    pub(super) async fn do_socket_info(&self) -> Result<ToolOutput> {
-        let debug_socket = server::debug_socket_path();
-        let main_socket = server::socket_path();
-
-        let info = json!({
-            "debug_socket": debug_socket.to_string_lossy(),
-            "main_socket": main_socket.to_string_lossy(),
-            "debug_enabled": crate::config::config().display.debug_socket ||
-                             std::env::var("JCODE_DEBUG_CONTROL").is_ok() ||
-                             crate::storage::jcode_dir().map(|d| d.join("debug_control").exists()).unwrap_or(false),
-            "connect_example": format!(
-                "echo '{{\"type\":\"debug_command\",\"id\":1,\"command\":\"help\"}}' | nc -U {}",
-                debug_socket.display()
-            ),
-        });
-
-        Ok(ToolOutput::new(format!(
-            "## Debug Socket Info\n\n\
-             **Debug socket:** {}\n\
-             **Main socket:** {}\n\n\
-             Use the `debug_socket` tool to send commands, or connect directly:\n\
-             ```bash\n\
-             echo '{{\"type\":\"debug_command\",\"id\":1,\"command\":\"help\"}}' | nc -U {}\n\
-             ```\n\n\
-             For programmatic access, use the `debug_socket` tool with the command parameter.",
-            debug_socket.display(),
-            main_socket.display(),
-            debug_socket.display()
-        ))
-        .with_metadata(info))
-    }
-
-    pub(super) async fn do_socket_help(&self) -> Result<ToolOutput> {
-        Ok(ToolOutput::new(
-            r#"## Debug Socket Commands
-
-Commands are namespaced with `server:`, `client:`, or `tester:` prefixes.
-Unnamespaced commands default to `server:`.
-
-### Server Commands (agent/tools)
-| Command | Description |
-|---------|-------------|
-| `state` | Agent state (session, model, canary) |
-| `history` | Conversation history as JSON |
-| `tools` | List available tools |
-| `last_response` | Last assistant response |
-| `message:<text>` | Send message, get LLM response |
-| `tool:<name> <json>` | Execute tool directly |
-| `sessions` | List all sessions |
-| `create_session` | Create headless session |
-| `help` | Full help text |
-
-### Client Commands (TUI/visual debug)
-| Command | Description |
-|---------|-------------|
-| `client:frame` | Get latest visual debug frame (JSON) |
-| `client:frame-normalized` | Normalized frame for diffs |
-| `client:screen` | Dump frames to file |
-| `client:enable` | Enable visual debug capture |
-| `client:disable` | Disable visual debug capture |
-| `client:status` | Client debug status |
-| `client:scroll-test[:<json>]` | Run offscreen scroll+diagram test |
-| `client:scroll-suite[:<json>]` | Run scroll+diagram test suite |
-
-### Tester Commands (spawn test instances)
-| Command | Description |
-|---------|-------------|
-| `tester:spawn` | Spawn new tester instance |
-| `tester:spawn {"cwd":"/path"}` | Spawn with options |
-| `tester:list` | List active testers |
-| `tester:<id>:frame` | Get frame from tester |
-| `tester:<id>:state` | Get tester state |
-| `tester:<id>:message:<text>` | Send message to tester |
-| `tester:<id>:scroll-test[:<json>]` | Run offscreen scroll+diagram test |
-| `tester:<id>:scroll-suite[:<json>]` | Run scroll+diagram test suite |
-| `tester:<id>:stop` | Stop tester |
-
-Use the `debug_socket` tool to execute these commands directly."#
-                .to_string(),
-        ))
     }
 }

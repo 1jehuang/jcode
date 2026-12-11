@@ -44,6 +44,17 @@ test("run separates narration and final answer without splitting interleaved rea
   ]);
 });
 
+test("tool output prefixes are joined by call id and cleared on completion", async () => {
+  const turn = await runFrames([
+    { ev: "tool_output_delta", call_id: "a", delta: "first" },
+    { ev: "tool_output_delta", call_id: "b", delta: "second" },
+    { ev: "tool_done", call_id: "b", name: "read", output: "!" },
+    { ev: "tool_done", call_id: "a", name: "read", output: "?" },
+    { ev: "tool_done", call_id: "a", name: "read", output: "new" },
+  ]);
+  assert.deepEqual(turn.toolCalls.map(call => call.output), ["second!", "first?", "new"]);
+});
+
 test("message ids correlate interleaved chunks and out-of-order completion", async () => {
   const turn = await runFrames([
     { ev: "text_delta", message_id: "a", text: "First " },

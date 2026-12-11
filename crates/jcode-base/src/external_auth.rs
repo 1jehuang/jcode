@@ -15,7 +15,7 @@ use crate::auth;
 pub fn can_prompt_for_external_auth() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stderr().is_terminal()
-        && std::env::var("JCODE_NON_INTERACTIVE").is_err()
+        && jcode_env::var("JCODE_NON_INTERACTIVE").is_err()
 }
 
 pub fn external_auth_blocked_message(
@@ -605,14 +605,9 @@ async fn validate_gemini_import() -> Result<String> {
 }
 
 async fn validate_antigravity_import() -> Result<String> {
-    let tokens = auth::antigravity::load_tokens()?;
-    if tokens.access_token.trim().is_empty() && tokens.refresh_token.trim().is_empty() {
-        anyhow::bail!("Antigravity source did not expose a usable access or refresh token.");
-    }
-    Ok(format!(
-        "Loaded Antigravity credentials.{}",
-        token_freshness_note(tokens.expires_at)
-    ))
+    anyhow::bail!(
+        "Antigravity uses the official CLI session, not imported OAuth tokens. Run `jcode login --provider antigravity` or `agy acp --login`."
+    )
 }
 
 async fn validate_copilot_import() -> Result<String> {
@@ -868,7 +863,7 @@ mod rerun_safety_tests {
     impl TempHome {
         fn new() -> Self {
             let dir = tempfile::TempDir::new().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             crate::config::invalidate_config_cache();
             auth::AuthStatus::invalidate_cache();

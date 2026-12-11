@@ -35,8 +35,8 @@ pub use jcode_compaction_core::{
     TOKEN_HISTORY_WINDOW, build_compaction_prompt, build_emergency_summary_text,
     compacted_summary_text_block, content_char_count, effective_context_tokens_from_usage,
     emergency_strip_large_images, emergency_truncate_large_payloads, estimate_compaction_tokens,
-    is_image_rejection_error, is_request_payload_too_large_error, mean_embedding,
-    message_char_count, reusable_cache_tokens_from_usage, safe_compaction_cutoff,
+    is_context_limit_error, is_image_rejection_error, is_request_payload_too_large_error,
+    mean_embedding, message_char_count, reusable_cache_tokens_from_usage, safe_compaction_cutoff,
     semantic_cache_key, semantic_goal_text, semantic_message_text, strip_large_images_in_contents,
     summary_payload_char_count,
 };
@@ -69,62 +69,9 @@ struct HardThresholdWait {
     timed_out: bool,
 }
 
-/// Rolling character-count estimate for the active (non-compacted) message
-/// suffix.
-///
-/// Token estimation needs the size of the live message tail without rescanning
-/// the entire history on every call, so this caches that sum next to a dirty
-/// flag. The value and the flag must always move together: previously they were
-/// two independent `CompactionManager` fields, and a code path that updated one
-/// without the other silently corrupted token accounting. Keeping the raw
-/// fields private and forcing every mutation through these named operations
-/// makes that class of bug unrepresentable.
-#[derive(Debug, Clone, Default)]
-struct ActiveCharEstimate {
-    chars: usize,
-    dirty: bool,
-}
-
-impl ActiveCharEstimate {
-    /// The currently cached character count. Only trustworthy when not dirty;
-    /// readers must consult [`Self::is_dirty`] (and any external invariants)
-    /// before relying on it.
-    fn value(&self) -> usize {
-        self.chars
-    }
-
-    /// Whether the cached value is stale and must be recomputed from history.
-    fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
-    /// Mark the cached value stale so the next read recomputes from history.
-    fn invalidate(&mut self) {
-        self.dirty = true;
-    }
-
-    /// Record an exact, freshly computed count as the trusted value.
-    fn set_exact(&mut self, chars: usize) {
-        self.chars = chars;
-        self.dirty = false;
-    }
-
-    /// Extend a trusted count by a newly appended message's characters.
-    ///
-    /// Mirrors the append-only fast path: the prior value is assumed accurate,
-    /// so the running sum stays trusted (dirty cleared).
-    fn append_exact(&mut self, chars: usize) {
-        self.chars = self.chars.saturating_add(chars);
-        self.dirty = false;
-    }
-
-    /// Reset to zero after a restore/clamp. Stays dirty when there may be active
-    /// messages whose characters have not been measured yet.
-    fn reset_pending(&mut self, maybe_has_active: bool) {
-        self.chars = 0;
-        self.dirty = maybe_has_active;
-    }
-}
+#[path = "compaction/active_char_estimate.rs"]
+mod active_char_estimate;
+use active_char_estimate::ActiveCharEstimate;
 
 /// Manages background compaction of conversation context.
 ///
@@ -177,6 +124,13 @@ pub struct CompactionManager {
     /// Provider-reported input token usage from the latest request.
     /// Used to trigger compaction with real token counts instead of only heuristics.
     observed_input_tokens: Option<u64>,
+
+    /// Learned `observed / char-estimate` ratio (f32 bits, 0 = unset).
+    /// The chars/4 heuristic undercounts code, JSON and tool schemas, which made
+    /// post-compaction reports claim ~69K while the next request was ~198K.
+    /// Kept across compactions (observed tokens are reset there) so estimates
+    /// stay honest until the provider reports again.
+    estimate_calibration: std::sync::atomic::AtomicU32,
 
     /// Last compaction event (if any)
     last_compaction: Option<CompactionEvent>,
@@ -232,6 +186,7 @@ impl CompactionManager {
             model_token_budget: DEFAULT_TOKEN_BUDGET,
             context_cap_override: None,
             observed_input_tokens: None,
+            estimate_calibration: std::sync::atomic::AtomicU32::new(0),
             last_compaction: None,
             mode,
             compaction_config: cfg,
@@ -907,11 +862,34 @@ impl CompactionManager {
 
     /// Get current token estimate using the caller's message list
     pub fn token_estimate_with(&self, all_messages: &[Message]) -> usize {
+        let raw = self.raw_token_estimate_with(all_messages);
+        (raw as f64 * self.estimate_calibration() as f64) as usize
+    }
+
+    fn raw_token_estimate_with(&self, all_messages: &[Message]) -> usize {
         estimate_compaction_tokens(
             self.active_summary.as_ref(),
             self.active_message_chars_with(all_messages),
             self.token_budget,
         )
+    }
+
+    /// Multiplier applied to the char heuristic, learned from provider usage.
+    pub fn estimate_calibration(&self) -> f32 {
+        let bits = self
+            .estimate_calibration
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if bits == 0 { 1.0 } else { f32::from_bits(bits) }
+    }
+
+    fn learn_estimate_calibration(&self, raw_estimate: usize, observed: usize) {
+        // Ignore tiny samples where fixed overhead dominates the ratio.
+        if raw_estimate < 2_000 || observed == 0 {
+            return;
+        }
+        let ratio = (observed as f32 / raw_estimate as f32).clamp(1.0, 3.0);
+        self.estimate_calibration
+            .store(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Get current token estimate (backward compat — uses 0 messages, only summary + observed)
@@ -926,12 +904,16 @@ impl CompactionManager {
 
     /// Best-effort current token count using the caller's messages.
     pub fn effective_token_count_with(&self, all_messages: &[Message]) -> usize {
-        let estimate = self.token_estimate_with(all_messages);
         let observed = self
             .observed_input_tokens
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0);
-        estimate.max(observed)
+        if observed > 0 {
+            let raw = self.raw_token_estimate_with(all_messages);
+            self.learn_estimate_calibration(raw, observed);
+            return raw.max(observed);
+        }
+        self.token_estimate_with(all_messages)
     }
 
     /// Best-effort token count without message data (uses only observed tokens)
@@ -947,6 +929,13 @@ impl CompactionManager {
     /// Get current context usage as percentage (using caller's messages)
     pub fn context_usage_with(&self, all_messages: &[Message]) -> f32 {
         self.effective_token_count_with(all_messages) as f32 / self.token_budget as f32
+    }
+
+    /// Usage against the model's real window, ignoring the operator cap.
+    /// Drives synchronous (emergency) compaction only.
+    pub fn hard_context_usage_with(&self, all_messages: &[Message]) -> f32 {
+        let hard = self.model_token_budget.max(self.token_budget).max(1);
+        self.effective_token_count_with(all_messages) as f32 / hard as f32
     }
 
     /// Get current context usage (without messages, uses observed tokens only)
@@ -1067,7 +1056,11 @@ impl CompactionManager {
         // would only get aborted by the hard compact (its summary is computed
         // against the pre-hard-compact offsets), so skip the wasted work and the
         // risk of a stale `pending_cutoff` being applied later.
-        let usage = self.context_usage_with(all_messages);
+        // The operator cap (`max_context_tokens`) is a soft target: crossing it
+        // starts background compaction below. Synchronous hard compaction only
+        // fires near the model's real window, so a 200K cap on a 1M model never
+        // drops history while the async summary is still being produced.
+        let usage = self.hard_context_usage_with(all_messages);
         if usage >= CRITICAL_THRESHOLD {
             if self.pending_task.is_some() {
                 crate::logging::warn(&format!(
@@ -1076,7 +1069,7 @@ impl CompactionManager {
                     HARD_THRESHOLD_PENDING_WAIT_MS,
                 ));
                 let waited = self.wait_for_pending_compaction_at_hard_threshold(all_messages);
-                let post_wait_usage = self.context_usage_with(all_messages);
+                let post_wait_usage = self.hard_context_usage_with(all_messages);
                 crate::logging::info(&format!(
                     "[compaction] Hard-threshold wait complete: waited_ms={}, applied={}, timed_out={}, usage_now={:.1}%",
                     waited.waited_ms,

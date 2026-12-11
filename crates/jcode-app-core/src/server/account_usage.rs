@@ -45,12 +45,17 @@ async fn publish_startup_snapshot(snapshot: &Snapshot) {
         return;
     };
     let snapshot = snapshot.clone();
-    let _ = tokio::task::spawn_blocking(move || {
+    if let Err(error) = tokio::task::spawn_blocking(move || {
         if let Err(error) = publisher.publish(&snapshot.anthropic, &snapshot.openai) {
             crate::logging::warn(&format!("Could not publish startup account usage: {error}"));
         }
     })
-    .await;
+    .await
+    {
+        crate::logging::warn(&format!(
+            "Startup account usage publisher task failed: {error}"
+        ));
+    }
 }
 
 /// Queue an asynchronous response. The shared mutex covers the entire worker,
@@ -64,6 +69,21 @@ pub(super) fn request(id: u64, tx: mpsc::UnboundedSender<ServerEvent>) {
 /// not have to wait for its next periodic usage poll.
 pub(super) fn request_after_auth_change(id: u64, tx: mpsc::UnboundedSender<ServerEvent>) {
     request_with_refresh(id, tx, true);
+}
+
+/// Force a daemon-side account usage refresh and startup-snapshot update when
+/// usage changed without a direct client `AccountUsage` request (e.g. an SSH
+/// remote banked reset).
+pub(super) fn refresh_in_background() {
+    tokio::spawn(async move {
+        let _ = snapshot_with(STATE.get_or_init(Mutex::default), fetch, true).await;
+    });
+}
+
+/// Current account-router usage as structured runtime command data.
+pub(super) async fn runtime_snapshot() -> (Vec<AccountUsageSnapshot>, Vec<AccountUsageSnapshot>) {
+    let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, false).await;
+    (snapshot.anthropic, snapshot.openai)
 }
 
 fn request_with_refresh(id: u64, tx: mpsc::UnboundedSender<ServerEvent>, force: bool) {

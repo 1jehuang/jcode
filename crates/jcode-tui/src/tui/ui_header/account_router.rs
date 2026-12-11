@@ -59,7 +59,47 @@ impl InventoryCache {
     }
 }
 
+#[cfg(test)]
+static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
+
+/// Test-only fixture: render the router from these `(provider, label, email)`
+/// logins, in priority order, instead of the saved auth files.
+#[cfg(test)]
+pub(crate) fn set_test_logins(logins: &[(&'static str, &str, &str)]) {
+    let inventory = Inventory {
+        logins: logins
+            .iter()
+            .map(|(provider, label, email)| OAuthLogin {
+                provider,
+                label: (*label).into(),
+                email: Some((*email).into()),
+                active: true,
+            })
+            .collect(),
+        pool: AccountPool {
+            members: logins
+                .iter()
+                .map(|(provider, label, _)| account_key(provider, Some(label)))
+                .collect(),
+            priorities: logins
+                .iter()
+                .zip(1..)
+                .map(|((provider, label, _), priority)| {
+                    (account_key(provider, Some(label)), priority)
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    *TEST_INVENTORY.lock().unwrap() = Some(Arc::new(inventory));
+}
+
 fn cached_inventory() -> Arc<Inventory> {
+    #[cfg(test)]
+    if let Some(inventory) = TEST_INVENTORY.lock().unwrap().clone() {
+        return inventory;
+    }
     static CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
     static EMPTY: OnceLock<Arc<Inventory>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);

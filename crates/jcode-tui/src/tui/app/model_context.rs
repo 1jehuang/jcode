@@ -645,7 +645,7 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
-            (Some(ActiveProvider::Antigravity), _) => Some("https".to_string()),
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
             (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
             (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
             (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
@@ -716,8 +716,8 @@ impl App {
 
     /// The pool identity is independent of model availability. A failed source
     /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key(api_method)?;
+    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
         let api_key = if key.ends_with("-api") {
             true
         } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
@@ -1279,11 +1279,47 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
+    }
+
+    /// Attach router chrome to the originating notice only, not to every
+    /// subsequent retry/fallback message that mentions the same failure.
+    pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
+        if (crate::provider::error_looks_like_credential_failure(cause)
+            || jcode_provider_core::is_definitive_usage_exhaustion(cause)
+            || cause.contains("selected account is missing from the cloud vault")
+            || cause.to_ascii_lowercase().contains("rate limit"))
+            && !self
+                .display_messages()
+                .iter()
+                .rev()
+                .take_while(|m| m.role != "user")
+                .any(|m| m.title.as_deref() == Some("Account router"))
+        {
+            notice.title = Some("Account router".into());
+        }
+        self.push_display_message(notice);
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
@@ -1348,15 +1384,18 @@ impl App {
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {}",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!("Error: {}", visible_error)),
+                    &error,
+                );
             } else {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {} Run /fix to attempt recovery.",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!(
+                        "Error: {} Run /fix to attempt recovery.",
+                        visible_error
+                    )),
+                    &error,
+                );
             }
             super::commands::stop_auto_poke_for_non_retryable_error(self, &error);
             self.stop_overnight_auto_poke_for_non_retryable_error(&error);
@@ -1384,10 +1423,9 @@ impl App {
             }
         }
 
-        let observed_tokens = self
-            .current_stream_context_tokens()
-            .unwrap_or(self.context_limit);
-        manager.update_observed_input_tokens(observed_tokens);
+        if let Some(observed_tokens) = self.current_stream_context_tokens() {
+            manager.update_observed_input_tokens(observed_tokens);
+        }
 
         match manager.force_compact_with(&provider_messages, self.provider.clone()) {
             Ok(()) => Some(
@@ -1514,6 +1552,7 @@ impl App {
 
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);

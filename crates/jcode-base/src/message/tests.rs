@@ -402,7 +402,7 @@ fn redact_secrets_redacts_env_style_assignments() {
 #[test]
 fn redact_secrets_redacts_runtime_key_assignment() {
     let key_var = "JCODE_OPENAI_COMPAT_API_KEY_NAME";
-    let prev = std::env::var(key_var).ok();
+    let prev = jcode_env::var(key_var).ok();
     crate::env::set_var(key_var, "GROQ_API_KEY");
 
     let input = "GROQ_API_KEY=my_secret_token_value";
@@ -920,6 +920,26 @@ fn push_reasoning_blocks_anthropic_signed_replay() {
         }
         other => panic!("expected AnthropicThinking, got {other:?}"),
     }
+}
+
+#[test]
+fn push_reasoning_blocks_claude_route_signed_replay() {
+    let mut blocks = Vec::new();
+    push_reasoning_blocks(&mut blocks, "Claude", "signed thought", Some("sig"), true);
+    assert_eq!(blocks.len(), 1);
+    match &blocks[0] {
+        ContentBlock::AnthropicThinking {
+            thinking,
+            signature,
+        } => {
+            assert_eq!(thinking, "signed thought");
+            assert_eq!(signature, "sig");
+        }
+        other => panic!("expected AnthropicThinking, got {other:?}"),
+    }
+    assert!(crate::provider::stores_reasoning_content_for_context(
+        "Claude"
+    ));
 }
 
 #[test]

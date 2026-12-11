@@ -813,3 +813,72 @@ fn openai_api_key_scope_is_per_key() {
         OpenAIProvider::catalog_scope_for(&api_key_creds(" sk-key-a "))
     );
 }
+
+#[test]
+fn startup_uses_scoped_named_frontier_catalog_and_preserves_explicit_override() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _model = EnvVarGuard::remove("JCODE_OPENAI_MODEL");
+    let credentials = CodexCredentials {
+        access_token: "startup-named-frontier-test".into(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    };
+    let scope = OpenAIProvider::catalog_scope_for(&credentials);
+    jcode_base::provider::populate_account_models_for_scope(
+        &scope,
+        vec![
+            "gpt-6.1-sol".into(),
+            "gpt-6.2-astra".into(),
+            "gpt-99-mini".into(),
+        ],
+    );
+    jcode_base::provider::populate_account_models_for_scope(
+        "unrelated-startup-frontier-credential",
+        vec!["gpt-99-aurora".into()],
+    );
+    let provider = OpenAIProvider::new(credentials.clone());
+    assert_eq!(provider.model(), "gpt-6.2-astra");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(runtime.block_on(provider.model_id()), "gpt-6.2-astra");
+    let _explicit = EnvVarGuard::set("JCODE_OPENAI_MODEL", "gpt-6.1-sol");
+    let provider = OpenAIProvider::new(credentials);
+    assert_eq!(provider.model(), "gpt-6.1-sol");
+    assert_eq!(runtime.block_on(provider.model_id()), "gpt-6.1-sol");
+}
+
+#[test]
+fn startup_hydrates_last_good_disk_catalog_before_selecting_default() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    let _model = EnvVarGuard::remove("JCODE_OPENAI_MODEL");
+    let credentials = CodexCredentials {
+        access_token: "startup-disk-named-frontier-test".into(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    };
+    let scope = OpenAIProvider::catalog_scope_for(&credentials);
+    let store = serde_json::json!({"scopes": {scope: {
+        "models": ["gpt-6.1-sol", "gpt-42.7-aurora"],
+        "context_limits": {},
+        // Deliberately stale. Last-good discovery must not regress to the
+        // bundled default while refresh is offline or still pending.
+        "observed_at_unix_secs": 1,
+    }}});
+    let path = jcode_base::storage::app_config_dir()
+        .unwrap()
+        .join("openai_model_catalog_cache.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_vec(&store).unwrap()).unwrap();
+    let provider = OpenAIProvider::new(credentials);
+    assert_eq!(provider.model(), "gpt-42.7-aurora");
+}

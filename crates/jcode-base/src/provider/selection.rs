@@ -53,7 +53,7 @@ impl MultiProvider {
     }
 
     pub(super) fn initial_provider_from_env() -> Option<ActiveProvider> {
-        let explicit = std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
+        let explicit = jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
             .ok()
             .is_some_and(|value| {
                 matches!(
@@ -65,7 +65,7 @@ impl MultiProvider {
             return None;
         }
 
-        std::env::var("JCODE_ACTIVE_PROVIDER")
+        jcode_env::var("JCODE_ACTIVE_PROVIDER")
             .ok()
             .and_then(|value| Self::parse_provider_hint(&value))
     }
@@ -133,7 +133,7 @@ impl MultiProvider {
         api_method: &str,
         provider_display: &str,
     ) -> DefaultModelSelection {
-        let api_method_kind = ModelRouteApiMethod::parse(api_method);
+        let api_method_kind = ModelRouteApiMethod::parse_for_provider(api_method, provider_display);
         let profile_id = match &api_method_kind {
             ModelRouteApiMethod::OpenAiCompatible {
                 profile_id: Some(profile_id),
@@ -157,6 +157,7 @@ impl MultiProvider {
             ModelRouteApiMethod::Bedrock => format!("bedrock:{}", bare_name),
             ModelRouteApiMethod::OpenAIApiKey => format!("openai-api:{}", bare_name),
             ModelRouteApiMethod::OpenAIOAuth => format!("openai-oauth:{}", bare_name),
+            ModelRouteApiMethod::Antigravity => format!("antigravity:{}", bare_name),
             _ if provider_display == "Antigravity" => format!("antigravity:{}", bare_name),
             ModelRouteApiMethod::OpenAiCompatible { .. } => bare_name.to_string(),
             ModelRouteApiMethod::OpenRouter if provider_display != "auto" => {
@@ -190,12 +191,7 @@ impl MultiProvider {
             ModelRouteApiMethod::Copilot => Some("copilot".to_string()),
             ModelRouteApiMethod::Cursor => Some("cursor".to_string()),
             ModelRouteApiMethod::Bedrock => Some("bedrock".to_string()),
-            ModelRouteApiMethod::AntigravityHttps => Some("antigravity".to_string()),
-            ModelRouteApiMethod::Other(method)
-                if method == "cli" && provider_display == "Antigravity" =>
-            {
-                Some("antigravity".to_string())
-            }
+            ModelRouteApiMethod::Antigravity => Some("antigravity".to_string()),
             ModelRouteApiMethod::OpenRouter => Some("openrouter".to_string()),
             ModelRouteApiMethod::OpenAiCompatible { .. } => profile_id.clone(),
             _ => profile_id.clone(),
@@ -507,7 +503,11 @@ impl MultiProvider {
             if jcode_provider_core::oauth_account_label(api_method).is_some() {
                 return format!("{api_method}:{model}");
             }
-            match ModelRouteApiMethod::parse(api_method) {
+            // Antigravity's official ACP transport persists the generic `acp`
+            // route method, so resolve it with the session's provider key.
+            // Otherwise a `gemini-*` model restores as a bare id and lands on
+            // the Gemini runtime instead of Antigravity.
+            match ModelRouteApiMethod::parse_for_provider(api_method, provider_key.unwrap_or("")) {
                 ModelRouteApiMethod::JcodeSubscription => return model.to_string(),
                 ModelRouteApiMethod::GrokBuild => {
                     return crate::provider::grok_build_model_spec(model);
@@ -523,7 +523,7 @@ impl MultiProvider {
                 ModelRouteApiMethod::Copilot => return format!("copilot:{model}"),
                 ModelRouteApiMethod::Cursor => return format!("cursor:{model}"),
                 ModelRouteApiMethod::Bedrock => return format!("bedrock:{model}"),
-                ModelRouteApiMethod::AntigravityHttps => return format!("antigravity:{model}"),
+                ModelRouteApiMethod::Antigravity => return format!("antigravity:{model}"),
                 ModelRouteApiMethod::OpenAiCompatible { profile_id: None }
                 | ModelRouteApiMethod::CodeAssistOAuth
                 | ModelRouteApiMethod::RemoteCatalog
@@ -960,6 +960,34 @@ mod tests {
         );
         assert_eq!(antigravity.model_spec, "antigravity:gemini-4-neon-low");
         assert_eq!(antigravity.provider_key.as_deref(), Some("antigravity"));
+    }
+
+    /// Regression for #2543: the official Antigravity ACP transport reports
+    /// `acp`, and `gemini-*` ids must keep the Antigravity runtime on picker
+    /// persistence and session restore instead of falling to Gemini.
+    #[test]
+    fn antigravity_acp_routes_keep_antigravity_identity() {
+        for method in ["acp", "cli", "https"] {
+            let selection = MultiProvider::default_model_selection_from_route(
+                "gemini-4-carbon",
+                method,
+                "Antigravity",
+            );
+            assert_eq!(selection.model_spec, "antigravity:gemini-4-carbon");
+            assert_eq!(selection.provider_key.as_deref(), Some("antigravity"));
+
+            for provider_key in [Some("antigravity"), Some("Antigravity")] {
+                assert_eq!(
+                    MultiProvider::model_switch_request_for_session_route(
+                        "gemini-4-carbon",
+                        provider_key,
+                        Some(method),
+                    ),
+                    "antigravity:gemini-4-carbon",
+                    "restore via {method} with {provider_key:?}"
+                );
+            }
+        }
     }
 
     #[test]

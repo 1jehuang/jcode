@@ -1,3 +1,7 @@
+#[path = "commands_git_status.rs"]
+mod git_status;
+use git_status::{build_git_status_message_for_dir, git_command_repo_dir};
+
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
@@ -36,7 +40,6 @@ use crate::bus::{Bus, BusEvent, GitStatusCompleted, ManualToolCompleted, ToolEve
 use crate::id;
 use crate::message::{ContentBlock, Message, Role};
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Instant;
 
 pub(super) const REVIEW_PREFERRED_MODEL: &str = "gpt-5.5";
@@ -49,7 +52,7 @@ const TODO_CONFIDENCE_SPIKE_CONTINUATION_MESSAGE: &str =
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TodoConfidenceSummary {
-    pub completion_average: Option<u8>,
+    pub completion_average: Option<crate::todo::ConfidenceState>,
     pub completion_confidence_needs_validation: bool,
     pub confidence_spike_detected: bool,
     pub needs_more_work: bool,
@@ -94,7 +97,7 @@ pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
 }
 
 fn is_incomplete_todo_poke(message: &str) -> bool {
-    let trimmed = message.trim();
+    let trimmed = crate::todo::unwrap_auto_poke_reminder(message);
     trimmed.starts_with("You have ")
         && trimmed
             .lines()
@@ -363,6 +366,7 @@ pub(super) fn create_transfer_session_from_parent(
     child.messages.clear();
     child.compaction = compaction.map(std::sync::Arc::new);
     child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.provider_key = parent.provider_key.clone();
@@ -437,7 +441,7 @@ pub(super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         .filter(|path| path.is_dir())
                         .or_else(|| std::env::current_dir().ok())
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let socket = std::env::var("JCODE_SOCKET").ok();
+                    let socket = jcode_env::var("JCODE_SOCKET").ok();
                     match super::spawn_in_new_terminal(
                         &exe,
                         &prepared.session_id,
@@ -1360,92 +1364,6 @@ fn handle_back_command(app: &mut App, trimmed: &str) -> bool {
     )));
     app.set_status_notice(format!("Back → {}", target_name));
     true
-}
-
-fn git_command_repo_dir(app: &App) -> Result<PathBuf, String> {
-    if let Some(path) = active_working_dir(app) {
-        if path.is_dir() {
-            return Ok(path);
-        }
-
-        return Err(format!(
-            "Unable to run /git: session working directory {} is not accessible from this jcode client.",
-            path.display()
-        ));
-    }
-
-    if app.is_remote {
-        return Err(
-            "Unable to run /git: the remote session does not have a working directory.".to_string(),
-        );
-    }
-
-    std::env::current_dir()
-        .map_err(|_| "Unable to determine a working directory for /git.".to_string())
-}
-
-fn run_git_command(repo_dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(repo_dir)
-        .output()
-        .map_err(|error| format!("Failed to run git {}: {}", args.join(" "), error))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let failure = if stderr.is_empty() {
-            format!(
-                "git {} exited with status {}",
-                args.join(" "),
-                output.status
-            )
-        } else {
-            stderr
-        };
-        return Err(failure);
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_string())
-}
-
-fn build_git_status_message_for_dir(repo_dir: PathBuf) -> Result<String, String> {
-    let repo_root =
-        run_git_command(&repo_dir, &["rev-parse", "--show-toplevel"]).map_err(|error| {
-            format!(
-                "No git repository found for {}: {}",
-                repo_dir.display(),
-                error
-            )
-        })?;
-    let status = run_git_command(&repo_dir, &["status", "--short", "--branch"])?;
-
-    let repo_root_path = std::path::Path::new(&repo_root);
-    let relative_dir = repo_dir
-        .strip_prefix(repo_root_path)
-        .ok()
-        .and_then(|path| {
-            if path.as_os_str().is_empty() {
-                None
-            } else {
-                Some(path.display().to_string())
-            }
-        })
-        .unwrap_or_else(|| ".".to_string());
-
-    let heading = if relative_dir == "." {
-        format!("/git in {}", repo_root)
-    } else {
-        format!("/git in {} ({})", repo_root, relative_dir)
-    };
-
-    let status_block = status
-        .lines()
-        .map(|line| format!("  {}", line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(format!("{heading}\n\n{status_block}"))
 }
 
 fn handle_git_command(app: &mut App, trimmed: &str) -> bool {
@@ -2653,17 +2571,21 @@ fn todo_confidence_weight(priority: &str) -> u32 {
     }
 }
 
-fn weighted_confidence_average(scores: impl IntoIterator<Item = (u8, u32)>) -> Option<u8> {
+fn weighted_confidence_average(
+    scores: impl IntoIterator<Item = (crate::todo::ConfidenceState, u32)>,
+) -> Option<crate::todo::ConfidenceState> {
     let mut weighted_sum = 0u32;
     let mut total_weight = 0u32;
-    for (score, weight) in scores {
-        weighted_sum += u32::from(score) * weight;
+    for (state, weight) in scores {
+        weighted_sum += u32::from(state.level()) * weight;
         total_weight += weight;
     }
     if total_weight == 0 {
         None
     } else {
-        Some(((weighted_sum + total_weight / 2) / total_weight) as u8)
+        Some(crate::todo::ConfidenceState::from_level(
+            ((weighted_sum + total_weight / 2) / total_weight) as u8,
+        ))
     }
 }
 
@@ -2683,7 +2605,7 @@ pub(super) fn todo_confidence_summary(todos: &[crate::todo::TodoItem]) -> TodoCo
     let completion_average = weighted_confidence_average(
         completion_states
             .iter()
-            .map(|(_, state, weight)| (state.legacy_score(), *weight)),
+            .map(|(_, state, weight)| (*state, *weight)),
     );
     let missing_completion_confidence = completed
         .iter()
@@ -3045,8 +2967,8 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         }
     };
 
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
+    let editor = jcode_env::var("VISUAL")
+        .or_else(|_| jcode_env::var("EDITOR"))
         .unwrap_or_else(|_| "nano".to_string());
     let mut parts = editor.split_whitespace();
     let Some(bin) = parts.next() else {
@@ -3056,7 +2978,7 @@ pub(super) fn handle_swarm_prompt_command(app: &mut App, trimmed: &str) -> bool 
         return true;
     };
     let extra: Vec<&str> = parts.collect();
-    let mut command = std::process::Command::new(bin);
+    let mut command = jcode_env::command(bin);
     command.args(&extra).arg(&path);
     match run_interactive_editor(&mut command) {
         Ok(status) if status.success() => {
@@ -3285,7 +3207,7 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
              Modes:\n\
              • off - never show thinking text\n\
              • full - keep every thinking trace in the transcript\n\
-             • current - show only the live thinking, then collapse it once a tool runs or the answer commits\n\n\
+             • current - show only the current turn's thinking (anchored in place while reading, cleared on the next prompt and omitted on reload)\n\n\
              Use /thinking-display <off|full|current> to change it. To change how hard the model thinks, use /effort.",
             current.label()
         )));
@@ -3300,7 +3222,9 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     app.set_status_notice(format!("Thinking display: {}", mode.label()));
-    match crate::config::Config::set_reasoning_display(mode) {
+    let save_result = crate::config::Config::set_reasoning_display(mode);
+    app.apply_reasoning_display_mode_immediately(mode);
+    match save_result {
         Ok(()) => app.push_display_message(DisplayMessage::system(format!(
             "Saved thinking display: {}. Applied to this session immediately.",
             mode.label()
@@ -3534,7 +3458,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
                 return true;
             }
 
-            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
+            let editor = jcode_env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
             // $EDITOR may contain arguments (e.g. "zed --wait" or "code -w"), so
             // split on whitespace and use the first token as the binary, passing
             // the rest as leading args before the file path. Report spawn errors
@@ -3543,7 +3467,7 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
             match parts.next() {
                 Some(bin) => {
                     let extra: Vec<&str> = parts.collect();
-                    let mut command = std::process::Command::new(bin);
+                    let mut command = jcode_env::command(bin);
                     command.args(&extra).arg(&path);
                     match run_interactive_editor(&mut command) {
                         Ok(status) if status.success() => {

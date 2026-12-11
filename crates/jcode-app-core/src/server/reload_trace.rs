@@ -155,7 +155,7 @@ mod tests {
     fn record_value_appends_jsonl_trace_event() -> anyhow::Result<()> {
         let _guard = crate::storage::lock_test_env();
         let temp_home = tempfile::TempDir::new()?;
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
 
         record_value(
@@ -189,7 +189,7 @@ mod tests {
     fn record_value_stops_appending_past_size_cap() -> anyhow::Result<()> {
         let _guard = crate::storage::lock_test_env();
         let temp_home = tempfile::TempDir::new()?;
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
 
         let reload_id = "reload-cap-test";

@@ -214,15 +214,19 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 
 fn rust_client_source() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    ["client.rs", "structured.rs"]
-        .into_iter()
-        .map(|file| {
-            std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| {
-                panic!("the Rust SDK source {file} must be readable: {error}")
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    [
+        "client.rs",
+        "client/session_tools.rs",
+        "client/global_session_workers.rs",
+        "structured.rs",
+    ]
+    .into_iter()
+    .map(|file| {
+        std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("the Rust SDK source {file} must be readable: {error}"))
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn ts_client_source() -> Option<String> {

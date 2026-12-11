@@ -481,7 +481,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
 }
 
 pub(super) fn openrouter_api_key() -> Option<String> {
-    std::env::var("OPENROUTER_API_KEY")
+    jcode_env::var("OPENROUTER_API_KEY")
         .ok()
         .or_else(|| {
             let config_path = crate::storage::app_config_dir()
@@ -495,88 +495,6 @@ pub(super) fn openrouter_api_key() -> Option<String> {
                 .map(|k| k.trim().to_string())
         })
         .filter(|k| !k.is_empty())
-}
-
-/// Antigravity per-model quota report. The backend's `fetchAvailableModels`
-/// response carries `quotaInfo.remainingFraction` + `resetTime` per model,
-/// which is the only usage signal Antigravity exposes.
-pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
-    if !auth::antigravity::has_cached_auth() {
-        return None;
-    }
-
-    let client = crate::provider::shared_http_client();
-    let snapshot = match crate::provider::antigravity::fetch_catalog_snapshot(&client).await {
-        Ok(snapshot) if !snapshot.models.is_empty() => {
-            crate::provider::antigravity::persist_catalog(&snapshot);
-            snapshot
-        }
-        Ok(_) => {
-            return Some(ProviderUsage {
-                provider_name: "Antigravity".to_string(),
-                error: Some("Antigravity model catalog returned no models".to_string()),
-                ..Default::default()
-            });
-        }
-        Err(e) => {
-            return Some(ProviderUsage {
-                provider_name: "Antigravity".to_string(),
-                error: Some(format!("Failed to fetch model quotas: {}", e)),
-                ..Default::default()
-            });
-        }
-    };
-
-    let mut limits = Vec::new();
-    let mut extra_info = Vec::new();
-
-    if let Ok(tokens) = auth::antigravity::load_tokens()
-        && let Some(email) = tokens.email.as_deref()
-    {
-        extra_info.push(("Account".to_string(), mask_email(email)));
-    }
-
-    let mut seen_names = std::collections::HashSet::new();
-    for model in &snapshot.models {
-        let Some(remaining_milli) = model.remaining_fraction_milli else {
-            continue;
-        };
-        // Skip internal/non-chat ids (tab completion, command models) that
-        // jcode never exposes for switching.
-        if model.id.starts_with("chat_") || model.id.starts_with("tab_") {
-            continue;
-        }
-        let name = model
-            .display_name
-            .clone()
-            .unwrap_or_else(|| model.id.clone());
-        // The backend lists alias ids with identical display names; report
-        // each visible model once.
-        if !seen_names.insert(name.clone()) {
-            continue;
-        }
-        let used_percent = ((1000u16.saturating_sub(remaining_milli)) as f32) / 10.0;
-        limits.push(UsageLimit {
-            name,
-            usage_percent: used_percent,
-            resets_at: model.reset_time.clone(),
-        });
-    }
-
-    if limits.is_empty() && extra_info.is_empty() {
-        return None;
-    }
-
-    Some(ProviderUsage {
-        provider_name: "Antigravity".to_string(),
-        limits,
-        extra_info,
-        hard_limit_reached: false,
-        openai_reset_credits: None,
-        anthropic_limit_reset: None,
-        error: None,
-        last_used_unix_secs: None,
-    })
 }
 
 /// Gemini API key validity report. Google does not expose per-key spend or

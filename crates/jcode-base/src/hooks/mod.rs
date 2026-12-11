@@ -175,7 +175,7 @@ pub fn hook_configured(event: &str) -> bool {
 
 /// True when running inside a hook process (recursion guard).
 fn hooks_suppressed() -> bool {
-    std::env::var_os("JCODE_HOOKS_DISABLED").is_some()
+    jcode_env::var_os("JCODE_HOOKS_DISABLED").is_some()
 }
 
 /// A relative program path in a project command is resolved against the
@@ -196,7 +196,7 @@ fn resolve_program(program: &str, event: &HookEvent) -> PathBuf {
 
 fn expand_home(program: &str) -> PathBuf {
     if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = jcode_env::home_dir()
     {
         return home.join(rest);
     }
@@ -346,7 +346,7 @@ fn build_hook_process(
     let (program, args) = parts
         .split_first()
         .expect("parse_hook_command guarantees at least one part");
-    let mut cmd = std::process::Command::new(resolve_program(program, event));
+    let mut cmd = jcode_env::command(resolve_program(program, event));
     cmd.args(args);
     if let Some(cwd) = event.cwd.as_deref().filter(|cwd| !cwd.is_empty())
         && std::path::Path::new(cwd).is_dir()

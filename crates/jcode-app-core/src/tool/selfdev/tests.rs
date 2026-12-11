@@ -9,13 +9,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
-        let original = std::env::var_os(key);
+        let original = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, original }
     }
 
     fn remove(key: &'static str) -> Self {
-        let original = std::env::var_os(key);
+        let original = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, original }
     }
@@ -145,56 +145,6 @@ fn terminal_request_history_is_archived_without_touching_active_requests() {
         .join("archive");
     assert!(archive.join("terminal-0.json").exists());
     assert!(archive.join("terminal-1.json").exists());
-}
-
-#[test]
-fn optimized_test_shell_command_routes_compile_subcommands_only() {
-    let shell = SelfDevTool::optimized_test_shell_command(
-        "cargo test -p jcode-base && cargo fmt --all -- --check",
-    );
-
-    assert!(shell.contains("test|check|build|clippy|bench"));
-    assert!(shell.contains("JCODE_DEV_CARGO_SCRIPT"));
-    assert!(shell.contains("JCODE_IN_DEV_CARGO=1"));
-    assert!(shell.contains("*) command cargo \"$@\" ;;"));
-    assert!(shell.ends_with("cargo test -p jcode-base && cargo fmt --all -- --check"));
-}
-
-#[cfg(unix)]
-#[test]
-fn optimized_test_shell_command_executes_raw_cargo_test_through_wrapper() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().expect("temp command wrapper");
-    let wrapper = temp.path().join("dev_cargo.sh");
-    let capture = temp.path().join("args.txt");
-    std::fs::write(
-        &wrapper,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$JCODE_TEST_CAPTURE\"\n",
-    )
-    .expect("write wrapper");
-    let mut permissions = std::fs::metadata(&wrapper)
-        .expect("wrapper metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&wrapper, permissions).expect("make wrapper executable");
-
-    let status = std::process::Command::new("bash")
-        .args([
-            "-lc",
-            &SelfDevTool::optimized_test_shell_command("cargo test -p demo --lib"),
-        ])
-        .env("JCODE_DEV_CARGO_SCRIPT", &wrapper)
-        .env("JCODE_TEST_CAPTURE", &capture)
-        .env_remove("JCODE_IN_DEV_CARGO")
-        .status()
-        .expect("run optimized shell command");
-
-    assert!(status.success());
-    assert_eq!(
-        std::fs::read_to_string(capture).expect("captured args"),
-        "test -p demo --lib\n"
-    );
 }
 
 async fn wait_for_task_completion(task_id: &str) -> background::TaskStatusFile {
@@ -365,21 +315,23 @@ mod reload_timeout;
 
 #[test]
 fn schema_only_advertises_core_selfdev_fields() {
-    // The full (self-dev) schema exposes the build/test/reload surface.
-    let schema = SelfDevTool::schema_for(true);
+    // Standard self-dev schema exposes fast build/reload/UI-diff surface without
+    // redundant on-ramp/test/socket actions or maintainer-only release fields.
+    let schema = SelfDevTool::schema_for_mode(true, false);
     let props = schema["properties"]
         .as_object()
         .expect("selfdev schema should have properties");
 
     assert!(props.contains_key("action"));
-    assert!(props.contains_key("prompt"));
     assert!(props.contains_key("context"));
     assert!(props.contains_key("reason"));
-    assert!(props.contains_key("release_notes"));
     assert!(props.contains_key("target"));
-    assert!(props.contains_key("command"));
     assert!(props.contains_key("request_id"));
     assert!(props.contains_key("task_id"));
+    assert!(!props.contains_key("prompt"));
+    assert!(!props.contains_key("command"));
+    assert!(!props.contains_key("release_notes"));
+    assert!(!props.contains_key("attach_to_discord"));
     assert!(!props.contains_key("notify"));
     assert!(!props.contains_key("wake"));
 
@@ -390,20 +342,46 @@ fn schema_only_advertises_core_selfdev_fields() {
         .filter_map(|v| v.as_str())
         .collect();
     for expected in [
-        "enter",
-        "setup",
-        "build",
         "build-reload",
-        "test",
+        "build",
         "cancel-build",
         "reload",
+        "reload-bridge",
         "status",
-        "find-config",
-        "socket-info",
-        "socket-help",
+        "screenshot",
+        "before-after",
     ] {
         assert!(actions.contains(&expected), "missing action {expected}");
     }
+    for removed in [
+        "enter",
+        "setup",
+        "find-config",
+        "test",
+        "socket-info",
+        "socket-help",
+        "logs",
+    ] {
+        assert!(
+            !actions.contains(&removed),
+            "standard selfdev schema should not expose {removed}"
+        );
+    }
+
+    // Maintainer mode adds release_notes, attach_to_discord, and logs.
+    let maintainer_schema = SelfDevTool::schema_for_mode(true, true);
+    let maintainer_props = maintainer_schema["properties"]
+        .as_object()
+        .expect("maintainer schema should have properties");
+    assert!(maintainer_props.contains_key("release_notes"));
+    assert!(maintainer_props.contains_key("attach_to_discord"));
+    let maintainer_actions: Vec<&str> = maintainer_schema["properties"]["action"]["enum"]
+        .as_array()
+        .expect("maintainer action enum")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(maintainer_actions.contains(&"logs"));
 }
 
 #[test]
@@ -452,39 +430,6 @@ fn non_selfdev_schema_only_exposes_onramp_actions() {
             "on-ramp schema should not expose {hidden}"
         );
     }
-}
-
-#[tokio::test]
-async fn test_action_queues_command_in_test_mode() {
-    let _storage_guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
-    let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
-    let repo = create_repo_fixture();
-
-    let tool = SelfDevTool::new();
-    let ctx = create_test_context(
-        "session-selfdev-test-action",
-        Some(repo.path().to_path_buf()),
-    );
-    let output = tool
-        .execute(
-            json!({
-                "action": "test",
-                "command": "cargo test -p jcode selfdev_build_command",
-                "reason": "verify selfdev test queue"
-            }),
-            ctx,
-        )
-        .await
-        .expect("selfdev test should queue");
-
-    assert!(output.output.contains("Self-dev test queued"));
-    assert!(
-        output
-            .output
-            .contains("cargo test -p jcode selfdev_build_command")
-    );
 }
 
 #[tokio::test]
@@ -659,7 +604,7 @@ async fn reload_in_non_selfdev_session_is_upgrade_in_place() {
 }
 
 #[tokio::test]
-async fn socket_actions_require_selfdev_session() {
+async fn selfdev_only_actions_require_selfdev_session() {
     let _storage_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
     let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
@@ -668,12 +613,12 @@ async fn socket_actions_require_selfdev_session() {
     session.save().expect("save session");
 
     let tool = SelfDevTool::new();
-    for action in ["socket-info", "socket-help"] {
+    for action in ["logs", "screenshot", "before-after", "build-reload"] {
         let ctx = create_test_context(&session.id, session.working_dir.clone().map(Into::into));
         let output = tool
             .execute(json!({"action": action}), ctx)
             .await
-            .expect("socket action should return guidance instead of failing");
+            .expect("selfdev-only action should return guidance instead of failing");
         assert!(
             output
                 .output
@@ -739,7 +684,7 @@ async fn setup_reports_dependency_checks() {
 }
 
 #[tokio::test]
-async fn build_requires_reason() {
+async fn build_allows_omitted_reason_and_release_notes_for_fast_hot_reload() {
     let _storage_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
     let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
@@ -748,36 +693,30 @@ async fn build_requires_reason() {
 
     let tool = SelfDevTool::new();
     let ctx = create_test_context("build-session", Some(repo.path().to_path_buf()));
-    let err = tool
+    let output = tool
         .execute(json!({"action": "build"}), ctx)
         .await
-        .expect_err("build without reason should fail");
+        .expect("build without reason or release_notes should queue immediately");
 
-    assert!(err.to_string().contains("requires a non-empty `reason`"));
-}
-
-#[tokio::test]
-async fn build_actions_reject_missing_or_blank_notes_before_creating_queue() {
-    let _storage_guard = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", home.path());
-    let _test_guard = EnvVarGuard::set("JCODE_TEST_SESSION", "1");
-    let repo = create_repo_fixture();
-    let mut session = session::Session::create(None, None);
-    session.is_canary = true;
-    session.save().unwrap();
-    for action in ["build", "build-reload"] {
-        for notes in [None, Some(""), Some(" \t\n")] {
-            let mut input = json!({"action": action, "reason": "private reason"});
-            if let Some(notes) = notes {
-                input["release_notes"] = json!(notes);
-            }
-            let ctx = create_test_context(&session.id, Some(repo.path().to_owned()));
-            let error = SelfDevTool::new().execute(input, ctx).await.unwrap_err();
-            assert!(error.to_string().contains("nonblank `release_notes`"));
-            assert!(!home.path().join("selfdev-build-requests").exists());
-        }
-    }
+    assert!(output.output.contains("Self-dev build queued"));
+    let request_id = output
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta["request_id"].as_str())
+        .expect("request_id");
+    let request = BuildRequest::load(request_id)
+        .expect("load request")
+        .expect("request exists");
+    assert_eq!(request.reason, "selfdev build");
+    assert_eq!(request.release_notes, None);
+    let task_id = output
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta["task_id"].as_str())
+        .expect("task_id");
+    let _ = background::global()
+        .wait(task_id, std::time::Duration::from_secs(5), false)
+        .await;
 }
 
 #[tokio::test]
