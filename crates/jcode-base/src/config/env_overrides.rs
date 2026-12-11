@@ -867,6 +867,11 @@ impl Config {
                 self.provider.anthropic_reasoning_effort = Some(trimmed);
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_MODEL_CATALOG_REFRESH_INTERVAL_MINUTES")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.provider.model_catalog_refresh_interval_minutes = parsed;
+        }
         if let Ok(v) = jcode_env::var("JCODE_OPENAI_TRANSPORT") {
             let trimmed = v.trim().to_string();
             if !trimmed.is_empty() {

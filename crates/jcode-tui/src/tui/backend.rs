@@ -225,7 +225,7 @@ pub(crate) fn soft_interrupt_client_id(request_id: u64) -> String {
 }
 
 /// Usage poll period for a window the user is looking at.
-const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(30);
+const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(120);
 /// Usage poll period for an unfocused window. The quota display there is not
 /// being read, and focusing the window polls on the next tick. With 34 parked
 /// clients the 30s poll alone sent the shared server a request every second.

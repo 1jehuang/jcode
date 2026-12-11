@@ -546,6 +546,8 @@ openai_reasoning_effort = "low"
 # xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
 # Defaults to low when unset.
 anthropic_reasoning_effort = "low"
+# Periodic live model catalog refresh interval in minutes (0 disables). Default: 240 (4h).
+# model_catalog_refresh_interval_minutes = 240
 # OpenAI transport mode (auto|websocket|https)
 # openai_transport = "auto"
 # OpenAI service tier override (priority|ultrafast|flex|off)

@@ -6,8 +6,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+fn configured_refresh_interval() -> Option<Duration> {
+    let mins = crate::config::config()
+        .provider
+        .model_catalog_refresh_interval_minutes;
+    if mins == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(mins.saturating_mul(60)))
+    }
+}
 
 // Pointer identity keeps separate accounts/endpoints independent while repeated
 // attaches to the same runtime cannot create duplicate polling loops.
@@ -41,15 +52,31 @@ pub(super) fn ensure_periodic_refresh(provider: &Arc<dyn Provider>) -> bool {
 }
 
 async fn refresh_periodically(provider: Weak<dyn Provider>) {
+    refresh_periodically_with_interval(
+        provider,
+        configured_refresh_interval().unwrap_or(DEFAULT_REFRESH_INTERVAL),
+        configured_refresh_interval().is_some(),
+    )
+    .await;
+}
+
+async fn refresh_periodically_with_interval(
+    provider: Weak<dyn Provider>,
+    interval: Duration,
+    enabled: bool,
+) {
+    if !enabled || interval.is_zero() {
+        return;
+    }
     // Attach-time prefetch handles the initial load. Do not immediately issue
     // another full fanout or turn missed ticks after suspend into a request burst.
-    let mut ticks = tokio::time::interval_at(
-        tokio::time::Instant::now() + REFRESH_INTERVAL,
-        REFRESH_INTERVAL,
-    );
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticks.tick().await;
+        if configured_refresh_interval().is_none() {
+            continue;
+        }
         let Some(provider) = provider.upgrade() else {
             break;
         };
@@ -126,8 +153,9 @@ mod tests {
         assert!(!ensure_periodic_refresh(&provider));
         tokio::task::yield_now().await;
         assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+        let interval = configured_refresh_interval().unwrap_or(DEFAULT_REFRESH_INTERVAL);
         for expected in 1..=2 {
-            tokio::time::advance(REFRESH_INTERVAL).await;
+            tokio::time::advance(interval).await;
             tokio::task::yield_now().await;
             assert_eq!(probe.calls.load(Ordering::SeqCst), expected);
         }
@@ -137,7 +165,7 @@ mod tests {
         drop(provider);
         drop(probe);
         assert_eq!(weak.strong_count(), 0);
-        tokio::time::advance(REFRESH_INTERVAL).await;
+        tokio::time::advance(interval).await;
         tokio::task::yield_now().await;
     }
 
@@ -148,14 +176,15 @@ mod tests {
             hangs: true,
         });
         let provider: Arc<dyn Provider> = probe.clone();
+        let interval = configured_refresh_interval().unwrap_or(DEFAULT_REFRESH_INTERVAL);
         let task = tokio::spawn(refresh_periodically(Arc::downgrade(&provider)));
         tokio::task::yield_now().await;
-        tokio::time::advance(REFRESH_INTERVAL).await;
+        tokio::time::advance(interval).await;
         tokio::task::yield_now().await;
         assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
         tokio::time::advance(REFRESH_TIMEOUT).await;
         tokio::task::yield_now().await;
-        tokio::time::advance(REFRESH_INTERVAL).await;
+        tokio::time::advance(interval).await;
         tokio::task::yield_now().await;
         assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
         task.abort();

@@ -141,6 +141,10 @@ fn drain_at(
         if deliver(payload) {
             std::fs::remove_file(path)?;
             sync_directory(dir)?;
+        } else {
+            // Stop draining remaining queued files on first endpoint failure so an
+            // outage (e.g. HTTP 503) does not hammer the endpoint once per backlog item.
+            break;
         }
     }
     Ok(())
@@ -182,24 +186,46 @@ pub(super) fn wake() {
         std::thread::Builder::new()
             .name("jcode-usage-outbox".into())
             .spawn(move || {
+                let mut consecutive_failures: u32 = 0;
                 loop {
                     if !is_enabled() {
                         // Opt-out intentionally deletes unsent telemetry rather
                         // than retaining it for a future opt-in.
                         clear_pending();
+                        consecutive_failures = 0;
                     }
+                    let mut failed_this_pass = false;
                     if is_enabled()
                         && let Ok(dir) = directory()
                         && let Err(error) = drain(&dir, |payload| {
-                            is_enabled() && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
+                            let ok = is_enabled()
+                                && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT);
+                            if !ok {
+                                failed_this_pass = true;
+                            }
+                            ok
                         })
                     {
+                        failed_this_pass = true;
                         logging::warn(&format!("usage telemetry outbox replay failed: {error}"));
                     }
+                    let wait = if failed_this_pass {
+                        consecutive_failures = consecutive_failures.saturating_add(1).min(6);
+                        // Exponential backoff on endpoint outage: 60s -> 120s -> 240s -> ... -> 1800s.
+                        Duration::from_secs((60u64 << (consecutive_failures - 1)).min(1800))
+                    } else {
+                        consecutive_failures = 0;
+                        Duration::from_secs(60)
+                    };
                     // A bounded notification channel cannot lose events: events are
                     // already on disk, and a periodic scan also covers process restarts.
-                    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
-                        receiver.recv_timeout(Duration::from_secs(30))
+                    // When backing off after an outage, ignore immediate wake signals until
+                    // the backoff window expires.
+                    if failed_this_pass {
+                        std::thread::sleep(wait);
+                        while receiver.try_recv().is_ok() {}
+                    } else if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                        receiver.recv_timeout(wait)
                     {
                         break;
                     }
@@ -497,5 +523,24 @@ mod tests {
         event["event_id"] = Value::String("../escape".into());
         assert!(persist(dir.path(), &event).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn drain_stops_on_first_delivery_failure_to_avoid_outage_storms() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..3 {
+            let p = payload();
+            persist(dir.path(), &p).unwrap();
+        }
+        let mut attempts = 0usize;
+        drain(dir.path(), |_| {
+            attempts += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(
+            attempts, 1,
+            "drain must fail fast after the first delivery failure"
+        );
     }
 }
