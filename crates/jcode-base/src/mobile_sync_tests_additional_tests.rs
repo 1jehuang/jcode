@@ -87,6 +87,8 @@ async fn upload_failure_does_not_retain_private_server_response() {
         model: None,
         created_at: String::new(),
         updated_at: String::new(),
+        transcript_bytes: None,
+        edit_stats: None,
         messages: &[],
     };
     let error = upload(&reqwest::Client::new(), &base, secret, "test", &body)
