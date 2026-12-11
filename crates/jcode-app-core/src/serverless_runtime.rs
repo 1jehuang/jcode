@@ -1,0 +1,1080 @@
+//! Wires `jcode_serverless::gateway::ServerlessGateway` to the real `Agent`
+//! loop and reverse-connected `remote_exec` workers.
+//!
+//! A local machine behind NAT connects outbound to
+//! `POST /v1/sessions/<id>/worker` (`Upgrade: jcode-exec-worker`), and turns
+//! sent to `POST /v1/sessions/<id>/turn` run the full `Agent` + `Registry`
+//! loop, routing workspace tools (`bash`, `read`, `write`, `edit`,
+//! `apply_patch`, `agentgrep`) back over that reverse connection.
+
+use crate::agent::Agent;
+use crate::provider::Provider;
+use crate::session::Session;
+use crate::tool::{Registry, remote_exec};
+use anyhow::Result;
+use jcode_serverless::auth_proxy::TenantGrantSigner;
+use jcode_serverless::gateway::{
+    GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, WorkerAttachHandler,
+};
+use jcode_serverless::{TenantContext, TenantId};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[path = "serverless_runtime/conversation.rs"]
+mod conversation;
+#[path = "serverless_runtime/exact_route.rs"]
+mod exact_route;
+#[path = "serverless_runtime/native_transport.rs"]
+mod native_transport;
+#[path = "serverless_runtime/routing.rs"]
+mod routing;
+#[path = "serverless_runtime/turn_usage.rs"]
+mod turn_usage;
+
+/// Missing optional configuration is normal, invalid Unicode is a configuration error.
+fn optional_env(key: &str) -> Option<String> {
+    match jcode_env::var(key) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::warn(&format!(
+                "Invalid serverless configuration {key}: value is not Unicode"
+            ));
+            None
+        }
+    }
+}
+
+/// Factory that constructs the `Provider` for a given tenant and provider name.
+pub type ProviderFactory =
+    Arc<dyn Fn(&TenantContext, &str) -> Result<Arc<dyn Provider>> + Send + Sync>;
+
+/// Namespace a session ID by tenant so two tenants using the same session ID
+/// never collide in the shared runtime's worker pool.
+pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
+    format!("{}::{}", tenant_id.as_key(), session_id)
+}
+
+/// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
+/// (or `JCODE_API_BASE` if configured) and returns their canonical `TenantId`.
+/// Any valid Jcode account (including free tier) is accepted; inference uses
+/// the user's own BYOK credentials imported into `jcode-auth-proxy`.
+pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
+    account_verifier_with_storage(None)
+}
+
+fn account_verifier_with_storage(
+    storage_root: Option<PathBuf>,
+) -> jcode_serverless::gateway::AccountVerifier {
+    let client = reqwest::Client::new();
+    let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
+    Arc::new(move |account_token| {
+        let client = client.clone();
+        let api_base = api_base.clone();
+        let storage_root = storage_root.clone();
+        Box::pin(async move {
+            let me = crate::subscription_api::fetch_subscription_me_with(
+                &client,
+                &api_base,
+                &account_token,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
+            let tenant = TenantId::remote(me.account_id)?;
+            if let Some(root) = storage_root {
+                let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
+                let limit = me.serverless.map(|allowance| allowance.limit_seconds);
+                tokio::task::spawn_blocking(move || {
+                    jcode_serverless::gateway::set_verified_account(
+                        &store,
+                        limit,
+                        &me.tier,
+                        me.status.eq_ignore_ascii_case("active"),
+                        me.account_created_at_unix_s,
+                    )
+                })
+                .await??;
+            }
+            Ok(tenant)
+        })
+    })
+}
+
+/// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
+pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "debug_socket"];
+
+/// Build a `Registry` safe for multi-tenant serverless execution (strips host-privileged
+/// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
+pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
+    let registry = Registry::new(provider).await;
+    for tool in SERVERLESS_BLOCKED_TOOLS {
+        registry.unregister(tool).await;
+    }
+    registry
+        .register(
+            "env".to_string(),
+            Arc::new(crate::tool::env::EnvTool::new()),
+        )
+        .await;
+    registry
+}
+
+/// Per-tenant BYOK provider that resolves the caller's own credential from the
+/// out-of-process `jcode-auth-proxy` on each turn and calls the upstream model
+/// API directly. The shared runtime holds ZERO static provider credentials.
+struct ByokTenantProvider {
+    proxy_endpoint: String,
+    grant: String,
+    provider_name: String,
+    client: reqwest::Client,
+    native_endpoint: Option<String>,
+    routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
+    exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
+    reasoning_effort: std::sync::RwLock<Option<String>>,
+    allow_account_failover: std::sync::atomic::AtomicBool,
+    /// Account key of the vault route that served the latest request.
+    served_account: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// Only account-specific quota/auth failures can benefit from rotating the
+/// same provider. Context-size and transport errors cannot.
+fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    if native_transport::is_transport_error(error) {
+        return false;
+    }
+    jcode_provider_core::classify_failover_error_message(&format!("{error:#}"))
+        .should_mark_provider_unavailable()
+}
+
+fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
+    // Match the local account router's five-minute runtime cooldown unless
+    // the provider supplied a more precise reset hint.
+    jcode_provider_core::retry_after::retry_after_from_error(error)
+        .unwrap_or(std::time::Duration::from_secs(5 * 60))
+}
+
+fn require_supported_byok_provider(provider: &str) -> Result<()> {
+    anyhow::ensure!(
+        matches!(provider, "anthropic" | "openai"),
+        "unsupported serverless BYOK provider `{provider}`"
+    );
+    Ok(())
+}
+
+/// Request-local vault snapshot. No refresh token is ever exposed to the
+/// shared runtime; OAuth lifecycle and rotation remain in AuthProxy.
+struct TenantCredential {
+    secret: String,
+    oauth: bool,
+    account_id: Option<String>,
+    slot: String,
+    routing_revision: Option<u64>,
+}
+
+/// The manifest's stable identity is authoritative, including old OAuth
+/// imports that predate expiry/id-token metadata in the vault.
+fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
+    if account_key == format!("{provider}-api") {
+        return Ok(false);
+    }
+    let prefix = if provider == "anthropic" {
+        "claude"
+    } else {
+        "openai"
+    };
+    anyhow::ensure!(
+        account_key == prefix || account_key.starts_with(&format!("{prefix}:")),
+        "unsupported credential identity in vault routing manifest"
+    );
+    Ok(true)
+}
+
+fn initial_auth_rejection(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}").to_ascii_lowercase();
+    // Inspect the native transport's HTTP status prefix, not arbitrary error
+    // bodies (a model/request error may itself quote the number 401).
+    [
+        "openai api error 401 ",
+        "openai api error 401:",
+        "anthropic api error (401 ",
+        "anthropic api error (401)",
+    ]
+    .iter()
+    .any(|prefix| message.contains(prefix))
+}
+
+#[derive(serde::Deserialize)]
+struct RoutingSnapshot {
+    routing: Option<jcode_provider_core::VaultRoutingManifest>,
+    routing_revision: u64,
+}
+
+#[derive(Debug)]
+struct RoutingRevisionChanged;
+
+impl std::fmt::Display for RoutingRevisionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthProxy routing revision changed, retry the turn with a fresh snapshot")
+    }
+}
+
+impl std::error::Error for RoutingRevisionChanged {}
+
+impl ByokTenantProvider {
+    fn note_served(&self, account_key: &str) {
+        *self
+            .served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
+    }
+
+    fn record_success(
+        &self,
+        route: &jcode_provider_core::VaultAccountRoute,
+        started: u64,
+    ) -> Result<()> {
+        self.note_served(&route.account_key);
+        let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
+        state.mark_success(route, started);
+        state.persist()
+    }
+
+    fn record_failure(
+        &self,
+        route: &jcode_provider_core::VaultAccountRoute,
+        until: u64,
+        observed: u64,
+    ) -> Result<()> {
+        let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
+        state.mark_unavailable(route, until, observed);
+        state.persist()
+    }
+
+    async fn fetch_routing(&self) -> Result<Option<RoutingSnapshot>> {
+        let response = self
+            .client
+            .get(format!(
+                "{}/v1/vault/routing",
+                self.proxy_endpoint.trim_end_matches('/')
+            ))
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("auth proxy routing unavailable"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None); // Legacy proxy: primary only, never guess slots.
+        }
+        if !response.status().is_success() {
+            anyhow::bail!("auth proxy routing unavailable ({})", response.status());
+        }
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
+    }
+
+    #[cfg(test)]
+    async fn fetch_secret_slot(
+        &self,
+        slot: &str,
+        revision: Option<u64>,
+    ) -> Result<TenantCredential> {
+        self.fetch_secret_slot_with(slot, revision, None, None)
+            .await
+    }
+
+    async fn fetch_secret_slot_with(
+        &self,
+        slot: &str,
+        revision: Option<u64>,
+        oauth_hint: Option<bool>,
+        rejected_secret: Option<&str>,
+    ) -> Result<TenantCredential> {
+        let url = format!(
+            "{}/v1/vault/credential{}",
+            self.proxy_endpoint.trim_end_matches('/'),
+            if rejected_secret.is_some() {
+                "/refresh"
+            } else {
+                ""
+            },
+        );
+        let request = if let Some(rejected_secret) = rejected_secret {
+            self.client
+                .post(&url)
+                .json(&serde_json::json!({"rejected_secret": rejected_secret}))
+        } else {
+            self.client.get(&url)
+        };
+        let resp = request
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+        }
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy credential response"))?;
+        if revision.is_some_and(|revision| val["routing_revision"].as_u64() != Some(revision)) {
+            return Err(RoutingRevisionChanged.into());
+        }
+        let secret = val["secret"]
+            .as_str()
+            .filter(|secret| !secret.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("malformed AuthProxy credential response"))?
+            .to_owned();
+        let jwt_account = (self.provider_name == "openai")
+            .then(|| crate::auth::codex::extract_account_id(&secret))
+            .flatten();
+        let oauth = oauth_hint.unwrap_or_else(|| {
+            secret.starts_with("sk-ant-oat")
+                || val["expires_at_unix_ms"].as_i64().is_some()
+                || val["id_token"].as_str().is_some()
+                || jwt_account.is_some()
+        });
+        anyhow::ensure!(
+            self.provider_name != "openai"
+                || oauth_hint.is_some()
+                || oauth
+                || secret.starts_with("sk-"),
+            "OpenAI credential authentication type requires vault routing metadata"
+        );
+        Ok(TenantCredential {
+            secret,
+            oauth,
+            account_id: val["account_id"]
+                .as_str()
+                .map(str::to_owned)
+                .or(jwt_account),
+            slot: slot.to_owned(),
+            routing_revision: revision,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ByokTenantProvider {
+    async fn complete(
+        &self,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        require_supported_byok_provider(&self.provider_name)?;
+        let exact = self
+            .exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let model = exact
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| self.model());
+        let snapshot = self.fetch_routing().await?;
+        let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
+        let manifest = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.routing.as_ref());
+        let automatic_source = if self
+            .allow_account_failover
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            exact
+                .as_ref()
+                .map(|exact| {
+                    let manifest = manifest.ok_or_else(|| {
+                        anyhow::anyhow!("automatic routes require a fresh vault routing manifest")
+                    })?;
+                    exact
+                        .account_with_health(&self.provider_name, manifest, false)
+                        .cloned()
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let automatic_candidates = automatic_source.as_ref().and_then(|source| {
+            manifest.and_then(|manifest| {
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .candidates_for_source(
+                        manifest,
+                        &self.provider_name,
+                        &source.account_key,
+                        routing::now_unix_ms(),
+                    )
+                    .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+            })
+        });
+        if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
+            let manifest = manifest.ok_or_else(|| {
+                anyhow::anyhow!("exact routes require a fresh vault routing manifest")
+            })?;
+            let route = exact.account(&self.provider_name, manifest)?;
+            // Explicit manual accounts need not be pool members, but shared
+            // runtime cooldowns still apply to their stable account identity.
+            let mut health_route = route.clone();
+            health_route.auto_switch = true;
+            let request_started_at = routing::now_unix_ms();
+            anyhow::ensure!(
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ready(&health_route, request_started_at),
+                "selected serverless account is cooling down"
+            );
+            let secret = self
+                .fetch_secret_slot_with(
+                    &route.slot,
+                    revision,
+                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
+                    None,
+                )
+                .await?;
+            if let Some(oauth) = exact.oauth {
+                let actual_oauth = secret.oauth;
+                anyhow::ensure!(
+                    oauth == actual_oauth,
+                    "exact route authentication type unavailable in selected account"
+                );
+            }
+            let result = self
+                .complete_with_secret(&secret, &model, messages, tools, system)
+                .await;
+            match &result {
+                Ok(_) => self.record_success(route, request_started_at)?,
+                Err(error) if byok_error_should_rotate(error) => {
+                    let observed_at = routing::now_unix_ms();
+                    let until = observed_at.saturating_add(
+                        byok_failure_cooldown(error)
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64,
+                    );
+                    self.record_failure(route, until, observed_at)?;
+                }
+                Err(_) => {}
+            }
+            return result;
+        }
+        let candidates = automatic_candidates.or_else(|| {
+            manifest.and_then(|manifest| {
+                self.routing_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .candidates(manifest, &self.provider_name, routing::now_unix_ms())
+                    .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
+            })
+        });
+        let Some(mut candidates) = candidates else {
+            let primary = manifest
+                .filter(|manifest| {
+                    manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                })
+                .into_iter()
+                .flat_map(|manifest| {
+                    manifest.routes.iter().filter(|route| {
+                        route.provider == self.provider_name && route.slot == self.provider_name
+                    })
+                })
+                .collect::<Vec<_>>();
+            anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
+            let primary_key = primary.first().map(|route| route.account_key.clone());
+            let oauth_hint = primary
+                .first()
+                .map(|route| account_oauth_mode(&self.provider_name, &route.account_key))
+                .transpose()?;
+            let secret = self
+                .fetch_secret_slot_with(&self.provider_name, revision, oauth_hint, None)
+                .await?;
+            let result = self
+                .complete_with_secret(&secret, &model, messages, tools, system)
+                .await;
+            if result.is_ok()
+                && let Some(key) = primary_key
+            {
+                self.note_served(&key);
+            }
+            return result;
+        };
+        let mut attempted = std::collections::BTreeSet::new();
+        let mut last_error = None;
+        while !candidates.is_empty() {
+            let route = candidates.remove(0);
+            attempted.insert(route.account_key.clone());
+            let request_started_at = routing::now_unix_ms();
+            if !self
+                .routing_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ready(&route, request_started_at)
+            {
+                continue;
+            }
+            let secret = match self
+                .fetch_secret_slot_with(
+                    &route.slot,
+                    revision,
+                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
+                    None,
+                )
+                .await
+            {
+                Ok(secret) => secret,
+                Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+                Err(error) => return Err(last_error.unwrap_or(error)),
+            };
+            match self
+                .complete_with_secret(&secret, &model, messages, tools, system)
+                .await
+            {
+                Ok(stream) => {
+                    self.record_success(&route, request_started_at)?;
+                    return Ok(stream);
+                }
+                Err(error) if byok_error_should_rotate(&error) => {
+                    let delay = byok_failure_cooldown(&error);
+                    let observed_at = routing::now_unix_ms();
+                    let until = observed_at
+                        .saturating_add(delay.as_millis().min(u128::from(u64::MAX)) as u64);
+                    let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.mark_unavailable(&route, until, observed_at);
+                    state.persist()?;
+                    // Shared rank-aware rotation, never numeric slot guessing.
+                    if let Some(manifest) = manifest {
+                        let mut ordered: Vec<_> = manifest
+                            .routes
+                            .iter()
+                            .filter(|candidate| candidate.provider == self.provider_name)
+                            .collect();
+                        state.rotate_after(&mut ordered, &route.account_key);
+                        let ready = state.candidates_for_source(
+                            manifest,
+                            &self.provider_name,
+                            automatic_source
+                                .as_ref()
+                                .map(|source| source.account_key.as_str())
+                                .unwrap_or_else(|| {
+                                    manifest
+                                        .routes
+                                        .iter()
+                                        .find(|route| route.slot == self.provider_name)
+                                        .map(|route| route.account_key.as_str())
+                                        .unwrap_or("")
+                                }),
+                            routing::now_unix_ms(),
+                        );
+                        candidates = ordered
+                            .into_iter()
+                            .filter(|candidate| {
+                                !attempted.contains(&candidate.account_key)
+                                    && ready
+                                        .iter()
+                                        .flatten()
+                                        .any(|ready| ready.account_key == candidate.account_key)
+                            })
+                            .cloned()
+                            .collect();
+                    }
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error
+            .unwrap_or_else(|| anyhow::anyhow!("no BYOK pool account currently available")))
+    }
+
+    fn name(&self) -> &str {
+        &self.provider_name
+    }
+
+    fn model(&self) -> String {
+        self.exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| {
+                let (key, fallback) = if self.provider_name == "openai" {
+                    // gpt-4o-mini is rejected for ChatGPT (Codex) logins.
+                    (
+                        "JCODE_SERVERLESS_OPENAI_MODEL",
+                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
+                    )
+                } else {
+                    ("JCODE_SERVERLESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
+                };
+                jcode_env::var(key).unwrap_or_else(|_| fallback.to_string())
+            })
+    }
+
+    fn set_model(&self, model: &str) -> Result<()> {
+        let route = exact_route::ExactRoute::parse(&self.provider_name, model, None)?;
+        *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
+        Ok(())
+    }
+
+    fn set_route_selection(&self, selection: &jcode_provider_core::RouteSelection) -> Result<()> {
+        let route = exact_route::ExactRoute::parse(
+            &self.provider_name,
+            &selection.model,
+            Some(&selection.api_method),
+        )?;
+        *self.exact_route.lock().unwrap_or_else(|e| e.into_inner()) = Some(route);
+        Ok(())
+    }
+
+    fn serving_account_key(&self) -> Option<String> {
+        self.served_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        self.exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|route| route.label.clone())
+    }
+
+    fn reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_automatic_account_failover(&self, enabled: bool) {
+        self.allow_account_failover
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        let effort = effort.trim().to_ascii_lowercase();
+        let selected = if matches!(effort.as_str(), "" | "auto" | "default") {
+            None
+        } else {
+            let effort = match effort.as_str() {
+                "off" | "disabled" => "none",
+                effort => effort,
+            };
+            anyhow::ensure!(
+                self.available_efforts().contains(&effort),
+                "unsupported tenant reasoning effort for selected model"
+            );
+            Some(effort.to_owned())
+        };
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = selected;
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&self.provider_name),
+            Some(&self.model()),
+        )
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            proxy_endpoint: self.proxy_endpoint.clone(),
+            grant: self.grant.clone(),
+            provider_name: self.provider_name.clone(),
+            client: self.client.clone(),
+            native_endpoint: self.native_endpoint.clone(),
+            routing_state: Arc::clone(&self.routing_state),
+            served_account: Arc::clone(&self.served_account),
+            exact_route: std::sync::Mutex::new(
+                self.exact_route
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            reasoning_effort: std::sync::RwLock::new(self.reasoning_effort()),
+            allow_account_failover: std::sync::atomic::AtomicBool::new(
+                self.allow_account_failover
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
+        })
+    }
+}
+
+impl ByokTenantProvider {
+    async fn complete_with_secret(
+        &self,
+        credential: &TenantCredential,
+        model: &str,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+    ) -> Result<crate::provider::EventStream> {
+        let initial = self
+            .complete_native(credential, model, messages, tools, system)
+            .await;
+        let error = match initial {
+            Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
+            result => return result,
+        };
+        // Native preflight returns errors only before substantive output. Once
+        // a stream is returned, neither refresh nor account failover may replay
+        // its messages/tools. Refresh tokens remain exclusively in AuthProxy.
+        let renewed = match self
+            .fetch_secret_slot_with(
+                &credential.slot,
+                credential.routing_revision,
+                Some(true),
+                Some(&credential.secret),
+            )
+            .await
+        {
+            Ok(renewed) => renewed,
+            Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+            Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
+        };
+        if renewed.secret == credential.secret {
+            return Err(error.context("auth proxy did not replace rejected credential"));
+        }
+        let redact_error = |error: anyhow::Error| {
+            native_transport::sanitized_error(error, &|message| {
+                message.replace(&credential.secret, "[REDACTED]")
+            })
+        };
+        let stream = self
+            .complete_native(&renewed, model, messages, tools, system)
+            .await
+            .map_err(redact_error)?;
+        let rejected_secret = credential.secret.clone();
+        use futures::StreamExt;
+        Ok(Box::pin(stream.map(move |event| match event {
+            Err(error) => Err(native_transport::sanitized_error(error, &|message| {
+                message.replace(&rejected_secret, "[REDACTED]")
+            })),
+            Ok(crate::message::StreamEvent::Error {
+                message,
+                retry_after_secs,
+            }) => Ok(crate::message::StreamEvent::Error {
+                message: message.replace(&rejected_secret, "[REDACTED]"),
+                retry_after_secs,
+            }),
+            event => event,
+        })))
+    }
+
+    async fn complete_native(
+        &self,
+        credential: &TenantCredential,
+        model: &str,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+    ) -> Result<crate::provider::EventStream> {
+        let provider = native_transport::instantiate(
+            &self.provider_name,
+            model,
+            &credential.secret,
+            credential.oauth,
+            credential.account_id.clone(),
+            self.native_endpoint.clone(),
+        )?;
+        if let Some(effort) = self.reasoning_effort() {
+            provider.set_reasoning_effort(&effort)?;
+        }
+        native_transport::complete(
+            provider,
+            messages,
+            tools,
+            system,
+            &credential.secret,
+            &self.grant,
+        )
+        .await
+        .map(|stream| turn_usage::observe(model, stream))
+    }
+}
+
+/// Default multi-tenant `ProviderFactory` that executes every turn strictly
+/// using the tenant's own BYOK credential from `jcode-auth-proxy`.
+pub fn byok_provider_factory() -> ProviderFactory {
+    let client = reqwest::Client::new();
+    // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
+    // alone as a cross-request key, and never store credentials in this map.
+    type TenantRoutingStates =
+        std::collections::BTreeMap<(String, String), Arc<std::sync::Mutex<routing::RoutingState>>>;
+    let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
+    Arc::new(move |ctx, provider_name| {
+        require_supported_byok_provider(provider_name)?;
+        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
+        else {
+            anyhow::bail!("serverless turn missing AuthProxy transport");
+        };
+        let state_key = (ctx.tenant_id.as_key().to_string(), endpoint.clone());
+        let routing_state = {
+            let mut states = routing_states.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = states.get(&state_key) {
+                Arc::clone(state)
+            } else {
+                let state = Arc::new(std::sync::Mutex::new(routing::RoutingState::restore(
+                    ctx.store.clone(),
+                )?));
+                states.insert(state_key, Arc::clone(&state));
+                state
+            }
+        };
+        Ok(Arc::new(ByokTenantProvider {
+            proxy_endpoint: endpoint.clone(),
+            grant: grant.expose().to_string(),
+            provider_name: provider_name.to_string(),
+            client: client.clone(),
+            native_endpoint: None,
+            routing_state,
+            exact_route: std::sync::Mutex::new(None),
+            served_account: Arc::default(),
+            reasoning_effort: std::sync::RwLock::new(None),
+            allow_account_failover: std::sync::atomic::AtomicBool::new(false),
+        }))
+    })
+}
+
+/// Marker recording that a session has had a client execution worker, so its
+/// tools never fall back to the runtime host after a restart.
+fn worker_marker(ctx: &jcode_serverless::TenantContext, session_id: &str) -> Option<PathBuf> {
+    ctx.store
+        .resolve(std::path::Path::new("workers").join(session_id))
+        .ok()
+}
+
+/// Start a `ServerlessGateway` backed by the real `Agent` loop and
+/// reverse-connected `remote_exec` workers.
+static AGENT_GATEWAY_PROCESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Record that this process hosts gateway agent loops. Such agents have no
+/// local jcode server, so daemon-backed tools must say so instead of telling
+/// the model to start a server it can never reach.
+pub fn mark_agent_gateway_process() {
+    AGENT_GATEWAY_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True inside the serverless agent gateway process.
+pub fn is_agent_gateway_process() -> bool {
+    AGENT_GATEWAY_PROCESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub async fn start_agent_gateway(
+    bind_addr: SocketAddr,
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+) -> Result<ServerlessGateway> {
+    mark_agent_gateway_process();
+    let worker_attach: WorkerAttachHandler =
+        Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
+            Box::pin(async move {
+                let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+                // Remember, across runtime restarts, that this session's
+                // workspace lives on a client device.
+                remote_exec::require_session_worker(scoped.clone());
+                if let Some(marker) = worker_marker(&ctx, &session_id)
+                    && let Some(parent) = marker.parent()
+                {
+                    let _ =
+                        std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&marker, b""));
+                }
+                let (read_half, write_half) = stream.into_split();
+                let disconnected = remote_exec::attach_named_session_worker_stream(
+                    scoped,
+                    env_name,
+                    client_env,
+                    read_half,
+                    write_half,
+                    workdir.map(PathBuf::from),
+                )
+                .await;
+                // The sender is dropped to signal EOF, not sent a value.
+                if disconnected.await.is_ok() {
+                    crate::logging::debug("Worker explicitly signaled disconnect");
+                }
+            })
+        });
+
+    let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let provider_factory = Arc::clone(&provider_factory);
+        Box::pin(async move {
+            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+            if worker_marker(&ctx, &session_id).is_some_and(|m| m.exists()) {
+                remote_exec::require_session_worker(scoped.clone());
+            }
+            let provider = provider_factory(&ctx, &req.provider)?;
+            if let Some(route) = req
+                .context
+                .as_ref()
+                .and_then(|context| context.route.as_ref())
+                // Older clients (<=1.5.0) could default to internal Codex
+                // catalog models such as `codex-auto-review`. Serve those
+                // turns with the account's normal default model instead.
+                .filter(|route| !is_internal_codex_model(&route.model))
+            {
+                let selection = jcode_provider_core::RouteSelection::from_model_route(
+                    &jcode_provider_core::ModelRoute {
+                        model: route.model.clone(),
+                        provider: req.provider.clone(),
+                        api_method: route
+                            .api_method
+                            .clone()
+                            .unwrap_or_else(|| "current".to_string()),
+                        available: true,
+                        detail: String::new(),
+                        cheapness: None,
+                        usage: None,
+                    },
+                );
+                if route.api_method.is_some() {
+                    provider.set_route_selection(&selection)?;
+                } else {
+                    provider.set_model(&route.model)?;
+                }
+            }
+            provider.set_automatic_account_failover(
+                req.context
+                    .as_ref()
+                    .is_some_and(|context| context.allow_account_failover),
+            );
+            if let Some(effort) = req
+                .context
+                .as_ref()
+                .and_then(|context| context.reasoning_effort.as_deref())
+            {
+                provider.set_reasoning_effort(effort)?;
+            }
+            let registry = serverless_registry(Arc::clone(&provider)).await;
+            let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
+            session.id = scoped.clone();
+            conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            session.model = Some(provider.model());
+            session.reasoning_effort = provider.reasoning_effort();
+            session.provider_key = Some(
+                req.context
+                    .as_ref()
+                    .and_then(|context| context.route.as_ref())
+                    .and_then(|route| route.api_method.clone())
+                    .unwrap_or_else(|| req.provider.clone()),
+            );
+            session.route_api_method = req
+                .context
+                .as_ref()
+                .and_then(|context| context.route.as_ref())
+                .and_then(|route| route.api_method.clone())
+                .or_else(|| {
+                    provider.oauth_account_label().map(|label| {
+                        format!(
+                            "{}-oauth@{label}",
+                            if req.provider == "anthropic" {
+                                "claude"
+                            } else {
+                                "openai"
+                            }
+                        )
+                    })
+                });
+            let served = Arc::clone(&provider);
+            let submitting_env = req
+                .context
+                .as_ref()
+                .and_then(|c| c.submitting_client_env.clone());
+            // Snapshot the selected worker before the turn too: devices often
+            // detach (reload, sleep, network) before the turn finishes, which
+            // would otherwise drop the execution environment from telemetry.
+            let started_on =
+                remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
+            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let (result, mut usage) = turn_usage::capture(
+                &req.provider,
+                &served.model(),
+                conversation::execute(&mut agent),
+            )
+            .await;
+            let mut result: TurnResult = result?;
+            let finished_on =
+                remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
+            (usage.execution_env, usage.execution_env_local) =
+                remote_exec::merge_worker_usage(started_on, finished_on);
+            result.usage = Some(usage);
+            result.served_account = served.serving_account_key();
+            Ok(result)
+        })
+    });
+
+    let admin_token = optional_env("JCODE_ADMIN_TOKEN")
+        .filter(|s| !s.trim().is_empty())
+        .map(jcode_serverless::SecretString::new);
+
+    let reload_handler: Option<jcode_serverless::gateway::ReloadHandler> =
+        optional_env("JCODE_RELOAD_CMD")
+            .filter(|s| !s.trim().is_empty())
+            .map(|cmd| -> jcode_serverless::gateway::ReloadHandler {
+                Arc::new(move |req| {
+                    let cmd = cmd.clone();
+                    Box::pin(async move {
+                        let tag = req.release_tag.unwrap_or_else(|| "latest".to_string());
+                        let url = req.download_url.as_deref().unwrap_or("");
+                        jcode_env::tokio_command("sh")
+                            .arg("-c")
+                            .arg(&cmd)
+                            .env("JCODE_RELEASE_TAG", &tag)
+                            .env("JCODE_RELEASE_URL", url)
+                            .spawn()?;
+                        Ok(format!("spawned reload command for release `{tag}`"))
+                    })
+                })
+            });
+
+    let account_verifier = account_verifier_with_storage(Some(storage_root.clone()));
+    ServerlessGateway::start_with_handlers(
+        bind_addr,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(turn_executor),
+            worker_attach: Some(worker_attach),
+            account_verifier: Some(account_verifier),
+            reload_handler,
+            admin_token,
+            max_turns_per_minute: None,
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+#[path = "serverless_runtime_tests.rs"]
+mod tests;
+
+/// Internal Codex catalog entries that are not general agent models.
+fn is_internal_codex_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.starts_with("codex-auto-review")
+}
+
+#[test]
+fn internal_codex_models_are_not_served_as_routes() {
+    assert!(is_internal_codex_model("codex-auto-review"));
+    assert!(!is_internal_codex_model("gpt-6.2-astra"));
+}

@@ -107,6 +107,11 @@ pub struct RetryAfter {
 }
 
 impl RetryAfter {
+    /// Construct a bounded hint from a native stream's explicit retry delay.
+    pub fn from_duration(delay: Duration) -> Self {
+        Self::new(delay.min(MAX_RETRY_AFTER))
+    }
+
     fn new(delay: Duration) -> Self {
         Self {
             deadline: Instant::now() + delay,
@@ -167,6 +172,13 @@ pub fn retry_delay(attempt: u32, base_ms: u64, server_hint: Option<Duration>) ->
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    #[test]
+    fn explicit_duration_hints_are_bounded() {
+        let hint = RetryAfter::from_duration(Duration::from_secs(u64::MAX));
+        assert!(hint.remaining() <= MAX_RETRY_AFTER);
+        assert!(hint.remaining() > MAX_RETRY_AFTER - Duration::from_secs(1));
+    }
 
     fn headers(value: HeaderValue) -> HeaderMap {
         let mut headers = HeaderMap::new();

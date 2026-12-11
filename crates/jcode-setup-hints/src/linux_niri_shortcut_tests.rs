@@ -2,7 +2,7 @@
 //! keyboard injector, or terminal can be reached, even on a Wayland desktop.
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Output};
+use std::process::Output;
 
 struct RouterFixture {
     root: tempfile::TempDir,
@@ -63,7 +63,7 @@ printf '<%s>\n' "$@""#,
         // the actual rendered payload rather than bypassing the KDL layer.
         let quoted = line.split_once("spawn \"sh\" \"-c\" ").unwrap().1;
         let shell: String = serde_json::from_str(quoted.strip_suffix("; }").unwrap()).unwrap();
-        Command::new("/bin/sh")
+        jcode_env::command("/bin/sh")
             .args(["-c", &shell])
             .env_clear()
             .env("PATH", self.root.path())

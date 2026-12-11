@@ -623,7 +623,7 @@ mod tests {
     fn worker_item_save_unblocks_consumer_while_worker_lane_is_unfinished() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let mut consumer = laned("consumer", 2, "consumer");
         consumer.lane_after = Some(vec!["contract".into()]);
@@ -893,7 +893,7 @@ mod tests {
     fn spawn_lane_seeding_persists_only_the_explicit_phase_lane() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::todo::save_todos(
             "spawn-coordinator",

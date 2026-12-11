@@ -57,28 +57,40 @@ fn referenced_tools(messages: &[Message]) -> HashSet<&str> {
 
 /// Build the Interactions `tools` array. Adds `{"type":"tool_search"}`
 /// whenever any definition stays deferred (required on every such request).
+///
+/// Layout is chosen for prefix (KV) cache stability: eager tools first in
+/// their original order, then `tool_search`, then session-deferred tools.
+/// Loading a deferred tool (a `ToolReference`) or a server connecting late
+/// only changes the tail of the array, never the eager prefix.
 pub fn build_interaction_tools(tools: &[ToolDefinition], messages: &[Message]) -> Vec<Value> {
     let referenced = referenced_tools(messages);
-    let mut any_deferred = false;
+    let decl = |tool: &ToolDefinition| {
+        json!({
+            "type": "function",
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": gemini_compatible_schema(&tool.input_schema),
+        })
+    };
     let mut out: Vec<Value> = tools
         .iter()
-        .map(|tool| {
-            let mut decl = json!({
-                "type": "function",
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": gemini_compatible_schema(&tool.input_schema),
-            });
-            if tool.defer_loading && !referenced.contains(tool.name.as_str()) {
-                any_deferred = true;
-                decl["defer_loading"] = Value::Bool(true);
-            }
-            decl
-        })
+        .filter(|t| !t.defer_loading)
+        .map(decl)
         .collect();
-    if any_deferred {
-        out.insert(0, json!({"type": "tool_search"}));
+    let mut tail = Vec::new();
+    let mut any_deferred = false;
+    for tool in tools.iter().filter(|t| t.defer_loading) {
+        let mut d = decl(tool);
+        if !referenced.contains(tool.name.as_str()) {
+            any_deferred = true;
+            d["defer_loading"] = Value::Bool(true);
+        }
+        tail.push(d);
     }
+    if any_deferred {
+        out.push(json!({"type": "tool_search"}));
+    }
+    out.extend(tail);
     out
 }
 

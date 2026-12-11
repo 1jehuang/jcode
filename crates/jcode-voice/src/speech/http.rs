@@ -193,7 +193,7 @@ mod tests {
                 options(url),
                 Arc::new(move |_| {
                     spawned.send(()).unwrap();
-                    Command::new("cat")
+                    jcode_env::command("cat")
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
                         .spawn()
@@ -217,7 +217,7 @@ mod tests {
             finish.send(()).unwrap();
             server.join().unwrap();
             let deadline = Instant::now() + Duration::from_secs(3);
-            while !player.shared.0.lock().unwrap().awaiting_quiet {
+            while player.awaiting_quiet_elapsed().is_none() {
                 assert!(Instant::now() < deadline);
                 thread::sleep(POLL);
             }
@@ -298,7 +298,7 @@ mod tests {
     #[ignore = "requires local Piper service and audible output"]
     fn real_local_piper_api_playback() {
         let endpoint =
-            std::env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
+            jcode_env::var("JCODE_TEST_SPEECH_ENDPOINT").expect("set test speech endpoint");
         let player = SpeechPlayer::with_http(&endpoint, "piper-jarvis", "jarvis", None).unwrap();
         player
             .enqueue(
@@ -327,7 +327,7 @@ mod tests {
         let player = create_with_player(
             options(url),
             Arc::new(move |_| {
-                Command::new("cat")
+                jcode_env::command("cat")
                     .stdin(Stdio::piped())
                     .stdout(file.try_clone().unwrap())
                     .spawn()
@@ -381,7 +381,7 @@ fn create_player(options: Options) -> Result<SpeechPlayer, SpeechError> {
     create_with_player(
         options,
         Arc::new(move |_| {
-            Command::new(executable)
+            jcode_env::command(executable)
                 .arg("-")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -593,13 +593,8 @@ fn run_http(
         if let Some(mut stdin) = stdin {
             #[cfg(unix)]
             {
-                use std::os::fd::AsRawFd;
                 // A stalled player must not trap the worker in a full pipe.
-                let fd = stdin.as_raw_fd();
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-                if flags < 0
-                    || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-                {
+                if jcode_sys::set_nonblocking(&stdin).is_err() {
                     lock.lock().unwrap_or_else(|e| e.into_inner()).stop_child();
                     continue;
                 }

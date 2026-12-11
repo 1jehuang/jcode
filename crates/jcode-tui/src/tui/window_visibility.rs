@@ -174,7 +174,7 @@ pub(crate) fn hidden(focused: bool) -> bool {
 fn probe() -> Visibility {
     // For tests and for measuring one tier from inside another (a benchmark
     // in a detached tmux session is hidden, yet stands in for a visible pane).
-    if let Ok(forced) = std::env::var("JCODE_WINDOW_VISIBILITY") {
+    if let Ok(forced) = jcode_env::var("JCODE_WINDOW_VISIBILITY") {
         return match forced.trim() {
             "hidden" => Visibility::Hidden,
             "visible" => Visibility::Visible,
@@ -187,13 +187,13 @@ fn probe() -> Visibility {
 // --- tmux -----------------------------------------------------------------
 
 fn probe_tmux() -> Visibility {
-    if std::env::var_os("TMUX").is_none() {
+    if jcode_env::var_os("TMUX").is_none() {
         return Visibility::Unknown;
     }
-    let Some(pane) = std::env::var_os("TMUX_PANE") else {
+    let Some(pane) = jcode_env::var_os("TMUX_PANE") else {
         return Visibility::Unknown;
     };
-    let output = std::process::Command::new("tmux")
+    let output = jcode_env::command("tmux")
         .arg("display-message")
         .arg("-p")
         .arg("-t")
@@ -232,7 +232,7 @@ fn parse_tmux(output: &str) -> Visibility {
 
 #[cfg(unix)]
 fn probe_niri() -> Visibility {
-    let Some(socket) = std::env::var_os("NIRI_SOCKET") else {
+    let Some(socket) = jcode_env::var_os("NIRI_SOCKET") else {
         return Visibility::Unknown;
     };
     let ancestors = ancestor_pids();
