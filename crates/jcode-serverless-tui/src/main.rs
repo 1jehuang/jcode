@@ -345,7 +345,20 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
-        tenant_hardware: None,
+        tenant_hardware: Some(jcode_serverless::gateway::TenantHardwareSnapshot {
+            turn_cpu_window_secs: Some(10),
+            session_cpu_host_shares: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 0.072)].into(),
+            )]
+            .into(),
+            session_disk_bytes: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 1_572_864)].into(),
+            )]
+            .into(),
+            ..Default::default()
+        }),
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
             email: None,
             tenant_id: "jeremy".into(),

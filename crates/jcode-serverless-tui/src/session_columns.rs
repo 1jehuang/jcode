@@ -108,12 +108,12 @@ const COST_COLOR: ratatui::style::Color = WARN;
 /// Separates model and provider inside the shared route cell.
 const ROUTE_SEP: char = '\u{1f}';
 
-struct Columns([usize; 19]);
+struct Columns([usize; 20]);
 
 /// Display order: the runtime kind sits right after session status and the
 /// client build provenance, main-branch and auto-update flags right after versions.
-const ORDER: [usize; 19] = [
-    0, 15, 1, 2, 16, 17, 18, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+const ORDER: [usize; 20] = [
+    0, 15, 1, 2, 19, 16, 17, 18, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
 ];
 
 impl Columns {
@@ -132,6 +132,7 @@ impl Columns {
         let hardware = if width >= 210 { 13 } else { 0 };
         let tokens = if width >= 110 { 11 } else { 13 };
         let runtime = if width >= 200 { 10 } else { 0 };
+        let resources = if width >= 150 { 13 } else { 0 };
         let fixed = [
             status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
         ];
@@ -154,7 +155,7 @@ impl Columns {
         // Main-branch and auto-update flags sit next to the client version.
         let (main, auto) = if width >= 148 { (4, 4) } else { (0, 0) };
         // Runtime, build, and flag columns borrow from the error preview, not the prompt.
-        let borrowed = [runtime, build, main, auto]
+        let borrowed = [runtime, build, main, auto, resources]
             .iter()
             .map(|&w| w + usize::from(w > 0))
             .sum::<usize>();
@@ -192,6 +193,7 @@ impl Columns {
             build,
             main,
             auto,
+            resources,
         ])
     }
 
@@ -206,7 +208,7 @@ impl Columns {
             .saturating_sub(os + status + quota + sub + hardware + gaps)
             .min(45);
         Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0, 0, 0, 0,
+            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0, 0, 0, 0, 0,
         ])
     }
     fn environments(width: usize) -> Self {
@@ -242,12 +244,13 @@ impl Columns {
             0,
             0,
             0,
+            0,
         ])
     }
     fn row(
         &self,
         age: &str,
-        cells: [&str; 19],
+        cells: [&str; 20],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -375,6 +378,7 @@ impl Columns {
                             14 => BAD,
                             15 if value == "local" => GOOD,
                             15 => ACCENT,
+                            19 => resource_color(value),
                             _ => INK,
                         }
                     };
@@ -598,7 +602,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         Columns::new(120).row(
             "-",
             [
-                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
             ],
             120,
             false,
@@ -891,6 +895,7 @@ pub(super) fn render_session_rows(
             "BUILD",
             "MAIN",
             "AUTO",
+            "CPU% DISK",
         ],
         width,
         true,
@@ -1029,6 +1034,7 @@ pub(super) fn render_session_rows(
         } else {
             String::new()
         };
+        let resources = session_resources(snap, tenant, session);
         let env_name = usage.and_then(|u| u.execution_env.as_deref());
         let env_label = match (env_name, usage.and_then(|u| u.execution_env_local)) {
             (Some(name), Some(local)) => {
@@ -1079,6 +1085,7 @@ pub(super) fn render_session_rows(
                 &build_label(usage.and_then(|u| u.client_version.as_deref())),
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "main"),
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "au"),
+                &resources,
             ],
             width,
             false,
@@ -1120,6 +1127,55 @@ pub(super) fn render_session_rows(
         )));
     }
     lines
+}
+
+/// Executor CPU share of the host over the last window plus the session file size.
+/// Partial attribution: shared RSS and I/O waits are not assignable to a session.
+fn session_resources(snap: &GatewayStatusSnapshot, tenant: &str, session: &str) -> String {
+    let Some(hw) = snap.tenant_hardware.as_ref() else {
+        return "-".into();
+    };
+    let cpu = hw.turn_cpu_window_secs.map(|_| {
+        hw.session_cpu_host_shares
+            .get(tenant)
+            .and_then(|m| m.get(session))
+            .copied()
+            .unwrap_or_default()
+    });
+    let disk = hw
+        .session_disk_bytes
+        .get(tenant)
+        .and_then(|m| m.get(session))
+        .copied();
+    if cpu.is_none() && disk.is_none() {
+        return "-".into();
+    }
+    format!(
+        "{} {}",
+        cpu.map_or("-".into(), |c| format!("{:.1}%", c * 100.0)),
+        disk.map_or("-".into(), short_bytes)
+    )
+}
+
+fn short_bytes(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n}B"),
+        1024..1_048_576 => format!("{}K", n / 1024),
+        1_048_576..1_073_741_824 => format!("{:.1}M", n as f64 / 1_048_576.0),
+        _ => format!("{:.1}G", n as f64 / 1_073_741_824.0),
+    }
+}
+
+fn resource_color(value: &str) -> ratatui::style::Color {
+    match value
+        .split_once('%')
+        .and_then(|(c, _)| c.parse::<f64>().ok())
+    {
+        Some(c) if c >= 25.0 => BAD,
+        Some(c) if c >= 5.0 => WARN,
+        Some(c) if c > 0.0 => GOOD,
+        _ => MUTED,
+    }
 }
 
 fn error_age(now: u64, at: u64) -> String {
