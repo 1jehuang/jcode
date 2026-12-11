@@ -111,6 +111,10 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?
     };
+    // Whether the is_debug column was added by this run: its ALTER
+    // backfills DEFAULT 0 for every pre-existing row, so each row's real
+    // flag must be re-read from its session file (see below).
+    let mut backfill_debug_ids = Option::<Vec<String>>::None;
     for (column, declaration) in [
         ("saved", "INTEGER NOT NULL DEFAULT 0"),
         ("save_label", "TEXT"),
@@ -124,35 +128,68 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
                 &format!("ALTER TABLE recent_sessions ADD COLUMN {column} {declaration}"),
                 [],
             )?;
-            // The DEFAULT 0 backfill marks every pre-migration row non-debug,
-            // so closed debug sessions from before the upgrade resurface as
-            // normal conversations in `recent()` consumers. The index has no
-            // snapshot data, but the session id is enough to read the real
-            // flag from the session file's startup stub (journal included).
-            // Only one row per id ever backfills: a later ALTER run skips
-            // this because the column already exists.
             if column == "is_debug" {
-                let ids: Vec<String> = {
+                backfill_debug_ids = Some({
                     let mut statement =
                         transaction.prepare("SELECT session_id FROM recent_sessions")?;
                     statement
                         .query_map([], |row| row.get::<_, String>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                for id in ids {
-                    let Some(session) = crate::session::Session::load_startup_stub(&id).ok() else {
-                        continue;
-                    };
-                    transaction.execute(
-                        "UPDATE recent_sessions SET is_debug = ?2 WHERE session_id = ?1",
-                        params![id, session.is_debug],
-                    )?;
-                }
+                });
             }
         }
     }
     transaction.commit()?;
+    // Backfill the real is_debug flags OUTSIDE the schema transaction: the
+    // stub loader reads the whole snapshot file plus journal per row, which
+    // can take seconds on a large archive, and the schema transaction holds
+    // the shared connection's write lock, so local index callers would queue
+    // behind it and other-process writers could hit the busy timeout.
+    // Idempotent by construction: the flags are only read when the column was
+    // added in this run (a later open sees the column and never re-reads), and
+    // a missing/unreadable session file keeps the DEFAULT 0 value.
+    if let Some(ids) = backfill_debug_ids
+        && !ids.is_empty()
+    {
+        let mut flags = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let path = crate::session::session_path(id)?;
+            let Some(flag) = read_session_is_debug(&path) else {
+                continue;
+            };
+            flags.push((id, flag));
+        }
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        {
+            let mut statement = transaction
+                .prepare("UPDATE recent_sessions SET is_debug = ?2 WHERE session_id = ?1")?;
+            for (id, flag) in &flags {
+                statement.execute(params![id, flag])?;
+            }
+        }
+        transaction.commit()?;
+    }
     Ok(connection)
+}
+
+/// Read a session's is_debug flag from its snapshot without building the
+/// full Session. There is no cheaper header-only reader in session.rs: the
+/// startup-stub loader's whole-file read is the lightest existing path. The
+/// journal is skipped: is_debug is set at creation and never flips in the
+/// journal, and a journal-only rename race only re-reads it on the next
+/// session save, which upserts the authoritative flag anyway.
+fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    struct DebugFlagStub {
+        #[serde(default)]
+        is_debug: bool,
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let stub: DebugFlagStub = serde_json::from_slice(&bytes).ok()?;
+    Some(stub.is_debug)
 }
 
 pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {
