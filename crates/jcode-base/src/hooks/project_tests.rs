@@ -5,7 +5,7 @@ struct Env(&'static str, Option<std::ffi::OsString>);
 
 impl Env {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         crate::config::invalidate_config_cache();
         Self(key, previous)

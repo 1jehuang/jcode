@@ -86,7 +86,7 @@ fn warn_once(key: String, message: &str) {
 /// Whether project hooks are switched on (`project_hooks` config and the
 /// `JCODE_PROJECT_HOOKS` override).
 pub fn project_hooks_enabled() -> bool {
-    if let Ok(value) = std::env::var("JCODE_PROJECT_HOOKS")
+    if let Ok(value) = jcode_env::var("JCODE_PROJECT_HOOKS")
         && matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "off"
