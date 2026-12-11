@@ -235,6 +235,13 @@ pub enum Request {
         /// Connecting app name from the API Hello (e.g. `jcode-ios/0.3.0`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_name: Option<String>,
+        /// MCP servers the client supplies for this session only (ACP
+        /// `mcpServers`), as MCP config entries keyed by name:
+        /// `{command, args, env}` or `{type: "http", url, headers}`. Every
+        /// Subscribe carries the authoritative set. Env and headers may hold
+        /// credentials, so `Debug` redacts this field.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        mcp_servers: std::collections::BTreeMap<String, serde_json::Value>,
     },
 
     /// Declare that this client is intentionally detaching before its transport
@@ -956,7 +963,12 @@ impl std::fmt::Debug for Request {
                 .finish();
         }
         match serde_json::to_value(self) {
-            Ok(value) => std::fmt::Debug::fmt(&value, f),
+            Ok(mut value) => {
+                if let Some(servers) = value.get_mut("mcp_servers") {
+                    *servers = serde_json::Value::String("[REDACTED]".to_string());
+                }
+                std::fmt::Debug::fmt(&value, f)
+            }
             Err(_) => f.write_str("Request([unavailable])"),
         }
     }
@@ -979,5 +991,22 @@ mod session_env_tests {
         assert_eq!(decoded.id(), 42);
         assert!(!format!("{decoded:?}").contains("private-secret"));
         assert!(!format!("{decoded:?}").contains("TOKEN"));
+    }
+
+    #[test]
+    fn subscribe_mcp_servers_roundtrip_without_debug_secrets() {
+        let json = serde_json::json!({
+            "type": "subscribe",
+            "id": 7,
+            "mcp_servers": {"bridge": {"command": "node", "env": {"AUTH": "private-secret"}}},
+        });
+        let decoded: Request = serde_json::from_value(json).unwrap();
+        let Request::Subscribe { mcp_servers, .. } = &decoded else {
+            panic!("expected subscribe");
+        };
+        assert_eq!(mcp_servers["bridge"]["env"]["AUTH"], "private-secret");
+        assert!(!format!("{decoded:?}").contains("private-secret"));
+        let reencoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(reencoded["mcp_servers"]["bridge"]["command"], "node");
     }
 }

@@ -1,7 +1,6 @@
 //! Backend abstraction for TUI runtime transports.
 //!
-//! This module provides a unified interface for message processing across
-//! local harnesses and server-backed remote clients.
+//! Message processing for local harnesses and server-backed remote clients.
 //!
 //! Also provides debug socket events for exposing full TUI state.
 
@@ -420,6 +419,7 @@ impl RemoteConnection {
                 crate::terminal_launch::snapshot_client_terminal_env()
             },
             client_name: None,
+            mcp_servers: Default::default(),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();

@@ -111,6 +111,27 @@ pub(super) fn initial_subscribe_terminal_env(request: &Request) -> Vec<(String, 
     }
 }
 
+/// Record the client's session MCP servers before the resume or subscribe
+/// builds that session's MCP manager. As in the resume check, a target that
+/// does not exist yet becomes a new session under the client's own id.
+pub(super) async fn record_session_mcp_servers(
+    target: Option<&str>,
+    client_session_id: &str,
+    sessions: &SessionAgents,
+    servers: std::collections::BTreeMap<String, serde_json::Value>,
+) {
+    let session_id = match target {
+        Some(target)
+            if crate::session::session_exists(target)
+                || sessions.read().await.contains_key(target) =>
+        {
+            target
+        }
+        _ => client_session_id,
+    };
+    crate::session_env::set_session_mcp_servers(session_id, servers);
+}
+
 pub(super) async fn apply_creation_overrides(
     agent: &Mutex<Agent>,
     provisional: bool,

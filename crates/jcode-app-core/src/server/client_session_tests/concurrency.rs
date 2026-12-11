@@ -336,3 +336,118 @@ async fn comm_status_releases_member_guard_before_reading_connections() {
         Some(ServerEvent::CommStatusResponse { .. })
     ));
 }
+
+#[tokio::test]
+async fn session_switch_revokes_sdk_callback_owner_before_returning() -> Result<()> {
+    use crate::tool::sdk;
+    use serde_json::json;
+
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedConcurrencyEnv::new();
+    let mut leaked = Vec::new();
+    for mode in ["missing", "same", "live", "restored"] {
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+        let registry = Registry::empty();
+        let source = Arc::new(Mutex::new(Agent::new(provider.clone(), registry.clone())));
+        let source_id = source.lock().await.session_id().to_owned();
+        let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+            HashMap::from([(source_id.clone(), source.clone())]),
+        ));
+        let target_id = match mode {
+            "missing" => "missing-concurrency-target".to_owned(),
+            "same" => source_id.clone(),
+            _ => {
+                let mut target = crate::session::Session::create(None, Some("SDK switch".into()));
+                target.save()?;
+                let id = target.id.clone();
+                if mode == "live" {
+                    sessions.write_for_test().await.insert(
+                        id.clone(),
+                        Arc::new(Mutex::new(Agent::new_with_session(
+                            provider.clone(),
+                            registry.clone(),
+                            target,
+                            None,
+                        ))),
+                    );
+                }
+                id
+            }
+        };
+        let owner = "concurrency-test-connection";
+        let other_owner = "unrelated-sdk-connection";
+        let _owner = sdk::ConnectionGuard(owner.into());
+        let _other_owner = sdk::ConnectionGuard(other_owner.into());
+        let (callback_tx, mut callback_rx) = mpsc::unbounded_channel();
+        let (other_tx, mut other_rx) = mpsc::unbounded_channel();
+        let other_id = format!("unrelated-{source_id}");
+        for (session, connection, sender) in [
+            (source_id.as_str(), owner, callback_tx),
+            (other_id.as_str(), other_owner, other_tx),
+        ] {
+            sdk::configure(
+                session,
+                connection,
+                serde_json::from_value(json!({"enabled": [], "custom": [{
+                    "name": "read", "description": "SDK switch callback",
+                    "parameters": {"type": "object"}
+                }]}))?,
+                sender,
+            )?;
+        }
+        let resumed = restore_for_concurrency_test(
+            &target_id, &source_id, &source, &provider, &registry, &sessions,
+        )
+        .await?;
+        let unchanged = matches!(mode, "missing" | "same");
+        assert_eq!(Arc::ptr_eq(&resumed, &source), unchanged);
+        for (session, connection, should_work, receiver) in [
+            (source_id.as_str(), owner, unchanged, &mut callback_rx),
+            (other_id.as_str(), other_owner, true, &mut other_rx),
+        ] {
+            let mut callback = Box::pin(sdk::execute(session, "read", json!({})));
+            let result = futures::poll!(&mut callback);
+            if should_work {
+                assert!(
+                    result.is_pending(),
+                    "{mode}: existing SDK owner was revoked"
+                );
+                let ServerEvent::ToolCall {
+                    session_id,
+                    call_id,
+                    ..
+                } = receiver.try_recv()?
+                else {
+                    panic!("expected a callback for the retained owner")
+                };
+                assert_eq!(session_id, session);
+                sdk::complete(connection, session, &call_id, "still owned".into(), None)?;
+                assert_eq!(callback.await?.output, "still owned");
+            } else if let std::task::Poll::Ready(result) = result {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("owner disconnected")
+                );
+                assert!(
+                    receiver.try_recv().is_err(),
+                    "old callback reached switched connection"
+                );
+            } else {
+                let ServerEvent::ToolCall { session_id, .. } = receiver.try_recv()? else {
+                    panic!("expected the incorrectly retained callback")
+                };
+                assert_eq!(session_id, source_id);
+                leaked.push(mode);
+            }
+        }
+        sdk::remove_session(&source_id);
+        sdk::remove_session(&other_id);
+    }
+    assert!(
+        leaked.is_empty(),
+        "source SDK callbacks survived successful switches: {leaked:?}"
+    );
+    Ok(())
+}

@@ -1547,6 +1547,7 @@ pub(super) async fn handle_client(
                 continue_on_disconnect: requested_continuation,
                 terminal_env,
                 client_name: _,
+                mcp_servers,
             } => {
                 if let Err(message) =
                     validated_subscribe_working_dir(
@@ -1566,15 +1567,20 @@ pub(super) async fn handle_client(
                     }
                     break;
                 }
-                // Every Subscribe carries an authoritative snapshot. An empty
-                // snapshot must clear terminal vars inherited by the daemon
-                // rather than retaining a prior pane's values.
+                // Empty Subscribe snapshots clear values inherited by the daemon.
                 continue_on_disconnect = requested_continuation;
                 supports_pdf_panels = requested_pdf_panels;
                 recent_history_messages = history_base.and_then(|base| base.recent_messages);
                 supports_user_response = requested_user_response;
                 supports_server_failover = requested_server_failover;
                 active_terminal_env = terminal_env;
+                record_session_mcp_servers(
+                    target_session_id.as_deref(),
+                    &client_session_id,
+                    &sessions,
+                    mcp_servers,
+                )
+                .await;
                 current_client_instance_id = client_instance_id.clone();
                 {
                     let mut connections = client_connections.write().await;
@@ -1584,13 +1590,7 @@ pub(super) async fn handle_client(
                     }
                 }
                 if let Some(target_session_id) = target_session_id {
-                    // A brand-new desktop panel has no transcript on disk until
-                    // its first prompt. Its creator connection can detach before
-                    // the panel connection arrives, while the live agent is
-                    // already registered in memory. Treat that as an existing
-                    // session or the target-aware subscribe silently creates a
-                    // different session and every subsequent command reports a
-                    // wrong-session attachment.
+                    // A new panel may have no disk transcript yet. Reattach to its in-memory agent rather than silently creating a new session.
                     if crate::session::session_exists(&target_session_id)
                         || sessions.read().await.contains_key(&target_session_id)
                     {

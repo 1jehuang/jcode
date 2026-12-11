@@ -521,13 +521,16 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(err) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                .await?;
-            return Ok(());
-        }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
 
-        match self.create_new_session(cwd).await {
+        match self.create_new_session(cwd, mcp_servers).await {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
@@ -576,14 +579,17 @@ impl AcpRuntime {
                 return Ok(());
             }
         };
-        if let Err(err) = validate_acp_mcp_servers(&message.params) {
-            self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
-                .await?;
-            return Ok(());
-        }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
 
         match self
-            .attach_existing_session(session_id.clone(), cwd, replay_history)
+            .attach_existing_session(session_id.clone(), cwd, replay_history, mcp_servers)
             .await
         {
             Ok(session) => {
@@ -746,6 +752,14 @@ impl AcpRuntime {
                 .await?;
             return Ok(());
         }
+        let mcp_servers = match acp_mcp_servers(&message.params) {
+            Ok(servers) => servers,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, err)
+                    .await?;
+                return Ok(());
+            }
+        };
         // The persisted snapshot is authoritative: a chat may still be writing its
         // current turn, and a fork must copy a saved conversation, never half of one.
         let working_dir = match optional_absolute_cwd(&message.params) {
@@ -773,7 +787,7 @@ impl AcpRuntime {
                     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
                 });
                 match self
-                    .attach_existing_session(child_id.clone(), cwd, false)
+                    .attach_existing_session(child_id.clone(), cwd, false, mcp_servers)
                     .await
                 {
                     Ok(session) => {
@@ -1008,14 +1022,20 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    async fn create_new_session(&self, cwd: PathBuf) -> Result<DaemonSession> {
+    async fn create_new_session(
+        &self,
+        cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
+    ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
-        self.create_new_session_connected(cwd, reader, writer).await
+        self.create_new_session_connected(cwd, mcp_servers, reader, writer)
+            .await
     }
 
     async fn create_new_session_connected(
         &self,
         cwd: PathBuf,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
@@ -1041,6 +1061,7 @@ impl AcpRuntime {
                 allow_session_takeover: false,
                 terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
                 client_name: None,
+                mcp_servers,
             })
             .await?;
         wait_for_done(&session, subscribe_id).await?;
@@ -1079,12 +1100,14 @@ impl AcpRuntime {
         target_session_id: String,
         cwd: PathBuf,
         replay_history: bool,
+        mcp_servers: AcpMcpServers,
     ) -> Result<DaemonSession> {
         let (reader, writer) = self.connect_daemon().await?;
         self.attach_existing_session_connected(
             target_session_id,
             cwd,
             replay_history,
+            mcp_servers,
             reader,
             writer,
         )
@@ -1096,6 +1119,7 @@ impl AcpRuntime {
         target_session_id: String,
         cwd: PathBuf,
         replay_history: bool,
+        mcp_servers: AcpMcpServers,
         reader: ReadHalf,
         writer: WriteHalf,
     ) -> Result<DaemonSession> {
@@ -1121,6 +1145,7 @@ impl AcpRuntime {
                 allow_session_takeover: false,
                 terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
                 client_name: None,
+                mcp_servers,
             })
             .await?;
 
@@ -1601,6 +1626,9 @@ async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
+/// ACP `mcpServers` as Subscribe `mcp_servers` entries, keyed by server name.
+type AcpMcpServers = std::collections::BTreeMap<String, Value>;
+
 async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -1754,55 +1782,6 @@ fn compatibility_option_value(
                 value_fields.join(" or ")
             )
         })
-}
-
-fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
-    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
-    // version regardless of the `protocolVersion` the client requested.
-    let _ = params;
-    let protocol_version = ACP_PROTOCOL_VERSION;
-    let mut agent_capabilities = json!({
-        "loadSession": true,
-        "promptCapabilities": {
-            "image": true,
-            "audio": false,
-            "embeddedContext": true,
-        },
-        "mcpCapabilities": {
-            "http": false,
-            "sse": false,
-        },
-        "sessionCapabilities": {
-            "close": {},
-            "fork": {},
-            "resume": {},
-        }
-    });
-
-    if profile.is_extended()
-        && let Some(object) = agent_capabilities.as_object_mut()
-    {
-        object.insert(
-            "_meta".to_string(),
-            json!({
-                "jcode": {
-                    "profile": profile.as_str(),
-                    "extensions": ["raw_server_event"]
-                }
-            }),
-        );
-    }
-
-    json!({
-        "protocolVersion": protocol_version,
-        "agentCapabilities": agent_capabilities,
-        "agentInfo": {
-            "name": "jcode",
-            "title": "Jcode",
-            "version": jcode_build_meta::pkg_version(),
-        },
-        "authMethods": [],
-    })
 }
 
 #[path = "acp_parameter_validation.rs"]

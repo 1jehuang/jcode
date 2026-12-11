@@ -299,26 +299,11 @@ fn ping_request_is_lightweight_control_request() {
 }
 
 fn subscribe_request(working_dir: Option<&str>) -> Request {
-    Request::Subscribe {
-        system_prompt: None,
-        tool_allowlist: None,
-        supports_pdf_panels: false,
-        supports_user_response: false,
-        supports_server_failover: false,
-        supports_turn_identity: false,
-        id: 1,
-        working_dir: working_dir.map(str::to_string),
-        selfdev: None,
-        target_session_id: None,
-        client_instance_id: None,
-        client_has_local_history: false,
-        history_base: None,
-        allow_session_takeover: false,
-        crash_on_disconnect: false,
-        continue_on_disconnect: false,
-        terminal_env: Vec::new(),
-        client_name: None,
-    }
+    // From wire JSON, so every optional Subscribe field takes its serde default.
+    serde_json::from_value(
+        serde_json::json!({"type": "subscribe", "id": 1, "working_dir": working_dir}),
+    )
+    .expect("subscribe request")
 }
 
 #[test]

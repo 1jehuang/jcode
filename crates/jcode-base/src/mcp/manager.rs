@@ -53,6 +53,9 @@ pub struct McpManager {
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
     project_dir: Option<std::path::PathBuf>,
+    /// Servers the session's client supplied (ACP `mcpServers`). Layered over
+    /// the loaded config, so they survive `reload`.
+    session_servers: std::collections::BTreeMap<String, McpServerConfig>,
 }
 
 struct OwnedConnectionAttemptGuard {
@@ -118,6 +121,7 @@ impl McpManager {
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             session_id: "owned".to_string(),
             project_dir,
+            session_servers: Default::default(),
         }
     }
 
@@ -142,6 +146,7 @@ impl McpManager {
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             session_id,
             project_dir,
+            session_servers: Default::default(),
         }
     }
 
@@ -155,7 +160,52 @@ impl McpManager {
             config,
             session_id: "owned".to_string(),
             project_dir: None,
+            session_servers: Default::default(),
         }
+    }
+
+    /// Add servers the session's client supplied. They replace configured
+    /// servers of the same name and always run owned by this session, so they
+    /// stop with it.
+    pub fn with_session_servers(
+        mut self,
+        servers: std::collections::BTreeMap<String, McpServerConfig>,
+    ) -> Self {
+        self.session_servers = servers;
+        Self::apply_session_servers(&mut self.config, &self.session_servers);
+        self
+    }
+
+    fn apply_session_servers(config: &mut McpConfig, servers: &BTreeMap<String, McpServerConfig>) {
+        for (name, server) in servers {
+            let mut server = server.clone();
+            server.shared = false;
+            config.servers.insert(name.clone(), server);
+        }
+    }
+
+    pub fn same_context(&self, other: &Self) -> bool {
+        self.session_id == other.session_id
+            && self.project_dir == other.project_dir
+            && self.pool.is_some() == other.pool.is_some()
+    }
+
+    /// Apply a new snapshot without losing unchanged servers' process state.
+    pub async fn reconcile_config(&mut self, fresh: Self) -> Result<()> {
+        anyhow::ensure!(self.same_context(&fresh), "MCP session context changed");
+        let changed: Vec<_> = self
+            .config
+            .servers
+            .iter()
+            .filter(|(name, config)| fresh.config.servers.get(*name) != Some(*config))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in changed {
+            self.disconnect(&name).await?;
+        }
+        self.config = fresh.config;
+        self.session_servers = fresh.session_servers;
+        Ok(())
     }
 
     /// Whether this manager has a shared pool available
@@ -581,7 +631,7 @@ impl McpManager {
         self.disconnect_all().await;
 
         // Reload config
-        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        self.config = self.load_fresh_config();
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
@@ -597,10 +647,11 @@ impl McpManager {
         &self.config
     }
 
-    /// Load a fresh copy of the config from disk, resolved against this
-    /// manager's project directory (or the process cwd when unset).
+    /// Load disk config for this project, overlaid with the client's servers.
     pub fn load_fresh_config(&self) -> McpConfig {
-        McpConfig::load_for_dir(self.project_dir.as_deref())
+        let mut config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        Self::apply_session_servers(&mut config, &self.session_servers);
+        config
     }
 
     pub fn debug_memory_profile(&self) -> McpManagerMemoryProfile {

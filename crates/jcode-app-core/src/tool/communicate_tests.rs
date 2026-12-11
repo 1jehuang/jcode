@@ -426,6 +426,7 @@ impl RawClient {
             continue_on_disconnect: false,
             terminal_env: Vec::new(),
             client_name: None,
+            mcp_servers: Default::default(),
         })
         .await?;
         self.read_until(
