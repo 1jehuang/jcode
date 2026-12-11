@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use crate::tui::app::char_bag::CharBag;
 
@@ -11,6 +12,11 @@ use super::history::{LookupResult, SearchHistory};
 use super::index::FileIndexManager;
 use super::search::{SKIP_DIRS, SearchLimits, effective_max_files, refresh_ttl, search_in_index};
 use super::types::{FileEntry, FileMatch, Frecency, PathIndex, TEXT_EXTENSIONS};
+
+/// How long a filesystem-completion result stays cached for its query:
+/// long enough to cover per-frame suggestion redraws while typing, short
+/// enough that a reopened picker rescans after files changed on disk.
+pub(super) const FS_CACHE_TTL: Duration = Duration::from_secs(2);
 
 /// Top-level cache that wires together indexing, search, history, and lazy
 /// ignored-directory scanning.
@@ -33,10 +39,13 @@ pub(in crate::tui::app) struct FileMentionCache {
     /// Replaces the old fixed-cap `recent_files` list with opencode-style scoring.
     frecency: Frecency,
     /// Filesystem-completion cache keyed by the last `@~`/`@/` query: the
-    /// suggestion popover redraws every frame, so an unchanged query must not
-    /// rescan the directory on each draw.
+    /// suggestion popover redraws many times per second, so an unchanged
+    /// query must not rescan the directory on each draw. A short TTL bounds
+    /// staleness: a picker reopened after closing rescans (greptile).
     fs_cache_query: String,
     fs_cache_results: Vec<FileMatch>,
+    /// Expiry timestamp of the cache entry; `pub(super)` for the TTL test.
+    pub(super) fs_cache_at: Instant,
 }
 
 impl FileMentionCache {
@@ -54,6 +63,7 @@ impl FileMentionCache {
             frecency: Frecency::new(cwd),
             fs_cache_query: String::new(),
             fs_cache_results: Vec::new(),
+            fs_cache_at: Instant::now(),
         }
     }
 
@@ -76,6 +86,7 @@ impl FileMentionCache {
             frecency: Frecency::new(cwd),
             fs_cache_query: String::new(),
             fs_cache_results: Vec::new(),
+            fs_cache_at: Instant::now(),
         }
     }
 
@@ -202,12 +213,13 @@ impl FileMentionCache {
     pub fn candidates(&mut self, query: &str) -> Vec<FileMatch> {
         let limits = SearchLimits::from_config();
         if query.starts_with('~') || query.starts_with('/') {
-            if self.fs_cache_query == query {
+            if self.fs_cache_query == query && self.fs_cache_at.elapsed() < FS_CACHE_TTL {
                 return self.fs_cache_results.clone();
             }
             let matches = Self::filesystem_candidates(query, &limits);
             self.fs_cache_query = query.to_string();
             self.fs_cache_results = matches.clone();
+            self.fs_cache_at = Instant::now();
             return matches;
         }
 
