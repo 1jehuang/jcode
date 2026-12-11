@@ -68,10 +68,11 @@ const COST_COLOR: ratatui::style::Color = WARN;
 /// Separates model and provider inside the shared route cell.
 const ROUTE_SEP: char = '\u{1f}';
 
-struct Columns([usize; 16]);
+struct Columns([usize; 17]);
 
-/// Display order: the runtime kind sits right after session status.
-const ORDER: [usize; 16] = [0, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+/// Display order: the runtime kind sits right after session status and the
+/// client build provenance right after versions.
+const ORDER: [usize; 17] = [0, 15, 1, 2, 16, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 impl Columns {
     fn new(width: usize) -> Self {
@@ -92,20 +93,31 @@ impl Columns {
         let fixed = [
             status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
         ];
-        let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
-        let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
-        // Make room for an error preview without crowding out accounting on small terminals.
-        // The runtime column borrows from the error preview, not the prompt.
-        let free = free + runtime + usize::from(runtime > 0);
-        let error = if width >= 110 {
-            (free / 3)
-                .clamp(11, 46)
-                .saturating_sub(runtime + usize::from(runtime > 0))
-                .max(11)
+        // The build column only appears when the error preview can spare it.
+        let spare = width
+            .saturating_sub(fixed.iter().sum::<usize>() + fixed.iter().filter(|&&w| w > 0).count())
+            / 3;
+        let build = if width >= 200 && spare.min(46) >= runtime + 1 + 12 + 11 {
+            11
         } else {
             0
         };
-        let free = free - runtime - usize::from(runtime > 0);
+        let fixed = [
+            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
+            build,
+        ];
+        let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
+        let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
+        // Make room for an error preview without crowding out accounting on small terminals.
+        // Runtime and build columns borrow from the error preview, not the prompt.
+        let borrowed = runtime + usize::from(runtime > 0) + build + usize::from(build > 0);
+        let free = free + borrowed;
+        let error = if width >= 110 {
+            (free / 3).clamp(11, 46).saturating_sub(borrowed).max(11)
+        } else {
+            0
+        };
+        let free = free - borrowed;
         let free = free.saturating_sub(error + usize::from(error > 0));
         let route = if width >= 110 && free >= 23 {
             (free * 2 / 3).max(14)
@@ -130,6 +142,7 @@ impl Columns {
             hardware,
             error,
             runtime,
+            build,
         ])
     }
 
@@ -144,7 +157,7 @@ impl Columns {
             .saturating_sub(os + status + quota + sub + hardware + gaps)
             .min(45);
         Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0,
+            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0, 0,
         ])
     }
     fn environments(width: usize) -> Self {
@@ -177,12 +190,13 @@ impl Columns {
             0,
             0,
             runtime,
+            0,
         ])
     }
     fn row(
         &self,
         age: &str,
-        cells: [&str; 16],
+        cells: [&str; 17],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -295,6 +309,7 @@ impl Columns {
                             3 => token_volume_color(value, INPUT_STEPS),
                             4 => cost_volume_color(value),
                             13 => COST_COLOR,
+                            16 => build_color(value),
                             5 => route_color,
                             7 | 12 => ACCENT,
                             8 => INPUT_COLOR,
@@ -335,6 +350,49 @@ pub(super) fn semver_label(raw: &str) -> Option<&str> {
     let value = raw.strip_prefix('v').unwrap_or(raw);
     semver::Version::parse(value).ok()?;
     Some(value.split_once('+').map_or(value, |(core, _)| core))
+}
+
+/// Self-reported build provenance carried as semver build metadata on the
+/// client version: `release.<hash>`, `<hash>` (clean source), `<hash>.dirty`.
+/// Display only. A modified client can claim anything.
+fn build_label(client_version: Option<&str>) -> String {
+    let Some(raw) = client_version else {
+        return "-".into();
+    };
+    let Some((_, meta)) = raw.split_once('+') else {
+        return "?".into();
+    };
+    let parts: Vec<&str> = meta.split('.').collect();
+    let short = |h: &str| h.chars().take(7).collect::<String>();
+    match parts.as_slice() {
+        ["release", hash] => format!("rel {}", short(hash)),
+        [hash, "dirty"] => format!("mod {}", short(hash)),
+        [hash] if !hash.is_empty() => format!("src {}", short(hash)),
+        _ => "?".into(),
+    }
+}
+
+fn build_color(label: &str) -> ratatui::style::Color {
+    if label.starts_with("rel ") {
+        GOOD
+    } else if label.starts_with("src ") {
+        ACCENT
+    } else if label.starts_with("mod ") {
+        WARN
+    } else {
+        MUTED
+    }
+}
+
+#[test]
+fn build_labels_classify_self_reported_provenance() {
+    assert_eq!(build_label(None), "-");
+    assert_eq!(build_label(Some("1.5.0")), "?");
+    assert_eq!(build_label(Some("1.6.0+release.93e856519")), "rel 93e8565");
+    assert_eq!(build_label(Some("1.6.0+93e856519")), "src 93e8565");
+    assert_eq!(build_label(Some("1.6.0+93e856519.dirty")), "mod 93e8565");
+    assert_eq!(build_color("mod 93e8565"), WARN);
+    assert_eq!(build_color("?"), MUTED);
 }
 
 fn os_label(raw: &str) -> &str {
@@ -414,7 +472,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         Columns::new(120).row(
             "-",
             [
-                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "",
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "",
             ],
             120,
             false,
@@ -704,6 +762,7 @@ pub(super) fn render_session_rows(
             "EC2 EST $/H",
             "LAST ERROR",
             "RUNTIME",
+            "BUILD",
         ],
         width,
         true,
@@ -887,6 +946,7 @@ pub(super) fn render_session_rows(
                 &hardware,
                 error_cell.as_deref().unwrap_or("-"),
                 runtime_kind,
+                &build_label(usage.and_then(|u| u.client_version.as_deref())),
             ],
             width,
             false,

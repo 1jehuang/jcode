@@ -19,6 +19,8 @@ pub const VERSION: &str = env!("JCODE_VERSION");
 pub const GIT_HASH: &str = env!("JCODE_GIT_HASH");
 /// Commit date/time of the build commit (or `unknown`).
 pub const GIT_DATE: &str = env!("JCODE_GIT_DATE");
+/// `1` when the build tree had uncommitted changes, else `0`.
+pub const GIT_DIRTY: &str = env!("JCODE_GIT_DIRTY");
 /// `git describe --tags --always` output (may be empty).
 pub const GIT_TAG: &str = env!("JCODE_GIT_TAG");
 /// Compile-time auto-incrementing build semver (dev) or explicit release semver.
@@ -119,8 +121,45 @@ pub fn is_release_build() -> bool {
     option_env!("JCODE_RELEASE_BUILD").is_some() || runtime_release_semver().is_some()
 }
 
+/// Self-reported build provenance as semver build metadata (no leading `+`):
+/// `release.<hash>` for release builds, `<hash>` for clean source builds, and
+/// `<hash>.dirty` when built with uncommitted edits. Not tamper-proof.
+pub fn provenance() -> String {
+    provenance_tag(is_release_build(), git_hash(), GIT_DIRTY == "1")
+}
+
+fn provenance_tag(release: bool, hash: &str, dirty: bool) -> String {
+    let hash: String = hash
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let hash = if hash.is_empty() { "unknown".into() } else { hash };
+    match (release, dirty) {
+        (true, _) => format!("release.{hash}"),
+        (false, true) => format!("{hash}.dirty"),
+        (false, false) => hash,
+    }
+}
+
+/// Client version plus provenance, e.g. `1.6.0+abc1234.dirty`.
+pub fn semver_with_provenance() -> String {
+    format!("{}+{}", semver(), provenance())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provenance_tags_are_semver_build_metadata() {
+        use super::provenance_tag;
+        assert_eq!(provenance_tag(true, "abc1234", true), "release.abc1234");
+        assert_eq!(provenance_tag(false, "abc1234", false), "abc1234");
+        assert_eq!(provenance_tag(false, "abc1234", true), "abc1234.dirty");
+        assert_eq!(provenance_tag(false, "", false), "unknown");
+        let v = format!("1.6.0+{}", provenance_tag(false, "ab c;12", true));
+        assert_eq!(v, "1.6.0+abc12.dirty");
+    }
+
     use super::parse_release_semver;
 
     #[test]

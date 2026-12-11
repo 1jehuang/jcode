@@ -1394,7 +1394,10 @@ async fn send_turn_detailed(
             if supersede_stale { "1" } else { "0" },
         )
         .header("x-jcode-client-os", std::env::consts::OS)
-        .header("x-jcode-client-version", jcode_build_meta::semver())
+        .header(
+            "x-jcode-client-version",
+            jcode_build_meta::semver_with_provenance(),
+        )
         .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
