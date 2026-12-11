@@ -19,6 +19,47 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
 pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
 
+/// Canonical reasoning rank, excluding Jcode orchestration sentinels.
+pub fn reasoning_effort_rank(effort: &str) -> Option<usize> {
+    OPENAI_SELECTABLE_EFFORTS
+        .iter()
+        .take_while(|candidate| **candidate != "swarm")
+        .position(|candidate| *candidate == effort)
+}
+
+/// Sort advertised levels while preserving unknown values' relative order.
+pub fn sort_reasoning_efforts(efforts: &mut [&str]) {
+    efforts.sort_by_key(|effort| reasoning_effort_rank(effort).unwrap_or(usize::MAX));
+}
+
+#[cfg(test)]
+mod advertised_ladder_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_sort_keeps_custom_values_stable_at_the_end() {
+        let mut efforts = ["custom-b", "max", "low", "custom-a", "minimal"];
+        sort_reasoning_efforts(&mut efforts);
+        assert_eq!(efforts, ["minimal", "low", "max", "custom-b", "custom-a"]);
+    }
+
+    #[test]
+    fn orchestration_and_unknown_values_have_no_reasoning_rank() {
+        for effort in ["swarm", "swarm-deep", "custom"] {
+            assert_eq!(reasoning_effort_rank(effort), None);
+        }
+    }
+
+    #[test]
+    fn sorting_empty_and_singleton_ladders_is_safe() {
+        let mut empty = [];
+        sort_reasoning_efforts(&mut empty);
+        let mut singleton = ["high"];
+        sort_reasoning_efforts(&mut singleton);
+        assert_eq!(singleton, ["high"]);
+    }
+}
+
 /// Ordered Antigravity effort suffixes encoded on sibling model IDs
 /// (for example `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`,
 /// `gemini-4-neon-xhigh`).
