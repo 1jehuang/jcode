@@ -49,6 +49,9 @@ use turns::handle_live_turn;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
+/// Lifetime of gateway-minted Auth Proxy grants used while executing a turn.
+/// Long agentic turns must not outlive their credential lookups.
+const INTERNAL_TURN_GRANT_TTL_SECS: u64 = 24 * 3600;
 pub const WORKDIR_HEADER: &str = "x-jcode-workdir";
 /// Name of the execution environment a worker provides (e.g. laptop hostname).
 pub const ENV_NAME_HEADER: &str = "x-jcode-env";
@@ -489,7 +492,7 @@ impl ServerlessGateway {
                             continue;
                         }
                     };
-                    let grant = signer_bg.issue(&tid, &cp.provider, 300);
+                    let grant = signer_bg.issue(&tid, &cp.provider, INTERNAL_TURN_GRANT_TTL_SECS);
                     let ctx = match TenantContext::remote(
                         tid,
                         &storage_root_bg,
@@ -1158,7 +1161,7 @@ async fn handle_request(
         )
         .await;
     };
-    let Ok((tenant_key, _provider)) = signer.verify(&token) else {
+    let Ok((tenant_key, grant_provider)) = signer.verify(&token) else {
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1185,11 +1188,16 @@ async fn handle_request(
         .unwrap_or_else(|e| e.into_inner())
         .tenants_seen
         .insert(tenant_id.as_key().to_string());
+    // The client grant only proves who is calling. Turns can outlive it (the
+    // client renews only when under a minute remains), so mid-turn Auth Proxy
+    // calls used to fail with 403. Mint a gateway-internal grant that covers
+    // the whole turn. It never leaves this host.
+    let internal_grant = signer.issue(&tenant_id, &grant_provider, INTERNAL_TURN_GRANT_TTL_SECS);
     let Ok(ctx) = TenantContext::remote(
         tenant_id,
         &storage_root,
         proxy_endpoint,
-        SecretString::new(token),
+        internal_grant,
     ) else {
         return respond(
             &mut stream,
