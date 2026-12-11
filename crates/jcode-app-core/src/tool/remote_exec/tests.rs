@@ -42,6 +42,28 @@ async fn execution_env_tracks_selected_dispatch_client_not_latest_attachment() {
     unregister_session_worker(b).await;
 }
 
+#[test]
+fn worker_usage_survives_mid_turn_detach() {
+    let s = |n: &str, l| (Some(n.to_owned()), l);
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), (None, None)),
+        s("a", Some(true))
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("a", None)),
+        s("a", Some(true))
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("b", None)),
+        s("b", None)
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("b", Some(false))),
+        s("b", Some(false))
+    );
+    assert_eq!(merge_worker_usage((None, None), (None, None)), (None, None));
+}
+
 #[tokio::test]
 async fn hook_input_failure_is_reported_instead_of_running_with_partial_input() {
     let input = "x".repeat(1024 * 1024);

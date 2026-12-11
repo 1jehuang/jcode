@@ -994,6 +994,15 @@ pub async fn start_agent_gateway(
                     })
                 });
             let served = Arc::clone(&provider);
+            let submitting_env = req
+                .context
+                .as_ref()
+                .and_then(|c| c.submitting_client_env.clone());
+            // Snapshot the selected worker before the turn too: devices often
+            // detach (reload, sleep, network) before the turn finishes, which
+            // would otherwise drop the execution environment from telemetry.
+            let started_on =
+                remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry, session, None);
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
@@ -1002,13 +1011,10 @@ pub async fn start_agent_gateway(
             )
             .await;
             let mut result: TurnResult = result?;
-            (usage.execution_env, usage.execution_env_local) = remote_exec::selected_worker_usage(
-                &scoped,
-                req.context
-                    .as_ref()
-                    .and_then(|c| c.submitting_client_env.as_deref()),
-            )
-            .await;
+            let finished_on =
+                remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
+            (usage.execution_env, usage.execution_env_local) =
+                remote_exec::merge_worker_usage(started_on, finished_on);
             result.usage = Some(usage);
             result.served_account = served.serving_account_key();
             Ok(result)

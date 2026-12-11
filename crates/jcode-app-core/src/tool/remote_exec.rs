@@ -712,6 +712,22 @@ pub(crate) async fn selected_worker_usage(
     (client.announced_name.clone(), local)
 }
 
+/// Prefer the environment selected when the turn finished, but fall back to
+/// the one selected at turn start if the device detached mid-turn. Locality is
+/// only borrowed from the start snapshot when it names the same environment.
+pub(crate) fn merge_worker_usage(
+    started: (Option<String>, Option<bool>),
+    finished: (Option<String>, Option<bool>),
+) -> (Option<String>, Option<bool>) {
+    match finished {
+        (None, _) => started,
+        (Some(name), None) if started.0.as_deref() == Some(name.as_str()) => {
+            (Some(name), started.1)
+        }
+        other => other,
+    }
+}
+
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
     match client_for_once(session_id).await {
         Err(error) if worker_required(session_id) => {

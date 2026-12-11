@@ -261,7 +261,18 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let (execution_env, execution_env_local) = usage
-            .and_then(|u| Some((u.execution_env.clone()?, u.execution_env_local)))
+            .and_then(|u| {
+                let env = u.execution_env.clone()?;
+                // A turn submitted without a client identity cannot prove
+                // locality; keep what earlier turns on the same env proved.
+                let local = u.execution_env_local.or_else(|| {
+                    let row = &previous?.row;
+                    (row.execution_env.as_deref() == Some(env.as_str()))
+                        .then_some(row.execution_env_local)
+                        .flatten()
+                });
+                Some((env, local))
+            })
             .or_else(|| {
                 let row = &previous?.row;
                 Some((row.execution_env.clone()?, row.execution_env_local))
