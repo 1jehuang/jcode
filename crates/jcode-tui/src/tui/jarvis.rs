@@ -59,7 +59,7 @@ pub fn create_speech_player()
                 .api_key_env
                 .as_ref()
                 .map(|name| {
-                    std::env::var(name)
+                    jcode_env::var(name)
                         .map_err(|_| jcode_voice::speech::SpeechError::InvalidConfiguration)
                 })
                 .transpose()?;
@@ -82,7 +82,7 @@ pub(crate) const SYSTEM_PROMPT_APPEND: &str = "## Jarvis voice interaction\nJarv
 
 pub(super) fn handterm_spoken_cue() -> bool {
     use crate::config::JarvisListeningConfig;
-    std::env::var("TERM_PROGRAM").is_ok_and(|term| term.eq_ignore_ascii_case("handterm"))
+    jcode_env::var("TERM_PROGRAM").is_ok_and(|term| term.eq_ignore_ascii_case("handterm"))
         && crate::config::config().jarvis.listening.trigger_sound
             == JarvisListeningConfig::default().trigger_sound
 }

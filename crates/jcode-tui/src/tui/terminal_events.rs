@@ -296,15 +296,15 @@ fn background_query(passthrough: bool) -> &'static [u8] {
 fn tmux_passthrough_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        let term = std::env::var_os("TERM")
+        let term = jcode_env::var_os("TERM")
             .map_or_else(String::new, |value| value.to_string_lossy().into_owned());
-        if std::env::var_os("TMUX").is_none()
+        if jcode_env::var_os("TMUX").is_none()
             || !(term.starts_with("tmux") || term.starts_with("screen"))
         {
             return false;
         }
-        use std::process::{Command, Stdio};
-        let Ok(mut child) = Command::new("tmux")
+        use std::process::Stdio;
+        let Ok(mut child) = jcode_env::command("tmux")
             .args(["show-options", "-Apv", "allow-passthrough"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

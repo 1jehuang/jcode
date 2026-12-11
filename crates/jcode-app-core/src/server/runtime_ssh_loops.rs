@@ -388,9 +388,7 @@ pub(super) async fn execute(
             let decision = state.policy.decide(&snapshot);
             apply_effects(&session_id, &decision.effects)?;
             let next_prompt = decision.follow_up.as_ref().map(|f| f.message.clone());
-            if let Some(followup) = decision.follow_up {
-                state.last_notice = Some(followup.notice);
-            }
+            state.last_notice = decision.follow_up.map(|f| f.notice).or(decision.notice);
             let mut data = status_data(&session_id, state)?;
             if let Some(prompt) = next_prompt {
                 data["next_prompt"] = json!(prompt);
@@ -453,6 +451,53 @@ pub(super) async fn execute(
     })
 }
 
+/// Only recent work counts, so an old slow stretch does not nag forever.
+const SYNC_WAIT_WINDOW_SECS: i64 = 30 * 60;
+/// Gaps longer than this between messages are idle time, not work.
+const SYNC_WAIT_IDLE_GAP_MS: u64 = 10 * 60 * 1000;
+
+/// Sync-wait sample over the recent window: tool time spent in waiting tools
+/// against active wall time between messages.
+pub(super) fn recent_sync_wait(
+    messages: &[crate::session::StoredMessage],
+    now: chrono::DateTime<chrono::Utc>,
+) -> todo::sync_wait::SyncWaitSample {
+    use crate::message::ContentBlock;
+    let cutoff = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let mut tool_names = std::collections::HashMap::new();
+    let mut sample = todo::sync_wait::SyncWaitSample::default();
+    let mut previous: Option<chrono::DateTime<chrono::Utc>> = None;
+    for message in messages {
+        for block in message.content.iter() {
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                tool_names.insert(id.clone(), name.clone());
+            }
+        }
+        let Some(at) = message.timestamp else {
+            continue;
+        };
+        if at < cutoff {
+            previous = Some(at);
+            continue;
+        }
+        if let Some(before) = previous {
+            let gap = (at - before).num_milliseconds().max(0) as u64;
+            let tool_ms = message.tool_duration_ms.unwrap_or(0);
+            // A long foreground tool is work time even past the idle cap.
+            sample.active_ms += gap.min(SYNC_WAIT_IDLE_GAP_MS.max(tool_ms));
+        }
+        previous = Some(at);
+        let waited = message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { tool_use_id, .. }
+                if tool_names.get(tool_use_id).is_some_and(|name| todo::sync_wait::is_sync_wait_tool(name)))
+        });
+        if waited {
+            sample.sync_ms += message.tool_duration_ms.unwrap_or(0);
+        }
+    }
+    sample
+}
+
 fn snapshot(session_id: &str) -> Result<todo::followup::TodoSnapshot> {
     Ok(todo::store::load_snapshot(
         &crate::storage::jcode_dir()?,
@@ -474,14 +519,39 @@ fn next_followup(
     state: &mut LoopState,
     snapshot: &todo::followup::TodoSnapshot,
 ) -> todo::followup::Decision {
-    if let Some(workflow) = &state.workflow {
-        if !workflow.active || workflow.plan_only {
-            return Default::default();
+    let suppression = if state.rearm_on_user_turn && !state.poke_enabled {
+        Some("auto-poke is paused. Use /poke to resume now.".into())
+    } else if let Some(workflow) = &state.workflow {
+        if !workflow.active {
+            Some(format!(
+                "/{} is stopped. Use /{} resume to continue.",
+                workflow.kind, workflow.kind
+            ))
+        } else if workflow.plan_only {
+            Some(format!("/{} is in plan-only mode.", workflow.kind))
+        } else {
+            None
         }
     } else if !state.poke_enabled {
-        return Default::default();
-    }
-    let decision = state.policy.decide_after_turn(snapshot, true);
+        Some("auto-poke is off. Use /poke on to enable it.".into())
+    } else {
+        None
+    };
+    let decision = if let Some(reason) = suppression {
+        if !snapshot
+            .todos
+            .iter()
+            .any(todo::followup::is_incomplete_todo)
+        {
+            return Default::default();
+        }
+        todo::followup::Decision {
+            notice: Some(format!("Auto-poke skipped: {reason}")),
+            ..Default::default()
+        }
+    } else {
+        state.policy.decide_after_turn(snapshot, true)
+    };
     state.turns += u64::from(decision.follow_up.is_some());
     state.last_notice = decision
         .follow_up
@@ -489,6 +559,26 @@ fn next_followup(
         .map(|f| f.notice.clone())
         .or_else(|| decision.notice.clone());
     decision
+}
+
+fn publish_skip(session_id: &str, event_tx: &mpsc::UnboundedSender<ServerEvent>, notice: String) {
+    crate::logging::info(&format!(
+        "Remote continuation paused for session {session_id}: {notice}"
+    ));
+    if let Err(error) = event_tx.send(ServerEvent::Notification {
+        from_session: "runtime".into(),
+        from_name: Some("cloud continuation".into()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("runtime".into()),
+            channel: None,
+            tldr: None,
+        },
+        message: notice,
+    }) {
+        crate::logging::debug(&format!(
+            "Could not broadcast remote continuation pause for {session_id}: {error}"
+        ));
+    }
 }
 
 /// Run inside the server turn task before releasing its processing guard. Never
@@ -515,10 +605,22 @@ pub(super) async fn run_reserved_followups(
     // cloud campaign can legitimately make progress across hundreds of turns.
     // The persisted policy still limits no-progress retries and quality gates.
     loop {
+        let mut snapshot = snapshot(&session_id)?;
         if agent.graceful_shutdown_signal().is_set() {
+            if snapshot
+                .todos
+                .iter()
+                .any(todo::followup::is_incomplete_todo)
+            {
+                let notice = "Auto-poke skipped: the turn was interrupted.".to_owned();
+                update_state(&session_id, |state| {
+                    state.last_notice = Some(notice.clone());
+                    Ok(())
+                })?;
+                publish_skip(&session_id, &event_tx, notice);
+            }
             return Ok(());
         }
-        let mut snapshot = snapshot(&session_id)?;
         snapshot.running_workers = snapshot
             .todos
             .iter()
@@ -544,6 +646,7 @@ pub(super) async fn run_reserved_followups(
                 })
                 .map(|task| task.task_id),
         );
+        snapshot.sync_wait = Some(recent_sync_wait(agent.messages(), chrono::Utc::now()));
         let current_todo_fp = todo_fingerprint(&session_id);
         let now_secs = now_unix_secs();
         let decision = update_state(&session_id, |state| {
@@ -556,23 +659,7 @@ pub(super) async fn run_reserved_followups(
         apply_effects(&session_id, &decision.effects)?;
         let Some(followup) = decision.follow_up else {
             if let Some(notice) = decision.notice {
-                crate::logging::info(&format!(
-                    "Remote continuation paused for session {session_id}: {notice}"
-                ));
-                if let Err(error) = event_tx.send(ServerEvent::Notification {
-                    from_session: "runtime".into(),
-                    from_name: Some("cloud continuation".into()),
-                    notification_type: crate::protocol::NotificationType::Message {
-                        scope: Some("runtime".into()),
-                        channel: None,
-                        tldr: None,
-                    },
-                    message: notice,
-                }) {
-                    crate::logging::debug(&format!(
-                        "Could not broadcast remote continuation pause for {session_id}: {error}"
-                    ));
-                }
+                publish_skip(&session_id, &event_tx, notice);
             }
             return Ok(());
         };

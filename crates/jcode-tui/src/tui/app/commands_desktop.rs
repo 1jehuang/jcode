@@ -56,10 +56,10 @@ fn desktop_binary_candidates(
 
 pub(super) fn find_desktop_binary() -> Option<PathBuf> {
     desktop_binary_candidates(
-        std::env::var_os(DESKTOP_BIN_ENV).map(PathBuf::from),
+        jcode_env::var_os(DESKTOP_BIN_ENV).map(PathBuf::from),
         std::env::current_exe().ok(),
-        std::env::var_os("PATH"),
-        dirs::home_dir(),
+        jcode_env::var_os("PATH"),
+        jcode_env::home_dir(),
     )
     .into_iter()
     .find(|path| is_executable(path))
@@ -77,7 +77,7 @@ fn spawn_detached(
     args: &[String],
     working_dir: Option<&Path>,
 ) -> std::io::Result<()> {
-    let mut command = std::process::Command::new(binary);
+    let mut command = jcode_env::command(binary);
     command
         .args(args)
         .stdin(std::process::Stdio::null())

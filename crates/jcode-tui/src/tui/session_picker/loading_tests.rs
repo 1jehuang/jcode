@@ -10,7 +10,7 @@ const FORK_INTENT_MARKER: &str = "<system-reminder>\nThis session was forked (sp
 #[ignore = "local diagnostic: requires the original penguin and elephant transcripts in ~/.jcode"]
 fn fork_intent_real_penguin_render_search_outranks_desktop_bug() {
     let _env_lock = crate::storage::lock_test_env();
-    let home = std::env::var_os("HOME").expect("HOME for original saved sessions");
+    let home = jcode_env::var_os("HOME").expect("HOME for original saved sessions");
     let jcode_home = std::path::PathBuf::from(home).join(".jcode");
     let _home = EnvVarGuard::set_path("JCODE_HOME", &jcode_home);
     let sessions_dir = jcode_home.join("sessions");
@@ -73,13 +73,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }
 
     fn set_str(key: &'static str, value: &str) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }

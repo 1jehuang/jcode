@@ -11,6 +11,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) custom_title: Option<String>,
     #[serde(default)]
     pub(super) system_prompt: Option<String>,
+    #[serde(default)]
+    pub(super) tool_allowlist: Option<Vec<String>>,
     pub(super) created_at: DateTime<Utc>,
     pub(super) updated_at: DateTime<Utc>,
     #[serde(default, deserialize_with = "parallel_messages::deserialize")]
@@ -47,6 +49,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) is_canary: bool,
     #[serde(default)]
     pub(super) testing_build: Option<String>,
+    #[serde(default)]
+    pub(super) runtime: Option<String>,
     #[serde(default)]
     pub(super) working_dir: Option<String>,
     #[serde(default)]

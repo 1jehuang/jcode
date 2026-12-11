@@ -59,7 +59,7 @@ fn configure_system_allocator() {
 /// to `default` when unset, unparsable, or non-positive.
 #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 fn parse_alloc_tuning_env(var: &str, default: i32) -> i32 {
-    parse_alloc_tuning(std::env::var(var).ok().as_deref(), default)
+    parse_alloc_tuning(jcode_env::var(var).ok().as_deref(), default)
 }
 
 /// Pure parsing core of [`parse_alloc_tuning_env`], separated for unit tests.

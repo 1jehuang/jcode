@@ -6,7 +6,7 @@ impl MultiProvider {
     /// sending anything so only the pool/countdown router may change billing.
     pub(super) fn bind_auto_account_for_request(&self, target: ActiveProvider) -> Result<()> {
         if target == ActiveProvider::Claude
-            && std::env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
+            && jcode_env::var("CLAUDE_CODE_OAUTH_TOKEN").is_ok_and(|token| !token.trim().is_empty())
         {
             // External OAuth tokens retain their existing precedence and identity.
             return Ok(());

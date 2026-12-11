@@ -180,6 +180,8 @@ pub enum Request {
         /// Full system prompt override for a new session only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_allowlist: Option<Vec<String>>,
         /// Opt in to PDF panel payloads. Older clients only accept Markdown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_pdf_panels: bool,

@@ -4,6 +4,7 @@
 //!
 //! Policy is independent of the agent runtime. Shared disk readers let the SDK
 //! and embedding clients use the same dependency state as the TUI.
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 
@@ -732,20 +733,68 @@ pub fn spike_completed_todos(todos: &[TodoItem]) -> Vec<&TodoItem> {
 /// stops with incomplete todos. Kept here so every producer (TUI auto-poke,
 /// `jcode run` auto-poke) and the transcript renderer agree on the exact text.
 pub fn build_auto_poke_message(incomplete_count: usize) -> String {
+    wrap_auto_poke_reminder(&auto_poke_body(incomplete_count))
+}
+
+fn auto_poke_body(incomplete_count: usize) -> String {
     format!(
-        "You have {} incomplete todo{}. Continue working, or update the todo tool.",
+        "You have {} incomplete todo{}. {AUTO_POKE_CONTINUE}",
         incomplete_count,
         if incomplete_count == 1 { "" } else { "s" },
     )
+}
+
+/// Asks for real progress: an earlier "or update the todo tool" let a todo
+/// edit alone count as an answer.
+const AUTO_POKE_CONTINUE: &str = "Keep working on them.";
+const LEGACY_AUTO_POKE_CONTINUE: &str = "update the todo tool.";
+
+const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
+const SYSTEM_REMINDER_CLOSE: &str = "</system-reminder>";
+/// Tells the model the poke is automated, so it continues the task instead of
+/// replying to it as if the user had typed it.
+pub const AUTO_POKE_AUTOMATED_NOTE: &str =
+    "Automated continuation from Jcode, not a message from the user.";
+
+/// The poke is persisted as a user-role turn, so tag it as a system reminder.
+fn wrap_auto_poke_reminder(body: &str) -> String {
+    format!("{SYSTEM_REMINDER_OPEN}\n{AUTO_POKE_AUTOMATED_NOTE}\n{body}\n{SYSTEM_REMINDER_CLOSE}")
+}
+
+/// Inner poke text for both tagged and legacy untagged transcripts.
+pub fn unwrap_auto_poke_reminder(message: &str) -> &str {
+    let trimmed = message.trim();
+    let Some(inner) = trimmed
+        .strip_prefix(SYSTEM_REMINDER_OPEN)
+        .and_then(|rest| rest.strip_suffix(SYSTEM_REMINDER_CLOSE))
+    else {
+        return trimmed;
+    };
+    let inner = inner.trim();
+    inner
+        .strip_prefix(AUTO_POKE_AUTOMATED_NOTE)
+        .map_or(inner, str::trim_start)
 }
 
 /// Name the actionable subset so a model is not nudged to work on other todos
 /// whose background dependencies are still running. Keep the historical prefix
 /// for transcript classification and cap labels like the other gate prompts.
 pub fn build_actionable_poke_message(actionable: &[TodoItem]) -> String {
-    let mut message = build_auto_poke_message(actionable.len());
+    build_actionable_poke_message_with_notes(actionable, &[])
+}
+
+/// Poke with harness-computed notes (plan balance, sync wait) inside the same
+/// system reminder.
+pub fn build_actionable_poke_message_with_notes(
+    actionable: &[TodoItem],
+    notes: &[String],
+) -> String {
+    let mut message = auto_poke_body(actionable.len());
     message.push_str("\nActionable todos:");
-    for todo in actionable.iter().take(GATE_NAMED_TODO_LIMIT) {
+    // In-progress work first, so the model resumes what it already started.
+    let mut ordered: Vec<&TodoItem> = actionable.iter().collect();
+    ordered.sort_by_key(|todo| todo.status != "in_progress");
+    for todo in ordered.into_iter().take(GATE_NAMED_TODO_LIMIT) {
         // Names are the public lookup key. Keep the full, escaped name rather
         // than an internal ID or a truncated label the model cannot reference.
         if todo.waiting_on.is_empty() {
@@ -764,7 +813,11 @@ pub fn build_actionable_poke_message(actionable: &[TodoItem]) -> String {
             actionable.len() - GATE_NAMED_TODO_LIMIT
         ));
     }
-    message
+    for note in notes {
+        message.push('\n');
+        message.push_str(note);
+    }
+    wrap_auto_poke_reminder(&message)
 }
 
 /// Longest list of named todos a gate continuation will spell out, so a big
@@ -855,13 +908,14 @@ pub fn build_todo_confidence_spike_continuation_message(todos: &[TodoItem]) -> S
 /// renderer uses this to avoid re-rendering them as user prompts on
 /// reload/resume/remote attach.
 pub fn is_auto_poke_message(message: &str) -> bool {
-    let trimmed = message.trim();
+    let trimmed = unwrap_auto_poke_reminder(message);
     let Some(first_line) = trimmed.lines().next() else {
         return false;
     };
     (trimmed.starts_with("You have ")
         && first_line.contains(" incomplete todo")
-        && first_line.ends_with("update the todo tool.")
+        && (first_line.ends_with(AUTO_POKE_CONTINUE)
+            || first_line.ends_with(LEGACY_AUTO_POKE_CONTINUE))
         && (trimmed == first_line
             || trimmed[first_line.len()..].starts_with("\nActionable todos:")))
         || trimmed.starts_with(TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
@@ -904,7 +958,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
 /// transcript (on reload/resume, where the live short notice is gone) buries the
 /// conversation, so the UI renders this one-liner instead.
 pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
-    let trimmed = message.trim();
+    let trimmed = unwrap_auto_poke_reminder(message);
     if !is_auto_poke_message(trimmed) {
         return None;
     }
@@ -1023,3 +1077,5 @@ mod reminder_tests;
 mod tests;
 
 pub mod stages;
+pub mod sync_wait;
+pub mod throughput;

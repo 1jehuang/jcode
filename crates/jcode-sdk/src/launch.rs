@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -220,7 +220,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
         .binary
         .clone()
         .unwrap_or_else(|| PathBuf::from("jcode"));
-    let mut command = Command::new(&binary);
+    let mut command = jcode_env::command(&binary);
     crate::process::no_console_window(&mut command);
     command
         // `--no-update` turns off the bridge's own background update check, which
@@ -363,7 +363,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
 
 /// Resolve the user's normal jcode home before a private instance overrides it.
 pub fn user_jcode_home() -> PathBuf {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".jcode"))
 }
@@ -469,7 +469,7 @@ fn shared_bridge_launch<'a>(
 }
 
 fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<()> {
-    let mut command = Command::new(program);
+    let mut command = jcode_env::command(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -590,18 +590,18 @@ fn stop_instance_daemon(_home: &Path, _runtime_dir: &Path) {}
 
 #[cfg(unix)]
 fn signal_process_group(pid: i32, signal: i32) {
-    // SAFETY: `kill` does not retain pointers; both calls use validated pids.
-    unsafe {
-        if libc::kill(-pid, signal) != 0 {
-            libc::kill(pid, signal);
-        }
+    if jcode_sys::kill_group(pid, signal).is_err()
+        && let Err(error) = jcode_sys::kill(pid, signal)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not signal the daemon: {error}");
     }
 }
 
 #[cfg(unix)]
 fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only probes whether the numeric pid exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    // Signal 0 only probes whether the numeric pid exists.
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 #[cfg(unix)]
@@ -609,9 +609,11 @@ fn terminate_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    // SAFETY: the child id came from `std::process::Child` and is live here.
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
+    // The child id came from `std::process::Child` and is live here.
+    if let Err(error) = jcode_sys::kill(child.id() as i32, libc::SIGTERM)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not terminate the bridge gracefully: {error}");
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -664,7 +666,7 @@ fn stderr_suffix(stderr: &str) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -677,14 +679,14 @@ pub fn user_app_config_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA")
+        jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
             .join("jcode")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_CONFIG_HOME")
+        jcode_env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".config"))
             .join("jcode")
@@ -937,7 +939,7 @@ mod tests {
             .keep();
         let runtime_dir = home.join("run");
         fs::create_dir(&runtime_dir).expect("runtime dir");
-        let child = Command::new("sleep")
+        let child = jcode_env::command("sleep")
             .arg("30")
             .spawn()
             .expect("sleep child");
@@ -969,7 +971,7 @@ mod tests {
 
     impl StandInDaemon {
         fn spawn() -> Self {
-            let mut child = Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("30")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1014,10 +1016,8 @@ mod tests {
     impl Drop for StandInDaemon {
         fn drop(&mut self) {
             if self.is_running() {
-                // SAFETY: the reaper has not reaped the child yet, so this pid still names it.
-                unsafe {
-                    libc::kill(self.pid, libc::SIGKILL);
-                }
+                // The reaper has not reaped the child yet, so this pid still names it.
+                let _ = jcode_sys::kill(self.pid, libc::SIGKILL);
             }
         }
     }

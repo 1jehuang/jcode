@@ -96,10 +96,15 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
 
     if is_wait_like {
         let input = serde_json::to_string(&tc.input).unwrap_or_else(|_| "{}".to_string());
+        let fate = if tc.name == "bg" {
+            "Bash commands keep running across reloads, but other in-process tasks that did not finish within the reload grace period were stopped."
+        } else {
+            "The awaited agents may still be running."
+        };
         return (
             format!(
-                "[Tool '{}' wait interrupted by server reload after {:.1}s. The underlying operation may still be running. Resume the wait by rerunning the same tool call with input: {}]",
-                tc.name, elapsed_secs, input
+                "[Tool '{}' wait interrupted by server reload after {:.1}s. {} Rerun the same tool call to resume the wait and see the final status. Input: {}]",
+                tc.name, elapsed_secs, fate, input
             ),
             false,
         );

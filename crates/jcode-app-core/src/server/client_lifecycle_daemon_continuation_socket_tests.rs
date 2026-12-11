@@ -179,9 +179,15 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     .expect("ordinary client did not get daemon-owned continuation");
     // Drain the real wire while the second model request is held open. A Done
     // from the initial turn would be a premature terminal, even if more follows.
+    let limit = crate::todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS;
+    let countdown = format!("Auto-poke 1/{limit}: {} left", limit - 1);
+    let mut saw_countdown = false;
     let before_release = tokio::time::timeout(Duration::from_millis(150), async {
         loop {
             let event = receive(&mut reader).await;
+            if let ServerEvent::Notification { message, .. } = &event {
+                saw_countdown |= message.contains(&countdown);
+            }
             assert!(
                 !matches!(event, ServerEvent::Done { id: 2 }),
                 "premature Done: {event:?}"
@@ -194,6 +200,10 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     })
     .await;
     assert!(before_release.is_err());
+    assert!(
+        saw_countdown,
+        "missing continuation countdown on the socket"
+    );
 
     if let Some((_, observer_reader, observer_writer)) = observer.as_mut() {
         send(
@@ -213,16 +223,21 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         }
     }
     provider.release_continuation.notify_one();
+    let mut saw_off_notice = false;
     loop {
         let event = receive(&mut reader).await;
         assert!(
             !matches!(event, ServerEvent::Error { .. }),
             "unexpected error: {event:?}"
         );
+        if let ServerEvent::Notification { message, .. } = &event {
+            saw_off_notice |= message.contains("Auto-poke skipped: auto-poke is off");
+        }
         if matches!(event, ServerEvent::Done { id: 2 }) {
             break;
         }
     }
+    assert_eq!(saw_off_notice, disable_from_observer);
     let expected = if disable_from_observer {
         2
     } else {

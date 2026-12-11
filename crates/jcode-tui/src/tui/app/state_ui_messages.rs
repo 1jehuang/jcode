@@ -156,6 +156,9 @@ impl App {
         // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
         // The renderer packs only the content after it while following the tail,
         // so sending a prompt does not restore the pre-clear conversation.
+        if self.try_collapse_reload_notice(&message) {
+            return;
+        }
         if self.try_coalesce_repeated_display_message(&message) {
             return;
         }
@@ -631,6 +634,32 @@ impl App {
                 .title
                 .as_deref()
                 .is_some_and(|title| title == "Reload" || title.starts_with("Reload: "))
+    }
+
+    /// Reconnect/reload produces several back-to-back status notices
+    /// ("Reconnected successfully", "Reload complete - continuing",
+    /// "Server reloaded; resuming interrupted work"). Keep only one line:
+    /// drop a redundant later notice, or replace a plain UI notice with the
+    /// more informative resume directive. Returns true if `message` was handled.
+    fn try_collapse_reload_notice(&mut self, message: &DisplayMessage) -> bool {
+        let Some(new_rank) = reload_notice_rank(message) else {
+            return false;
+        };
+        let Some(last) = self.display_messages.last() else {
+            return false;
+        };
+        let Some(last_rank) = reload_notice_rank(last) else {
+            return false;
+        };
+        if new_rank <= last_rank {
+            return true;
+        }
+        if last_rank == 1 {
+            // Plain UI-only notice: swap it for the resume directive.
+            self.display_messages.pop();
+            self.bump_display_messages_version();
+        }
+        false
     }
 
     fn try_coalesce_repeated_display_message(&mut self, message: &DisplayMessage) -> bool {
@@ -1170,4 +1199,25 @@ impl App {
             compacted_info.hidden_user_prompts,
         );
     }
+}
+
+/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
+fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
+    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
+        return None;
+    }
+    let content = message.content.as_str();
+    if content.starts_with("✓ Reconnected successfully")
+        || content.starts_with("Reload complete - continuing")
+    {
+        return Some(1);
+    }
+    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
+    if content.starts_with("[auto] Your session was interrupted by a server reload")
+        || stripped.starts_with("Reload succeeded (")
+        || stripped.starts_with("Reload complete.")
+    {
+        return Some(2);
+    }
+    None
 }

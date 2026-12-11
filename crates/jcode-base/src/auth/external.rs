@@ -535,7 +535,7 @@ fn resolve_pi_api_key_value(raw: &str) -> Option<String> {
         return None;
     }
 
-    if let Ok(value) = std::env::var(raw) {
+    if let Ok(value) = jcode_env::var(raw) {
         let value = value.trim();
         if !value.is_empty() {
             return Some(value.to_string());

@@ -1354,6 +1354,9 @@ impl Tool for TodoTool {
                 let (observations, mut nudges) =
                     record_reframe_observations(&plan, &goals, &todos, &previous);
                 nudges.extend(ignored_goals);
+                nudges.extend(crate::todo::throughput::imbalance_nudge_on_write(
+                    &previous, &todos,
+                ));
                 for observation in &observations {
                     let kind = match observation.kind {
                         GateObservationKind::IntentUnderstanding => {

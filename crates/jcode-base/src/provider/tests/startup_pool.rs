@@ -3,10 +3,10 @@ use super::*;
 #[test]
 fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() {
     const WORKER: &str = "JCODE_TEST_COLD_QUOTA_ROUTING";
-    if std::env::var_os(WORKER).is_none() {
+    if jcode_env::var_os(WORKER).is_none() {
         // Cold process is essential: other provider tests enable the TUI-only
         // remote usage mirror and populate the process-global quota caches.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args(["--exact", "provider::tests::startup_pool::startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards", "--nocapture"])
             .env(WORKER, "1")
             .output()
@@ -463,7 +463,7 @@ fn startup_pool_named_defaults_are_preserved_but_unused_profiles_do_not_shadow_n
             let runtime = enter_test_runtime();
             let _guard = runtime.enter();
             let pool = startup_pool_fixture();
-            let path = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap())
+            let path = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap())
                 .join("config.toml");
             std::fs::write(
                 &path,
@@ -507,7 +507,10 @@ id = "claude-opus-4-6"
                 );
             } else {
                 assert_eq!(router.active_provider(), ActiveProvider::Claude);
-                assert_eq!(std::env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(), name);
+                assert_eq!(
+                    jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE").unwrap(),
+                    name
+                );
             }
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         });
@@ -684,4 +687,72 @@ fn startup_pool_compatible_aliases_rotate_only_enrolled_saved_logins() {
             });
         }
     }
+}
+
+#[test]
+fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_default() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _guard = runtime.enter();
+        startup_pool_fixture();
+        // Register a fixture that can actually execute the discovered future
+        // routes. The shared static-only stub deliberately rejects unknown ids.
+        external::register_external_provider(external::OPENAI_RUNTIME, || {
+            Arc::new(StubExternalRuntime::new(
+                "openai",
+                "OpenAI",
+                "https",
+                &["gpt-6.1-sol", "gpt-6.2-astra", "gpt-99-mini"],
+            )) as Arc<dyn Provider>
+        });
+
+        for label in ["openai-otter", "openai-fox"] {
+            models::populate_account_models_for_scope(
+                label,
+                vec![
+                    "gpt-6.1-sol".into(),
+                    "gpt-6.2-astra".into(),
+                    "gpt-99-mini".into(),
+                ],
+            );
+        }
+        crate::config::Config::set_default_model(None, None).unwrap();
+        let router = MultiProvider::new_fast();
+        assert_eq!(
+            router.oauth_account_label().as_deref(),
+            Some("openai-otter")
+        );
+        assert_eq!(router.model(), "gpt-6.2-astra");
+        crate::config::Config::set_default_model(Some("gpt-6.1-sol"), Some("openai")).unwrap();
+        let explicit = MultiProvider::new_fast();
+        assert_eq!(explicit.model(), "gpt-6.1-sol");
+    });
+}
+
+#[test]
+fn scoped_openai_best_model_prefers_future_named_flagship_but_not_unavailable_routes() {
+    with_clean_provider_test_env(|| {
+        for (scope, future) in [
+            ("named-future-a", "gpt-6.2-astra"),
+            ("named-future-b", "gpt-42.7-aurora"),
+        ] {
+            models::populate_account_models_for_scope(
+                scope,
+                vec!["gpt-6.1-sol".into(), future.into(), "gpt-99-mini".into()],
+            );
+            assert_eq!(
+                models::get_best_available_openai_model_for_scope(scope).as_deref(),
+                Some(future)
+            );
+            models::record_model_unavailable_for_scope(
+                scope,
+                future,
+                "unsupported for this credential",
+            );
+            assert_eq!(
+                models::get_best_available_openai_model_for_scope(scope).as_deref(),
+                Some("gpt-6.1-sol")
+            );
+        }
+    });
 }

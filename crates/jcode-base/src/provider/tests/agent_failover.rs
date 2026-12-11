@@ -193,6 +193,15 @@ fn automatic_reset_route_guard_respects_pool_cooldown_and_override() {
             vec![build_openai_api_key_route("gpt-5.4", true, "")],
         );
         assert!(guard().is_none(), "explicit reset-first override wins");
+        config.provider.auto_reset_before_priority = Some(4);
+        config.save().unwrap();
+        agent_failover_catalog(&provider, vec![build_openai_api_key_route("gpt-5.4", true, "")]);
+        for (priority, route_first) in [(3, true), (4, false), (5, false)] {
+            pool.set_priority("openai-api", priority);
+            pool.save().unwrap();
+            assert_eq!(guard().is_some(), route_first, "priority {priority}");
+            assert!(agent_failover_target(&provider, 0, "usage exhausted").is_some());
+        }
     });
 }
 
@@ -301,7 +310,7 @@ fn agent_failover_api_capacity_does_not_inherit_codex_limits() {
 
         let scope = models::openai_catalog_scope_for_credential(
             false,
-            &std::env::var("OPENAI_API_KEY").unwrap(),
+            &jcode_env::var("OPENAI_API_KEY").unwrap(),
         );
         models::persist_openai_model_catalog_for_scope(
             &scope,

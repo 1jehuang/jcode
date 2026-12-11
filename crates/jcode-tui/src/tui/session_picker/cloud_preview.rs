@@ -370,9 +370,9 @@ mod tests {
     #[test]
     #[ignore = "requires explicit live cloud host/session and local SSH credentials"]
     fn live_cloud_preview_benchmark() {
-        let id = std::env::var("JCODE_CLOUD_PREVIEW_BENCH_SESSION")
+        let id = jcode_env::var("JCODE_CLOUD_PREVIEW_BENCH_SESSION")
             .expect("set JCODE_CLOUD_PREVIEW_BENCH_SESSION");
-        let host = std::env::var("JCODE_CLOUD_PREVIEW_BENCH_HOST")
+        let host = jcode_env::var("JCODE_CLOUD_PREVIEW_BENCH_HOST")
             .expect("set JCODE_CLOUD_PREVIEW_BENCH_HOST");
         let template = load_sessions()
             .expect("load picker rows")

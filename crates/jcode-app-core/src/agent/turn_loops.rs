@@ -45,6 +45,7 @@ impl Agent {
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
             // (issue #732, regression of #428).
@@ -69,10 +70,7 @@ impl Agent {
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
                 (
                     Vec::new(),
-                    crate::prompt::SplitSystemPrompt {
-                        static_part: String::new(),
-                        dynamic_part: String::new(),
-                    },
+                    self.native_agent_system_prompt(),
                     self.native_agent_messages(),
                 )
             } else {
@@ -198,6 +196,8 @@ impl Agent {
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
             self.provider.set_session_id(&self.session.id);
+            self.provider
+                .set_soft_interrupt_queue(self.soft_interrupt_queue());
             let completion = self
                 .provider
                 .complete_split(
@@ -646,6 +646,12 @@ impl Agent {
                         }
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection);
+                    }
+                    StreamEvent::SoftInterruptRelayed {
+                        content,
+                        client_ids,
+                    } => {
+                        let _ = self.record_relayed_soft_interrupt(content, client_ids);
                     }
                     StreamEvent::ConnectionPhase { phase } => {
                         if trace {

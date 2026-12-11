@@ -386,6 +386,11 @@ pub(crate) enum OnboardingPhase {
         /// Which sign-in option is highlighted (default `OpenAi`).
         choice: crate::tui::OnboardingLoginChoice,
     },
+    /// Offer the serverless Jcode runtime: create a Jcode account from a
+    /// detected email (or Google), with the free monthly hours. Skippable.
+    Serverless {
+        page: super::onboarding_serverless::ServerlessPage,
+    },
     /// Legacy phase kept for compatibility with older replay/test fixtures.
     /// New onboarding skips explicit model selection and uses the default route;
     /// users can still run `/model` later.
@@ -634,7 +639,7 @@ fn external_home_path(rel: &str) -> PathBuf {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    jcode_env::var_os("HOME").map(PathBuf::from)
 }
 
 /// A credentials file counts as an OAuth login when it exists and is non-empty.

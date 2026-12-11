@@ -377,6 +377,10 @@ impl Tool for McpCallTool {
             .find(|((server, tool), _)| server == &params.server && tool.name == params.tool)
             .map(|(_, alias)| alias.as_str())
             .unwrap_or(&dispatched_name);
+        anyhow::ensure!(
+            super::creation_allows(&ctx.session_id, alias),
+            "MCP tool is not allowed by session creation policy"
+        );
         let allowed = self
             .registry
             .as_ref()

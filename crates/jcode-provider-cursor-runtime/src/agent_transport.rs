@@ -46,7 +46,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const CLI_CLIENT_VERSION_DEFAULT: &str = "cli-2026.08.25-3e8eec8";
 
 fn stream_debug(message: impl std::fmt::Display) {
-    if std::env::var_os("CURSOR_STREAM_DEBUG").is_some() {
+    if jcode_env::var_os("CURSOR_STREAM_DEBUG").is_some() {
         eprintln!("cursor-stream: {message}");
     }
 }
@@ -83,7 +83,7 @@ fn installed_cli_build_id() -> Option<String> {
 }
 
 pub(crate) fn cli_client_version() -> String {
-    if let Some(version) = std::env::var("JCODE_CURSOR_CLI_VERSION")
+    if let Some(version) = jcode_env::var("JCODE_CURSOR_CLI_VERSION")
         .ok()
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty())
@@ -201,7 +201,7 @@ fn agent_host_from_cursor_cli_config() -> Option<String> {
 /// 3. the `global` host, as a last-resort fallback
 pub(crate) fn agent_host() -> String {
     for var in ["JCODE_CURSOR_AGENT_HOST", "CURSOR_AGENT_HOST"] {
-        if let Ok(raw) = std::env::var(var) {
+        if let Ok(raw) = jcode_env::var(var) {
             // Normalize overrides too. These get copied straight out of
             // `cli-config.json` or a browser, so `https://host/path` and
             // `host:443` are both likely spellings and both have to work.
@@ -1733,7 +1733,7 @@ mod tests {
         // Serialized against other env-mutating tests in this module by the
         // shared lock in jcode-base.
         let _guard = jcode_base::storage::lock_test_env();
-        let prev = std::env::var_os("JCODE_CURSOR_AGENT_HOST");
+        let prev = jcode_env::var_os("JCODE_CURSOR_AGENT_HOST");
 
         jcode_base::env::set_var(
             "JCODE_CURSOR_AGENT_HOST",

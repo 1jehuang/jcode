@@ -19,7 +19,7 @@ fn with_pinned_todos_config(f: impl FnOnce()) {
             crate::config::invalidate_config_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -47,7 +47,7 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     use std::time::{Duration, Instant};
 
     const CHILD: &str = "JCODE_TEST_PINNED_CONFIG_LOCK_ORDER_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         for _ in 0..8 {
             let env = crate::storage::lock_test_env();
             let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -75,7 +75,7 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     );
     // libtest names omit the crate prefix from module_path!().
     let name = name.split_once("::").unwrap().1;
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .stdout(std::process::Stdio::piped())

@@ -121,14 +121,26 @@ fn saved_account_model_picker_current_and_default_are_account_specific() {
         Some("openai-oauth")
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "openai-oauth@work"
+        "openai-oauth@work",
+        "OpenAI"
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "claude-oauth@personal"
+        "claude-oauth@personal",
+        "Anthropic"
     ));
     assert!(!super::remote_catalog_api_method_is_safe(
-        "claude-oauth@work:bad"
+        "claude-oauth@work:bad",
+        "Anthropic"
     ));
+    // #2543: Antigravity's official ACP transport is a known method only in
+    // Antigravity's context.
+    for method in ["acp", "cli", "https"] {
+        assert!(super::remote_catalog_api_method_is_safe(
+            method,
+            "Antigravity"
+        ));
+    }
+    assert!(!super::remote_catalog_api_method_is_safe("acp", "Unknown"));
 }
 
 #[test]
@@ -660,6 +672,12 @@ fn remote_model_catalog_cache_rejects_forged_or_oversized_routes() {
         )],
     );
     assert!(remote_model_catalog_snapshot_is_safe(&safe_snapshot));
+
+    let mut acp = safe_snapshot.clone();
+    acp.model_routes[0] = model_route("gemini-future", "Antigravity", "acp");
+    assert!(remote_model_catalog_snapshot_is_safe(&acp));
+    acp.model_routes[0].provider = "Unknown".into();
+    assert!(!remote_model_catalog_snapshot_is_safe(&acp));
 
     let mut forged = safe_snapshot.clone();
     forged.model_routes[0].api_method = "shell:steal-credentials".to_string();

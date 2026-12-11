@@ -277,7 +277,7 @@ pub fn redact_secrets(text: &str) -> String {
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
     ] {
-        let Some(key_name) = std::env::var(source)
+        let Some(key_name) = jcode_env::var(source)
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())

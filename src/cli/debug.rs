@@ -253,7 +253,7 @@ async fn debug_start_server(arg: &str, socket_path: Option<String>) -> Result<()
     eprintln!("Starting jcode server...");
 
     let exe = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = jcode_env::command(&exe);
     cmd.arg("serve");
 
     if socket != server::socket_path().to_string_lossy() {

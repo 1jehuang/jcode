@@ -160,63 +160,9 @@ fn send_model_changed_result(
     }
 }
 
-fn apply_cycle_model(
-    id: u64,
-    direction: i8,
-    agent: &mut Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    let models = agent.available_models_for_switching();
-    if models.is_empty() {
-        let _ = client_event_tx.send(ServerEvent::ModelChanged {
-            id,
-            model: agent.provider_model(),
-            provider_name: None,
-            context_window: Some(agent.provider_context_window() as u64),
-            error: Some("Model switching is not available for this provider.".to_string()),
-            resolved_credential: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            reasoning_effort: None,
-        });
-        return;
-    }
-
-    let current = agent.provider_model();
-    let current_index = models.iter().position(|m| *m == current).unwrap_or(0);
-    let len = models.len();
-    let next_index = if direction >= 0 {
-        (current_index + 1) % len
-    } else {
-        (current_index + len - 1) % len
-    };
-    let next_model = models[next_index].clone();
-    crate::logging::event_info(
-        "server_cycle_model_request",
-        vec![
-            ("id", id.to_string()),
-            ("direction", (direction as i64).to_string()),
-            ("current_model", current.clone()),
-            ("next_model", next_model.clone()),
-            ("available_models", len.to_string()),
-        ],
-    );
-    let result = {
-        let result = agent.set_model(&next_model);
-        if result.is_ok() {
-            agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
-        })
-    };
-    send_model_changed_result(id, result, current, agent, client_event_tx);
-}
+#[path = "cycle_model.rs"]
+mod cycle_model;
+use cycle_model::apply_cycle_model;
 
 pub(super) async fn handle_cycle_model(
     id: u64,
@@ -280,10 +226,41 @@ fn apply_set_model(
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     let name = provider.name().to_ascii_lowercase();
+    let is_gateway = name == "serverless";
+    // A relay's display name is not an account identity. Only an explicit
+    // session route can authorize leaving an account through this path.
+    let gateway_method = is_gateway
+        .then(|| agent.session_route_api_method())
+        .flatten();
+    if is_gateway {
+        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
+        let expected = match gateway_method.as_deref().map(ModelRouteApiMethod::parse) {
+            Some(ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey) => {
+                Some(ResolvedCredential::ApiKey)
+            }
+            _ => return false,
+        };
+        if provider.active_resolved_credential() != expected {
+            return false;
+        }
+    }
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        "serverless" => match gateway_method
+            .as_deref()
+            .map(jcode_provider_core::ModelRouteApiMethod::parse)
+        {
+            Some(jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey) => "claude",
+            Some(jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey) => "openai",
+            _ => return false,
+        },
         _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
@@ -291,7 +268,14 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
             // Unpinned sessions run on the global active login, which is
             // exactly the account the router just proposed leaving.
             let Some(label) = provider.oauth_account_label().or_else(|| {
-                if name == "openai" {
+                if is_gateway {
+                    // Never substitute this machine's global login for an
+                    // unidentified account selected by a remote default.
+                    gateway_method
+                        .as_deref()
+                        .and_then(jcode_provider_core::oauth_account_label)
+                        .map(str::to_string)
+                } else if name == "openai" {
                     crate::auth::codex::active_account_label()
                 } else {
                     crate::auth::claude::active_account_label()
@@ -374,20 +358,19 @@ fn apply_set_route(
     let result = {
         let ineligible = if !automatic_failover {
             None
-        } else if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
-        {
-            Some("countdown auto-switch is disabled")
-        } else if !automatic_failover_source_is_pool_member(agent) {
-            Some("source account is not in the auto-switch group")
-        } else if !crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &selection.routed_model_spec(),
-        ) {
-            Some("target account is not eligible in the auto-switch group")
         } else {
-            None
+            jcode_provider_core::AutomaticFailoverEligibility {
+                automatic_consent: crate::config::Config::load()
+                    .provider
+                    .cross_provider_failover
+                    == crate::config::CrossProviderFailoverMode::Countdown,
+                source_pool_member: automatic_failover_source_is_pool_member(agent),
+                target_pool_approved:
+                    crate::provider::MultiProvider::is_failover_route_pool_approved(
+                        &selection.routed_model_spec(),
+                    ),
+            }
+            .denial_reason()
         };
         let result = if let Some(why) = ineligible {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
@@ -1253,3 +1236,7 @@ use account_switch::{account_switch_selection, apply_account_switch};
 #[cfg(test)]
 #[path = "provider_control_busy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gateway_consent_tests.rs"]
+mod gateway_consent_tests;

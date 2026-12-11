@@ -11,6 +11,33 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use tokio::time::interval;
 
+/// Facts about a saved session that its transcript does not carry, recorded by
+/// whoever exported it (e.g. the serverless dashboard). Optional and display only.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ReplayFacts {
+    /// Where the session ran, shown as the machine badge (e.g. "serverless").
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// Cumulative API-equivalent cost of the session in USD.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+}
+
+impl App {
+    /// Attach exporter-supplied facts to an offline replay.
+    pub fn set_replay_facts(&mut self, facts: ReplayFacts) {
+        self.replay_facts = Some(facts);
+    }
+
+    pub(super) fn replay_facts(&self) -> Option<&ReplayFacts> {
+        self.replay_facts.as_ref()
+    }
+}
+
 pub(super) async fn run_replay(
     mut app: App,
     mut terminal: DefaultTerminal,
@@ -521,7 +548,7 @@ mod tests {
     #[test]
     fn swarm_replay_composes_classic_images_into_distinct_panes() {
         const CHILD: &str = "JCODE_TEST_SWARM_REPLAY_CLASSIC_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             // The renderer dependency is not cfg(test), so exercise its actual
             // Zellij detection in a child process rather than changing this
             // test runner's process-wide environment or global picker.
@@ -530,7 +557,7 @@ mod tests {
                 .name()
                 .expect("named test thread")
                 .to_owned();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = jcode_env::command(std::env::current_exe().unwrap())
                 .args(["--exact", &test_name, "--nocapture"])
                 .env(CHILD, "1")
                 .env("JCODE_HOME", home.path())

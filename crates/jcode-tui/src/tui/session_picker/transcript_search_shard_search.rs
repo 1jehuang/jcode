@@ -108,20 +108,29 @@ fn search_shard(
             &mut scores,
         ) {
             Some(Some(evidence)) => {
+                let mut found = SearchRank {
+                    literal: true,
+                    source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                    ..rank
+                };
                 if short && rank.opening_prompt == 0 {
-                    phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                    match &phrase {
+                        Some(phrase) if user_typed(&evidence.sources) => {
+                            found = phrase_upgrade(
+                                &candidate.paths,
+                                phrase,
+                                found,
+                                tokens,
+                                idf,
+                                cancel,
+                            );
+                        }
+                        _ => {
+                            phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank))
+                        }
+                    }
                 }
-                if sender
-                    .send((
-                        candidate.id.clone(),
-                        SearchRank {
-                            literal: true,
-                            source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                            ..rank
-                        },
-                    ))
-                    .is_err()
-                {
+                if sender.send((candidate.id.clone(), found)).is_err() {
                     return;
                 }
             }
@@ -159,6 +168,10 @@ fn search_shard(
             None => cold_transcripts.push((candidate, missing, rank)),
         }
     }
+    // Disk reads are slow. Read recent sessions first: they are the ones
+    // people usually look for, and their rows should not wait behind a week
+    // of older transcripts that merely fuzzy-match the metadata.
+    cold_transcripts.sort_by_key(|(candidate, _, _)| std::cmp::Reverse(candidate.recency));
     let mut fuzzy_transcripts = Vec::new();
     for (candidate, fuzzy_missing, rank) in cold_transcripts {
         if cancel.load(Ordering::Relaxed) {
@@ -172,20 +185,25 @@ fn search_shard(
             ScanMode::Literal,
             &mut scores,
         ) {
+            let mut found = SearchRank {
+                literal: true,
+                source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                ..rank
+            };
             if short && rank.opening_prompt == 0 {
-                phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                // Every word came from the user's own prompts: check for the
+                // retyped phrase now, while the file is warm, instead of
+                // after every other scan. Otherwise the intended session sits
+                // below weaker matches until the whole search finishes.
+                match &phrase {
+                    Some(phrase) if user_typed(&evidence.sources) => {
+                        found =
+                            phrase_upgrade(&candidate.paths, phrase, found, tokens, idf, cancel);
+                    }
+                    _ => phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank)),
+                }
             }
-            if sender
-                .send((
-                    candidate.id.clone(),
-                    SearchRank {
-                        literal: true,
-                        source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                        ..rank
-                    },
-                ))
-                .is_err()
-            {
+            if sender.send((candidate.id.clone(), found)).is_err() {
                 return;
             }
         } else if !fuzzy_missing.is_empty() {
@@ -270,6 +288,33 @@ fn search_shard(
                 return;
             }
         }
+    }
+}
+
+fn user_typed(sources: &[Option<Source>]) -> bool {
+    !sources.is_empty() && sources.iter().all(|source| *source == Some(Source::User))
+}
+
+/// Same upgrade as the deferred phrase pass, applied immediately.
+fn phrase_upgrade(
+    paths: &[PathBuf],
+    phrase: &PhraseQuery,
+    rank: SearchRank,
+    tokens: &[String],
+    idf: &[u32],
+    cancel: &AtomicBool,
+) -> SearchRank {
+    let matched = user_prompt_phrase_rank(paths, phrase, cancel);
+    if matched <= rank.opening_prompt {
+        return rank;
+    }
+    SearchRank {
+        opening_prompt: matched,
+        source_weight: rank.source_weight.max(source::weighted_source_weight(
+            &vec![Some(Source::User); tokens.len()],
+            idf,
+        )),
+        ..rank
     }
 }
 

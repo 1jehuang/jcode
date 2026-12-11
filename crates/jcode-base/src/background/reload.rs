@@ -3,6 +3,10 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+/// How long a reload waits for in-flight in-process background tasks to finish
+/// before aborting them.
+const RELOAD_TASK_GRACE: Duration = Duration::from_secs(10);
+
 impl BackgroundTaskManager {
     /// Abort every live in-process task before an exec-based server reload.
     ///
@@ -17,6 +21,18 @@ impl BackgroundTaskManager {
     ///
     /// Returns the number of tasks finalized.
     pub async fn abort_live_tasks_for_reload(&self) -> usize {
+        self.abort_live_tasks_for_reload_with_grace(RELOAD_TASK_GRACE)
+            .await
+    }
+
+    /// Like [`Self::abort_live_tasks_for_reload`], but first gives live
+    /// in-process tasks up to `grace` to finish on their own. A reload is
+    /// server-wide, so without this one session's reload killed other
+    /// sessions' short in-flight work (codemode calls, swarm sends, quick
+    /// auto-backgrounded tools) mid side effect. Self-dev build/test tasks
+    /// are not waited for: the reload is usually triggered by one of them.
+    pub async fn abort_live_tasks_for_reload_with_grace(&self, grace: Duration) -> usize {
+        let drained = self.drain_live_tasks_for_reload(grace).await;
         let tasks: Vec<RunningTask> = {
             let mut map = self.tasks.write().await;
             map.drain().map(|(_, task)| task).collect()
@@ -108,6 +124,7 @@ impl BackgroundTaskManager {
             finalized += 1;
         }
 
+        pending_completions.extend(drained);
         if !pending_completions.is_empty() {
             let pending_path = self.output_dir.join("reload-pending-completions.json");
             let persist = async {
@@ -122,6 +139,96 @@ impl BackgroundTaskManager {
         }
 
         finalized
+    }
+
+    /// Wait (bounded) for live non-selfdev tasks to finish naturally. Returns
+    /// completions for tasks that finished during the grace window and asked
+    /// for notify/wake, so they are redelivered after reload instead of being
+    /// lost with the shut-down sessions.
+    async fn drain_live_tasks_for_reload(&self, grace: Duration) -> Vec<BackgroundTaskCompleted> {
+        type Snapshot = (
+            String,
+            String,
+            Option<String>,
+            String,
+            PathBuf,
+            (bool, bool),
+        );
+        let snapshot: Vec<Snapshot> = {
+            let map = self.tasks.read().await;
+            map.values()
+                .filter(|task| !task.tool_name.starts_with("selfdev"))
+                .map(|task| {
+                    (
+                        task.task_id.clone(),
+                        task.tool_name.clone(),
+                        task.display_name.clone(),
+                        task.session_id.clone(),
+                        task.status_path.clone(),
+                        *task.delivery_flags.borrow(),
+                    )
+                })
+                .collect()
+        };
+        if snapshot.is_empty() || grace.is_zero() {
+            return Vec::new();
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            let still_running = {
+                let map = self.tasks.read().await;
+                snapshot.iter().any(|(id, ..)| map.contains_key(id))
+            };
+            if !still_running || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let mut completions = Vec::new();
+        let map = self.tasks.read().await;
+        for (task_id, tool_name, display_name, session_id, status_path, (notify, wake)) in snapshot
+        {
+            if map.contains_key(&task_id) || !(notify || wake) {
+                continue;
+            }
+            let Some(status) = self.read_status_file(&status_path).await else {
+                continue;
+            };
+            if status.status == BackgroundTaskStatus::Running {
+                continue;
+            }
+            let output_file = self.output_dir.join(format!("{task_id}.output"));
+            let output = match tokio::fs::read_to_string(&output_file).await {
+                Ok(output) => output,
+                Err(error) => {
+                    crate::logging::debug(&format!(
+                        "Reloaded task output unavailable: {}",
+                        error.kind()
+                    ));
+                    String::new()
+                }
+            };
+            let output_preview = if output.len() > 500 {
+                format!("{}...", crate::util::truncate_str(&output, 500))
+            } else {
+                output
+            };
+            completions.push(BackgroundTaskCompleted {
+                task_id,
+                tool_name,
+                display_name: status.display_name.or(display_name),
+                session_id,
+                status: status.status,
+                exit_code: status.exit_code,
+                output_preview,
+                output_file,
+                duration_secs: status.duration_secs.unwrap_or(0.0),
+                notify,
+                wake,
+            });
+        }
+        completions
     }
 
     /// Drain any reload-interrupted background task completions persisted for

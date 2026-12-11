@@ -2,22 +2,22 @@ use super::*;
 
 impl BridgeState {
     pub(super) fn app_config_dir() -> Option<std::path::PathBuf> {
-        if let Some(home) = std::env::var_os("JCODE_HOME") {
+        if let Some(home) = jcode_env::var_os("JCODE_HOME") {
             return Some(std::path::Path::new(&home).join("config/jcode"));
         }
         #[cfg(target_os = "macos")]
         return Some(
-            std::path::Path::new(&std::env::var_os("HOME")?)
+            std::path::Path::new(&jcode_env::var_os("HOME")?)
                 .join("Library/Application Support/jcode"),
         );
         #[cfg(target_os = "windows")]
-        return Some(std::path::Path::new(&std::env::var_os("APPDATA")?).join("jcode"));
+        return Some(std::path::Path::new(&jcode_env::var_os("APPDATA")?).join("jcode"));
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Some(
-            std::env::var_os("XDG_CONFIG_HOME")
+            jcode_env::var_os("XDG_CONFIG_HOME")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| {
-                    std::path::Path::new(&std::env::var_os("HOME").unwrap_or_default())
+                    std::path::Path::new(&jcode_env::var_os("HOME").unwrap_or_default())
                         .join(".config")
                 })
                 .join("jcode"),

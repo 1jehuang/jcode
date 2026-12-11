@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -18,6 +20,11 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    order_account_candidates, rotate_account_candidates,
+};
+
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -33,13 +40,13 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, parse_failover_prompt_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
     pick_next_fallback_route, pick_next_fallback_route_with_options, rank_fallback_routes,
-    route_pool_key,
+    route_pool_key, route_pool_key_for_provider,
 };
 pub use fingerprint::{log_provider_canonical_input, stable_hash_json, stable_hash_str};
 pub use models::{
@@ -53,8 +60,8 @@ pub use models::{
 };
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
-    OPENROUTER_SELECTABLE_EFFORTS, antigravity_efforts_from_catalog, canonical_reasoning_effort,
-    inferred_reasoning_efforts, split_antigravity_model_effort,
+    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
+    canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -95,6 +102,18 @@ pub trait Provider: Send + Sync {
     fn owns_agent_loop(&self) -> bool {
         false
     }
+
+    /// Whether streamed reasoning and tool events only mirror a remote agent
+    /// loop for display. The remote side keeps the authoritative transcript,
+    /// so Jcode must render them but persist only the final assistant text.
+    fn relays_remote_agent_activity(&self) -> bool {
+        false
+    }
+
+    /// Hand the agent's soft interrupt queue to a provider that owns the
+    /// agent loop, so messages the user sends mid-turn can be forwarded into
+    /// the remote loop instead of waiting for the whole turn to finish.
+    fn set_soft_interrupt_queue(&self, _queue: jcode_agent_runtime::SoftInterruptQueue) {}
 
     /// Prepare provider-specific request state before the foreground completion.
     ///
@@ -210,6 +229,20 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
+    /// Stable account-pool key of the credential that served the most recent
+    /// request (e.g. `claude:work`, `anthropic-api`), when the runtime rotates
+    /// across several accounts. Display and usage attribution only.
+    fn serving_account_key(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -257,6 +290,9 @@ pub trait Provider: Send + Sync {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
     }
+
+    /// Allow consented account rotation for an automatically selected source route.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -843,9 +879,9 @@ pub use native_tool_result::{NativeToolResult, NativeToolResultPayload, NativeTo
 pub const JCODE_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
 #[path = "lib_http_client.rs"]
 mod http_client;
-pub use http_client::fresh_transport_client;
 pub use http_client::http_error_body;
 pub use http_client::shared_http_client;
+pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 
 #[derive(Debug, Clone)]
 pub struct NativeCompactionResult {
@@ -911,7 +947,7 @@ pub enum RuntimeKey {
 }
 
 impl RuntimeKey {
-    pub fn from_api_method(api_method: &ModelRouteApiMethod, _provider_label: &str) -> Self {
+    pub fn from_api_method(api_method: &ModelRouteApiMethod, provider_label: &str) -> Self {
         match api_method {
             ModelRouteApiMethod::JcodeSubscription => Self::JcodeSubscription,
             ModelRouteApiMethod::ClaudeOAuth => Self::ClaudeOAuth,
@@ -926,13 +962,18 @@ impl RuntimeKey {
             ModelRouteApiMethod::Cursor => Self::Cursor,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
-            ModelRouteApiMethod::AntigravityHttps => Self::Antigravity,
+            ModelRouteApiMethod::Antigravity => Self::Antigravity,
             ModelRouteApiMethod::RemoteCatalog => Self::RemoteCatalog,
             ModelRouteApiMethod::Current => Self::Current,
             ModelRouteApiMethod::GrokBuild => Self::GrokBuild,
-            ModelRouteApiMethod::Other(method) => Self::Other {
-                method: method.clone(),
-            },
+            ModelRouteApiMethod::Other(method) => {
+                match ModelRouteApiMethod::parse_for_provider(method, provider_label) {
+                    ModelRouteApiMethod::Antigravity => Self::Antigravity,
+                    _ => Self::Other {
+                        method: method.clone(),
+                    },
+                }
+            }
         }
     }
 
@@ -1085,12 +1126,18 @@ pub enum ModelRouteApiMethod {
     OpenAIOAuth,
     OpenAIApiKey,
     OpenRouter,
-    OpenAiCompatible { profile_id: Option<String> },
+    OpenAiCompatible {
+        profile_id: Option<String>,
+    },
     Copilot,
     Cursor,
     Bedrock,
     CodeAssistOAuth,
-    AntigravityHttps,
+    /// Antigravity's own transport. Legacy catalogs spell it `https`; the
+    /// official agy runtime reports `acp` (and older builds `cli`). The latter
+    /// two are generic words, so they only resolve here through
+    /// [`ModelRouteApiMethod::parse_for_provider`] with an Antigravity label.
+    Antigravity,
     RemoteCatalog,
     Current,
     GrokBuild,
@@ -1144,7 +1191,7 @@ impl ModelRouteApiMethod {
             "cursor" => Self::Cursor,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
-            "https" => Self::AntigravityHttps,
+            "https" => Self::Antigravity,
             "remote-catalog" => Self::RemoteCatalog,
             "current" => Self::Current,
             _ => {
@@ -1157,6 +1204,24 @@ impl ModelRouteApiMethod {
                     Self::Other(trimmed.to_string())
                 }
             }
+        }
+    }
+
+    /// Parse a route's api_method in the context of the provider that emitted
+    /// it. Antigravity's official ACP transport reports the generic `acp`
+    /// (older agy builds: `cli`), which must keep Antigravity's runtime, pool
+    /// and catalog identity instead of degrading to [`Self::Other`]. Without
+    /// the provider label those words stay generic so another ACP agent is
+    /// never mistaken for Antigravity.
+    pub fn parse_for_provider(value: &str, provider_label: &str) -> Self {
+        match Self::parse(value) {
+            Self::Other(method)
+                if matches!(method.to_ascii_lowercase().as_str(), "acp" | "cli")
+                    && parse_provider_hint(provider_label) == Some(ActiveProvider::Antigravity) =>
+            {
+                Self::Antigravity
+            }
+            parsed => parsed,
         }
     }
 
@@ -1213,7 +1278,7 @@ impl ModelRouteApiMethod {
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
             Self::Bedrock => "bedrock".to_string(),
-            Self::AntigravityHttps => "https".to_string(),
+            Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),
             Self::Current => "current".to_string(),
             Self::GrokBuild => "grok-build-acp".to_string(),
@@ -1345,7 +1410,7 @@ pub fn model_route_metadata_is_recommended(
 
 impl ModelRoute {
     pub fn api_method_kind(&self) -> ModelRouteApiMethod {
-        ModelRouteApiMethod::parse(&self.api_method)
+        ModelRouteApiMethod::parse_for_provider(&self.api_method, &self.provider)
     }
 
     pub fn estimated_reference_cost_micros(&self) -> Option<u64> {
@@ -1430,145 +1495,11 @@ impl ResolvedCredential {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteBillingKind {
-    Metered,
-    Subscription,
-    IncludedQuota,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostSource {
-    PublicApiPricing,
-    PublicPlanPricing,
-    RuntimePlan,
-    OpenRouterEndpoint,
-    OpenRouterCatalog,
-    /// Live models.dev pricing catalog (https://models.dev/api.json).
-    ModelsDevCatalog,
-    Heuristic,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostConfidence {
-    Exact,
-    High,
-    Medium,
-    Low,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RouteCheapnessEstimate {
-    pub billing_kind: RouteBillingKind,
-    pub source: RouteCostSource,
-    pub confidence: RouteCostConfidence,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monthly_price_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub included_requests_per_month: Option<u64>,
-    pub reference_input_tokens: u64,
-    pub reference_output_tokens: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimated_reference_cost_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-impl RouteCheapnessEstimate {
-    pub fn metered(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        input_price_per_mtok_micros: u64,
-        output_price_per_mtok_micros: u64,
-        cache_read_price_per_mtok_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Metered,
-            source,
-            confidence,
-            monthly_price_micros: None,
-            input_price_per_mtok_micros: Some(input_price_per_mtok_micros),
-            output_price_per_mtok_micros: Some(output_price_per_mtok_micros),
-            cache_read_price_per_mtok_micros,
-            included_requests_per_month: None,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: Some(reference_request_cost_micros(
-                input_price_per_mtok_micros,
-                output_price_per_mtok_micros,
-            )),
-            note: note.into(),
-        }
-    }
-
-    pub fn subscription(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Subscription,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: included_requests_per_month
-                .map(|count| monthly_price_micros / count.max(1)),
-            note: note.into(),
-        }
-    }
-
-    pub fn included_quota(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        estimated_reference_cost_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::IncludedQuota,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros,
-            note: note.into(),
-        }
-    }
-}
-
-fn reference_request_cost_micros(
-    input_price_per_mtok_micros: u64,
-    output_price_per_mtok_micros: u64,
-) -> u64 {
-    input_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_INPUT_TOKENS) / 1_000_000
-        + output_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_OUTPUT_TOKENS) / 1_000_000
-}
+#[path = "route_pricing.rs"]
+mod route_pricing;
+pub use route_pricing::{
+    RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
+};
 
 #[cfg(test)]
 #[path = "saved_account_route_tests.rs"]

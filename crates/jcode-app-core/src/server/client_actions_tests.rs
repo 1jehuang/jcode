@@ -116,7 +116,7 @@ impl Provider for StreamingMockProvider {
 fn clone_split_session_uses_persisted_session_state() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut parent = crate::session::Session::create_with_id(
@@ -330,7 +330,7 @@ struct SplitTestHome {
 impl SplitTestHome {
     fn new() -> Self {
         let directory = tempfile::tempdir().expect("split test home");
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", directory.path());
         Self {
             _directory: directory,
@@ -677,7 +677,7 @@ async fn enabling_swarm_does_not_auto_elect_coordinator() {
 async fn rename_session_event_uses_agent_session_id_even_when_client_id_is_stale() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -1028,7 +1028,7 @@ fn live_member(session_id: &str) -> (SwarmMember, mpsc::UnboundedReceiver<Server
 async fn resume_all_skips_session_with_completed_turn() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -1111,7 +1111,7 @@ async fn resume_all_skips_session_with_completed_turn() {
 async fn daemon_saved_flag_survives_later_session_writes() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);

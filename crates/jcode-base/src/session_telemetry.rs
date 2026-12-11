@@ -150,7 +150,7 @@ mod tests {
                 }
             }
         }
-        let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+        let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
         let directory = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", directory.path());
         let mut session = Session::create_with_id("telemetry-test".into(), None, None);

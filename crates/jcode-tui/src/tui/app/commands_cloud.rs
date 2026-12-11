@@ -179,7 +179,7 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
         }
         // A cloud-attached TUI runs locally, so also inspect its SSH target.
         if crate::mobile_sync::session_source() == "cloud"
-            || std::env::var("JCODE_SSH_REMOTE").as_deref() == Ok("jcode-cloud")
+            || jcode_env::var("JCODE_SSH_REMOTE").as_deref() == Ok("jcode-cloud")
             || crate::storage::read_session_lease(session_id)
                 .is_some_and(|lease| lease.away_host.as_deref() == Some("jcode-cloud"))
         {
@@ -320,7 +320,7 @@ fn start_cloud_command(
             return true;
         }
     };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = jcode_env::command(exe);
     cmd.arg("--no-update").arg("cloud");
     match &command {
         CloudCommand::Move { host } | CloudCommand::MoveSelected { host, .. } => {
@@ -928,7 +928,7 @@ fn managed_cloud_account_missing(command: &CloudCommand) -> bool {
         needs_cloud_account(
             command,
             crate::tui::is_ssh_remote(),
-            std::env::var("JCODE_CLOUD_HOST").ok().as_deref(),
+            jcode_env::var("JCODE_CLOUD_HOST").ok().as_deref(),
             crate::subscription_catalog::configured_api_key()
                 .is_some_and(|key| !key.trim().is_empty()),
         )

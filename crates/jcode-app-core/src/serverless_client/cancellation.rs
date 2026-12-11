@@ -1,0 +1,190 @@
+//! Explicit Stop forwarding, independent of the relay request's lifetime.
+use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn register(
+    client: &reqwest::Client,
+    gateway_url: &str,
+    session_id: &str,
+    grant: &str,
+    turn_id: &str,
+) -> crate::turn_cancel_registry::remote::RemoteCancelGuard {
+    let url = format!(
+        "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
+        gateway_url.trim_end_matches('/')
+    );
+    let client = client.clone();
+    let grant = grant.to_string();
+    let fired = AtomicBool::new(false);
+    crate::turn_cancel_registry::remote::register(
+        session_id,
+        Arc::new(move || {
+            if fired.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let client = client.clone();
+            let grant = grant.clone();
+            let url = url.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    // The local streaming task may be aborted immediately after
+                    // Stop. This independently owned bounded request must survive.
+                    match client
+                        .post(url)
+                        .header(GRANT_HEADER, grant)
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await
+                    {
+                        Ok(response) if response.status().is_success() => {}
+                        Ok(response) => crate::logging::warn(&format!(
+                            "Remote turn cancellation rejected: {}",
+                            response.status()
+                        )),
+                        Err(error) => crate::logging::warn(&format!(
+                            "Remote turn cancellation failed: {error}"
+                        )),
+                    }
+                });
+            }
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jcode_serverless::auth_proxy::TenantGrantSigner;
+    use jcode_serverless::gateway::{
+        GatewayHandlers, ServerlessGateway, TurnContext, TurnExecutor,
+    };
+    use jcode_serverless::{SecretString, TenantId};
+
+    struct Dropped(Arc<tokio::sync::Notify>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_before_callback_registration_never_submits_remote_turn() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let signal = crate::agent::InterruptSignal::new();
+        let _guard =
+            crate::turn_cancel_registry::register_active_turn("pre-stopped", signal.clone());
+        signal.fire();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            send_turn(
+                &url,
+                "pre-stopped",
+                "grant",
+                "anthropic",
+                "must not execute",
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cancelled before remote submission")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_session_stop_cancels_gateway_executor_and_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("cancel-regression"));
+        let tenant = TenantId::remote("cancel-tenant").unwrap();
+        let grant = signer.issue(&tenant, "anthropic", 60);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let dropped = Arc::new(tokio::sync::Notify::new());
+        let signal_start = Arc::clone(&started);
+        let signal_drop = Arc::clone(&dropped);
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            let started = Arc::clone(&signal_start);
+            let dropped = Arc::clone(&signal_drop);
+            Box::pin(async move {
+                let _drop = Dropped(dropped);
+                started.notify_one();
+                std::future::pending().await
+            })
+        });
+        let gateway = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            root.path().to_path_buf(),
+            "http://127.0.0.1:1".into(),
+            signer,
+            GatewayHandlers {
+                turn_executor: Some(executor),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let url = format!("http://{}", gateway.addr());
+        let request_grant = grant.expose().to_string();
+        let turn = tokio::spawn(async move {
+            send_turn_with_context(
+                &url,
+                "cancel-session",
+                &request_grant,
+                "anthropic",
+                "run",
+                Some(TurnContext {
+                    submitting_client_env: None,
+                    route: None,
+                    allow_account_failover: false,
+                    reasoning_effort: None,
+                    history: Vec::new(),
+                    system: None,
+                    current_message: None,
+                }),
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        let control = crate::server::SessionControlHandle::cancel_only(
+            "cancel-session",
+            Default::default(),
+            crate::agent::InterruptSignal::new(),
+        );
+        control.request_cancel();
+        // The forwarding request survives even if the local turn task is
+        // immediately aborted, just like server cancel's cooperative timeout.
+        turn.abort();
+        let _ = turn.await;
+        tokio::time::timeout(Duration::from_secs(5), dropped.notified())
+            .await
+            .unwrap();
+        let ctx = jcode_serverless::TenantContext::remote(
+            tenant,
+            root.path(),
+            "http://127.0.0.1:1",
+            grant,
+        )
+        .unwrap();
+        let checkpoint: serde_json::Value = serde_json::from_slice(
+            &ctx.store
+                .read_scoped("sessions/cancel-session.checkpoint.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            checkpoint["in_flight"], false,
+            "stopped turns must not resume on runtime restart"
+        );
+    }
+}

@@ -407,7 +407,7 @@ impl TestEnv {
             values
                 .iter()
                 .map(|(name, value)| {
-                    let previous = std::env::var_os(name);
+                    let previous = jcode_env::var_os(name);
                     crate::env::set_var(name, value);
                     (*name, previous)
                 })
@@ -1161,3 +1161,30 @@ fn phone_message_opt_out_survives_sync_saves_and_disable() {
 
 #[path = "mobile_sync_tests_additional_tests.rs"]
 mod additional_benchmark_unchanged_reconciliation;
+
+#[test]
+fn auto_enable_respects_explicit_and_legacy_opt_out() {
+    let fresh = MobileSyncState::default();
+    assert!(
+        !user_opted_out(&fresh),
+        "a never-configured install may auto-enable"
+    );
+    let explicit = MobileSyncState {
+        opted_out: true,
+        ..Default::default()
+    };
+    assert!(user_opted_out(&explicit));
+    // Legacy `jcode mobile disable` wrote a default state after an enable.
+    let legacy = MobileSyncState {
+        generation: 2,
+        ..Default::default()
+    };
+    assert!(user_opted_out(&legacy));
+    let on = MobileSyncState {
+        enabled: true,
+        opted_out: true,
+        generation: 3,
+        ..Default::default()
+    };
+    assert!(!user_opted_out(&on));
+}

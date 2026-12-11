@@ -46,7 +46,10 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
         || lower.contains("unsupported model")
         || lower.contains("invalid model");
 
-    if !mentions_model || !unavailable {
+    // A transient access check ("unable to verify model access right now,
+    // please retry") is not a denial. Recording it would make the next turn
+    // silently swap the user's selected model for a fallback.
+    if !mentions_model || !unavailable || is_transient_model_access_message(&lower) {
         return None;
     }
 
@@ -68,6 +71,12 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
     }
 
     None
+}
+
+/// Whether a model-access error body describes a temporary failure to check
+/// access rather than a definitive denial. Expects lowercase input.
+pub(crate) fn is_transient_model_access_message(lower: &str) -> bool {
+    jcode_base::provider::is_transient_model_access_message(lower)
 }
 
 /// Check if an error is transient and should be retried
@@ -92,6 +101,8 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
         || error_str.contains("503 service unavailable")
         || error_str.contains("504 gateway timeout")
         || error_str.contains("overloaded")
+        // Transient model-access verification failures: retry the same model.
+        || is_transient_model_access_message(&error_str.to_ascii_lowercase())
         // Rate limiting (429): transient, recovers on retry. Unified with the
         // other providers (Anthropic/Copilot) which already retry these.
         || error_str.contains("429 too many requests")

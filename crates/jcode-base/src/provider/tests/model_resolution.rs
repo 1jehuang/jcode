@@ -404,7 +404,7 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
             .set_model("nvidia-nim:nvidia/llama-3.1-nemotron-ultra-253b-v1")
             .expect("NVIDIA NIM model should be selectable after OpenRouter default");
         assert!(
-            std::env::var_os("JCODE_OPENROUTER_API_BASE").is_none(),
+            jcode_env::var_os("JCODE_OPENROUTER_API_BASE").is_none(),
             "profile route selection should not mutate global OpenRouter API base env"
         );
 
@@ -1025,7 +1025,7 @@ fn test_named_config_provider_models_appear_in_picker_and_are_selectable() {
     // profile, and selecting the emitted `<name>:<model>` spec must bind the
     // named profile runtime.
     with_clean_provider_test_env(|| {
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+        let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
         std::fs::write(
             std::path::PathBuf::from(jcode_home).join("config.toml"),
             r#"
@@ -1215,7 +1215,7 @@ fn test_profile_prefixed_model_switch_reinitializes_direct_compatible_runtime() 
 #[test]
 fn test_openai_auth_mode_prefixed_model_switch_changes_credentials() {
     with_clean_provider_test_env(|| {
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
         crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
         crate::env::set_var("OPENAI_API_KEY", "sk-test-openai-api-key");
         crate::auth::codex::upsert_account_from_tokens(
@@ -1824,13 +1824,13 @@ struct OrEnvVarGuard {
 
 impl OrEnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, previous }
     }

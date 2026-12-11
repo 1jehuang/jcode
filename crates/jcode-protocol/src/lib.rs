@@ -6,6 +6,7 @@
 //! Socket types:
 //! - Main socket: TUI/client communication with agent
 //! - Agent socket: Inter-agent communication (AI-to-AI)
+#![deny(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 
@@ -791,6 +792,22 @@ pub struct SwarmLiveStatus {
     pub tool_intent: Option<String>,
     pub stop_reason: Option<String>,
     pub stream_message_ended: bool,
+}
+
+/// Prefix marking a `StatusDetail` as a post-response turn step (the work the
+/// server does between a provider `MessageEnd` and the turn's terminal event).
+/// Clients show the step itself instead of a vague "finalizing" label.
+pub const TURN_STEP_DETAIL_PREFIX: &str = "turn-step: ";
+
+pub fn turn_step_detail(step: &str) -> String {
+    format!("{TURN_STEP_DETAIL_PREFIX}{step}")
+}
+
+pub fn parse_turn_step_detail(detail: &str) -> Option<&str> {
+    detail
+        .strip_prefix(TURN_STEP_DETAIL_PREFIX)
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
 }
 
 /// One compact todo entry crossing the swarm status boundary. Only the

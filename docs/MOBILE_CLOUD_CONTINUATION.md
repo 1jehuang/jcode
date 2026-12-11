@@ -1,7 +1,10 @@
 # Continue a conversation from your phone
 
-Mobile transcript sync is opt-in: `jcode mobile enable` requires a signed-in
-Jcode account with mobile-sync entitlement. `jcode mobile status` reports the
+Mobile transcript sync turns on automatically once this computer is signed in
+to a Jcode account with mobile-sync entitlement (`jcode account login`), so the
+phone app works without any extra command. The daemon checks the entitlement at
+startup and every ten minutes while sync is off. `jcode mobile disable` opts out
+permanently on this computer, and `jcode mobile enable` turns it back on. `jcode mobile status` reports the
 local setting. Background sync uploads visible conversation text, summarized
 tool calls, and truncated tool results. It is not a file or credential backup.
 

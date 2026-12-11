@@ -14,10 +14,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static FALLBACK_TOOL_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
 static NORMALIZED_NULL_TOOL_ARGUMENTS: AtomicU64 = AtomicU64::new(0);
 
-fn truncated_stream_payload_context(data: &str) -> String {
-    jcode_core::util::truncate_str(&data.trim().replace("\n", "\\n"), 240).to_string()
-}
-
 use crate::websocket_health::{is_structured_response_event, is_websocket_fallback_notice};
 
 fn extract_error_with_retry(
@@ -346,7 +342,7 @@ fn parse_openai_response_event_inner(
     }
 
     if is_websocket_fallback_notice(data) {
-        jcode_logging::warn(&format!("OpenAI stream transport notice: {}", data.trim()));
+        jcode_logging::warn("OpenAI stream transport notice (body omitted)");
         return None;
     }
 
@@ -365,9 +361,8 @@ fn parse_openai_response_event_inner(
         Ok(parsed) => parsed,
         Err(error) => {
             jcode_logging::warn(&format!(
-                "OpenAI SSE JSON parse failed: {} payload={}",
-                error,
-                truncated_stream_payload_context(data)
+                "OpenAI SSE JSON parse failed: {} (payload omitted)",
+                error
             ));
             return None;
         }
@@ -554,8 +549,8 @@ fn parse_openai_response_event_inner(
         }
         "response.failed" | "response.error" | "error" => {
             jcode_logging::warn(&format!(
-                "OpenAI stream error event (type={}): response={:?}, error={:?}",
-                event.kind, event.response, event.error
+                "OpenAI stream error event (type={}, body omitted)",
+                event.kind
             ));
             let (message, retry_after_secs) =
                 extract_error_with_retry(&event.response, &event.error);
@@ -1065,7 +1060,7 @@ impl Stream for OpenAIResponsesStream {
                     self.buffer.push_str(&text);
                 }
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Some(Err(anyhow::anyhow!("Stream error: {}", e))));
+                    return Poll::Ready(Some(Err(anyhow::Error::new(e).context("Stream error"))));
                 }
                 Poll::Ready(None) => {
                     return Poll::Ready(None);

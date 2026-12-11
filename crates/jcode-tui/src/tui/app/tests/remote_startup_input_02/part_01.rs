@@ -213,7 +213,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
 #[test]
 fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
     with_temp_jcode_home(|| {
-        let previous_enable = std::env::var_os("JCODE_BEDROCK_ENABLE");
+        let previous_enable = jcode_env::var_os("JCODE_BEDROCK_ENABLE");
         crate::env::set_var("JCODE_BEDROCK_ENABLE", "1");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -338,7 +338,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
     // the picker must add the claude-api route instead of trusting the stale
     // single-route cache forever.
     with_temp_jcode_home(|| {
-        let _api_key_guard = AnthropicApiKeyGuard(std::env::var("ANTHROPIC_API_KEY").ok());
+        let _api_key_guard = AnthropicApiKeyGuard(jcode_env::var("ANTHROPIC_API_KEY").ok());
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -383,7 +383,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
 #[test]
 fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_routes() {
     with_temp_jcode_home(|| {
-        let previous_anthropic_key = std::env::var_os("ANTHROPIC_API_KEY");
+        let previous_anthropic_key = jcode_env::var_os("ANTHROPIC_API_KEY");
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -559,8 +559,8 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
 #[test]
 fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
     with_temp_jcode_home(|| {
-        let previous_key = std::env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_key = jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(
             crate::subscription_catalog::JCODE_API_KEY_ENV,
             "jcode_test_subscription_key",
@@ -672,7 +672,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
 #[test]
 fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
     with_temp_jcode_home(|| {
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();

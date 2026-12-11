@@ -452,14 +452,13 @@ fn frame_resource_start() -> &'static Mutex<Option<FrameResourceStart>> {
 pub(crate) fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn slow_frame_threshold_ms() -> f64 {
     static THRESHOLD_MS: OnceLock<f64> = OnceLock::new();
     *THRESHOLD_MS.get_or_init(|| {
-        std::env::var("JCODE_TUI_SLOW_FRAME_MS")
+        jcode_env::var("JCODE_TUI_SLOW_FRAME_MS")
             .ok()
             .and_then(|raw| raw.trim().parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
@@ -477,7 +476,7 @@ fn flicker_detection_enabled() -> bool {
     {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
-            std::env::var("JCODE_TUI_FLICKER_DETECTION")
+            jcode_env::var("JCODE_TUI_FLICKER_DETECTION")
                 .ok()
                 .map(|raw| {
                     matches!(
@@ -980,14 +979,9 @@ fn process_rss_mb() -> Option<u64> {
 /// per call instead of opening and parsing `/proc/self/stat` every frame.
 #[cfg(unix)]
 fn process_cpu_ticks() -> Option<u64> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: getrusage fully initialises `usage` when it returns 0.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    let usage = unsafe { usage.assume_init() };
-    let micros = |tv: libc::timeval| (tv.tv_sec as u64) * 1_000_000 + tv.tv_usec as u64;
-    Some(micros(usage.ru_utime).saturating_add(micros(usage.ru_stime)))
+    jcode_sys::process_cpu_time()
+        .ok()
+        .map(|cpu| cpu.as_micros().min(u64::MAX as u128) as u64)
 }
 
 #[cfg(not(unix))]
@@ -1150,7 +1144,7 @@ fn flicker_event_label(kind: &str) -> &str {
 
 fn abbreviate_flicker_log_path(path: &std::path::Path) -> String {
     let rendered = path.display().to_string();
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let home = home.display().to_string();
         if rendered == home {
             return "~".to_string();

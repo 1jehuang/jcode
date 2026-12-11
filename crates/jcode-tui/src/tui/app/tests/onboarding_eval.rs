@@ -56,6 +56,7 @@ fn classify_phase_surface(phase: &OnboardingPhase) -> ScreenSurface {
         OnboardingPhase::Login { .. } => ScreenSurface::WelcomeBody,
         OnboardingPhase::LoginOpenAi { .. } => ScreenSurface::WelcomeBody,
         OnboardingPhase::ContinuePrompt { .. } => ScreenSurface::WelcomeBody,
+        OnboardingPhase::Serverless { .. } => ScreenSurface::WelcomeBody,
         OnboardingPhase::Suggestions => ScreenSurface::WelcomeBody,
         OnboardingPhase::StartChoice { .. } => ScreenSurface::PickerOverlay,
         // ModelSelect immediately auto-advances; it never rests on screen.
@@ -79,6 +80,15 @@ fn all_onboarding_phases() -> Vec<(&'static str, OnboardingPhase)> {
         ("Login{import}", OnboardingPhase::Login { import: Some(review) }),
         ("Login{recovery}", OnboardingPhase::Login { import: None }),
         ("LoginOpenAi", OnboardingPhase::LoginOpenAi { choice: crate::tui::OnboardingLoginChoice::OpenAi }),
+        (
+            "Serverless",
+            OnboardingPhase::Serverless {
+                page: crate::tui::app::onboarding_serverless::ServerlessPage::new(
+                    None,
+                    vec![("you@example.com".into(), "Codex".into())],
+                ),
+            },
+        ),
         ("ModelSelect", OnboardingPhase::ModelSelect),
         (
             "ContinuePrompt",
@@ -369,6 +379,15 @@ fn tier3_screens() -> Vec<ScreenMetrics> {
             },
         ),
         render_phase_screen("Suggestions", OnboardingPhase::Suggestions),
+        render_phase_screen(
+            "Serverless",
+            OnboardingPhase::Serverless {
+                page: crate::tui::app::onboarding_serverless::ServerlessPage::new(
+                    None,
+                    vec![("you@example.com".into(), "Codex".into())],
+                ),
+            },
+        ),
     ]
 }
 
@@ -594,6 +613,7 @@ enum GraphNode {
     LoginOpenAi,
     LoginImport,
     LoginRecovery,
+    Serverless,
     ModelSelect,
     ContinuePrompt,
     StartChoice,
@@ -608,6 +628,7 @@ fn phase_to_node(phase: &OnboardingPhase) -> GraphNode {
         OnboardingPhase::LoginOpenAi { .. } => GraphNode::LoginOpenAi,
         OnboardingPhase::Login { import: Some(_) } => GraphNode::LoginImport,
         OnboardingPhase::Login { import: None } => GraphNode::LoginRecovery,
+        OnboardingPhase::Serverless { .. } => GraphNode::Serverless,
         OnboardingPhase::ModelSelect => GraphNode::ModelSelect,
         OnboardingPhase::ContinuePrompt { .. } => GraphNode::ContinuePrompt,
         OnboardingPhase::StartChoice { .. } => GraphNode::StartChoice,
@@ -638,6 +659,8 @@ fn node_props(n: GraphNode) -> NodeProps {
         LoginImport => NodeProps { is_decision: true, has_default: true, is_ready: false, is_terminal: false },
         // Recovery fallback: a single Enter opens the provider picker.
         LoginRecovery => NodeProps { is_decision: true, has_default: false, is_ready: false, is_terminal: false },
+        // Optional account offer: Esc/Skip continues without it.
+        Serverless => NodeProps { is_decision: true, has_default: false, is_ready: false, is_terminal: false },
         // Transient: auto-advances, the user never chooses here.
         ModelSelect => NodeProps { is_decision: false, has_default: true, is_ready: false, is_terminal: false },
         // Continue prompt auto-opens the resume menu on timeout (default Yes).
@@ -677,6 +700,11 @@ fn flow_edges() -> Vec<Edge> {
         Edge { from: LoginImport, to: LoginRecovery, keystrokes: 1 },
         // Recovery: Enter opens the provider picker, ending at suggestions.
         Edge { from: LoginRecovery, to: StartChoice, keystrokes: 1 },
+        // Serverless account offer (first run only). Skip is one key.
+        Edge { from: LoginOpenAi, to: Serverless, keystrokes: 1 },
+        Edge { from: LoginImport, to: Serverless, keystrokes: 1 },
+        Edge { from: LoginRecovery, to: Serverless, keystrokes: 1 },
+        Edge { from: Serverless, to: ModelSelect, keystrokes: 1 },
         // Transient model-select auto-advances with no keystroke.
         Edge { from: ModelSelect, to: StartChoice, keystrokes: 0 },
         // The two actions either enter the normal blank-session suggestions or
@@ -841,6 +869,7 @@ fn tier5_metrics() -> Tier5Metrics {
         GraphNode::LoginOpenAi,
         GraphNode::LoginImport,
         GraphNode::LoginRecovery,
+        GraphNode::Serverless,
         GraphNode::ModelSelect,
         GraphNode::ContinuePrompt,
         GraphNode::StartChoice,
@@ -1427,6 +1456,7 @@ fn tier8_metrics() -> Tier8Metrics {
         match p {
             OnboardingPhase::LoginOpenAi { .. } => false,
             OnboardingPhase::Login { .. } => false,
+            OnboardingPhase::Serverless { .. } => false,
             OnboardingPhase::ModelSelect => false,
             OnboardingPhase::ContinuePrompt { .. } => false,
             OnboardingPhase::StartChoice { .. } => false,
@@ -2272,6 +2302,7 @@ fn onboarding_eval_graph_fidelity() {
             GraphNode::LoginOpenAi,
             GraphNode::LoginImport,
             GraphNode::LoginRecovery,
+            GraphNode::Serverless,
             GraphNode::ModelSelect,
             GraphNode::ContinuePrompt,
             GraphNode::StartChoice,

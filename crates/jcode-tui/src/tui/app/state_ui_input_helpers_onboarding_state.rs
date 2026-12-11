@@ -15,6 +15,7 @@ impl App {
             Some(OnboardingPhase::Login { .. })
                 | Some(OnboardingPhase::LoginOpenAi { .. })
                 | Some(OnboardingPhase::ContinuePrompt { .. })
+                | Some(OnboardingPhase::Serverless { .. })
         )
     }
 }

@@ -16,6 +16,8 @@ pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 pub(crate) use trust::{TrustCommand, TrustScopeArg};
 
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
 mod value_enums;
 pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
 
@@ -116,6 +118,11 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
     /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
     #[arg(long, global = true)]
     pub(crate) serverless_url: Option<String>,
@@ -153,8 +160,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
@@ -209,6 +216,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -703,51 +714,15 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
+
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MobileMessagesState {
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Allow or stop messages from the phone to sessions running on this
-    /// computer (on by default while mobile sync is enabled)
-    Messages {
-        #[arg(value_enum)]
-        state: MobileMessagesState,
-    },
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
-        #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -793,6 +768,13 @@ pub(crate) enum ServerCommand {
         /// Local workspace directory to expose to the remote runtime
         #[arg(long)]
         workdir: Option<std::path::PathBuf>,
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
+        #[arg(long)]
+        env_name: Option<String>,
+        /// Reconnect after disconnects instead of exiting
+        #[arg(long)]
+        persist: bool,
     },
 
     /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)

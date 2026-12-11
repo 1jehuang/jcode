@@ -19,6 +19,8 @@ fn stopped(reason: TurnStopReason) -> ApiEvent {
 fn done() -> ApiEvent {
     ApiEvent::TurnDone {
         session_id: "s".into(),
+        success: None,
+        stop_reason: None,
         pending_soft_interrupts: None,
     }
 }

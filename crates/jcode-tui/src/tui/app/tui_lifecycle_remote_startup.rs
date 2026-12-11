@@ -32,7 +32,7 @@ impl App {
         app.remote_startup_phase = Some(super::super::RemoteStartupPhase::Connecting);
         app.remote_startup_phase_started = Some(Instant::now());
 
-        let handoff_preview_session = std::env::var("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION").ok();
+        let handoff_preview_session = jcode_env::var("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION").ok();
         crate::env::remove_var("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION");
         if let Some(host) = crate::tui::ssh_remote_host() {
             // An explicit /cloud handoff has a known local source transcript.
@@ -53,7 +53,7 @@ impl App {
             app.set_status_notice(format!("SSH: {host} (remote server)"));
             // `/cloud` hands a mid-task session over and asks the new runtime
             // to keep going without the user retyping anything. One-shot.
-            if let Ok(message) = std::env::var("JCODE_CLOUD_CONTINUE_MESSAGE") {
+            if let Ok(message) = jcode_env::var("JCODE_CLOUD_CONTINUE_MESSAGE") {
                 crate::env::remove_var("JCODE_CLOUD_CONTINUE_MESSAGE");
                 if !message.trim().is_empty() {
                     app.hidden_queued_system_messages.push(message);
@@ -69,7 +69,7 @@ impl App {
         app.refresh_skills_snapshot();
         mark("skills", &mut laps);
 
-        let reload_fast_start = std::env::var("JCODE_RELOAD_FAST_START")
+        let reload_fast_start = jcode_env::var("JCODE_RELOAD_FAST_START")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         // One-shot handoff flag. A later ordinary resume in the same process

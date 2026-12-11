@@ -110,6 +110,11 @@ jobs:
         shell: bash
         run: python3 scripts/check_panic_budget.py
 
+      - name: Enforce unsafe-outside-jcode-sys ratchet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 scripts/check_unsafe_budget.py
+
       - name: Enforce swallowed-error usage ratchet
         if: ${{ !cancelled() }}
         shell: bash
@@ -213,6 +218,14 @@ jobs:
             target: aarch64-apple-darwin
 
     steps:
+      # The Linux debug target dir now outgrows the stock runner disk
+      # (ENOSPC while compiling). Drop preinstalled SDKs we never use.
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
       - uses: actions/checkout@v4
         with:
           submodules: recursive

@@ -432,7 +432,7 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 /// Stream the response from OpenAI API
 #[path = "openai_stream_http.rs"]
 mod http;
-pub(super) use http::stream_response;
+pub(super) use http::{stream_response, stream_response_explicit};
 
 pub(super) fn is_ws_upgrade_required(err: &WsError) -> bool {
     match err {

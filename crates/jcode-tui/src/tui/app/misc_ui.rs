@@ -386,6 +386,30 @@ impl App {
         })
     }
 
+    /// Display-only API-rate equivalent, independent of the payment method.
+    pub(super) fn response_api_value(&mut self) -> Option<f32> {
+        use crate::tui::TuiState;
+        let model = <Self as TuiState>::provider_model(self);
+        let name = <Self as TuiState>::provider_name(self).to_lowercase();
+        let is_anthropic = name.contains("anthropic") || name.contains("claude");
+        let is_openai = name.contains("openai");
+        self.refresh_cached_pricing(&model, is_anthropic, is_openai);
+        self.cost.cached_price_model.as_ref()?;
+        let pricing = ResolvedTokenPricing {
+            prompt_price: self.cost.cached_prompt_price?,
+            completion_price: self.cost.cached_completion_price?,
+            cache_read_price: self.cost.cached_cache_read_price,
+            is_anthropic,
+            is_openai,
+        };
+        Some(pricing.cost_for_usage(
+            self.streaming.streaming_input_tokens,
+            self.streaming.streaming_output_tokens,
+            self.streaming.streaming_cache_read_tokens.unwrap_or(0),
+            self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+        ))
+    }
+
     /// Resolve and cache per-model pricing for the active provider. Uses the
     /// unified resolver (curated static tables, then the OpenRouter caches,
     /// then the live models.dev catalog) so any metered provider gets real

@@ -1085,7 +1085,7 @@ pub fn encode_request_context(system_prompt: &str, cwd: &str) -> Result<Vec<u8>>
     env.extend(field_str(2, cwd));
     env.extend(field_str(
         3,
-        std::env::var("SHELL").ok().as_deref().unwrap_or("bash"),
+        jcode_env::var("SHELL").ok().as_deref().unwrap_or("bash"),
     ));
     env.extend(field_str(10, "UTC"));
     // These fields are emitted by the official cursor-agent client. They are

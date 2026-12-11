@@ -186,6 +186,7 @@ fn load_snapshot_with_background_dir(
         long_session_review_due: review.is_some_and(|state| state.is_due(chrono::Utc::now())),
         running_background_tasks,
         running_workers: Vec::new(),
+        sync_wait: None,
     }
 }
 
