@@ -178,10 +178,7 @@ async fn submitted_turn_reports_running_client_version() {
         versions
     });
     let _ = send_turn(&url, "version-test", "grant", "anthropic", "hello").await;
-    assert_eq!(
-        server.await.unwrap(),
-        [jcode_build_meta::semver_with_provenance()]
-    );
+    assert_eq!(server.await.unwrap(), [client_version_header()]);
 }
 
 async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> String {

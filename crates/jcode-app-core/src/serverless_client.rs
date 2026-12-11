@@ -1394,10 +1394,7 @@ async fn send_turn_detailed(
             if supersede_stale { "1" } else { "0" },
         )
         .header("x-jcode-client-os", std::env::consts::OS)
-        .header(
-            "x-jcode-client-version",
-            jcode_build_meta::semver_with_provenance(),
-        )
+        .header("x-jcode-client-version", client_version_header())
         .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
         .header(GRANT_HEADER, grant)
         .json(&jcode_serverless::gateway::TurnRequest {
@@ -1660,3 +1657,11 @@ mod tests;
 #[cfg(test)]
 #[path = "served_account_tests.rs"]
 mod served_account_tests;
+
+/// Version header with build provenance and the auto-update flag, computed once.
+pub(crate) fn client_version_header() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(|| {
+        jcode_build_meta::semver_with_provenance_flags(crate::update::should_auto_update())
+    })
+}

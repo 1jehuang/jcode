@@ -21,6 +21,8 @@ pub const GIT_HASH: &str = env!("JCODE_GIT_HASH");
 pub const GIT_DATE: &str = env!("JCODE_GIT_DATE");
 /// `1` when the build tree had uncommitted changes, else `0`.
 pub const GIT_DIRTY: &str = env!("JCODE_GIT_DIRTY");
+/// `1` when the build commit is contained in the upstream main branch, else `0`.
+pub const GIT_ON_MAIN: &str = env!("JCODE_GIT_ON_MAIN");
 /// `git describe --tags --always` output (may be empty).
 pub const GIT_TAG: &str = env!("JCODE_GIT_TAG");
 /// Compile-time auto-incrementing build semver (dev) or explicit release semver.
@@ -149,6 +151,23 @@ fn provenance_tag(release: bool, hash: &str, dirty: bool) -> String {
 /// Client version plus provenance, e.g. `1.6.0+abc1234.dirty`.
 pub fn semver_with_provenance() -> String {
     format!("{}+{}", semver(), provenance())
+}
+
+/// Client version plus provenance and client flags: `.main` when a source
+/// build's commit is on the main branch (else `.branch`), `.au` when
+/// auto-update is enabled (else `.noau`).
+/// e.g. `1.6.0+abc1234.main.au`. Self-reported display metadata only.
+pub fn semver_with_provenance_flags(auto_update: bool) -> String {
+    let mut out = semver_with_provenance();
+    if !is_release_build() {
+        out.push_str(if GIT_ON_MAIN == "1" {
+            ".main"
+        } else {
+            ".branch"
+        });
+    }
+    out.push_str(if auto_update { ".au" } else { ".noau" });
+    out
 }
 
 #[cfg(test)]
