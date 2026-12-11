@@ -50,14 +50,14 @@ pub(super) fn provider_for_session(session_id: &str) -> Option<Arc<dyn Provider>
 }
 
 /// Register (or replace) the background-tool signal for a session.
-pub(super) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
+pub(crate) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
         map.insert(session_id.to_string(), signal);
     }
 }
 
 /// Look up the registered background-tool signal for a session, if any.
-pub(super) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
+pub(crate) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
     BACKGROUND_TOOL_SIGNALS
         .lock()
         .ok()
