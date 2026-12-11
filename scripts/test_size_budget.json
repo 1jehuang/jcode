@@ -9,7 +9,7 @@
     "crates/jcode-app-core/src/tool/selfdev/tests.rs": 1324,
     "crates/jcode-app-core/src/tool/tests.rs": 1899,
     "crates/jcode-base/src/auth/tests.rs": 1206,
-    "crates/jcode-base/src/config_tests.rs": 1675,
+    "crates/jcode-base/src/config_tests.rs": 1728,
     "crates/jcode-base/src/live_tests.rs": 3087,
     "crates/jcode-base/src/provider/tests.rs": 1211,
     "crates/jcode-base/src/provider/tests/model_resolution.rs": 2223,

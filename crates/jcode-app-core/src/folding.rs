@@ -219,6 +219,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Best-effort prune: never fails the fold, never propagates errors.
 fn prune_ledger(base: &Path) {
+    prune_ledger_with_budget(base, LEDGER_PRUNE_TRIGGER_BYTES, LEDGER_PRUNE_TARGET_BYTES)
+}
+
+/// Prune variant with explicit budgets so tests can exercise the eviction
+/// path without writing hundreds of MiB.
+fn prune_ledger_with_budget(base: &Path, trigger_bytes: u64, target_bytes: u64) {
     let entries = {
         let Ok(rd) = std::fs::read_dir(base) else {
             return;
@@ -238,7 +244,7 @@ fn prune_ledger(base: &Path) {
             };
             entries.push((entry.path(), meta.len(), mtime));
         }
-        if total <= LEDGER_PRUNE_TRIGGER_BYTES {
+        if total <= trigger_bytes {
             return;
         }
         entries.sort_by_key(|(_, _, mtime)| *mtime);
@@ -246,7 +252,7 @@ fn prune_ledger(base: &Path) {
     };
     let mut total: u64 = entries.iter().map(|(_, len, _)| *len).sum();
     for (path, len, _) in entries {
-        if total <= LEDGER_PRUNE_TARGET_BYTES {
+        if total <= target_bytes {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -612,5 +618,313 @@ mod tests {
         let expanded = expand_ref_in(&dir, &ref_id).unwrap();
         assert!(expanded.len() > EXPAND_CAP_BYTES);
         assert!(expanded.contains("truncated at"));
+    }
+
+    #[test]
+    fn prune_removes_oldest_entries_past_trigger() {
+        let dir = tmp_ledger("prune");
+        let big = "x\n".repeat(2000);
+        let small = "y\n".repeat(500);
+        let first = store_original(&dir, &big).unwrap();
+        let second = store_original(&dir, &small).unwrap();
+        // Backdate the big entry so prune drops it first.
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(&first))
+            .unwrap();
+        file.set_modified(old_time).unwrap();
+        drop(file);
+        // Trigger just under the current total, target that keeps the small
+        // entry once the big one is gone.
+        let total = (big.len() + small.len()) as u64;
+        prune_ledger_with_budget(&dir, total - 1, small.len() as u64);
+        assert!(!dir.join(&first).exists(), "oldest entry must be pruned");
+        assert!(dir.join(&second).exists(), "newest entry must survive");
+        // Under the trigger nothing is touched.
+        prune_ledger_with_budget(&dir, total * 10, 0);
+        assert!(dir.join(&second).exists());
+    }
+
+    #[test]
+    fn store_is_idempotent_for_existing_entry() {
+        let dir = tmp_ledger("idempotent");
+        let text = rep_line(120);
+        let first = store_original(&dir, &text).unwrap();
+        std::fs::write(dir.join(&first), "tampered").unwrap();
+        let second = store_original(&dir, &text).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&first)).unwrap(),
+            "tampered",
+            "existing ledger entries are never rewritten"
+        );
+    }
+
+    #[test]
+    fn valid_ref_id_shapes() {
+        assert!(valid_ref_id("0123456789abcdef-12.txt"));
+        assert!(!valid_ref_id("0123456789abcdef-12"), "missing ext");
+        assert!(!valid_ref_id("0123456789abcdefg-12.txt"), "hash too long");
+        assert!(!valid_ref_id("0123456789abcde-12.txt"), "hash too short");
+        assert!(!valid_ref_id("0123456789abcdez-12.txt"), "non-hex hash");
+        assert!(!valid_ref_id("0123456789abcdef-.txt"), "empty length");
+        assert!(!valid_ref_id("-12.txt"), "empty hash");
+        assert!(!valid_ref_id("0123456789abcdef-1x.txt"), "non-digit len");
+        assert!(!valid_ref_id("0123456789abcdef-12.tx"), "wrong ext");
+    }
+
+    #[test]
+    fn error_shape_status_and_value_kinds() {
+        let status_row = serde_json::json!({ "status": "failed" });
+        assert!(row_has_error_shape(&status_row));
+        let ok_row = serde_json::json!({ "status": "ok" });
+        assert!(!row_has_error_shape(&ok_row));
+        let success_num = serde_json::json!({ "status": 200 });
+        assert!(!row_has_error_shape(&success_num));
+        let null_err = serde_json::json!({ "error": null });
+        assert!(!row_has_error_shape(&null_err));
+        let empty_err = serde_json::json!({ "error": "" });
+        assert!(!row_has_error_shape(&empty_err));
+        let bool_failed = serde_json::json!({ "failed": true });
+        assert!(row_has_error_shape(&bool_failed));
+        let bool_not_failed = serde_json::json!({ "failed": false });
+        assert!(!row_has_error_shape(&bool_not_failed));
+        let obj_failed = serde_json::json!({ "failed": { "code": 1 } });
+        assert!(row_has_error_shape(&obj_failed));
+        let not_obj = serde_json::json!(5);
+        assert!(!row_has_error_shape(&not_obj));
+        let no_keys = serde_json::json!({});
+        assert!(!row_has_error_shape(&no_keys));
+    }
+
+    #[test]
+    fn numeric_outlier_skips_non_numeric_and_sparse_fields() {
+        let rows: Vec<serde_json::Value> = (0..30)
+            .map(|i| serde_json::json!({ "name": format!("row-{i}") }))
+            .collect();
+        // No numeric fields at all: no outlier detection applies.
+        assert!(!row_is_numeric_outlier(&rows[0], &rows));
+        let mixed: Vec<serde_json::Value> = (0..30)
+            .map(|i| serde_json::json!({ "v": i, "rare": if i < 5 { 1 } else { 0 } }))
+            .collect();
+        // `rare` is zero for most rows, so its MAD is 0 and no row can be
+        // an outlier on that field regardless of its value.
+        assert!(!row_is_numeric_outlier(&mixed[0], &mixed));
+        let non_obj_rows: Vec<serde_json::Value> = (0..30).map(|i| serde_json::json!(i)).collect();
+        assert!(!row_is_numeric_outlier(&non_obj_rows[0], &non_obj_rows));
+    }
+
+    #[test]
+    fn fold_identical_runs_handles_short_runs_and_tail_newlines() {
+        assert_eq!(fold_identical_runs("a\nb\nc"), "a\nb\nc");
+        assert_eq!(fold_identical_runs("a\na"), "a\na", "2-run stays");
+        assert_eq!(fold_identical_runs("x\nx\nx"), "x (x 3)");
+        assert_eq!(
+            fold_identical_runs("\n\n\n"),
+            "\n\n\n",
+            "empty lines never fold"
+        );
+    }
+
+    #[test]
+    fn fold_with_ledger_returns_original_on_write_failure() {
+        // A read-only ledger dir makes store_original fail; fold must pass the
+        // original through untouched.
+        let dir = tmp_ledger("write-fail");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let text = rep_line(100);
+        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        assert!(!folded.folded);
+        assert_eq!(folded.text, text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn json_pipeline_folds_array_and_marks_count() {
+        let dir = tmp_ledger("json-pipeline");
+        let rows: Vec<serde_json::Value> = (0..100)
+            .map(|i| {
+                serde_json::json!({ "id": i, "name": format!("service-endpoint-row-{i}"), "latency_ms": 100 })
+            })
+            .collect();
+        let text = serde_json::to_string(&rows).unwrap();
+        assert!(text.chars().count() >= MIN_OUTPUT_CHARS);
+        let folded = fold_with_ledger(&dir, "bash", &text, false);
+        assert!(folded.folded, "100 identical-shape rows must fold");
+        assert!(folded.text.contains("showing "));
+        assert!(folded.text.contains("\"original_count\":100"));
+    }
+
+    #[test]
+    fn prune_skips_subdirectories_and_survives_unreadable_ledger() {
+        let dir = tmp_ledger("prune-mixed");
+        // A subdirectory must be skipped by the prune walk (is_file gate).
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let text = rep_line(120);
+        let _ref = store_original(&dir, &text).unwrap();
+        // Subdirectory adds nothing to the byte total (is_file gate), so a
+        // trigger just under the file total must prune the file.
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        assert!(dir.join("nested").exists(), "dirs never pruned");
+        assert!(!dir.join(&_ref).exists(), "file pruned past trigger");
+
+        // A path where read_dir fails (parent is a file) returns silently.
+        let not_a_dir =
+            std::env::temp_dir().join(format!("jcode-folding-notdir-{}", std::process::id()));
+        std::fs::write(&not_a_dir, "x").unwrap();
+        prune_ledger_with_budget(&not_a_dir, 0, 0);
+        std::fs::remove_file(&not_a_dir).unwrap();
+    }
+
+    #[test]
+    fn prune_skips_entries_it_cannot_remove() {
+        // remove_file can fail (e.g. read-only ledger dir); prune must skip
+        // the failed entry without panicking or miscounting.
+        let dir = tmp_ledger("prune-locked");
+        let text = rep_line(120);
+        let _ref = store_original(&dir, &text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        assert!(dir.join(&_ref).exists(), "unremovable entry must survive");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn prune_skips_broken_symlinks_and_entries_without_mtime() {
+        let dir = tmp_ledger("prune-symlink");
+        // A dangling symlink fails entry.metadata(); prune must skip it. Also
+        // a self-referential symlink (ELOOP) takes the same skip path.
+        std::os::unix::fs::symlink("nowhere", dir.join("dangling.txt")).unwrap();
+        let looped = dir.join("loop.txt");
+        std::os::unix::fs::symlink("loop.txt", &looped).unwrap();
+        let text = rep_line(120);
+        let _ref = store_original(&dir, &text).unwrap();
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        assert!(
+            dir.join("dangling.txt").symlink_metadata().is_ok(),
+            "dangling symlink left alone"
+        );
+        assert!(looped.symlink_metadata().is_ok(), "loop symlink left alone");
+        assert!(!dir.join(&_ref).exists(), "real file pruned");
+    }
+
+    #[test]
+    fn fold_tool_output_without_usable_home_returns_original() {
+        let _env = crate::storage::lock_test_env();
+        // Point JCODE_HOME at a path whose parent is a regular file, so
+        // create_dir_all fails and ledger_dir() is None: fail-closed pass-through.
+        let parent =
+            std::env::temp_dir().join(format!("jcode-folding-block-{}", std::process::id()));
+        std::fs::write(&parent, "x").unwrap();
+        crate::env::set_var("JCODE_HOME", parent.join("home"));
+        let text = rep_line(100);
+        let folded = fold_tool_output("bash", &text, false);
+        assert!(!folded.folded);
+        assert_eq!(folded.text, text);
+        std::fs::remove_file(&parent).unwrap();
+        crate::env::remove_var("JCODE_HOME");
+    }
+
+    #[test]
+    fn strip_ansi_handles_truncated_escape_at_end_of_input() {
+        // A CSI sequence cut off by end-of-input must not loop or panic.
+        assert_eq!(strip_ansi_and_progress("ok\u{1b}["), "ok\n");
+        assert_eq!(strip_ansi_and_progress("x\u{1b}"), "x\n");
+    }
+
+    #[test]
+    fn json_outlier_detection_ignores_non_numeric_fields() {
+        let rows: Vec<serde_json::Value> = (0..30)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i,
+                    "name": format!("endpoint-{i}"),
+                    "nested": { "deep": true }
+                })
+            })
+            .collect();
+        // `name` and `nested` are non-numeric and must be skipped; `id` is a
+        // tight sequence, so no row is an outlier.
+        assert!(!row_is_numeric_outlier(&rows[0], &rows));
+
+        // A numeric field present in too few rows is too sparse to judge.
+        let sparse: Vec<serde_json::Value> = (0..30)
+            .map(|i| {
+                let mut row = serde_json::json!({ "id": i });
+                if i < 5 {
+                    row["extra"] = serde_json::json!(9_000_000);
+                }
+                row
+            })
+            .collect();
+        assert!(!row_is_numeric_outlier(&sparse[0], &sparse));
+    }
+
+    #[test]
+    fn top_level_entry_points_use_jcode_home_ledger() {
+        let _env = crate::storage::lock_test_env();
+        struct HomeGuard {
+            previous: Option<std::ffi::OsString>,
+        }
+        impl HomeGuard {
+            fn new(path: &std::path::Path) -> Self {
+                let previous = crate::env::var_os("JCODE_HOME");
+                crate::env::set_var("JCODE_HOME", path);
+                Self { previous }
+            }
+        }
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                if let Some(previous) = self.previous.take() {
+                    crate::env::set_var("JCODE_HOME", previous);
+                } else {
+                    crate::env::remove_var("JCODE_HOME");
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // Exercise both guard branches: first with a previous value set
+        // (restores it), then without (removes the var).
+        {
+            crate::env::set_var("JCODE_HOME", tmp.path());
+            let _seeded = HomeGuard::new(tmp.path());
+            let text = rep_line(100);
+            assert!(fold_tool_output("bash", &text, false).folded);
+        }
+        crate::env::remove_var("JCODE_HOME");
+        let _guard = HomeGuard::new(tmp.path());
+        let text = rep_line(100);
+        let folded = fold_tool_output("bash", &text, false);
+        assert!(
+            folded.folded,
+            "redundant text must fold via jcode home ledger"
+        );
+        let ref_id = folded.ref_id.expect("folded output carries a ref");
+        let ledger_dir = tmp.path().join("folding");
+        assert!(ledger_dir.join(&ref_id).exists(), "ledger entry on disk");
+        assert_eq!(expand_ref(&ref_id).as_deref(), Some(text.as_str()));
+        assert!(expand_ref("bogus").is_none());
+        // Deterministic ref across the whole pipeline.
+        let again = fold_tool_output("bash", &text, false);
+        assert_eq!(again.ref_id.as_deref(), Some(ref_id.as_str()));
     }
 }
