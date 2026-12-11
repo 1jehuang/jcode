@@ -1872,14 +1872,19 @@ fn handle_server_event_inner(
             // real switch and must announce itself.
             app.remote_session_facts_provisional = false;
             app.clear_remote_startup_phase();
-            app.session.subagent_model = subagent_model;
-            app.session.agent_model_overrides = agent_model_overrides;
-            app.session.autoreview_enabled = autoreview_enabled;
-            app.session.autojudge_enabled = autojudge_enabled;
-            app.autoreview_enabled =
-                autoreview_enabled.unwrap_or(crate::config::config().autoreview.enabled);
-            app.autojudge_enabled =
-                autojudge_enabled.unwrap_or(crate::config::config().autojudge.enabled);
+            // Catalog replies omit session settings and snapshots. Only a full
+            // History may clear them; explicit partial values still apply.
+            let carries_server_identity =
+                server_name.is_some() || server_version.is_some() || is_canary.is_some();
+            let authoritative = session_changed || carries_server_identity;
+            server_event_handlers::apply_history_agent_settings(
+                app,
+                authoritative,
+                subagent_model,
+                agent_model_overrides,
+                autoreview_enabled,
+                autojudge_enabled,
+            );
             if upstream_provider.is_some() {
                 app.upstream_provider = upstream_provider;
             }
@@ -1900,13 +1905,6 @@ fn handle_server_event_inner(
             history_laps.push(("pre_header_hint", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             app.persist_remote_header_hint();
-            // Catalog-only History carries no server identity. Classify it before
-            // applying optional snapshots so its empty defaults cannot erase
-            // restored panels or their retained images. Session switches and
-            // full same-session History remain authoritative, including empties.
-            let carries_server_identity =
-                server_name.is_some() || server_version.is_some() || is_canary.is_some();
-            let authoritative = session_changed || carries_server_identity;
             if authoritative || !side_panel.pages.is_empty() {
                 app.set_side_panel_snapshot(side_panel);
             }
