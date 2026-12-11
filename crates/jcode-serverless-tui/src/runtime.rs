@@ -170,7 +170,9 @@ pub(super) fn run() -> Result<()> {
                                     &format!("{email} · {session}"),
                                 )?;
                                 if let Some(s) = snap.snapshot.as_ref() {
-                                    transcript::apply_live_metadata(&mut file, s, &tenant, &session);
+                                    transcript::apply_live_metadata(
+                                        &mut file, s, &tenant, &session,
+                                    );
                                 }
                                 Ok(file)
                             })
@@ -295,7 +297,11 @@ fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Res
         )?;
         for l in serde_json::from_slice::<Vec<jcode_serverless::gateway::oplog::LogLine>>(&body)? {
             let at = chrono::DateTime::from_timestamp(l.at_unix_s as i64, 0)
-                .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M:%S").to_string())
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M:%S")
+                        .to_string()
+                })
                 .unwrap_or_default();
             println!("{at}  {}", l.line);
             after = l.seq;

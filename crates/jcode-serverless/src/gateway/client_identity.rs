@@ -52,10 +52,7 @@ fn for_each_text(message: &Value, f: &mut impl FnMut(&str)) {
     }
     match &message["content"] {
         Value::String(text) => f(text),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str())
-            .for_each(|t| f(t)),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).for_each(f),
         _ => {}
     }
 }

@@ -215,7 +215,10 @@ async fn late_mcp_tools_are_announced_once_in_the_transcript() {
     assert_eq!(announcements.len(), 1);
     let text = announcements[0];
     assert!(text.contains("mcp__late__tool"));
-    assert!(!text.contains("server: late"), "names only when unambiguous: {text}");
+    assert!(
+        !text.contains("server: late"),
+        "names only when unambiguous: {text}"
+    );
     assert!(
         !text.contains("input_schema: {"),
         "schemas are fetched on demand, not announced: {text}"

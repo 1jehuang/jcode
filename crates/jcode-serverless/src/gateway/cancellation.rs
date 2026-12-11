@@ -272,6 +272,102 @@ impl Drop for ActiveTurn {
     }
 }
 
+/// `GET /v1/sessions/<sid>/turns/<tid>/progress`: live counters, 404 once done.
+pub(super) async fn handle_progress(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    method: &str,
+    session_id: &str,
+    turn_id: &str,
+    metrics: &Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    if method != "GET" {
+        return respond(
+            stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"method not allowed",
+        )
+        .await;
+    }
+    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid session or turn id",
+        )
+        .await;
+    }
+    let registry = Arc::clone(
+        &metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancellations,
+    );
+    match registry.progress(ctx.tenant_id.as_key(), session_id, turn_id) {
+        Some(progress) => {
+            let body = serde_json::to_vec(&progress)?;
+            respond(stream, "200 OK", "application/json", &body).await
+        }
+        None => respond(stream, "404 Not Found", "text/plain", b"no active turn").await,
+    }
+}
+
+pub(super) async fn handle_cancel(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    method: &str,
+    session_id: &str,
+    turn_id: &str,
+    metrics: &Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    if method != "POST" {
+        return respond(
+            stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"method not allowed",
+        )
+        .await;
+    }
+    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid session or turn id",
+        )
+        .await;
+    }
+    let registry = Arc::clone(
+        &metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancellations,
+    );
+    match registry.cancel(ctx.tenant_id.as_key(), session_id, turn_id) {
+        Ok(()) => {
+            respond(
+                stream,
+                "202 Accepted",
+                "application/json",
+                br#"{"cancelled":true}"#,
+            )
+            .await
+        }
+        Err(_) => {
+            respond(
+                stream,
+                "429 Too Many Requests",
+                "text/plain",
+                b"too many cancellation requests",
+            )
+            .await
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,101 +462,5 @@ mod tests {
         drop(disconnected);
         let next = registry.register("a", "s", "concurrent").unwrap();
         assert!(!*next.signal.borrow());
-    }
-}
-
-/// `GET /v1/sessions/<sid>/turns/<tid>/progress`: live counters, 404 once done.
-pub(super) async fn handle_progress(
-    stream: &mut TcpStream,
-    ctx: &TenantContext,
-    method: &str,
-    session_id: &str,
-    turn_id: &str,
-    metrics: &Arc<StdMutex<GatewayMetrics>>,
-) -> Result<()> {
-    if method != "GET" {
-        return respond(
-            stream,
-            "405 Method Not Allowed",
-            "text/plain",
-            b"method not allowed",
-        )
-        .await;
-    }
-    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid session or turn id",
-        )
-        .await;
-    }
-    let registry = Arc::clone(
-        &metrics
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .cancellations,
-    );
-    match registry.progress(ctx.tenant_id.as_key(), session_id, turn_id) {
-        Some(progress) => {
-            let body = serde_json::to_vec(&progress)?;
-            respond(stream, "200 OK", "application/json", &body).await
-        }
-        None => respond(stream, "404 Not Found", "text/plain", b"no active turn").await,
-    }
-}
-
-pub(super) async fn handle_cancel(
-    stream: &mut TcpStream,
-    ctx: &TenantContext,
-    method: &str,
-    session_id: &str,
-    turn_id: &str,
-    metrics: &Arc<StdMutex<GatewayMetrics>>,
-) -> Result<()> {
-    if method != "POST" {
-        return respond(
-            stream,
-            "405 Method Not Allowed",
-            "text/plain",
-            b"method not allowed",
-        )
-        .await;
-    }
-    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid session or turn id",
-        )
-        .await;
-    }
-    let registry = Arc::clone(
-        &metrics
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .cancellations,
-    );
-    match registry.cancel(ctx.tenant_id.as_key(), session_id, turn_id) {
-        Ok(()) => {
-            respond(
-                stream,
-                "202 Accepted",
-                "application/json",
-                br#"{"cancelled":true}"#,
-            )
-            .await
-        }
-        Err(_) => {
-            respond(
-                stream,
-                "429 Too Many Requests",
-                "text/plain",
-                b"too many cancellation requests",
-            )
-            .await
-        }
     }
 }

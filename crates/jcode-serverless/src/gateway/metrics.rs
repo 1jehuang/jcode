@@ -209,7 +209,9 @@ fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> Me
             let rss_kb: u64 = match rss.parse() {
                 Ok(value) => value,
                 Err(error) => {
-                    crate::gateway::oplog::log(format!("gateway invalid RSS sample for {comm}: {error}"));
+                    crate::gateway::oplog::log(format!(
+                        "gateway invalid RSS sample for {comm}: {error}"
+                    ));
                     continue;
                 }
             };
@@ -362,12 +364,16 @@ impl GatewayMetrics {
         let mut rows: Vec<ClosedSessionSnapshot> =
             match std::fs::File::open(root.join("closed_sessions.json")) {
                 Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
-                    crate::gateway::oplog::log(format!("gateway closed session history unavailable: {error}"));
+                    crate::gateway::oplog::log(format!(
+                        "gateway closed session history unavailable: {error}"
+                    ));
                     Vec::new()
                 }),
                 Err(error) => {
                     if error.kind() != std::io::ErrorKind::NotFound {
-                        crate::gateway::oplog::log(format!("gateway closed session history unavailable: {error}"));
+                        crate::gateway::oplog::log(format!(
+                            "gateway closed session history unavailable: {error}"
+                        ));
                     }
                     Vec::new()
                 }
@@ -409,7 +415,9 @@ impl GatewayMetrics {
         if before != self.closed_sessions.len()
             && let Err(error) = self.persist_closed()
         {
-            crate::gateway::oplog::log(format!("gateway closed session history write failed: {error:#}"));
+            crate::gateway::oplog::log(format!(
+                "gateway closed session history write failed: {error:#}"
+            ));
         }
         self.total_worker_connections += 1;
         self.active_workers
@@ -446,7 +454,9 @@ impl GatewayMetrics {
             },
         );
         if let Err(error) = self.persist_closed() {
-            crate::gateway::oplog::log(format!("gateway closed session history write failed: {error:#}"));
+            crate::gateway::oplog::log(format!(
+                "gateway closed session history write failed: {error:#}"
+            ));
         }
     }
 
@@ -488,7 +498,9 @@ impl GatewayMetrics {
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
-                crate::gateway::oplog::log(format!("gateway binary timestamp unavailable: {error:#}"));
+                crate::gateway::oplog::log(format!(
+                    "gateway binary timestamp unavailable: {error:#}"
+                ));
                 None
             }
         };
@@ -556,6 +568,19 @@ pub(super) fn now_unix_s() -> u64 {
         .unwrap_or(0)
 }
 
+pub(super) fn deployment_revision() -> String {
+    match jcode_env::var("JCODE_RUNTIME_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) => {
+            crate::gateway::oplog::log(format!("gateway runtime version unavailable: {error}"));
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod closure_tests {
     use super::*;
@@ -600,18 +625,5 @@ mod closure_tests {
         assert!(legacy.closed_sessions.is_empty());
         assert!(legacy.tenant_entitlements.is_empty());
         assert_eq!(legacy.runtime_semver, None);
-    }
-}
-
-pub(super) fn deployment_revision() -> String {
-    match jcode_env::var("JCODE_RUNTIME_VERSION") {
-        Ok(value) if !value.trim().is_empty() => value,
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            format!("v{}", env!("CARGO_PKG_VERSION"))
-        }
-        Err(error) => {
-            crate::gateway::oplog::log(format!("gateway runtime version unavailable: {error}"));
-            format!("v{}", env!("CARGO_PKG_VERSION"))
-        }
     }
 }

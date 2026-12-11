@@ -49,6 +49,46 @@ fn read_real_dir(path: &Path) -> std::io::Result<fs::ReadDir> {
     fs::read_dir(path)
 }
 
+/// Pin every directory during traversal; checking a pathname and reopening it
+/// would allow a swapped ancestor to redirect a tenant's read. Fail closed on
+/// platforms without this implementation. Never block opening a swapped FIFO.
+#[cfg(unix)]
+pub(super) fn checkpoint_bytes(root: &Path, tenant: &str, id: &str) -> Option<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    if !super::valid_session_id(tenant) || !super::valid_session_id(id) {
+        return None;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory = flags | OFlags::DIRECTORY;
+    let mut dir = open(root, directory, Mode::empty()).ok()?;
+    for component in ["tenants", tenant, "sessions"] {
+        dir = openat(&dir, component, directory, Mode::empty()).ok()?;
+    }
+    let fd = openat(
+        dir,
+        format!("{id}.checkpoint.json"),
+        flags | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let f = fs::File::from(fd);
+    let meta = f.metadata().ok()?;
+    let limit = super::MAX_BODY_BYTES as u64 + 65536;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+#[cfg(not(unix))]
+pub(super) fn checkpoint_bytes(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,44 +135,4 @@ mod tests {
             .map(|(t, s)| (t.to_owned(), s.to_owned()))
         );
     }
-}
-
-/// Pin every directory during traversal; checking a pathname and reopening it
-/// would allow a swapped ancestor to redirect a tenant's read. Fail closed on
-/// platforms without this implementation. Never block opening a swapped FIFO.
-#[cfg(unix)]
-pub(super) fn checkpoint_bytes(root: &Path, tenant: &str, id: &str) -> Option<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-    use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
-    if !super::valid_session_id(tenant) || !super::valid_session_id(id) {
-        return None;
-    }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let directory = flags | OFlags::DIRECTORY;
-    let mut dir = open(root, directory, Mode::empty()).ok()?;
-    for component in ["tenants", tenant, "sessions"] {
-        dir = openat(&dir, component, directory, Mode::empty()).ok()?;
-    }
-    let fd = openat(
-        dir,
-        format!("{id}.checkpoint.json"),
-        flags | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .ok()?;
-    let f = fs::File::from(fd);
-    let meta = f.metadata().ok()?;
-    let limit = super::MAX_BODY_BYTES as u64 + 65536;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    f.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
-}
-
-#[cfg(not(unix))]
-pub(super) fn checkpoint_bytes(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
-    None
 }

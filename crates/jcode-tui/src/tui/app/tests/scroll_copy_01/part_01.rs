@@ -614,17 +614,17 @@ fn test_queued_file_activity_repaint_does_not_leave_trailing_digit_artifact() {
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
     app.pending_soft_interrupts = vec![
-        "⚠️ File activity: /home/jeremy/jcode/src/lib.rs - amber previously read this file: read lines 1-9999"
+        "⚠️ File activity: a.rs 1-9999"
             .to_string(),
     ];
     let first = render_and_snap(&app, &mut terminal);
     assert!(
         first.contains("1-9999"),
-        "expected initial queued alert to render fully"
+        "expected initial queued alert to render fully, got:\n{first}"
     );
 
     app.pending_soft_interrupts = vec![
-        "⚠️ File activity: /home/jeremy/jcode/src/lib.rs - amber previously read this file: read lines 1-9"
+        "⚠️ File activity: a.rs 1-9"
             .to_string(),
     ];
     let second = render_and_snap(&app, &mut terminal);
@@ -638,7 +638,7 @@ fn test_queued_file_activity_repaint_does_not_leave_trailing_digit_artifact() {
         "queued alert should not use emoji warning presentation in repaint-sensitive UI:\n{second}"
     );
     assert!(
-        second.contains("read lines 1-9"),
+        second.contains("a.rs 1-9"),
         "expected updated queued alert to render, got:\n{second}"
     );
     assert!(
