@@ -255,8 +255,7 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
 
     u16::from(
         shell_mode_hint(mode).is_some()
-            || app.next_prompt_new_session_armed()
-            || (app.is_processing() && !app.input().is_empty()),
+            || app.next_prompt_new_session_armed(),
     )
 }
 

@@ -403,15 +403,28 @@ pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'stat
     if app.next_prompt_new_session_armed() {
         return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
     }
-    if app.is_processing() && !input_text.is_empty() {
-        let hint = if app.queue_mode() {
-            "  Ctrl/Cmd+Enter to send now"
-        } else {
-            "  Ctrl/Cmd+Enter to queue"
-        };
-        return Some((hint, dim_color()));
-    }
     None
+}
+
+/// Queue/send-now hint rendered inline on the composer's last row, right
+/// aligned next to the send-mode indicator (only when it fits).
+pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option<&'static str> {
+    if !app.is_processing() || app.input().is_empty() || app.login_input_hint().is_some() {
+        return None;
+    }
+    if app.voice_composer_preview().is_some()
+        || command_suggestions_active(app, &app.command_suggestions())
+    {
+        return None;
+    }
+    if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+        return None;
+    }
+    Some(if app.queue_mode() {
+        "Ctrl/Cmd+Enter to send now"
+    } else {
+        "Ctrl/Cmd+Enter to queue"
+    })
 }
 
 pub(in super::super) fn draw_input(
@@ -627,6 +640,29 @@ pub(in super::super) fn draw_input(
     };
 
     let cursor = Position::new(cursor_x, cursor_y);
+    if let Some(hint) = composer_inline_queue_hint(app).filter(|_| !centered && area.height > 0) {
+        let row = (area.height as usize - 1).min(lines.len().saturating_sub(1));
+        let used = lines.get(row).map(|l| l.width()).unwrap_or(0);
+        let hint_w = unicode_width::UnicodeWidthStr::width(hint) + 2;
+        let reserved = send_mode_reserved_width(app);
+        let total = area.width as usize;
+        if row == area.height as usize - 1 && used + hint_w + reserved <= total {
+            let hint_area = Rect::new(
+                area.x,
+                area.y + row as u16,
+                (total - reserved) as u16,
+                1,
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("{hint} "),
+                    Style::default().fg(dim_color()),
+                )))
+                .alignment(Alignment::Right),
+                hint_area,
+            );
+        }
+    }
     draw_send_mode_indicator(frame, app, area);
     if app.input_drag_scroll_offset().is_some() {
         return None;
