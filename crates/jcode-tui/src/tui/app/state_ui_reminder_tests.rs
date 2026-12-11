@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn stored_actionable_reminders_render_as_short_system_notices() {
-    let prefix = "You have 1 incomplete todo. Continue working, or update the todo tool.\nActionable todos:\n- capture: \"Capture input\"";
+    let prefix = "You have 1 incomplete todo. Keep working on them.\nActionable todos:\n- capture: \"Capture input\"";
     for suffix in [
         "",
         "\nLeave todos waiting on still-running background tasks alone until their dependencies finish. Leave todos marked Absolutely requires user action alone until the user performs the required action and the condition is cleared. Continue independent actionable work.",

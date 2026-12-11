@@ -44,12 +44,33 @@ fn supported_models_are_3_6_and_newer() {
 fn deferred_tools_add_tool_search_and_defer_loading() {
     let tools = vec![def("bash", false), def("mcp__x__future_tool", true)];
     let built = build_interaction_tools(&tools, &[]);
-    assert_eq!(built[0], json!({"type": "tool_search"}));
-    assert_eq!(built[1]["name"], "bash");
-    assert!(built[1].get("defer_loading").is_none());
+    assert_eq!(built[0]["name"], "bash");
+    assert!(built[0].get("defer_loading").is_none());
+    assert_eq!(built[1], json!({"type": "tool_search"}));
     assert_eq!(built[2]["name"], "mcp__x__future_tool");
     assert_eq!(built[2]["defer_loading"], true);
     assert_eq!(built[2]["type"], "function");
+}
+
+#[test]
+fn eager_prefix_is_stable_when_deferred_tools_change() {
+    let eager_only = build_interaction_tools(&[def("bash", false), def("read", false)], &[]);
+    let mixed = build_interaction_tools(
+        &[
+            def("mcp__a__x", true),
+            def("bash", false),
+            def("mcp__b__y", true),
+            def("read", false),
+        ],
+        &[],
+    );
+    assert_eq!(
+        mixed[..2],
+        eager_only[..],
+        "eager tools must form a stable prefix"
+    );
+    assert_eq!(mixed[2], json!({"type": "tool_search"}));
+    assert!(mixed[3..].iter().all(|t| t["defer_loading"] == true));
 }
 
 #[test]

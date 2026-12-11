@@ -44,7 +44,7 @@ mod control_requests;
 impl IsolatedRuntimeDir {
     fn new() -> Self {
         let temp = tempfile::TempDir::new().expect("runtime dir");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
         crate::server::clear_reload_marker();
         Self {
@@ -58,8 +58,8 @@ impl IsolatedReloadRecoveryEnv {
     fn new() -> Self {
         let home = tempfile::TempDir::new().expect("jcode home");
         let runtime = tempfile::TempDir::new().expect("runtime dir");
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
         crate::server::clear_reload_marker();
@@ -301,6 +301,7 @@ fn ping_request_is_lightweight_control_request() {
 fn subscribe_request(working_dir: Option<&str>) -> Request {
     Request::Subscribe {
         system_prompt: None,
+        tool_allowlist: None,
         supports_pdf_panels: false,
         supports_user_response: false,
         supports_server_failover: false,
@@ -1510,13 +1511,8 @@ fn decode_request_or_event(line: &str) -> ServerEvent {
     serde_json::from_str(line.trim()).expect("decode server event")
 }
 
-#[test]
-fn soft_interrupt_dispatch_starts_idle_session_and_queues_busy_session() {
-    assert!(should_start_idle_soft_interrupt(false, false, false));
-    assert!(!should_start_idle_soft_interrupt(true, false, false));
-    assert!(!should_start_idle_soft_interrupt(false, true, false));
-    assert!(!should_start_idle_soft_interrupt(false, false, true));
-}
+#[path = "client_lifecycle_tests/soft_interrupt_dispatch.rs"]
+mod soft_interrupt_dispatch;
 
 #[path = "client_lifecycle_socket_tests.rs"]
 mod socket_workflows;

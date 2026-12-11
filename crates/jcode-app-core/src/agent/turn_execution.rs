@@ -10,42 +10,10 @@ mod session_memory_extraction;
 #[path = "session_restore.rs"]
 mod session_restore;
 
+#[path = "session_lease_check.rs"]
+mod session_lease_check;
+
 impl Agent {
-    /// Refuse to run a model turn when this session moved to another machine
-    /// or this in-memory copy is older than the transcript on disk.
-    pub(crate) fn ensure_session_lease(&self) -> Result<()> {
-        let account_route = self
-            .session
-            .route_api_method
-            .as_deref()
-            .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
-            anyhow::bail!(
-                "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
-            );
-        }
-        match self.session.migration_lease_block() {
-            Some(block) => Err(anyhow::anyhow!("Session is not runnable here: {block}")),
-            None => Ok(()),
-        }
-    }
-
-    /// True when this copy may not run turns on this machine.
-    pub(crate) fn session_lease_blocked(&self) -> bool {
-        self.session.migration_lease_block().is_some()
-    }
-
-    /// True when a newer migrated transcript replaced this copy on disk.
-    pub(crate) fn session_copy_is_stale(&self) -> bool {
-        matches!(
-            self.session.migration_lease_block(),
-            Some(crate::storage::SessionLeaseBlock::StaleCopy { .. })
-        )
-    }
-
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         let _turn = self.claim_server_turn()?;
@@ -511,6 +479,26 @@ impl Agent {
         }
     }
 
+    pub(super) fn ensure_creation_policy_provider(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.session.tool_allowlist.is_none()
+                || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
+            "Restricted sessions require a provider that executes tools through Jcode"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
+        self.invalidate_sdk_tools();
+        self.session.tool_allowlist = Some(names);
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
+        self.session.save()?;
+        Ok(())
+    }
+
     /// Set a persisted custom system prompt override (also used by ambient mode).
     /// When set, this replaces the normal system prompt entirely.
     pub fn set_system_prompt(&mut self, prompt: &str) {
@@ -701,12 +689,14 @@ impl Agent {
 
     /// Whether this session exposes MCP tools through provider-native deferred
     /// loading (see [`ToolDefinition::defer_loading`]). Eager mode keeps
-    /// top-level definitions; every other mode prefers the native path when
+    /// top-level definitions. Auto and deferred prefer the native path when
     /// the active provider supports it, and falls back to the fixed
     /// `mcp` search/call surface otherwise.
     pub(crate) fn native_deferred_mcp(&self) -> bool {
-        self.mcp_tools_mode != crate::config::McpToolsMode::Eager
-            && self.provider.supports_deferred_tools()
+        matches!(
+            self.mcp_tools_mode,
+            crate::config::McpToolsMode::Auto | crate::config::McpToolsMode::Deferred
+        ) && self.provider.supports_deferred_tools()
     }
 
     /// Tool list for the native deferred MCP path.
@@ -817,6 +807,7 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
+        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
         tools
     }
 
@@ -909,36 +900,20 @@ impl Agent {
         if fresh.is_empty() {
             return;
         }
+        // Kept deliberately terse: names only. Descriptions and schemas are
+        // fetched on demand through `mcp action=search`.
         let mut text = String::from(
-            "<system-reminder>\nNew MCP tools are available. They are not in your tool list. \
-             Before first use, get a tool's input_schema with mcp action=search (query: tool name), \
-             then call it with mcp action=call (server, tool, arguments).\n",
+            "<system-reminder>\nNew MCP tools are available. Not in your tool list: \
+             mcp action=search (query: name) for the schema, then mcp action=call.\n",
         );
         for tool in fresh.iter().take(MAX_ANNOUNCED_MCP_TOOLS) {
-            let (server, raw) = self
-                .registry
-                .mcp_identity_for_alias(&tool.name)
-                .unwrap_or_else(|| {
-                    let (server, raw) = split_mcp_dispatch_name(&tool.name);
-                    (server.to_string(), raw.to_string())
-                });
-            // Names and short descriptions only: schemas stay out of the
-            // transcript and are fetched on demand through `mcp search`.
-            let description = tool.description.trim();
-            let description = description.lines().next().unwrap_or_default();
-            let description = if description.chars().count() > MAX_ANNOUNCED_DESCRIPTION_CHARS {
-                let cut: String = description
-                    .chars()
-                    .take(MAX_ANNOUNCED_DESCRIPTION_CHARS)
-                    .collect();
-                format!("{}...", cut.trim_end())
-            } else {
-                description.to_string()
-            };
-            text.push_str(&format!(
-                "- {}: server: {server}  tool: {raw}  ({description})\n",
-                tool.name,
-            ));
+            let (split_server, split_raw) = split_mcp_dispatch_name(&tool.name);
+            match self.registry.mcp_identity_for_alias(&tool.name) {
+                Some((server, raw)) if server != split_server || raw != split_raw => {
+                    text.push_str(&format!("- {}: server: {server}  tool: {raw}\n", tool.name));
+                }
+                _ => text.push_str(&format!("- {}\n", tool.name)),
+            }
         }
         if fresh.len() > MAX_ANNOUNCED_MCP_TOOLS {
             text.push_str(&format!(
@@ -1064,6 +1039,7 @@ impl Agent {
                                 .strip_prefix("- ")
                                 .and_then(|rest| rest.split(':').next())
                                 .filter(|name| name.starts_with("mcp__"))
+                                .filter(|name| crate::tool::creation_allows(&self.session.id, name))
                             {
                                 self.announced_mcp_tools.insert(name.to_string());
                             } else if line.starts_with("... and ") {
@@ -1165,6 +1141,7 @@ impl Agent {
             .await
             .into_iter()
             .filter(|name| name.starts_with("mcp__"))
+            .filter(|name| crate::tool::creation_allows(&self.session.id, name))
             .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
             .filter(|name| {
                 enabled.is_some()
@@ -1267,6 +1244,11 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
+        anyhow::ensure!(
+            crate::tool::creation_allows(&self.session.id, name),
+            "Tool '{}' is not allowed by session creation policy",
+            name
+        );
         let mut sdk_enabled = false;
         if let Some(config) = crate::tool::sdk::config(&self.session.id) {
             let disabled = config.disabled.into_iter().collect();
@@ -1492,27 +1474,17 @@ pub(crate) use prompt_hooks::hook_notice_event;
 #[path = "turn_usage.rs"]
 mod turn_usage;
 use turn_usage::turn_token_usage_after;
-/// Cap on tools listed in one late-MCP transcript announcement.
-const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
-/// Per-tool description budget in the late MCP announcement.
-const MAX_ANNOUNCED_DESCRIPTION_CHARS: usize = 120;
-
-/// Split a registry key `mcp__<server>__<tool>` into (server, tool).
-/// Server names cannot contain `__`, so the first separator is the split.
-fn split_mcp_dispatch_name(name: &str) -> (&str, &str) {
-    name.strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .unwrap_or(("", name))
-}
-
-/// Stable header of the late-MCP transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_MCP_ANNOUNCEMENT_MARKER: &str = "New MCP tools are available.";
-
-/// Stable header of the late-skill transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_SKILL_ANNOUNCEMENT_MARKER: &str = "New skills were installed.";
+#[path = "late_tool_announcements.rs"]
+mod late_tool_announcements;
+use late_tool_announcements::{
+    LATE_MCP_ANNOUNCEMENT_MARKER, LATE_SKILL_ANNOUNCEMENT_MARKER, MAX_ANNOUNCED_MCP_TOOLS,
+    split_mcp_dispatch_name,
+};
 
 #[cfg(test)]
 #[path = "turn_token_usage_tests.rs"]
 mod turn_token_usage_tests;
+
+#[cfg(test)]
+#[path = "serverless_route_safety_tests.rs"]
+mod serverless_route_safety_tests;

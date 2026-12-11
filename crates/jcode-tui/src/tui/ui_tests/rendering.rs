@@ -871,3 +871,14 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
         "the default palette must be a no-op on the rendered frame"
     );
 }
+
+#[test]
+fn swarm_await_timeout_with_active_workers_shows_still_working() {
+    let msg = "🐝 **Swarm await finished**\n\nTimed out. Still waiting on: fox (running)\n\nMember statuses:\n  ✓ owl (ready)\n  ✗ fox (running)";
+    assert_eq!(
+        compact_swarm_await_summary(msg),
+        "still working: fox running · 1/2 matched · 1 ready, 1 running"
+    );
+    let dead = "🐝 **Swarm await finished**\n\nTimed out.\n\nMember statuses:\n  ✓ owl (ready)\n  ✗ fox (unknown)";
+    assert!(compact_swarm_await_summary(dead).starts_with("timed out"));
+}

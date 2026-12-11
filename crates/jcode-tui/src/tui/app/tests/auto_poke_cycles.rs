@@ -121,7 +121,7 @@ fn auto_poke_stays_armed_when_a_turn_has_no_todos() {
 }
 
 #[test]
-fn auto_poke_retries_three_times_until_incomplete_todos_change() {
+fn auto_poke_counts_down_and_restores_the_unchanged_todo_budget() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.auto_poke_incomplete_todos = true;
@@ -140,15 +140,19 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
         // Simulate dispatch and completion of the automatically poked turn.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
-        for expected in 2..=3 {
+        for expected in 2..=crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS {
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.auto_poke_attempts, expected);
+            let left = 10 - expected;
+            let notice = &app.display_messages().last().unwrap().content;
+            assert!(notice.contains(&format!("{expected}/10")), "{notice}");
+            assert!(notice.contains(&format!("{left} left")), "{notice}");
             app.queued_messages.clear();
             app.pending_queued_dispatch = false;
         }
         assert!(
             !app.schedule_auto_poke_followup_if_needed(),
-            "an unchanged list must stop after three attempts"
+            "an unchanged list must stop once the retry budget is exhausted"
         );
 
         app.save_input_for_reload(&app.session.id);
@@ -158,8 +162,13 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
         reloaded.auto_poke_incomplete_todos = true;
         reloaded.auto_poke_default_on = true;
         reloaded.apply_restored_reload_input(restored);
-        assert_eq!(reloaded.auto_poke_attempts, 3);
+        assert_eq!(reloaded.auto_poke_attempts, 10);
         assert!(!reloaded.schedule_auto_poke_followup_if_needed());
+        let notice = &reloaded.display_messages().last().unwrap().content;
+        assert!(
+            notice.starts_with("Auto-poke skipped:") && notice.contains("10"),
+            "{notice}"
+        );
         app = reloaded;
 
         crate::todo::save_todos(&app.session.id, &[pending("Review worker result")])
@@ -169,6 +178,11 @@ fn auto_poke_retries_three_times_until_incomplete_todos_change() {
             "changing the todo list must re-arm the automatic nudge"
         );
         assert_eq!(app.auto_poke_attempts, 1);
+        let notice = &app.display_messages().last().unwrap().content;
+        assert!(
+            notice.contains("1/10") && notice.contains("9 left"),
+            "{notice}"
+        );
 
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;

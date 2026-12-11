@@ -231,6 +231,7 @@ impl App {
             return false;
         }
         self.pinned_todos_rendered_hash = next_hash;
+        self.pinned_plan_balance_row = crate::todo::throughput::imbalance_row(todos);
         self.pinned_todos_payload = Some(with_background_tasks(
             todo_card_payload_json_with_agents(todos, plan, goals, &agents),
             &tasks,
