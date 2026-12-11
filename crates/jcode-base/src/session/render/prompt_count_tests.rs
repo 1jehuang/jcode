@@ -84,7 +84,7 @@ fn compacted_synthetic_user_envelopes_do_not_count_as_prompts() {
     for value in [
         "<system-reminder>internal continuation</system-reminder>",
         "[Attached image associated with the preceding tool result: diagram]",
-        "You have 1 incomplete todo. Continue working, or update the todo tool.\nActionable todos:\n- capture: Capture input",
+        "You have 1 incomplete todo. Keep working on them.\nActionable todos:\n- capture: Capture input",
         "[Scheduled task]\nbackground work",
     ] {
         session.add_message(Role::User, vec![text(value)]);

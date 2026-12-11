@@ -177,6 +177,10 @@ pub struct MobileSyncState {
     /// (`jcode mobile messages off`). Transcript sync is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub phone_messages_off: bool,
+    /// The user explicitly ran `jcode mobile disable`. The daemon never
+    /// re-enables sync automatically after this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opted_out: bool,
     /// session id -> progress
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionProgress>,
@@ -382,6 +386,7 @@ pub fn save_state(state: &MobileSyncState) -> Result<()> {
         next.generation = next.generation.wrapping_add(1);
     }
     next.enabled = state.enabled;
+    next.opted_out = state.opted_out && !state.enabled;
     if state.enabled {
         if next.generation == state.generation {
             merge_progress(&mut next, &state.sessions);
@@ -438,33 +443,9 @@ fn sync_still_enabled(generation: u64) -> bool {
     state.enabled && state.generation == generation
 }
 
-/// `cloud` when running on a Jcode Cloud machine, `local` otherwise.
-pub fn session_source() -> &'static str {
-    if std::env::var_os("JCODE_CLOUD_ENV_SESSION").is_some()
-        || std::env::var_os("JCODE_CLOUD_MACHINE").is_some()
-        || std::env::var("JCODE_SERVER_NAME").as_deref() == Ok("jcode-cloud")
-        || Path::new("/opt/jcode-cloud/ready").exists()
-    {
-        "cloud"
-    } else {
-        "local"
-    }
-}
-
-pub(crate) fn host_name() -> Option<String> {
-    std::env::var_os("HOSTNAME")
-        .map(|value| value.to_string_lossy().into_owned())
-        .or_else(|| match std::fs::read_to_string("/etc/hostname") {
-            Ok(value) => Some(value),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                crate::logging::debug(&format!("Mobile hostname unavailable: {error}"));
-                None
-            }
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
+mod host;
+pub(crate) use host::host_name;
+pub use host::session_source;
 
 fn truncate(text: &str, max: usize) -> String {
     let mut out = BoundedText::new(max);
@@ -1036,7 +1017,8 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             continue;
         }
         let (messages, fingerprint) = incremental_messages(&session, &progress);
-        let title = session.custom_title.as_deref().or(session.title.as_deref());
+        let todo_title = crate::todo::load_session_title(&session.id);
+        let title = synced_session_title(&session, todo_title.as_deref());
         let mut ok = true;
         // Always send at least one request so metadata (title, updated_at) refreshes.
         let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
@@ -1156,18 +1138,37 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
 }
 
 /// Background loop used by the jcode server daemon.
-pub fn spawn_background_sync() {
-    tokio::spawn(background_sync());
+/// Match `RecentSessionMetadata::display_title` precedence:
+/// custom_title -> saved save_label -> todo plan title -> generated/prompt title.
+fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -> Option<&'a str> {
+    let non_empty = |value: &'a str| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    session
+        .custom_title
+        .as_deref()
+        .and_then(non_empty)
+        .or_else(|| {
+            session
+                .saved
+                .then(|| session.save_label.as_deref().and_then(non_empty))
+                .flatten()
+        })
+        .or_else(|| todo_title.and_then(non_empty))
+        .or_else(|| session.title.as_deref().and_then(non_empty))
 }
 
-/// The two daemon mobile loops use exactly reqwest's default configuration.
-/// Share their TLS configuration and connection pool, not request credentials.
-/// Initialization stays eager at loop startup even when mobile sync is disabled.
-/// Do not substitute the provider client: its defaults are intentionally different.
-pub(crate) fn daemon_http_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new).clone()
+pub fn spawn_background_sync() {
+    tokio::spawn(background_sync());
+    tokio::spawn(auto_enable_loop());
 }
+
+#[path = "mobile_sync/auto_enable.rs"]
+mod auto_enable;
+use auto_enable::auto_enable_loop;
+pub(crate) use auto_enable::daemon_http_client;
+pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
 
 #[cfg(test)]
 #[path = "mobile_http_tests.rs"]

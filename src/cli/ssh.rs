@@ -19,7 +19,7 @@ fn client_reload_command(
     session_id: &str,
     working_dir: &str,
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(executable);
+    let mut command = jcode_env::command(executable);
     command
         .arg("--ssh")
         .arg(args.ssh.as_deref().expect("SSH reload target"));
@@ -41,7 +41,7 @@ fn client_reload_command(
     // run_unix caches the client cwd in this variable even when it was not
     // explicitly authorized as a local source. Do not promote that cached
     // fallback into explicit migration authority on reload.
-    if std::env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
+    if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
         command.env_remove("JCODE_SSH_LOCAL_WORKING_DIR");
     }
     command
@@ -126,14 +126,14 @@ async fn run_unix(args: Args) -> Result<()> {
     // and share the exact managed-host config with read-only metadata probes.
     // A client opened from another SSH client inherits that client's cached
     // cwd. The marker says so, and is consumed so it reaches no further.
-    let inherited = std::env::var_os("JCODE_SSH_LOCAL_INHERITED").is_some();
+    let inherited = jcode_env::var_os("JCODE_SSH_LOCAL_INHERITED").is_some();
     crate::env::remove_var("JCODE_SSH_LOCAL_INHERITED");
-    let explicit_source = !inherited && std::env::var_os("JCODE_SSH_LOCAL_WORKING_DIR").is_some();
+    let explicit_source = !inherited && jcode_env::var_os("JCODE_SSH_LOCAL_WORKING_DIR").is_some();
     crate::env::set_var(
         "JCODE_SSH_LOCAL_IS_SOURCE",
         if explicit_source { "1" } else { "0" },
     );
-    if let Some(local_dir) = std::env::var_os("JCODE_SSH_LOCAL_WORKING_DIR")
+    if let Some(local_dir) = jcode_env::var_os("JCODE_SSH_LOCAL_WORKING_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
     {
@@ -196,9 +196,12 @@ async fn run_unix(args: Args) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut quit = signal(SignalKind::quit())?;
     let result = tokio::select! {
-        result = super::tui_launch::run_tui_client(
-            args.resume.clone(), None, false, true, Some(working_dir.clone()), false, false,
-        ) => result,
+        result = super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
+            resume_session: args.resume.clone(),
+            fresh_spawn: true,
+            remote_working_dir: Some(working_dir.clone()),
+            ..Default::default()
+        }) => result,
         _ = hup.recv() => Ok(()),
         _ = term.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),
@@ -248,14 +251,14 @@ fn last_transfer_for_host<'a>(
 
 /// Return a remote-aware resume command, never a local session lookup.
 pub(crate) fn resume_hint(session_id: &str) -> Option<String> {
-    let host = std::env::var("JCODE_SSH_REMOTE").ok()?;
+    let host = jcode_env::var("JCODE_SSH_REMOTE").ok()?;
     let mut args = vec!["jcode".to_string(), "--ssh".to_string(), quote(&host)];
     for (flag, variable) in [
         ("--ssh-binary", "JCODE_SSH_BINARY"),
         ("--ssh-server-socket", "JCODE_SSH_SERVER_SOCKET"),
         ("--remote-working-dir", "JCODE_SSH_WORKING_DIR"),
     ] {
-        if let Ok(value) = std::env::var(variable) {
+        if let Ok(value) = jcode_env::var(variable) {
             args.extend([flag.to_owned(), quote(&value)]);
         }
     }
@@ -324,7 +327,7 @@ mod tests {
                 .get_envs()
                 .any(|(key, value)| key == "JCODE_SOCKET" && value.is_none())
         );
-        if std::env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
+        if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
             assert!(
                 command
                     .get_envs()
@@ -400,7 +403,7 @@ mod tests {
             "JCODE_SSH_SERVER_SOCKET",
             super::super::selfdev::CLIENT_SELFDEV_ENV,
         ];
-        let previous: Vec<_> = names.iter().map(std::env::var_os).collect();
+        let previous: Vec<_> = names.iter().map(jcode_env::var_os).collect();
         for name in names {
             crate::env::remove_var(name);
         }

@@ -25,7 +25,7 @@
 use jcode_base::protocol::VoiceActivity;
 use jcode_voice::global::hotkey::{Edge, Listener};
 use jcode_voice::{NariEvent, NariRecording, VoiceError};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -37,9 +37,10 @@ const HELD_POLL: Duration = Duration::from_millis(15);
 const FOCUS_REFRESH: Duration = Duration::from_millis(400);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waveform update cadence to the focused TUI, matching its own meter tick.
-const WAVEFORM_TICK: Duration = Duration::from_millis(80);
-/// Enough samples to fill the TUI composer's waveform row (up to 48 cells).
-const WAVEFORM_HISTORY: usize = 48;
+const WAVEFORM_TICK: Duration = Duration::from_millis(50);
+/// Enough samples to fill the TUI composer's Braille waveform row (2 samples
+/// per cell, up to 48 cells).
+const WAVEFORM_HISTORY: usize = 96;
 const ACTIVITY_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a freshly opened Jarvis has to register before its pending words
 /// are dropped, and before another Fn hold may open a second one.
@@ -81,7 +82,7 @@ pub fn spawn(indicators: VoiceIndicators) {
     if devices.is_empty() {
         return;
     }
-    if std::env::var("JCODE_COMPANION_VOICE").as_deref() == Ok("0") {
+    if jcode_env::var("JCODE_COMPANION_VOICE").as_deref() == Ok("0") {
         return;
     }
     if !indicators.notifications && !indicators.waveform {
@@ -149,8 +150,11 @@ struct Capture {
     _suppress: Option<std::fs::File>,
 }
 
+type FocusToken = (Option<u64>, Option<(u64, u32)>);
+
 fn run(mut listener: Listener, indicators: VoiceIndicators) {
     let mut focused: Option<String> = None;
+    let mut last_focus_token: Option<FocusToken> = None;
     let mut next_focus = Instant::now();
     let mut capture: Option<Capture> = None;
     // When this companion last opened a Jarvis that may still be starting.
@@ -158,27 +162,52 @@ fn run(mut listener: Listener, indicators: VoiceIndicators) {
     loop {
         if capture.is_none() && Instant::now() >= next_focus {
             next_focus = Instant::now() + FOCUS_REFRESH;
-            focused = match jcode_voice::dictation::focused_cli_session() {
-                Ok(session) => session,
+            let observed_at = jcode_voice::global::hotkey::monotonic_boottime_ns();
+            match jcode_voice::dictation::focused_cli_window() {
+                Ok(Some(window)) => {
+                    let token = (window.window_id, window.focus_timestamp);
+                    let focus_changed = last_focus_token != Some(token);
+                    last_focus_token = Some(token);
+                    focused = Some(window.session_id);
+                    // Eligible and "focused" only while a Jcode CLI is in front, so a
+                    // focused Desktop window wins its own presses.
+                    listener.set_eligible(true);
+                    match observed_at {
+                        Ok(ts) => listener.confirm_active_at(ts, focus_changed),
+                        Err(_) => listener.set_active(true),
+                    }
+                }
+                Ok(None) => {
+                    last_focus_token = None;
+                    focused = None;
+                    listener.set_eligible(false);
+                    listener.set_active(false);
+                }
                 Err(error) => {
                     jcode_base::logging::warn(&format!(
                         "companion voice: cannot inspect focused CLI session: {error:#}"
                     ));
-                    None
+                    last_focus_token = None;
+                    focused = None;
+                    listener.set_eligible(false);
+                    listener.set_active(false);
                 }
-            };
-            // Eligible and "focused" only while a Jcode CLI is in front, so a
-            // focused Desktop window wins its own presses.
-            listener.set_eligible(focused.is_some());
-            listener.set_active(focused.is_some());
+            }
         }
         for edge in listener.poll() {
             match edge {
                 Edge::Press | Edge::Tap => {
-                    if capture.is_none()
-                        && let Some(session) = focused.clone()
-                    {
-                        capture = start(Source::Copilot, Some(session), indicators);
+                    if capture.is_none() {
+                        // Re-check focused window on press so switching between
+                        // two CLI windows within FOCUS_REFRESH still targets the
+                        // current window instead of the previous one.
+                        if let Ok(Some(window)) = jcode_voice::dictation::focused_cli_window() {
+                            last_focus_token = Some((window.window_id, window.focus_timestamp));
+                            focused = Some(window.session_id);
+                        }
+                        if let Some(session) = focused.clone() {
+                            capture = start(Source::Copilot, Some(session), indicators);
+                        }
                     }
                 }
                 Edge::FnTap => {
@@ -211,6 +240,7 @@ fn run(mut listener: Listener, indicators: VoiceIndicators) {
                         .is_some_and(|active| active.source == edge_source(edge))
                         && let Some(active) = capture.take()
                     {
+                        next_focus = Instant::now();
                         finish(active);
                     }
                 }
@@ -220,6 +250,7 @@ fn run(mut listener: Listener, indicators: VoiceIndicators) {
                         .is_some_and(|active| active.source == edge_source(edge))
                         && let Some(active) = capture.take()
                     {
+                        next_focus = Instant::now();
                         active.cancel.store(true, Ordering::SeqCst);
                         active.indicator.show("Voice cancelled");
                         if let Some(reporter) = &active.activity {
@@ -598,7 +629,7 @@ impl Indicator {
             return false;
         }
         let mut id = self.id.lock().unwrap_or_else(|p| p.into_inner());
-        let mut cmd = Command::new("notify-send");
+        let mut cmd = jcode_env::command("notify-send");
         cmd.args(["-a", "Jcode", "-p", "-u", "low", "Jcode voice", text]);
         if let Some(previous) = id.as_deref() {
             cmd.args(["-r", previous]);

@@ -160,11 +160,8 @@ pub fn source_provider_labels(source: ExternalAuthSource) -> Vec<&'static str> {
     {
         labels.push("Gemini");
     }
-    if source_contains_oauth_provider(source, &["google-antigravity", "antigravity"])
-        .unwrap_or(false)
-    {
-        labels.push("Antigravity");
-    }
+    // Antigravity authentication belongs exclusively to the official agy CLI.
+    // Existing imported tokens are left untouched but are not offered as logins.
     if source_contains_oauth_provider(source, &["github-copilot", "copilot"]).unwrap_or(false) {
         labels.push("GitHub Copilot");
     }
@@ -347,8 +344,6 @@ fn source_has_supported_auth(source: ExternalAuthSource) -> bool {
                 "google-gemini-cli",
                 "gemini-cli",
                 "gemini",
-                "google-antigravity",
-                "antigravity",
                 "github-copilot",
                 "copilot",
             ],
@@ -540,7 +535,7 @@ fn resolve_pi_api_key_value(raw: &str) -> Option<String> {
         return None;
     }
 
-    if let Ok(value) = std::env::var(raw) {
+    if let Ok(value) = jcode_env::var(raw) {
         let value = value.trim();
         if !value.is_empty() {
             return Some(value.to_string());

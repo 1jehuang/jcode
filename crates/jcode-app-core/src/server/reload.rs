@@ -158,7 +158,7 @@ pub(super) async fn await_reload_signal(
         );
         super::acknowledge_reload_signal(&signal);
 
-        if std::env::var("JCODE_TEST_SESSION")
+        if jcode_env::var("JCODE_TEST_SESSION")
             .map(|value| {
                 let trimmed = value.trim();
                 !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -192,6 +192,7 @@ pub(super) async fn await_reload_signal(
             signal.triggering_session.as_deref(),
         )
         .await;
+        persist_unpersisted_live_sessions(&signal.request_id, &sessions).await;
         crate::logging::info(&format!(
             "Server: graceful shutdown completed for reload request={} after {}ms state={}",
             signal.request_id,
@@ -490,6 +491,76 @@ async fn persist_reload_recovery_intents(
             );
         }
     }
+}
+
+/// Snapshot live in-memory sessions that have no durable file in `sessions/`
+/// yet (for example newly opened empty panels in Desktop/iOS/SDK/TUI) into the
+/// transient reload-handoff store so reconnecting clients do not hit
+/// `Unknown session` after the daemon execs into its replacement binary.
+pub(super) async fn persist_unpersisted_live_sessions(
+    reload_id: &str,
+    sessions: &SessionAgents,
+) -> usize {
+    let pruned = crate::session::prune_expired_reload_handoffs();
+    let live: Vec<(String, Arc<tokio::sync::Mutex<crate::agent::Agent>>)> = {
+        let guard = sessions.read().await;
+        guard
+            .iter()
+            .map(|(id, agent)| (id.clone(), Arc::clone(agent)))
+            .collect()
+    };
+
+    let mut snapshots = Vec::new();
+    let mut skipped_busy = 0usize;
+    for (session_id, agent_arc) in live {
+        if crate::session::session_exists(&session_id) {
+            continue;
+        }
+        match tokio::time::timeout(Duration::from_millis(50), agent_arc.lock()).await {
+            Ok(agent) => {
+                if !crate::session::session_exists(&session_id) {
+                    snapshots.push(agent.session_for_split().clone());
+                }
+            }
+            Err(_) => {
+                skipped_busy += 1;
+            }
+        }
+    }
+
+    let mut saved = 0usize;
+    let mut failed = 0usize;
+    for snapshot in snapshots {
+        match crate::session::save_reload_handoff(&snapshot) {
+            Ok(()) => saved += 1,
+            Err(error) => {
+                failed += 1;
+                crate::logging::warn(&format!(
+                    "Server: failed to persist reload handoff for unpersisted live session {}: {}",
+                    snapshot.id, error
+                ));
+            }
+        }
+    }
+
+    if saved > 0 || failed > 0 || pruned > 0 || skipped_busy > 0 {
+        crate::logging::info(&format!(
+            "Server: reload live-session handoff complete request={} saved={} failed={} skipped_busy={} pruned={}",
+            reload_id, saved, failed, skipped_busy, pruned
+        ));
+        super::reload_trace::record_value(
+            reload_id,
+            "live_session_handoffs_persisted",
+            serde_json::json!({
+                "saved": saved,
+                "failed": failed,
+                "skipped_busy": skipped_busy,
+                "pruned": pruned,
+            }),
+        );
+    }
+
+    saved
 }
 
 pub(super) async fn graceful_shutdown_sessions(

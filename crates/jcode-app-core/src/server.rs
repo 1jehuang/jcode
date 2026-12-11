@@ -6,6 +6,7 @@ pub use await_members_state::set_dependency_delivery as set_await_dependency_del
 pub(crate) use await_members_state::subscribe_dependency as subscribe_await_dependency;
 mod background_tasks;
 mod client_actions;
+pub use self::client_actions::fork_session;
 mod client_api;
 mod client_comm;
 mod client_comm_channels;
@@ -429,22 +430,9 @@ fn headless_reload_continuation_message(reload_ctx: Option<ReloadContext>) -> Op
         .map(|directive| directive.continuation_message)
 }
 
-fn configured_server_name(cli_name: Option<String>) -> Option<String> {
-    cli_name
-        .as_deref()
-        .and_then(normalize_configured_server_name)
-        .or_else(configured_server_name_from_env)
-}
-
-fn configured_server_name_from_env() -> Option<String> {
-    [SERVER_NAME_ENV, SERVER_DISPLAY_NAME_ENV]
-        .into_iter()
-        .find_map(|key| {
-            std::env::var(key)
-                .ok()
-                .and_then(|value| normalize_configured_server_name(&value))
-        })
-}
+#[path = "server/server_name_config.rs"]
+mod server_name_config;
+use server_name_config::configured_server_name;
 
 #[derive(Default)]
 struct HeadlessRecoveryStats {
@@ -463,7 +451,10 @@ use runtime_memory_sampling::{
 mod state;
 mod subscribe_working_dir;
 
+pub(crate) use self::state::background_tool_signal_for_session;
 use self::state::latest_peer_touches;
+#[cfg(test)]
+pub(crate) use self::state::register_background_tool_signal as register_background_tool_signal_for_tests;
 pub use self::state::{
     FileAccess, SessionControlHandle, SharedContext, SwarmEvent, SwarmEventType, SwarmMember,
     SwarmState,
@@ -2065,8 +2056,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this
@@ -2240,14 +2231,8 @@ pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: valid pointer to a timespec; CLOCK_THREAD_CPUTIME_ID is
-        // supported on Linux and macOS.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
         }
     }
     0.0

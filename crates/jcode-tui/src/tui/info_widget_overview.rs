@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn compute_page_layout_falls_back_to_compact_page() {
         let data = InfoWidgetData {
-            session_name: Some("sauropod".to_string()),
+            upstream_provider: Some("upstream".into()),
             queue_mode: Some(true),
             ..Default::default()
         };
