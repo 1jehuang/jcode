@@ -277,7 +277,73 @@ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionIn
     ) {
         return None;
     }
-    Some((cache.server_groups, cache.orphan_sessions))
+    let mut groups = cache.server_groups;
+    let mut orphans = cache.orphan_sessions;
+    freshen_cached_sessions(&sessions_dir, cache.generated_at, &mut groups, &mut orphans);
+    Some((groups, orphans))
+}
+
+/// The disk snapshot is only rewritten by a full picker scan, so sessions that
+/// changed since then (new turns, renames, status changes, brand new sessions)
+/// would render stale until the slow refresh lands. Re-parse just the files
+/// touched after the snapshot so the first frame is already current.
+fn freshen_cached_sessions(
+    sessions_dir: &Path,
+    generated_at: chrono::DateTime<chrono::Utc>,
+    groups: &mut [ServerGroup],
+    orphans: &mut Vec<SessionInfo>,
+) {
+    let Some(since) = generated_at
+        .timestamp_nanos_opt()
+        .and_then(|n| u128::try_from(n).ok())
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        return;
+    };
+    let mut raw: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some((stem, _)) = session_file_stem_for_candidate(file_name) else {
+            continue;
+        };
+        if stem.starts_with("imported_") {
+            continue;
+        }
+        raw.push((stem.to_string(), entry.path()));
+    }
+    let changed: HashSet<String> = parallel_map(raw, |(stem, path)| {
+        (path_modified_sort_key(&path) > since).then_some(stem)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let catchup = crate::catchup::CatchupSeenSnapshot::load();
+    let fresh: HashMap<String, SessionInfo> = parallel_map(changed.into_iter().collect(), |stem| {
+        parse_jcode_session_info(sessions_dir, &stem, &catchup)
+    })
+    .into_iter()
+    .flatten()
+    .map(|info| (info.id.clone(), info))
+    .collect();
+    let mut fresh = fresh;
+    for session in groups
+        .iter_mut()
+        .flat_map(|g| g.sessions.iter_mut())
+        .chain(orphans.iter_mut())
+    {
+        if let Some(info) = fresh.remove(&session.id) {
+            *session = info;
+        }
+    }
+    orphans.extend(fresh.into_values());
 }
 
 /// Recover the exact recently closed sessions without enumerating historical
