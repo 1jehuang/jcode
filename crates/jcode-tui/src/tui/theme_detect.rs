@@ -249,16 +249,32 @@ pub(crate) fn set_runtime_theme_mode(mode: ThemeMode) {
     jcode_tui_style::set_theme_mode(mode);
 }
 
-/// Re-query the terminal background now and make the answer the live mode.
-/// Clears any runtime override so `/theme system` re-enables auto detection
-/// and applies the freshly detected mode instead of the startup answer.
+/// Re-enable auto detection and re-query the terminal background through
+/// the existing event reader. Must never run a second stdin reader: the
+/// crossterm reader is live and a colorsaurus call here races it for the
+/// reply and for keystrokes. Instead, ask `terminal_events` to send the
+/// query on its next poll; the arriving report flows through the same
+/// auto path as the periodic refresh (`take_event` applies the mode and
+/// schedules a redraw). Until then the last-known mode stays in place as a
+/// placeholder, corrected by the report when it lands.
 pub(crate) fn refresh_theme_mode_now() -> ThemeMode {
-    let mode = detect_terminal_theme().unwrap_or(ThemeMode::Dark);
     if let Ok(mut slot) = RUNTIME_MODE.lock() {
         *slot = None;
     }
-    jcode_tui_style::set_theme_mode(mode);
-    mode
+    super::terminal_events::request_theme_requery();
+    jcode_tui_style::theme_mode()
+}
+
+/// User-facing confirmation for `/theme <value>`, honest about what auto
+/// means now: detection re-runs through the terminal event reader, so the
+/// theme follows the report instead of being applied inline.
+pub(crate) fn theme_set_note(theme_value: &str) -> String {
+    let suffix = if theme_value == "auto" {
+        " Detecting background."
+    } else {
+        " Applied immediately."
+    };
+    format!("Theme set to {theme_value}.{suffix}")
 }
 
 fn runtime_mode_set() -> bool {
