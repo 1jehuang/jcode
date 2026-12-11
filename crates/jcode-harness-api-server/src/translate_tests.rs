@@ -597,7 +597,7 @@ fn attach_session_unknown_target_error_is_correlated_and_clears_pending_attach()
 fn subscribe_forwards_hello_client_name() {
     let mut state = BridgeState {
         client_name: Some("jcode-ios/0.3.0".into()),
-        ..Default::default()
+        ..BridgeState::default()
     };
     let out =
         state.api_request_to_legacy(&json!({"req": "attach_session", "id": 1, "session_id": "s1"}));
@@ -625,7 +625,7 @@ fn mobile_sessions_continue_after_transport_disconnect() {
         for req in ["create_session", "attach_session"] {
             let mut state = BridgeState {
                 client_name: Some(client.into()),
-                ..Default::default()
+                ..BridgeState::default()
             };
             let out = state.api_request_to_legacy(&json!({
                 "req": req, "id": 1, "session_id": "mobile-session",
@@ -3400,7 +3400,6 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
 
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
-use attachment_recovery_tests::recovery_attach;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
