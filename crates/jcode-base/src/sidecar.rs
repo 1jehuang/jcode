@@ -399,8 +399,14 @@ impl Sidecar {
         // Fork the active provider for Provider-backend dispatch. The fork is
         // snapshotted here so the sidecar keeps a stable provider even if the
         // global active provider is swapped between construction and dispatch.
-        let provider = Self::fork_with_session_route(session_route)
-            .filter(|_| backend == SidecarBackend::Provider && !dormant);
+        // Check the backend first: fork refreshes catalogs and reapplies the
+        // model, so OpenAI/Claude/dormant sidecars must not pay for a fork
+        // they would only discard. (Greptile 4885794358)
+        let provider = if backend == SidecarBackend::Provider && !dormant {
+            Self::fork_with_session_route(session_route)
+        } else {
+            None
+        };
 
         crate::logging::debug(&format!(
             "Sidecar backend selected: {} (model: {}, dormant: {})",
