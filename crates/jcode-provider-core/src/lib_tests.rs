@@ -615,3 +615,43 @@ fn antigravity_acp_switch_preserves_runtime_for_shared_model_names() {
         RuntimeKey::Antigravity
     );
 }
+
+/// #2543: every typed consumer of an Antigravity ACP route (catalog
+/// validation, session restore, fallback ranking) must see the Antigravity
+/// method, never `Other("acp")`, while a generic ACP agent stays generic.
+#[test]
+fn antigravity_acp_api_method_parses_as_antigravity_only_in_provider_context() {
+    for method in ["acp", "ACP", "cli", "https"] {
+        for provider in ["Antigravity", "antigravity"] {
+            assert_eq!(
+                ModelRouteApiMethod::parse_for_provider(method, provider),
+                ModelRouteApiMethod::Antigravity,
+                "{method} via {provider}"
+            );
+        }
+        let route = ModelRoute {
+            model: "gemini-4-carbon".into(),
+            provider: "Antigravity".into(),
+            api_method: method.into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        assert_eq!(route.api_method_kind(), ModelRouteApiMethod::Antigravity);
+        assert_eq!(
+            crate::route_pool_key_for_provider(method, "Antigravity").as_deref(),
+            Some("antigravity")
+        );
+    }
+    for provider in ["Other Agent", "Gemini", ""] {
+        assert_eq!(
+            ModelRouteApiMethod::parse_for_provider("acp", provider),
+            ModelRouteApiMethod::Other("acp".into())
+        );
+    }
+    assert_eq!(
+        ModelRouteApiMethod::parse_for_provider("claude-oauth", "Antigravity"),
+        ModelRouteApiMethod::ClaudeOAuth
+    );
+}
