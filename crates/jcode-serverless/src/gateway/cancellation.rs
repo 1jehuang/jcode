@@ -39,7 +39,26 @@ pub struct LiveTurnProgress {
     /// Bumped on every update so clients can skip unchanged snapshots.
     #[serde(default)]
     pub seq: u64,
+    /// Interleaves posted by the submitting client, waiting for the agent's
+    /// next safe injection point. Never serialized back to clients.
+    #[serde(skip)]
+    pub inbox: Vec<InterleaveRequest>,
 }
+
+/// A message the user sent while a remote turn is running, to be injected at
+/// the agent's next safe point (after the current tool, before the next model
+/// call) exactly like a local soft interrupt.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InterleaveRequest {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+/// Most interleaves a single turn may hold before the agent drains them.
+const MAX_PENDING_INTERLEAVES: usize = 32;
 
 /// One display event of a remote turn, mirroring the agent's client events.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -72,6 +91,12 @@ pub enum LiveTurnEvent {
         output: String,
         #[serde(default)]
         is_error: bool,
+    },
+    /// A client interleave was injected into the remote agent loop.
+    Interleaved {
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        client_ids: Vec<String>,
     },
 }
 
@@ -148,7 +173,44 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
     })
 }
 
+/// Capture a drain for interleaves posted to the current turn. `None`
+/// outside a gateway turn.
+pub fn live_interleave_taker() -> Option<impl Fn() -> Vec<InterleaveRequest> + Send + Sync + 'static>
+{
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move || {
+        std::mem::take(
+            &mut progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .inbox,
+        )
+    })
+}
+
 impl TurnCancellations {
+    /// Queue an interleave for an active turn. False when the turn is not
+    /// running (finished or never registered) or its inbox is full.
+    pub(super) fn interleave(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+        request: InterleaveRequest,
+    ) -> bool {
+        let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let Some((_, progress)) = state.active.get(&key) else {
+            return false;
+        };
+        let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress.inbox.len() >= MAX_PENDING_INTERLEAVES {
+            return false;
+        }
+        progress.inbox.push(request);
+        true
+    }
+
     /// Only identities leave the registry, never turn/cancellation tokens.
     pub(super) fn working_sessions(&self) -> Vec<(String, String)> {
         self.0
@@ -314,6 +376,61 @@ pub(super) async fn handle_progress(
     }
 }
 
+/// `POST /v1/sessions/<sid>/turns/<tid>/interleave`: inject a message into
+/// the running turn at its next safe point. 409 once the turn has finished,
+/// so the client falls back to sending it as the next turn.
+pub(super) async fn handle_interleave(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    method: &str,
+    session_id: &str,
+    turn_id: &str,
+    body: &[u8],
+    metrics: &Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    if method != "POST" {
+        return respond(
+            stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"method not allowed",
+        )
+        .await;
+    }
+    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid session or turn id",
+        )
+        .await;
+    }
+    let Ok(request) = serde_json::from_slice::<InterleaveRequest>(body) else {
+        return respond(stream, "400 Bad Request", "text/plain", b"invalid interleave").await;
+    };
+    if request.content.trim().is_empty() && request.images.is_empty() {
+        return respond(stream, "400 Bad Request", "text/plain", b"empty interleave").await;
+    }
+    let registry = Arc::clone(
+        &metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancellations,
+    );
+    if registry.interleave(ctx.tenant_id.as_key(), session_id, turn_id, request) {
+        respond(
+            stream,
+            "202 Accepted",
+            "application/json",
+            br#"{"queued":true}"#,
+        )
+        .await
+    } else {
+        respond(stream, "409 Conflict", "text/plain", b"turn not running").await
+    }
+}
+
 pub(super) async fn handle_cancel(
     stream: &mut TcpStream,
     ctx: &TenantContext,
@@ -394,6 +511,31 @@ mod tests {
             !*next.signal.borrow(),
             "late Stop must not cancel the next turn"
         );
+    }
+
+    #[tokio::test]
+    async fn interleaves_reach_only_the_running_turn_and_stay_private() {
+        let registry = Arc::new(TurnCancellations::default());
+        let request = |text: &str| InterleaveRequest {
+            content: text.into(),
+            images: Vec::new(),
+            client_id: Some("c1".into()),
+        };
+        assert!(!registry.interleave("a", "s", "t", request("early")));
+        let active = registry.register("a", "s", "t").unwrap();
+        assert!(registry.interleave("a", "s", "t", request("hi")));
+        assert!(!registry.interleave("b", "s", "t", request("other tenant")));
+        let json = serde_json::to_string(&registry.progress("a", "s", "t").unwrap()).unwrap();
+        assert!(!json.contains("hi"), "inbox must not leak into progress: {json}");
+        let taken = with_live_progress(Arc::clone(&active.progress), async {
+            let take = live_interleave_taker().unwrap();
+            (take(), take())
+        })
+        .await;
+        assert_eq!(taken.0, vec![request("hi")]);
+        assert!(taken.1.is_empty());
+        drop(active);
+        assert!(!registry.interleave("a", "s", "t", request("late")));
     }
 
     #[tokio::test]

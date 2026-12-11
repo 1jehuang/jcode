@@ -507,6 +507,7 @@ mod tests {
                 "anthropic".into(),
             )),
             served_account: Default::default(),
+            interrupts: Default::default(),
             execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
         };
         provider.set_session_id("mobile_session");

@@ -8,6 +8,7 @@ name = "jcode_provider_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-agent-runtime = { path = "../jcode-agent-runtime" }
 jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"

@@ -110,6 +110,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Hand the agent's soft interrupt queue to a provider that owns the
+    /// agent loop, so messages the user sends mid-turn can be forwarded into
+    /// the remote loop instead of waiting for the whole turn to finish.
+    fn set_soft_interrupt_queue(&self, _queue: jcode_agent_runtime::SoftInterruptQueue) {}
+
     /// Prepare provider-specific request state before the foreground completion.
     ///
     /// The default is intentionally a no-op. Implementations must not send user

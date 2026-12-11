@@ -809,6 +809,11 @@ impl std::fmt::Display for ConnectionPhase {
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
+    /// A queued user message was injected into a remote agent loop mid-turn.
+    SoftInterruptRelayed {
+        content: String,
+        client_ids: Vec<String>,
+    },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.
     TextSuffixReplace { old_text: String, new_text: String },

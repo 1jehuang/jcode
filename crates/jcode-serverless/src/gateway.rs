@@ -35,7 +35,8 @@ mod turn_stream;
 mod turns;
 mod usage;
 pub use cancellation::{
-    LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_text_reporter, live_usage_reporter,
+    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter,
+    live_interleave_taker, live_text_reporter, live_usage_reporter,
     report_live_usage,
 };
 pub use disk::DiskProfile;
@@ -1218,6 +1219,20 @@ async fn handle_request(
                 method,
                 session_id,
                 turn_id,
+                &metrics,
+            )
+            .await;
+        }
+        if let Some((session_id, tail)) = rest.split_once("/turns/")
+            && let Some(turn_id) = tail.strip_suffix("/interleave")
+        {
+            return cancellation::handle_interleave(
+                &mut stream,
+                &ctx,
+                method,
+                session_id,
+                turn_id,
+                &body,
                 &metrics,
             )
             .await;

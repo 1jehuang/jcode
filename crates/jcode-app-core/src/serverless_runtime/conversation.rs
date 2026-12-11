@@ -195,6 +195,14 @@ fn live_event(
                 _ => output,
             },
         },
+        E::SoftInterruptInjected {
+            content,
+            client_ids,
+            ..
+        } => L::Interleaved {
+            content,
+            client_ids,
+        },
         _ => return None,
     })
 }
@@ -220,7 +228,43 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
             }
         }
     });
+    // Move interleaves the client posts mid-turn into the agent's soft
+    // interrupt queue so they land at the next safe point, as in a local turn.
+    let pump = jcode_serverless::gateway::live_interleave_taker().map(|take| {
+        let queue = agent.soft_interrupt_queue();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+            loop {
+                tick.tick().await;
+                let pending = take();
+                if pending.is_empty() {
+                    continue;
+                }
+                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                for request in pending {
+                    queue.push(jcode_agent_runtime::SoftInterruptMessage {
+                        content: request.content,
+                        images: request.images,
+                        urgent: false,
+                        source: jcode_agent_runtime::SoftInterruptSource::User,
+                        client_id: request.client_id,
+                    });
+                }
+            }
+        })
+    });
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    if let Some(pump) = pump {
+        pump.abort();
+        // Interleaves that arrived after the last safe point were not
+        // injected. The client restores and resends those as its next turn,
+        // so drop them here rather than replay them twice.
+        agent
+            .soft_interrupt_queue()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|m| m.source != jcode_agent_runtime::SoftInterruptSource::User);
+    }
     // Deliver queued events. The sender drops with the turn; the timeout only
     // guards against a stray clone keeping the channel open.
     if tokio::time::timeout(std::time::Duration::from_secs(1), &mut drain)
