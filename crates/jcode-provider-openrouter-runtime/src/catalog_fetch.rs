@@ -45,6 +45,7 @@ impl ProviderAuth {
 pub(crate) fn http_header_overrides_fingerprint(
     overrides: &HeaderMap,
     random_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    rotation_every: u64,
 ) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -61,7 +62,14 @@ pub(crate) fn http_header_overrides_fingerprint(
         }
     }
     // Hash the full candidate list, not a per-request pick, so the disk
-    // cache identity stays stable across draws.
+    // cache identity stays stable across draws. The rotation SETTING (the
+    // window) is config and belongs in the identity: toggling rotation on or
+    // off changes which headers fetched the catalog. The draw counter and
+    // held picks are per-request state and must stay out.
+    hasher.update(b"rotation");
+    hasher.update([0]);
+    hasher.update(rotation_every.to_string().as_bytes());
+    hasher.update([0]);
     for (name, values) in random_candidates {
         hasher.update(name.as_bytes());
         hasher.update([0]);
@@ -92,8 +100,14 @@ pub(super) async fn fetch_models_from_api(
     // Fingerprint the ORIGINAL overrides + candidates: the reader hashes the
     // same pair, so hashing the rotation-picked map would reject our own
     // saved catalog after a restart.
-    let headers_fp =
-        http_header_overrides_fingerprint(&http_header_overrides, &random_header_candidates);
+    let headers_fp = http_header_overrides_fingerprint(
+        &http_header_overrides,
+        &random_header_candidates,
+        random_header_rotation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .every(),
+    );
     let http_header_overrides = {
         let mut rotation = random_header_rotation
             .lock()
