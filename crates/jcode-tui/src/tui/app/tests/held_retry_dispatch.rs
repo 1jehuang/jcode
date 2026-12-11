@@ -156,7 +156,7 @@ fn held_retry_failed_write_at_limit_restores_draft_and_images() {
 #[test]
 fn remote_disconnect_drops_pending_decision_and_queue() {
     let mut app = create_test_app();
-    let mut visible = crate::tui::app::PendingDecision {
+    let visible = crate::tui::app::PendingDecision {
         request_id: "decision-visible".to_string(),
         question: "Deploy now?".to_string(),
         options: vec![("Deploy".to_string(), None)],
