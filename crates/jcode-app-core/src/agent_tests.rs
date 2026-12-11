@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "agent_tests/native_agent_route.rs"]
+mod native_agent_route;
+
 #[path = "agent_tests/cache_session_affinity.rs"]
 mod cache_session_affinity;
 
@@ -77,7 +80,7 @@ async fn saved_account_restore_mismatch_blocks_model_turn() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -174,7 +177,7 @@ async fn mpsc_preserves_signatures_and_never_rebinds_to_provider_session_id() {
         }
     }
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = Arc::new(SignatureSessionProvider::default());
@@ -546,7 +549,19 @@ async fn context_limit_recovery_announces_measured_token_counts() {
         );
     }
 
-    assert!(agent.try_auto_compact_after_context_limit("maximum context length exceeded"));
+    let transcript = serde_json::to_value(&agent.session.messages).unwrap();
+    agent.provider_session_id = Some("stale-resume".into());
+    agent.session.provider_session_id = agent.provider_session_id.clone();
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded"));
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded"));
+    assert_eq!(agent.provider_session_id.as_deref(), Some("stale-resume"));
+    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded"));
+    assert_eq!(
+        serde_json::to_value(&agent.session.messages).unwrap(),
+        transcript
+    );
+    assert!(agent.provider_session_id.is_none());
+    assert!(agent.session.provider_session_id.is_none());
     match agent.take_recovery_compaction_event() {
         ServerEvent::Compaction {
             trigger,
@@ -1343,11 +1358,11 @@ async fn new_agent_registers_active_pid_and_clear_swaps_it() {
 #[tokio::test]
 async fn gmail_is_exposed_by_default_and_can_be_explicitly_disabled() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_tools = std::env::var_os("JCODE_TOOLS");
-    let prev_disabled_tools = std::env::var_os("JCODE_DISABLED_TOOLS");
-    let prev_tool_profile = std::env::var_os("JCODE_TOOL_PROFILE");
-    let prev_disable_base_tools = std::env::var_os("JCODE_DISABLE_BASE_TOOLS");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_tools = jcode_env::var_os("JCODE_TOOLS");
+    let prev_disabled_tools = jcode_env::var_os("JCODE_DISABLED_TOOLS");
+    let prev_tool_profile = jcode_env::var_os("JCODE_TOOL_PROFILE");
+    let prev_disable_base_tools = jcode_env::var_os("JCODE_DISABLE_BASE_TOOLS");
     let temp_home = tempfile::TempDir::new().expect("temp home");
 
     crate::env::set_var("JCODE_HOME", temp_home.path());
@@ -1687,7 +1702,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
         }
     }
     let home = tempfile::tempdir().expect("isolated memory home");
-    let _restore = RestoreMemoryHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreMemoryHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     crate::memory::clear_all_pending_memory();
@@ -1759,7 +1774,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
 #[tokio::test]
 async fn memory_injection_message_defaults_to_ephemeral_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "false");
     crate::config::invalidate_config_cache();
 
@@ -1792,7 +1807,7 @@ async fn memory_injection_message_defaults_to_ephemeral_history() {
 #[tokio::test]
 async fn memory_injection_message_can_persist_to_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "true");
     crate::config::invalidate_config_cache();
 
@@ -1831,7 +1846,7 @@ async fn memory_injection_message_can_persist_to_history() {
 async fn mark_closed_persists_soft_interrupts_for_restore_after_reload() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -2876,7 +2891,7 @@ fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     for prompt in ["custom system prompt", ""] {
         let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -2986,72 +3001,6 @@ fn passive_screen_context_is_dynamic_session_local_and_never_transcribed() {
     );
 }
 
-#[test]
-fn sdk_system_prompt_append_is_session_local_static_and_cleared() {
-    let _lock = crate::storage::lock_test_env();
-    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
-    let mut agent = Agent::new(provider.clone(), Registry::empty());
-    let other = Agent::new(provider, Registry::empty());
-    let baseline = agent.build_system_prompt_split(None);
-    let other_baseline = other.build_system_prompt_split(None).static_part;
-    let id = agent.session_id().to_owned();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let suffix = "Unique SDK session instructions";
-    let configure = || {
-        crate::tool::sdk::configure(
-            &id,
-            "prompt-agent-owner",
-            crate::protocol::SessionToolConfig {
-                system_prompt_append: Some(suffix.into()),
-                ..Default::default()
-            },
-            tx.clone(),
-        )
-        .unwrap();
-    };
-    configure();
-    for _ in 0..3 {
-        let split = agent.build_system_prompt_split(None);
-        assert_eq!(
-            split.static_part,
-            format!("{}\n\n{suffix}", baseline.static_part)
-        );
-        assert_eq!(split.static_part.matches(suffix).count(), 1);
-        assert_eq!(split.dynamic_part, baseline.dynamic_part);
-    }
-    assert_eq!(
-        other.build_system_prompt_split(None).static_part,
-        other_baseline
-    );
-    assert!(agent.session.system_prompt.is_none());
-    assert!(
-        !serde_json::to_string(&agent.session)
-            .unwrap()
-            .contains(suffix)
-    );
-    agent.session.system_prompt = Some("Explicit override".into());
-    let split = agent.build_system_prompt_split(Some("do not add memory to override"));
-    assert_eq!(split.static_part, format!("Explicit override\n\n{suffix}"));
-    assert!(split.dynamic_part.is_empty());
-    agent.session.system_prompt = Some(String::new());
-    assert_eq!(agent.build_system_prompt_split(None).static_part, suffix);
-    agent.session.system_prompt = None;
-    crate::tool::sdk::configure(&id, "prompt-agent-owner", Default::default(), tx.clone()).unwrap();
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-    configure();
-    drop(crate::tool::sdk::ConnectionGuard(
-        "prompt-agent-owner".into(),
-    ));
-    assert!(crate::tool::sdk::config(&id).is_none());
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-}
-
 /// Test provider advertising provider-native deferred tool loading.
 /// Provider whose deferred-loading capability can flip, like a mid-session
 /// switch between Claude and a non-native route.
@@ -3112,7 +3061,7 @@ fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once(
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
 
     let project = tempfile::tempdir().unwrap();
@@ -3202,3 +3151,6 @@ mod credential_route_tests;
 
 #[path = "agent_tests_additional_tests.rs"]
 mod additional_working_directory_moves_preserve_first_active_session_origin;
+
+#[path = "agent_tests/sdk_prompt_tests.rs"]
+mod sdk_prompt_tests;

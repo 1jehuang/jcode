@@ -175,6 +175,7 @@ async fn reset(agent: &Agent, args: &[String]) -> Result<String> {
                     .await
                     .map(|o| o.message()),
             };
+            super::account_usage::refresh_in_background();
             match result {
                 Ok(message) => {
                     review.pending = None;
@@ -554,7 +555,7 @@ mod tests {
     async fn host_account_defaults_and_reset_confirmation_do_not_invoke_inference() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         struct Restore(Option<std::ffi::OsString>);
         impl Drop for Restore {
             fn drop(&mut self) {

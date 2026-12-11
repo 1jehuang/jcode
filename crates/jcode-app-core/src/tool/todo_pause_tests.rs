@@ -41,7 +41,7 @@ fn item(extra: Value) -> Value {
 #[tokio::test]
 async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -94,7 +94,7 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
 #[tokio::test]
 async fn cancel_archives_original_only_after_all_edits_and_dependencies_validate() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -180,7 +180,7 @@ fn waiting_on_accepts_object_or_list_and_keeps_the_reason_with_its_ids() {
 #[tokio::test]
 async fn removed_item_blockers_are_rejected_with_the_replacement() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -215,7 +215,7 @@ async fn removed_item_blockers_are_rejected_with_the_replacement() {
 #[tokio::test]
 async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -224,7 +224,7 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
         .unwrap();
     let group = load_todos(SESSION).unwrap()[0].group.clone();
     let write = |cannot_complete: Value| {
-        let mut goal = json!({"closed_feedback_loop":"usable"});
+        let mut goal = json!({"closed_feedback_loop":"usable", "delivery_state":"not_started"});
         if let Some(group) = &group {
             goal["group"] = json!(group);
         }
@@ -260,6 +260,77 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
     let goals = load_goals(SESSION).unwrap();
     assert!(goals[0].cannot_complete.is_none());
     assert!(!crate::todo::todo_goal_cannot_complete(&todos[0], &goals));
+}
+
+#[tokio::test]
+async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    tool.execute(
+        json!({
+            "add": [
+                {"name": "Prove theorem", "phase": 1, "lane": "resolution", "status": "in_progress", "priority": "high", "confidence": "plausible"},
+                {"name": "Publish result", "phase": 2, "lane": "acceptance", "status": "pending", "priority": "high", "confidence": "plausible"}
+            ],
+            "goals": [
+                {"group": "resolution", "closed_feedback_loop": "usable", "delivery_state": "undelivered", "cannot_complete": "No unconditional candidate yet"},
+                {"group": "acceptance", "closed_feedback_loop": "usable", "delivery_state": "undelivered", "cannot_complete": "Nothing to publish yet"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    assert!(goals.iter().all(|g| g.cannot_complete.is_some()));
+
+    // Updating the active todo in `resolution` without re-declaring `cannot_complete`
+    // clears `resolution`'s stale stop while leaving `acceptance` untouched.
+    tool.execute(
+        json!({
+            "update": [
+                {"name": "Prove theorem", "status": "in_progress", "description": "Trying new route"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    let resolution = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("resolution"))
+        .unwrap();
+    let acceptance = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("acceptance"))
+        .unwrap();
+    assert!(resolution.cannot_complete.is_none());
+    assert_eq!(
+        acceptance.cannot_complete.as_deref(),
+        Some("Nothing to publish yet")
+    );
+
+    // Adding a new open todo in `acceptance` clears `acceptance`'s stale `cannot_complete`.
+    tool.execute(
+        json!({
+            "add": [
+                {"name": "Verify proof gate", "phase": 2, "lane": "acceptance", "status": "pending", "priority": "high", "confidence": "plausible"}
+            ]
+        }),
+        context(),
+    )
+    .await
+    .unwrap();
+    let goals = load_goals(SESSION).unwrap();
+    let acceptance = goals
+        .iter()
+        .find(|g| g.group.as_deref() == Some("acceptance"))
+        .unwrap();
+    assert!(acceptance.cannot_complete.is_none());
 }
 
 #[test]

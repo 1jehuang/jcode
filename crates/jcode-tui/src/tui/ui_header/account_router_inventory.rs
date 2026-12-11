@@ -13,7 +13,7 @@ pub(super) fn inventory_lines(
     use jcode_provider_core::ActiveProvider;
     let mut entries = Vec::new();
     let mut quota_rows = std::collections::BTreeMap::new();
-    let runtime = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+    let runtime = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
     let current_provider = jcode_provider_core::parse_provider_hint(provider_name);
     // Preserve the stored login order for defaulted members. Explicit pool
     // positions below take precedence across providers, including API keys.
@@ -123,7 +123,7 @@ pub(super) fn inventory_lines(
         (
             "gemini",
             "gemini",
-            if std::env::var_os("GOOGLE_CLOUD_PROJECT").is_some() {
+            if jcode_env::var_os("GOOGLE_CLOUD_PROJECT").is_some() {
                 auth.gemini
             } else {
                 AuthState::NotConfigured
@@ -209,6 +209,7 @@ pub(super) fn inventory_lines(
         .collect();
     tiers.sort_unstable();
     tiers.dedup();
+    let vault = serverless_vault_keys();
     let mut lines: Vec<_> = ordered
         .into_iter()
         .filter_map(|key| {
@@ -216,7 +217,16 @@ pub(super) fn inventory_lines(
                 .iter()
                 .find(|(candidate, _, _)| candidate == key)
                 .map(|(_, _, line)| {
-                    let row = priority_row(line.clone(), inventory.pool.priority(key), &tiers);
+                    let mut line = line.clone();
+                    if let Some(vault) = vault.as_ref() {
+                        let location = if vault.iter().any(|k| k == key) {
+                            Location::Both
+                        } else {
+                            Location::LocalOnly
+                        };
+                        insert_location_glyph(&mut line, location);
+                    }
+                    let row = priority_row(line, inventory.pool.priority(key), &tiers);
                     match quota_rows.remove(key) {
                         Some(quotas) => inline_account_row(row, quotas),
                         None => row,
@@ -224,11 +234,41 @@ pub(super) fn inventory_lines(
                 })
         })
         .collect();
+    // Vault credentials with no matching local row live only on the runtime.
+    if let Some(vault) = vault.as_ref() {
+        for key in vault {
+            if entries.iter().any(|(candidate, _, _)| candidate == key) {
+                continue;
+            }
+            let mut line = detail(AuthState::Available, vault_key_label(key), false);
+            insert_location_glyph(&mut line, Location::ServerlessOnly);
+            lines.push(line);
+        }
+    }
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No auto-routing accounts · /login to add credential",
             Style::default().fg(dim_color()),
         )));
+    }
+    if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        let host = jcode_env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+            .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+        let host = host
+            .strip_prefix("https://")
+            .or_else(|| host.strip_prefix("http://"))
+            .unwrap_or(&host)
+            .to_string();
+        lines.insert(
+            0,
+            Line::from(Span::styled(
+                format!("serverless {host}"),
+                Style::default().fg(dim_color()),
+            )),
+        );
     }
     lines
 }
@@ -375,16 +415,12 @@ pub(super) fn load_inventory() -> Inventory {
 /// meters them by. Models that share a remaining fraction and reset time draw
 /// from one pool, so a row shows a handful of limits instead of every model.
 fn load_antigravity_quota() -> Option<AntigravityQuota> {
-    if !crate::auth::antigravity::has_cached_auth() {
+    if !crate::auth::antigravity::official_cli_available() {
         return None;
     }
-    let email = match crate::auth::antigravity::load_tokens() {
-        Ok(tokens) => tokens.email,
-        Err(error) => {
-            crate::logging::debug(&format!("Header Antigravity tokens unavailable: {error}"));
-            None
-        }
-    };
+    // ACP owns the account session and does not expose an account identity.
+    // Never extract legacy OAuth tokens while probing header inventory.
+    let email = None;
     let models = match crate::provider::antigravity::load_persisted_catalog() {
         Some(catalog) => catalog.models,
         None => Vec::new(),
@@ -551,4 +587,124 @@ pub(super) fn remote_inventory_lines(
         }
     }
     lines
+}
+
+/// Env var the serverless client sets to the account-pool keys it uploaded
+/// to the runtime vault (`claude:<label>`, `anthropic-api`, `gemini`, ...).
+pub(super) use crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV;
+
+/// Where a credential lives when a serverless runtime is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Location {
+    /// Only on this machine; the runtime cannot use it.
+    LocalOnly,
+    /// Only in the runtime vault.
+    ServerlessOnly,
+    /// On this machine and uploaded to the runtime vault.
+    Both,
+}
+
+impl Location {
+    pub(super) fn glyph(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "⌂",
+            Self::ServerlessOnly => "☁",
+            Self::Both => "⇅",
+        }
+    }
+}
+
+/// Uploaded vault keys, or `None` when detached or inventory is unreadable.
+fn serverless_vault_keys() -> Option<Vec<String>> {
+    let attached = jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !attached {
+        return None;
+    }
+    decode_vault_inventory(jcode_env::var(SERVERLESS_VAULT_KEYS_ENV))
+}
+
+fn decode_vault_inventory(raw: Result<String, std::env::VarError>) -> Option<Vec<String>> {
+    match raw {
+        Ok(raw) => Some(parse_vault_keys(&raw)),
+        Err(std::env::VarError::NotPresent) => Some(Vec::new()),
+        // Unknown inventory: do not label every local credential as local-only.
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    }
+}
+
+pub(super) fn parse_vault_keys(raw: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in raw.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+fn vault_key_label(key: &str) -> String {
+    match key.split_once(':') {
+        Some((provider, label)) => {
+            let provider = if provider == "claude" {
+                "anthropic"
+            } else {
+                provider
+            };
+            format!("{provider:<9} {label}")
+        }
+        None => match key.strip_suffix("-api") {
+            Some(provider) => format!("{provider:<9} API key"),
+            None => key.to_string(),
+        },
+    }
+}
+
+/// Replace the status dot with the location glyph, keeping the dot's color so
+/// the glyph carries health (color) and location (shape).
+pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
+    // Fold the glyph into the dot span (same color) so the identity stays at
+    // span index 2, which priority dimming, quota inlining and fitting rely on.
+    if let Some(dot) = line.spans.get_mut(1) {
+        dot.content = location.glyph().into();
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_vault_inventory_is_not_an_empty_vault() {
+        use std::env::VarError;
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotPresent)),
+            Some(vec![])
+        );
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotUnicode("invalid".into()))),
+            None
+        );
+    }
+
+    #[test]
+    fn vault_keys_parse_dedup_and_trim() {
+        assert_eq!(
+            parse_vault_keys(" claude:a, anthropic-api,,claude:a ,gemini"),
+            vec!["claude:a", "anthropic-api", "gemini"]
+        );
+    }
+
+    #[test]
+    fn location_glyph_replaces_dot_and_keeps_color() {
+        let mut line = detail(AuthState::Available, "anthropic API key".into(), false);
+        let dot_color = line.spans[1].style.fg;
+        insert_location_glyph(&mut line, Location::Both);
+        assert_eq!(line.spans[1].content, "⇅");
+        assert_eq!(line.spans[1].style.fg, dot_color);
+        assert!(line.spans[2].content.contains("anthropic"));
+        assert_eq!(vault_key_label("claude:work"), "anthropic work");
+        assert_eq!(vault_key_label("openai-api"), "openai    API key");
+    }
 }

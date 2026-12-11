@@ -357,12 +357,12 @@ async fn laya_local_and_private_requests_bypass_http_proxy_including_voice_hedge
 
     let (base, seen) = concurrent_mock(vec![(Duration::from_secs(3), 200), (Duration::ZERO, 200)]);
 
-    let prev_http_proxy = std::env::var_os("HTTP_PROXY");
-    let prev_all_proxy = std::env::var_os("ALL_PROXY");
-    let prev_no_proxy = std::env::var_os("NO_PROXY");
-    let prev_voice_provider = std::env::var_os(VOICE_PROVIDER_ENV);
-    let prev_laya_base = std::env::var_os(LAYA_BASE_URL_ENV);
-    let prev_laya_key = std::env::var_os("LAYA_API_KEY");
+    let prev_http_proxy = jcode_env::var_os("HTTP_PROXY");
+    let prev_all_proxy = jcode_env::var_os("ALL_PROXY");
+    let prev_no_proxy = jcode_env::var_os("NO_PROXY");
+    let prev_voice_provider = jcode_env::var_os(VOICE_PROVIDER_ENV);
+    let prev_laya_base = jcode_env::var_os(LAYA_BASE_URL_ENV);
+    let prev_laya_key = jcode_env::var_os("LAYA_API_KEY");
 
     crate::env::set_var("HTTP_PROXY", &proxy_url);
     crate::env::set_var("ALL_PROXY", &proxy_url);

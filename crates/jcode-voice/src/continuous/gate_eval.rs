@@ -35,7 +35,14 @@ fn corpus_has_context_only_contrasts_and_revision() {
         assert!(c.history.windows(2).all(|w| w[0].age_s >= w[1].age_s));
         assert!(matches!(c.stage.as_str(), "partial" | "final"));
     }
-    for family in ["followup", "stale", "manual", "quotation", "asr"] {
+    for family in [
+        "followup",
+        "stale",
+        "manual",
+        "quotation",
+        "asr",
+        "direct_address",
+    ] {
         let pair: Vec<_> = cases.iter().filter(|c| c.family == family).collect();
         assert_eq!(pair.len(), 2, "{family}");
         assert_eq!(pair[0].candidate, pair[1].candidate, "{family}");
@@ -194,10 +201,25 @@ fn bounded_roles_and_caption_order_do_not_cross_recordings_or_pause() {
 }
 
 #[test]
+fn semantic_gate_question_accepts_direct_address_and_rejects_quotes() {
+    let question = semantic_gate_question();
+    let instructions = question["instructions"].as_str().unwrap();
+    let accept = question["criteria"]["true"].as_str().unwrap();
+    let reject = question["criteria"]["false"].as_str().unwrap();
+    assert_eq!(question["type"], "noul");
+    assert!(instructions.contains("directly addresses Jarvis or Jev"));
+    assert!(instructions.contains("Jarvis, answer me"));
+    assert!(instructions.contains("Quoted/reported"));
+    assert!(instructions.contains("require_explicit_name"));
+    assert!(accept.contains("directly addresses Jarvis/Jev"));
+    assert!(reject.contains("quoted/reported"));
+}
+
+#[test]
 #[ignore = "Explicit opt-in only: sends synthetic text to the configured Jev provider"]
 fn provider_replay() {
     assert_eq!(
-        std::env::var("JCODE_RUN_JEV_EVAL").as_deref(),
+        jcode_env::var("JCODE_RUN_JEV_EVAL").as_deref(),
         Ok("1"),
         "set JCODE_RUN_JEV_EVAL=1 to consent to provider calls"
     );

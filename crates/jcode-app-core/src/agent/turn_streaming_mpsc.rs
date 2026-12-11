@@ -13,131 +13,11 @@ use tool_handoff::{
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
 
-pub(super) enum NetworkRecoveryAction {
-    Retry,
-    Cancelled,
-    GiveUp,
-}
+pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
+#[path = "turn_network_recovery_mpsc.rs"]
+mod turn_network_recovery_mpsc;
 
 impl Agent {
-    async fn wait_for_network_recovery_mpsc(
-        &mut self,
-        tracker: &mut crate::network_retry::NetworkRecoveryTracker,
-        reason: &str,
-        error_detail: &str,
-        offline_only: bool,
-        has_partial_output: bool,
-        event_tx: &crate::stream_batching::BatchingSender,
-    ) -> NetworkRecoveryAction {
-        use crate::network_retry::{NetworkRecoveryOutcome, NetworkWaitNotice};
-
-        let cancel_signal = self.graceful_shutdown.clone();
-        let cancel_fut = async move {
-            cancel_signal.notified().await;
-        };
-        tokio::pin!(cancel_fut);
-
-        let raw_tx = event_tx.raw().clone();
-        let mut rollback_emitted = false;
-        let session_id = self.session.id.clone();
-
-        let outcome = tracker
-            .wait_for_recovery(
-                offline_only,
-                cancel_fut,
-                |notice| {
-                    if has_partial_output && !rollback_emitted {
-                        rollback_emitted = true;
-                        let (attempt, max) = match &notice {
-                            NetworkWaitNotice::Offline { .. } => (1, 1),
-                            NetworkWaitNotice::OnlineRetry { attempt, max, .. } => (*attempt, *max),
-                        };
-                        let _ = event_tx.send(ServerEvent::RetryRollback { attempt, max });
-                    }
-                    match notice {
-                        NetworkWaitNotice::Offline { listener_summary } => {
-                            logging::warn(&format!(
-                                "Network disconnect during turn for {}: {} ({}). Waiting for connectivity ({}).",
-                                session_id, reason, error_detail, listener_summary
-                            ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                                phase: crate::network_retry::waiting_for_network_connection_phase(
-                                    &listener_summary,
-                                ),
-                            });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
-                                detail: format!(
-                                    "Network disconnected; waiting to reconnect ({})",
-                                    listener_summary
-                                ),
-                            });
-                        }
-                        NetworkWaitNotice::OnlineRetry {
-                            attempt,
-                            max,
-                            delay_secs,
-                        } => {
-                            logging::warn(&format!(
-                                "Transient network error during turn for {}: {} ({}). Retrying in {}s ({}/{}).",
-                                session_id, reason, error_detail, delay_secs, attempt, max
-                            ));
-                            let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                                phase: crate::message::ConnectionPhase::Retrying { attempt, max }
-                                    .to_string(),
-                            });
-                            let _ = event_tx.send(ServerEvent::StatusDetail {
-                                detail: format!(
-                                    "Connection interrupted; retrying in {}s ({}/{})",
-                                    delay_secs, attempt, max
-                                ),
-                            });
-                        }
-                    }
-                },
-                std::time::Duration::from_secs(20),
-                || {
-                    send_stream_keepalive_mpsc(&raw_tx);
-                },
-            )
-            .await;
-
-        match outcome {
-            NetworkRecoveryOutcome::RestoredAfterOffline => {
-                logging::info(&format!(
-                    "Network connectivity restored for {}; automatically resuming turn",
-                    self.session.id
-                ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                    phase: crate::message::ConnectionPhase::Connecting.to_string(),
-                });
-                let _ = event_tx.send(ServerEvent::StatusDetail {
-                    detail: "Network restored; resuming...".to_string(),
-                });
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::RetryingWhileOnline { attempt, max } => {
-                logging::info(&format!(
-                    "Retrying turn for {} after transient network error ({}/{})",
-                    self.session.id, attempt, max
-                ));
-                let _ = event_tx.send(ServerEvent::ConnectionPhase {
-                    phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
-                });
-                NetworkRecoveryAction::Retry
-            }
-            NetworkRecoveryOutcome::Cancelled => {
-                logging::info(&format!(
-                    "Turn cancelled while waiting for network recovery in {}",
-                    self.session.id
-                ));
-                NetworkRecoveryAction::Cancelled
-            }
-            NetworkRecoveryOutcome::OnlineRetryBudgetExhausted { .. } => {
-                NetworkRecoveryAction::GiveUp
-            }
-        }
-    }
-
     pub(super) async fn run_turn_streaming_mpsc(
         &mut self,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
@@ -171,6 +51,7 @@ impl Agent {
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Never open a new provider request after a cancel. Several paths
             // `continue` this loop (compaction retry, incomplete/stranded
             // continuation, empty-response recovery, soft-interrupt injection),
@@ -195,18 +76,25 @@ impl Agent {
                 ));
             }
             let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await;
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
+            }
 
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending = self.build_memory_prompt_nonblocking_shared(
-                std::sync::Arc::clone(&messages),
-                Some(std::sync::Arc::new({
-                    let event_tx = event_tx.raw().clone();
-                    move |event| {
-                        let _ = event_tx.send(event);
-                    }
-                })),
-            );
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(
+                    std::sync::Arc::clone(&messages),
+                    Some(std::sync::Arc::new({
+                        let event_tx = event_tx.raw().clone();
+                        move |event| {
+                            let _ = event_tx.send(event);
+                        }
+                    })),
+                )
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -256,8 +144,7 @@ impl Agent {
             }
             // Surface background plan-limit hits once so the user sees the
             // upgrade prompt in the reply (see turn_loops for rationale).
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -274,10 +161,9 @@ impl Agent {
             ));
             let api_start = Instant::now();
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             let provider = Arc::clone(&self.provider);
@@ -326,6 +212,7 @@ impl Agent {
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 provider.set_session_id(&self.session.id);
+                provider.set_soft_interrupt_queue(self.soft_interrupt_queue());
                 let mut complete_future = std::pin::pin!(provider.complete_split(
                     send_messages,
                     &tools,
@@ -348,6 +235,7 @@ impl Agent {
                             self.sync_bound_account_route();
                             match result {
                                 Ok(stream) => break stream,
+                                Err(e) if self.provider.owns_agent_loop() => return Err(e),
                                 Err(e) => {
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -567,6 +455,10 @@ impl Agent {
                 };
                 let event = match event {
                     Ok(event) => event,
+                    Err(e) if self.provider.owns_agent_loop() => {
+                        usage_recorder.finish();
+                        return Err(e);
+                    }
                     Err(e) => {
                         usage_recorder.finish();
                         let err_str = crate::util::format_error_chain(&e);
@@ -1029,6 +921,13 @@ impl Agent {
                         self.last_connection_type = Some(connection.clone());
                         let _ = event_tx.send(ServerEvent::ConnectionType { connection });
                     }
+                    StreamEvent::SoftInterruptRelayed {
+                        content,
+                        client_ids,
+                    } => {
+                        let event = self.record_relayed_soft_interrupt(content, client_ids);
+                        let _ = event_tx.send(event);
+                    }
                     StreamEvent::ConnectionPhase { phase } => {
                         let _ = event_tx.send(ServerEvent::ConnectionPhase {
                             phase: phase.to_string(),
@@ -1127,6 +1026,11 @@ impl Agent {
                         }
                         let _ = event_tx.send(ServerEvent::MessageEnd {
                             stop_reason: stop_reason.clone(),
+                        });
+                        let _ = event_tx.send(ServerEvent::StatusDetail {
+                            detail: crate::protocol::turn_step_detail(
+                                "waiting for provider to close stream",
+                            ),
                         });
                     }
                     StreamEvent::SessionId(sid) => {
@@ -1308,6 +1212,15 @@ impl Agent {
                 }
             }
 
+            if saw_message_end {
+                let _ = event_tx.send(ServerEvent::StatusDetail {
+                    detail: crate::protocol::turn_step_detail(if tool_calls.is_empty() {
+                        "saving response"
+                    } else {
+                        "saving response, preparing tools"
+                    }),
+                });
+            }
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
             usage_recorder.finish();
@@ -1400,13 +1313,17 @@ impl Agent {
                 || usage_cache_read.is_some()
                 || usage_cache_creation.is_some()
             {
-                let _ = event_tx.send(ServerEvent::TokenUsage {
-                    input: usage_input.unwrap_or(0),
-                    output: usage_output.unwrap_or(0),
-                    cache_read_input: usage_cache_read,
-                    cache_creation_input: usage_cache_creation,
-                    effective_budget: Some(self.effective_context_budget().await),
-                });
+                // Complete snapshots were already published live. Only flush here
+                // for providers that never supplied both required counters.
+                if usage_input.is_none() || usage_output.is_none() {
+                    let _ = event_tx.send(ServerEvent::TokenUsage {
+                        input: usage_input.unwrap_or(0),
+                        output: usage_output.unwrap_or(0),
+                        cache_read_input: usage_cache_read,
+                        cache_creation_input: usage_cache_creation,
+                        effective_budget: Some(self.effective_context_budget().await),
+                    });
+                }
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
                 // evidence from the completed stream, not the later event or
@@ -1487,15 +1404,22 @@ impl Agent {
                     cache_control: None,
                 });
             }
-            crate::message::push_reasoning_blocks(
-                &mut content_blocks,
-                &provider_name,
-                &reasoning_content,
-                Some(&reasoning_signature),
-                store_reasoning_content,
-            );
-            if store_reasoning_content {
-                content_blocks.extend(openai_reasoning_items.iter().cloned());
+            // Relayed remote activity was display-only: the remote agent owns
+            // those tool rounds, and a tool_use without its result would
+            // corrupt the history sent back on the next turn.
+            if self.provider.relays_remote_agent_activity() {
+                tool_calls.clear();
+            } else {
+                crate::message::push_reasoning_blocks(
+                    &mut content_blocks,
+                    &provider_name,
+                    &reasoning_content,
+                    Some(&reasoning_signature),
+                    store_reasoning_content,
+                );
+                if store_reasoning_content {
+                    content_blocks.extend(openai_reasoning_items.iter().cloned());
+                }
             }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
@@ -1513,6 +1437,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
@@ -1554,6 +1479,12 @@ impl Agent {
                     summary_chars: None,
                     active_messages: None,
                 });
+            }
+
+            // The official agent already completed its own task/tool loop. Never
+            // synthesize inference continuations or execute its tools in Jcode.
+            if self.provider.owns_agent_loop() {
+                break;
             }
 
             // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls

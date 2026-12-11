@@ -49,7 +49,7 @@ fn test_alt_shift_i_toggles_inline_images_and_persists() {
     let _env_guard = crate::storage::lock_test_env();
     let _render_lock = scroll_render_test_lock();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let (mut app, _terminal) = create_copy_test_app();

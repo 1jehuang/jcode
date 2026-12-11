@@ -575,6 +575,10 @@ pub enum ServerEvent {
         /// Authoritative connected non-headless users. None on older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_connected_session_ids: Option<Vec<String>>,
+        /// Live working directories for connected non-headless user sessions
+        /// (needed when a fresh empty session is not yet persisted on disk).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_connected_session_dirs: Option<std::collections::BTreeMap<String, String>>,
     },
 
     /// Current state (debug)
@@ -592,6 +596,14 @@ pub enum ServerEvent {
     /// Response for debug command
     #[serde(rename = "debug_response")]
     DebugResponse { id: u64, ok: bool, output: String },
+
+    /// All enabled startup MCP servers have finished discovery for this session.
+    #[serde(rename = "mcp_ready")]
+    McpReady {
+        session_id: String,
+        tool_count: usize,
+        failed_servers: Vec<String>,
+    },
 
     /// MCP status update (sent after background MCP connections complete)
     #[serde(rename = "mcp_status")]

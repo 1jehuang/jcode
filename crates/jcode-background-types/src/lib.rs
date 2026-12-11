@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -99,7 +100,7 @@ pub struct BackgroundTaskProgressEvent {
 }
 
 /// Event sent when a background task completes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackgroundTaskCompleted {
     pub task_id: String,
     pub tool_name: String,

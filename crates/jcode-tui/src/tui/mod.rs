@@ -1,8 +1,13 @@
+#[path = "mod_picker_memory.rs"]
+mod picker_memory;
+use picker_memory::estimate_picker_entry_bytes;
+
 pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
 pub(crate) mod screen_context;
+pub mod sync_wait_ratio;
 
 #[derive(Clone)]
 pub struct ContextSnapshot {
@@ -92,7 +97,7 @@ pub use crate::generated_image::{
     generated_image_side_panel_markdown, generated_image_side_panel_page_id,
     write_generated_image_side_panel_page,
 };
-pub use app::{App, CloudHandoff, CopyBadgeUiState, ProcessingStatus, RunResult};
+pub use app::{App, CloudHandoff, CopyBadgeUiState, ProcessingStatus, ReplayFacts, RunResult};
 
 use crate::message::ToolCall;
 use ratatui::prelude::Frame;
@@ -218,7 +223,7 @@ pub fn adopt_keyboard_enhancement_ownership() {
 }
 
 fn inside_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|value| !value.is_empty())
+    jcode_env::var_os("TMUX").is_some_and(|value| !value.is_empty())
 }
 
 fn enable_keyboard_enhancement_to(
@@ -267,7 +272,9 @@ fn disable_keyboard_enhancement_if_owned_to(
     if !kitty_keyboard_push_active().swap(false, std::sync::atomic::Ordering::AcqRel) {
         return false;
     }
-    let _ = disable_keyboard_enhancement_to(writer, inside_tmux);
+    if let Err(error) = disable_keyboard_enhancement_to(writer, inside_tmux) {
+        crate::logging::debug(&format!("Could not disable keyboard enhancement: {error}"));
+    }
     true
 }
 
@@ -413,7 +420,8 @@ pub(crate) fn reapply_terminal_modes_to(
         // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
         // hosts such as VS Code also need the VT tracking modes reasserted.
         #[cfg(windows)]
-        writer.write_all(b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")?;
+        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
+        writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     }
     if keyboard_enhanced {
         reapply_keyboard_enhancement_to(writer, inside_tmux())?;
@@ -768,6 +776,14 @@ pub trait TuiState {
     fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
         None
     }
+    /// Lane bottleneck summary shown at the top of the pinned todo band.
+    fn plan_balance_row(&self) -> Option<&str> {
+        None
+    }
+    /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
+    fn sync_wait_ratio_row(&self) -> Option<&sync_wait_ratio::SyncWaitRow> {
+        None
+    }
     /// Running and recently completed background tasks for the session.
     fn background_task_rows(&self) -> &[BackgroundTaskRow] {
         &[]
@@ -905,6 +921,10 @@ pub trait TuiState {
     /// Progress of a currently-running batch tool call.
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress>;
     fn time_since_activity(&self) -> Option<Duration>;
+    /// Time elapsed since the last assistant response was completed, if any.
+    fn time_since_last_response(&self) -> Option<Duration> {
+        None
+    }
     /// Whether the client terminal currently has focus. Decorative animations and
     /// periodic idle redraws pause while unfocused so backgrounded windows/tabs do
     /// not burn CPU. Defaults to true for state impls that do not track focus.
@@ -1211,10 +1231,11 @@ pub trait TuiState {
     fn git_branch(&self) -> Option<String> {
         None
     }
-    /// Remote machine this session runs on (SSH host or cloud VM), shown on
-    /// the status line. Embedded views override it with their own host.
+    /// Remote machine this session runs on (SSH host, cloud VM, or serverless
+    /// runtime), shown on the status line. Embedded views override it with
+    /// their own host.
     fn remote_machine(&self) -> Option<String> {
-        ssh_remote_host()
+        ssh_remote_host().or_else(serverless_runtime_label)
     }
     /// Monotonic clock for viewport animations
     fn now_millis(&self) -> u64;
@@ -1554,8 +1575,31 @@ pub enum OnboardingWelcomeKind {
         yes_highlighted: bool,
         seconds_left: u64,
     },
+    /// Turn on the serverless runtime by creating a Jcode account.
+    Serverless(ServerlessView),
     /// The starter prompt-suggestion cards (default).
     Suggestions,
+}
+
+/// Render snapshot of the serverless onboarding page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerlessView {
+    pub step: ServerlessViewStep,
+    /// (label, caption, is_skip) per choosable row.
+    pub options: Vec<(String, String, bool)>,
+    pub cursor: usize,
+    pub input: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub free_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerlessViewStep {
+    Choose,
+    EnterEmail,
+    EnterCode { email: String },
+    Browser,
 }
 
 /// Render-friendly snapshot of the single-screen login-import checkbox list.
@@ -1814,82 +1858,6 @@ impl InlineInteractiveState {
     }
 }
 
-fn estimate_picker_action_bytes(action: &PickerAction) -> usize {
-    match action {
-        PickerAction::Model
-        | PickerAction::AutoApiKey
-        | PickerAction::ExpandLoginProviders
-        | PickerAction::RemoteLogin { .. }
-        | PickerAction::RemoteImportDecision { .. }
-        | PickerAction::AgentTarget(_)
-        | PickerAction::AgentModelChoice { .. }
-        | PickerAction::SubagentModelChoice { .. }
-        | PickerAction::LogoutAll => 0,
-        PickerAction::Account(AccountPickerAction::Switch { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::Add { provider_id }) => provider_id.capacity(),
-        PickerAction::Account(AccountPickerAction::Replace { provider_id, label }) => {
-            provider_id.capacity() + label.capacity()
-        }
-        PickerAction::Account(AccountPickerAction::OpenCenter { provider_filter }) => {
-            provider_filter
-                .as_ref()
-                .map(|value| value.capacity())
-                .unwrap_or(0)
-        }
-        PickerAction::Login(descriptor) | PickerAction::Logout(descriptor) => {
-            descriptor.id.len()
-                + descriptor.display_name.len()
-                + descriptor
-                    .aliases
-                    .iter()
-                    .map(|value| value.len())
-                    .sum::<usize>()
-                + descriptor.menu_detail.len()
-        }
-        PickerAction::Usage {
-            id,
-            title,
-            subtitle,
-            detail_lines,
-            ..
-        } => {
-            id.capacity()
-                + title.capacity()
-                + subtitle.capacity()
-                + detail_lines
-                    .iter()
-                    .map(|value| value.capacity())
-                    .sum::<usize>()
-        }
-    }
-}
-
-fn estimate_picker_option_bytes(option: &PickerOption) -> usize {
-    option.provider.capacity() + option.api_method.capacity() + option.detail.capacity()
-}
-
-fn estimate_picker_entry_bytes(entry: &PickerEntry) -> usize {
-    entry.name.capacity()
-        + entry
-            .options
-            .iter()
-            .map(estimate_picker_option_bytes)
-            .sum::<usize>()
-        + estimate_picker_action_bytes(&entry.action)
-        + entry
-            .created_date
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
-        + entry
-            .effort
-            .as_ref()
-            .map(|value| value.capacity())
-            .unwrap_or(0)
-}
-
 impl InlineInteractiveState {
     pub fn schema(&self) -> InlineInteractiveSchema {
         if self.is_agent_target_picker() {
@@ -2106,9 +2074,54 @@ pub struct PickerOption {
 /// An SSH-backed socket is not a shared-filesystem local daemon. Keep this
 /// distinct from `App::is_remote`, which also describes ordinary local clients.
 pub(crate) fn ssh_remote_host() -> Option<String> {
-    std::env::var("JCODE_SSH_REMOTE")
+    jcode_env::var("JCODE_SSH_REMOTE")
         .ok()
         .filter(|host| !host.trim().is_empty())
+}
+
+/// Label shown in the overscroll status line when this session is backed by
+/// a serverless runtime (e.g. `jcode --serverless`, `JCODE_SERVERLESS_RUNTIME`,
+/// or a `jcode-runtime-*` socket).
+pub(crate) fn serverless_runtime_label() -> Option<String> {
+    if let Ok(val) = jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(if trimmed.to_ascii_lowercase().contains("serverless") {
+                trimmed.to_string()
+            } else {
+                format!("serverless · {trimmed}")
+            });
+        }
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let has_serverless_flag = args.iter().any(|a| a == "--serverless");
+    let socket_arg = args
+        .iter()
+        .position(|a| a == "--socket")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .or_else(|| jcode_env::var("JCODE_SOCKET").ok());
+
+    if let Some(sock) = socket_arg.as_deref() {
+        let lower = sock.to_ascii_lowercase();
+        if let Some(rest) = lower.split("jcode-runtime-").nth(1) {
+            let name = rest.trim_end_matches(".sock").trim();
+            if !name.is_empty() {
+                return Some(format!("serverless · runtime-{name}"));
+            }
+            return Some("serverless".to_string());
+        }
+        if lower.contains("serverless") {
+            return Some("serverless".to_string());
+        }
+    }
+
+    if has_serverless_flag {
+        return Some("serverless".to_string());
+    }
+
+    None
 }
 
 // A submitted prompt is an explicit retry request, not an automatic retry.

@@ -52,7 +52,7 @@ pub(super) async fn search(
         return Ok(Vec::new());
     }
     let request = request(client, ENDPOINT, query, count, key_env, |name| {
-        std::env::var(name).ok()
+        jcode_env::var(name).ok()
     })?;
     execute(client, request, count).await
 }
