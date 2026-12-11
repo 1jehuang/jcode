@@ -166,7 +166,12 @@ impl Hardware {
                         && let Some(d) = end.checked_sub(start)
                         && let Ok(d) = Duration::try_from(d)
                     {
-                        cpu.record(epoch, &tenant, &session_id, d.as_nanos().min(u64::MAX.into()) as u64);
+                        cpu.record(
+                            epoch,
+                            &tenant,
+                            &session_id,
+                            d.as_nanos().min(u64::MAX.into()) as u64,
+                        );
                     }
                     result
                 }))

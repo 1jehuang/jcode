@@ -258,10 +258,11 @@ pub(super) fn plan_update(payload: &str) -> Option<Value> {
                 "in_progress" | "completed" => status,
                 _ => "pending",
             };
-            let priority = match todo.get("priority").and_then(Value::as_str) {
-                Some(priority @ ("high" | "medium" | "low")) => priority,
-                _ => "medium",
-            };
+            let priority = todo
+                .get("priority")
+                .and_then(Value::as_str)
+                .filter(|p| matches!(*p, "high" | "medium" | "low"))
+                .unwrap_or("medium");
             (!content.is_empty()).then(|| {
                 json!({
                     "content": content,

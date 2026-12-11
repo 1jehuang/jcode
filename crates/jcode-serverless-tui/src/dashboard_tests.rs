@@ -235,7 +235,10 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     assert!(wide.contains("AWS Host"));
     let wider = dump(&view, &state, 170, 34).unwrap();
     assert!(wider.contains("DIR / REPO"));
-    assert!(wider.contains("CPU% DISK") && wider.contains("7.2% 1.5M"), "{wider}");
+    assert!(
+        wider.contains("CPU% DISK") && wider.contains("7.2% 1.5M"),
+        "{wider}"
+    );
     for value in [
         "TOKENS",
         "API EST $",

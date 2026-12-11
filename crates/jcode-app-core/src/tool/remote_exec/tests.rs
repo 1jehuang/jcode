@@ -331,7 +331,10 @@ async fn worker_call_can_be_moved_to_background_by_session_signal() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(registered, "running call must be visible to background_tool");
+    assert!(
+        registered,
+        "running call must be visible to background_tool"
+    );
     signal.fire();
     let line = tokio::time::timeout(std::time::Duration::from_secs(5), from_worker.next_line())
         .await

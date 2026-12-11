@@ -129,7 +129,9 @@ impl App {
         self.begin_onboarding_flow_at_login();
         crate::logging::info(&format!(
             "onboarding rehearsal: started (phase={:?}, pending_login={}, pending_account_input={}, welcome_active={})",
-            self.onboarding_phase().map(super::onboarding_graph::node_for_phase).map(|n| n.label()),
+            self.onboarding_phase()
+                .map(super::onboarding_graph::node_for_phase)
+                .map(|n| n.label()),
             self.pending_login.is_some(),
             self.pending_account_input.is_some(),
             self.onboarding_welcome_active(),
