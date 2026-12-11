@@ -868,15 +868,20 @@ impl FakeDaemonSocket {
         let temp = tempfile::TempDir::new().unwrap();
         let socket = temp.path().join("fake.sock");
         let marker = temp.path().join("notify.seen");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        // `crate::transport::Listener` is a Unix socket here and a named pipe on
+        // Windows, so these fixtures compile on every CI target. Windows'
+        // `accept` takes `&mut self`; Unix' does not need the `mut`.
+        #[allow(unused_mut)]
+        let mut listener = crate::transport::Listener::bind(&socket).unwrap();
         let marker_task = marker.clone();
         tokio::spawn(async move {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
+            let (read_half, mut write_half) = stream.into_split();
             let mut line = String::new();
             use tokio::io::AsyncBufReadExt as _;
-            let mut reader = tokio::io::BufReader::new(&mut stream);
+            let mut reader = tokio::io::BufReader::new(read_half);
             if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
                 return;
             }
@@ -889,7 +894,7 @@ impl FakeDaemonSocket {
                 .unwrap_or(0);
             let ack = format!(r#"{{"type":"ack","id":{id}}}"#) + "\n";
             use tokio::io::AsyncWriteExt as _;
-            let _ = stream.write_all(ack.as_bytes()).await;
+            let _ = write_half.write_all(ack.as_bytes()).await;
             // Keep the peer open until the client is done so the ack is read.
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         });
@@ -941,5 +946,46 @@ async fn direct_key_login_notifies_daemon_even_when_validation_fails() {
     assert!(
         fake.notified(),
         "daemon must be told about the saved credentials before validation runs"
+    );
+}
+
+/// A failed post-login validation must not leave the provider saved as the
+/// default. `maybe_persist_default_provider_after_login` returns early once a
+/// default exists, so a mistyped key would otherwise stick as the saved choice
+/// and a later good login could not replace it.
+#[tokio::test]
+async fn failed_post_login_validation_does_not_save_default_provider() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let fake = FakeDaemonSocket::start().await;
+    // Point the native OpenAI Responses API at a closed port so validation
+    // fails fast without touching the network.
+    let prev_base = jcode_env::var_os("OPENAI_BASE_URL");
+    crate::env::set_var("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+
+    let provider = crate::provider_catalog::resolve_login_provider("openai-api")
+        .expect("resolve openai-api");
+    let options = LoginOptions {
+        json: true,
+        openai_compatible_api_key: Some("sk-not-a-real-key".into()),
+        ..Default::default()
+    };
+
+    let outcome = run_login_provider(provider, None, options).await;
+    set_or_clear_env("OPENAI_BASE_URL", prev_base);
+
+    assert!(
+        outcome.is_err(),
+        "validation against a closed endpoint must fail: {outcome:?}"
+    );
+    assert!(
+        fake.notified(),
+        "the daemon must still hear about the saved credentials"
+    );
+    let config = crate::config::Config::load();
+    assert_eq!(
+        config.provider.default_provider, None,
+        "a login whose validation failed must not become the saved default"
     );
 }

@@ -9,13 +9,14 @@
 
 use super::*;
 use crate::server::Client;
+use crate::transport::Listener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fake daemon that mirrors the real lightweight-control ordering: read one
 /// request, try to write the `Ack`, and only record the dispatch if that write
 /// succeeded. `ok` on a closed peer is what the real handler relies on.
-async fn fake_daemon(listener: tokio::net::UnixListener, dispatched: Arc<AtomicUsize>) {
+async fn fake_daemon(mut listener: Listener, dispatched: Arc<AtomicUsize>) {
     let (stream, _) = listener.accept().await.expect("accept");
     let (reader, mut writer) = stream.into_split();
     let mut reader = tokio::io::BufReader::new(reader);
@@ -38,9 +39,9 @@ async fn fake_daemon(listener: tokio::net::UnixListener, dispatched: Arc<AtomicU
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 }
 
-fn client_paths(dir: &tempfile::TempDir) -> (std::path::PathBuf, tokio::net::UnixListener) {
+fn client_paths(dir: &tempfile::TempDir) -> (std::path::PathBuf, Listener) {
     let path = dir.path().join("notify.sock");
-    let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+    let listener = Listener::bind(&path).expect("bind");
     (path, listener)
 }
 
@@ -72,8 +73,11 @@ async fn notify_auth_changed_waits_for_daemon_ack_before_returning() {
 async fn notify_auth_changed_rejects_error_reply_for_same_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("notify.sock");
-    let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+    let listener = Listener::bind(&path).expect("bind");
     tokio::spawn(async move {
+        // Windows' `accept` takes `&mut self`; Unix' does not need the `mut`.
+        #[allow(unused_mut)]
+        let mut listener = listener;
         let (stream, _) = listener.accept().await.expect("accept");
         let (reader, mut writer) = stream.into_split();
         let mut reader = tokio::io::BufReader::new(reader);
@@ -108,6 +112,9 @@ async fn notify_auth_changed_tolerates_silent_daemon() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (path, listener) = client_paths(&dir);
     tokio::spawn(async move {
+        // Windows' `accept` takes `&mut self`; Unix' does not need the `mut`.
+        #[allow(unused_mut)]
+        let mut listener = listener;
         let (stream, _) = listener.accept().await.expect("accept");
         let (reader, _writer) = stream.into_split();
         let mut reader = tokio::io::BufReader::new(reader);

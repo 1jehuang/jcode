@@ -475,7 +475,6 @@ pub async fn run_login_provider(
     // validation can bail: a renewed login must clear the runtime cooldown even
     // if the endpoint cannot be reached from this machine yet.
     notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
-    maybe_persist_default_provider_after_login(provider, &options);
     if options.no_validate {
         eprintln!("Skipping post-login provider validation (--no-validate).");
         crate::logging::auth_event(
@@ -483,6 +482,9 @@ pub async fn run_login_provider(
             provider.id,
             &[("reason", "no_validate")],
         );
+        // Nothing can fail past this point, so an explicit skip still counts
+        // as a completed login for default-provider purposes.
+        maybe_persist_default_provider_after_login(provider, &options);
         return Ok(());
     }
     // Scriptable callers require exactly one JSON object on stdout. The human
@@ -521,6 +523,11 @@ pub async fn run_login_provider(
             ("validated", "true"),
         ],
     );
+    // Only a validated login (or an explicit `--no-validate`) becomes the saved
+    // default. A mistyped key or unreachable endpoint must not, because the
+    // helper returns early once a default exists and a later good login could
+    // not replace it.
+    maybe_persist_default_provider_after_login(provider, &options);
     Ok(())
 }
 
