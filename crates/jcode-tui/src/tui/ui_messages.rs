@@ -15,6 +15,8 @@ use gmail_drafts::*;
 mod tool_rendering;
 pub(crate) use tool_rendering::render_tool_message;
 
+#[path = "ui_messages/mcp_announcement.rs"]
+mod mcp_announcement;
 #[path = "ui_messages/todo_completion.rs"]
 pub(crate) mod todo_completion;
 #[cfg(test)]
@@ -498,6 +500,9 @@ pub(crate) fn render_system_message(
         return Vec::new();
     }
     if let Some(lines) = todo_completion::render(msg, width, _diff_mode) {
+        return lines;
+    }
+    if let Some(lines) = mcp_announcement::render(msg, width) {
         return lines;
     }
     if let Some(title) = msg.title.as_deref()

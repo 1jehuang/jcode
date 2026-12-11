@@ -3580,3 +3580,19 @@ fn single_line_notice_colors_token_cost_by_severity() {
     assert_eq!(token_span.style.fg, Some(token_cost_color(3_200)));
     assert_ne!(token_cost_color(3_200), token_cost_color(100));
 }
+
+#[test]
+fn late_mcp_announcement_renders_as_grouped_card() {
+    let msg = DisplayMessage::system(
+        "<system-reminder>\nNew MCP tools are available. Not in your tool list: mcp action=search (query: name) for the schema, then mcp action=call.\n- mcp__agentcard__add_funds\n- mcp__agentcard__buy\n... and 565 more; use mcp action=search to find them.\n</system-reminder>",
+    );
+    let lines = render_system_message(&msg, 80, crate::config::DiffDisplayMode::Off);
+    let text: Vec<String> = lines.iter().map(extract_line_text).collect();
+    assert_eq!(lines.len(), 2, "got: {text:?}");
+    assert!(text[0].contains("567 new MCP tools"), "got: {text:?}");
+    assert!(
+        text[1].contains("agentcard add_funds, buy +565 more"),
+        "got: {text:?}"
+    );
+    assert!(!text.join("\n").contains("system-reminder"));
+}
