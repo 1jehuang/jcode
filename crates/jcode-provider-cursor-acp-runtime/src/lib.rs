@@ -527,8 +527,33 @@ impl AcpProcess {
             .await
             .is_err()
         {
-            let _ = self.child.start_kill();
+            // Timeout: escalate to SIGKILL for the whole process group so a
+            // SIGTERM-ignoring grandchild (yolo-mode shell command) cannot
+            // outlive the provider. start_kill only hits the main process.
+            // Safety: kill only targets our own child's process group.
+            #[cfg(unix)]
+            if let Some(pid) = self.child.id() {
+                let _ = self.child.start_kill();
+                // Safety: kill only targets our own child's process group.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = self.child.start_kill();
+            }
             let _ = self.child.wait().await;
+        }
+        // The main process exited within the grace period, but its group may
+        // still hold shell children; make sure the group is dead too.
+        // Safety: kill only targets our own child's process group.
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // Safety: kill only targets our own child's process group.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            };
         }
     }
 
