@@ -318,6 +318,9 @@ pub(super) struct GatewayMetrics {
     entitlement_cache: usage::EntitlementCache,
     onboarding_cache: super::onboarding::OnboardingCache,
     disk_cache: super::disk::DiskCache,
+    /// Active worker connections, keyed by a gateway-local connection id so a
+    /// reconnect can replace an entry without an older connection's teardown
+    /// removing the newer one.
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
     pub(super) recent_turns: VecDeque<TurnSnapshot>,
@@ -409,6 +412,10 @@ impl GatewayMetrics {
             .find(|(_, w)| w.tenant_id == worker.tenant_id && w.session_id == worker.session_id)
             .and_then(|(_, w)| w.idle_since_unix_s)
             .or(Some(worker.connected_at_unix_s));
+        // Prune stale workers with the same tenant/session before adding the new one.
+        self.active_workers.retain(|(_, w)| {
+            !(w.tenant_id == worker.tenant_id && w.session_id == worker.session_id)
+        });
         let before = self.closed_sessions.len();
         self.closed_sessions
             .retain(|c| c.session_id != worker.session_id || c.tenant_id != worker.tenant_id);
@@ -540,6 +547,29 @@ impl GatewayMetrics {
             connected_clients,
             vault: Vec::new(),
         }
+    }
+}
+
+/// Removes a worker's `active_workers` entry when its connection handler ends,
+/// whether that is a clean close, an error, or task cancellation.
+pub(super) struct ActiveWorkerGuard {
+    metrics: Arc<StdMutex<GatewayMetrics>>,
+    conn_id: u64,
+}
+
+impl ActiveWorkerGuard {
+    pub(super) fn new(metrics: Arc<StdMutex<GatewayMetrics>>, conn_id: u64) -> Self {
+        Self { metrics, conn_id }
+    }
+}
+
+impl Drop for ActiveWorkerGuard {
+    fn drop(&mut self) {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_workers
+            .retain(|(id, _)| *id != self.conn_id);
     }
 }
 

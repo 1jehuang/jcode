@@ -1445,6 +1445,7 @@ async fn install_safari_extension() -> Result<String> {
         if project.exists() {
             std::fs::remove_dir_all(&project)?;
         }
+        let app_name = "Browser Agent Bridge";
         let convert = jcode_env::tokio_command("xcrun")
             .arg("safari-web-extension-converter")
             .arg(&ext)
@@ -1452,9 +1453,9 @@ async fn install_safari_extension() -> Result<String> {
             .arg(&project)
             .args([
                 "--app-name",
-                "Browser Agent Bridge",
+                app_name,
                 "--bundle-identifier",
-                "io.github.1jehuang.browser-agent-bridge",
+                "io.github.1jehuang.Browser-Agent-Bridge",
                 "--swift",
                 "--macos-only",
                 "--no-open",
@@ -1473,7 +1474,7 @@ async fn install_safari_extension() -> Result<String> {
             .flatten()
             .map(|e| e.path())
             .chain(
-                std::fs::read_dir(project.join("Browser Agent Bridge"))
+                std::fs::read_dir(project.join(app_name))
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -1485,7 +1486,8 @@ async fn install_safari_extension() -> Result<String> {
         let build = jcode_env::tokio_command("xcodebuild")
             .arg("-project")
             .arg(&xcodeproj)
-            .args(["-configuration", "Release", "-derivedDataPath"])
+            .args(["-scheme", app_name, "-configuration", "Release"])
+            .arg("-derivedDataPath")
             .arg(&derived)
             .args(["CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO", "build"])
             .output()
@@ -1496,6 +1498,11 @@ async fn install_safari_extension() -> Result<String> {
             "xcodebuild failed: {}",
             String::from_utf8_lossy(&build.stdout)
                 .lines()
+                .chain(
+                    String::from_utf8_lossy(&build.stderr)
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                )
                 .rev()
                 .take(15)
                 .collect::<Vec<_>>()

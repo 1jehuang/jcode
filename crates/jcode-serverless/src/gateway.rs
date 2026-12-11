@@ -44,7 +44,7 @@ pub use metrics::{
     MemoryProfile, ReloadHandler, ReloadRequest, TurnCheckpoint, TurnSnapshot, VaultTenantSummary,
     WorkerSnapshot,
 };
-use metrics::{GatewayMetrics, now_unix_s};
+use metrics::{ActiveWorkerGuard, GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
 
@@ -1316,6 +1316,7 @@ async fn handle_request(
                     idle_since_unix_s: None,
                 })
             };
+            let _worker_guard = ActiveWorkerGuard::new(Arc::clone(&metrics), connection);
             let attached = attach(
                 ctx,
                 session_id.to_string(),

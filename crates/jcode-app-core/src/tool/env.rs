@@ -166,42 +166,52 @@ mod tests {
     #[tokio::test]
     async fn wait_wakes_on_reconnect_and_switch_routes() {
         let sid = "env-tool-test-session";
-        let (a_rt, _a_worker) = tokio::io::duplex(1024);
+        let (a_rt, a_worker) = tokio::io::duplex(1024);
         let (ar, aw) = tokio::io::split(a_rt);
-        remote_exec::attach_named_session_worker_stream(
+        let laptop = tokio::spawn(remote_exec::attach_named_session_worker_stream(
             sid,
             Some("laptop".into()),
             None,
             ar,
             aw,
             None,
-        )
-        .await;
+        ));
+        assert!(matches!(
+            remote_exec::wait_for_env(sid, Some("laptop"), Duration::from_secs(5)).await,
+            remote_exec::EnvWaitOutcome::Online(_)
+        ));
+        assert!(!laptop.is_finished());
         let envs = remote_exec::list_envs(sid);
         assert_eq!(envs.len(), 1);
         assert!(envs[0].active && envs[0].online);
 
         // Laptop dies.
-        drop(_a_worker);
+        drop(a_worker);
+        tokio::time::timeout(Duration::from_secs(5), laptop)
+            .await
+            .expect("attachment should end when the worker disconnects")
+            .unwrap();
         let waiter = tokio::spawn(async move {
             remote_exec::wait_for_env(sid, Some("laptop"), Duration::from_secs(5)).await
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!remote_exec::list_envs(sid)[0].online);
         assert!(!waiter.is_finished());
 
         // Cloud attaches: takes over as active because laptop is offline.
-        let (c_rt, _c_worker) = tokio::io::duplex(1024);
+        let (c_rt, c_worker) = tokio::io::duplex(1024);
         let (cr, cw) = tokio::io::split(c_rt);
-        remote_exec::attach_named_session_worker_stream(
+        let cloud = tokio::spawn(remote_exec::attach_named_session_worker_stream(
             sid,
             Some("cloud".into()),
             None,
             cr,
             cw,
             None,
-        )
-        .await;
+        ));
+        assert!(matches!(
+            remote_exec::wait_for_env(sid, Some("cloud"), Duration::from_secs(5)).await,
+            remote_exec::EnvWaitOutcome::Online(_)
+        ));
         let active: Vec<_> = remote_exec::list_envs(sid)
             .into_iter()
             .filter(|e| e.active)
@@ -210,17 +220,16 @@ mod tests {
         assert!(remote_exec::switch_env(sid, "laptop").await.is_err());
 
         // Laptop comes back: the waiter wakes.
-        let (b_rt, _b_worker) = tokio::io::duplex(1024);
+        let (b_rt, b_worker) = tokio::io::duplex(1024);
         let (br, bw) = tokio::io::split(b_rt);
-        remote_exec::attach_named_session_worker_stream(
+        let reconnected = tokio::spawn(remote_exec::attach_named_session_worker_stream(
             sid,
             Some("laptop".into()),
             None,
             br,
             bw,
             None,
-        )
-        .await;
+        ));
         match waiter.await.unwrap() {
             remote_exec::EnvWaitOutcome::Online(env) => assert_eq!(env.name, "laptop"),
             other => panic!("unexpected {other:?}"),
@@ -230,6 +239,14 @@ mod tests {
 
         let timed = remote_exec::wait_for_env(sid, Some("nope"), Duration::from_millis(20)).await;
         assert_eq!(timed, remote_exec::EnvWaitOutcome::TimedOut);
+
+        drop((b_worker, c_worker));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            reconnected.await.unwrap();
+            cloud.await.unwrap();
+        })
+        .await
+        .expect("attachments should end when the workers disconnect");
         remote_exec::unregister_session_worker(sid).await;
         assert!(remote_exec::list_envs(sid).is_empty());
     }
