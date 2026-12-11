@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
-const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 fn configured_refresh_interval() -> Option<Duration> {
