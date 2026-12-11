@@ -253,7 +253,6 @@ fn runtime_mode_set() -> bool {
         .map(|slot| slot.is_some())
         .unwrap_or(false)
 }
-}
 
 fn is_auto_theme(configured: &str) -> bool {
     !matches!(
