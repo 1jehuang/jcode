@@ -459,7 +459,7 @@ fn test_on_auth_changed_preserves_openrouter_model_and_explicit_provider_pin() {
 }
 
 #[test]
-fn test_on_auth_changed_clears_openrouter_slot_cooldown() {
+fn test_on_auth_changed_keeps_openrouter_slot_cooldown() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -474,9 +474,13 @@ fn test_on_auth_changed_clears_openrouter_slot_cooldown() {
         provider.on_auth_changed();
 
         assert!(
-            crate::provider::provider_unavailability_detail_for_account("openrouter").is_none(),
-            "a renewed login must clear the OpenRouter slot cooldown"
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "on_auth_changed also runs from use-site auth reconciliation, which is not a login"
         );
+
+        // The cooldown ledger is process-global and `with_clean_provider_test_env`
+        // does not reset it, so do not leak the simulated 401 into later tests.
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
     });
 }
 
@@ -502,6 +506,43 @@ fn test_on_auth_changed_preserve_current_provider_keeps_openrouter_slot_cooldown
             crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
             "reloading auth for an open session is not a login; cooldown must stay"
         );
+
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
+    });
+}
+
+/// `reconcile_auth_if_provider_missing` runs `on_auth_changed` when a use site
+/// finds a provider slot empty (for example restoring a session whose Claude
+/// route is unavailable). That is a disk reload, not a renewed login, so it must
+/// not erase a valid `openrouter` cooldown recorded by another session.
+#[test]
+fn test_reconcile_auth_if_provider_missing_keeps_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        // `bare_multi_provider` has no Claude runtime and no credentials on disk,
+        // so reconciling the Claude slot reloads auth from disk and still comes
+        // up empty.
+        assert!(!provider.provider_slot_available(ActiveProvider::Claude));
+        assert!(
+            !provider.reconcile_auth_if_provider_missing(ActiveProvider::Claude),
+            "precondition: Claude slot stays unavailable"
+        );
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "a disk-only auth reconcile must not clear another session's slot cooldown"
+        );
+
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
     });
 }
 

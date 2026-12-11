@@ -1332,21 +1332,6 @@ impl MultiProvider {
         // Auth just changed, so discard any stale full/fast snapshots before
         // using cheap local probes to hot-initialize newly configured providers.
         crate::auth::AuthStatus::invalidate_cache();
-        // `on_auth_changed` is also called from TUI-local login paths, not
-        // only via the server's `notify_auth_changed` handler, and the cooldown
-        // ledger is process-global. This path receives no provider id, so a
-        // renewed login clears the non-account-scoped slot cooldowns it
-        // invalidates. The account-scoped `openai::<scope>`/`claude::<scope>`
-        // keys belong to specific logins and are left alone here.
-        //
-        // The preserve-current-provider variant is NOT a login: it is the
-        // `session_restore` retry that reloads auth from disk for an already-open
-        // session. A genuine slot cooldown must survive that reload.
-        if !preserve_existing_openrouter_profile {
-            for slot in ["openrouter", "grok-build", "anthropic-api"] {
-                clear_provider_unavailable_for_account(slot);
-            }
-        }
 
         if self.anthropic_provider().is_none()
             && (crate::auth::claude::load_credentials().is_ok()
