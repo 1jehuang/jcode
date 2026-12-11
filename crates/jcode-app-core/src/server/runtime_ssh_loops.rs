@@ -34,6 +34,10 @@ struct LoopState {
     policy: todo::followup::FollowUpPolicy,
     turns: u64,
     last_notice: Option<String>,
+    /// When the model was last flagged for sync wait. The model-facing window
+    /// restarts here so each flag needs a fresh bad stretch. The TUI row does
+    /// not reset.
+    sync_wait_flagged_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Default for LoopState {
@@ -49,6 +53,7 @@ impl Default for LoopState {
             policy: todo::followup::FollowUpPolicy::new(false),
             turns: 0,
             last_notice: None,
+            sync_wait_flagged_at: None,
         }
     }
 }
@@ -461,9 +466,11 @@ const SYNC_WAIT_IDLE_GAP_MS: u64 = 10 * 60 * 1000;
 pub(super) fn recent_sync_wait(
     messages: &[crate::session::StoredMessage],
     now: chrono::DateTime<chrono::Utc>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> todo::sync_wait::SyncWaitSample {
     use crate::message::ContentBlock;
-    let cutoff = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let window_start = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let cutoff = since.map_or(window_start, |since| since.max(window_start));
     let mut tool_names = std::collections::HashMap::new();
     let mut sample = todo::sync_wait::SyncWaitSample::default();
     let mut previous: Option<chrono::DateTime<chrono::Utc>> = None;
@@ -496,6 +503,49 @@ pub(super) fn recent_sync_wait(
         }
     }
     sample
+}
+
+/// Independent of todo follow-ups: when recent work is dominated by tool
+/// waits, queue a visible system note for the model and restart the window.
+fn maybe_flag_sync_wait(
+    agent: &Agent,
+    session_id: &str,
+    snapshot: &todo::followup::TodoSnapshot,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) -> Result<()> {
+    let now = chrono::Utc::now();
+    let imbalanced = todo::throughput::imbalance_nudge(&snapshot.todos).is_some();
+    let flagged = update_state(session_id, |state| {
+        let sample = recent_sync_wait(agent.messages(), now, state.sync_wait_flagged_at);
+        let note = todo::sync_wait::sync_wait_nudge(&sample, imbalanced);
+        if note.is_some() {
+            state.sync_wait_flagged_at = Some(now);
+        }
+        Ok(note.map(|note| (note, sample)))
+    })?;
+    let Some((note, sample)) = flagged else {
+        return Ok(());
+    };
+    let pct = sample.percent().unwrap_or(0);
+    let _ = event_tx.send(ServerEvent::Notification {
+        from_session: "runtime".into(),
+        from_name: Some("sync wait".into()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("runtime".into()),
+            channel: None,
+            tldr: None,
+        },
+        message: format!(
+            "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
+        ),
+    });
+    agent.queue_soft_interrupt(
+        note,
+        Vec::new(),
+        false,
+        jcode_agent_runtime::SoftInterruptSource::System,
+    );
+    Ok(())
 }
 
 fn snapshot(session_id: &str) -> Result<todo::followup::TodoSnapshot> {
@@ -621,6 +671,7 @@ pub(super) async fn run_reserved_followups(
             }
             return Ok(());
         }
+        maybe_flag_sync_wait(agent, &session_id, &snapshot, &event_tx)?;
         snapshot.running_workers = snapshot
             .todos
             .iter()
@@ -646,7 +697,6 @@ pub(super) async fn run_reserved_followups(
                 })
                 .map(|task| task.task_id),
         );
-        snapshot.sync_wait = Some(recent_sync_wait(agent.messages(), chrono::Utc::now()));
         let current_todo_fp = todo_fingerprint(&session_id);
         let now_secs = now_unix_secs();
         let decision = update_state(&session_id, |state| {
