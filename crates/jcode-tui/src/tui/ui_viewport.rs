@@ -11,8 +11,7 @@ pub(crate) use pinned_band::pinned_todo_band_lines;
 use super::*;
 #[path = "ui_viewport_todo_margins.rs"]
 mod todo_margins;
-pub(crate) use todo_margins::compute_visible_margins;
-pub(crate) use todo_margins::pinned_todo_band_lines_for_payload;
+pub(crate) use todo_margins::{compute_visible_margins, pinned_todo_band_lines_for_payload};
 
 use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
@@ -298,16 +297,14 @@ pub(super) fn draw_messages(
         width: text_render_area.width,
         height: pinned_todo_band_rows,
     }));
-    set_pinned_todo_more_area(pinned_todo_more_line.map(|line| {
-        Rect {
-            x: text_render_area.x,
-            y: render_area
-                .y
-                .saturating_add(prompt_preview_lines)
-                .saturating_add(line as u16),
-            width: text_render_area.width,
-            height: 1,
-        }
+    set_pinned_todo_more_area(pinned_todo_more_line.map(|row| {
+        todo_margins::pinned_todo_more_rect(
+            app,
+            text_render_area,
+            render_area,
+            prompt_preview_lines,
+            row,
+        )
     }));
     // Total synthetic rows reserved at the top of the viewport (previous-prompt
     // preview first, then the todo band, then transcript content).
@@ -1280,6 +1277,7 @@ pub(super) fn draw_messages(
 mod viewport_margins;
 pub(super) use viewport_margins::{INFO_WIDGET_LOOKAHEAD_ROWS, windowed_min};
 
+/// Worker activity and progress live in the pinned todo lanes.
 static PINNED_TODO_SCROLL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PINNED_TODO_MAX_SCROLL: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
