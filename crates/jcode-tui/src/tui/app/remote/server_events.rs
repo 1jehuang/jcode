@@ -449,6 +449,29 @@ fn handle_server_event_inner(
             revised_prompt,
         ),
         ServerEvent::BatchProgress { progress } => {
+            // A `batch` parent swallows its sub-calls' `ToolDone` events, so
+            // a timed-out ask_user otherwise leaves its dead chooser open
+            // locking the input until the turn ends; retire it by request id
+            // (the server already auto-picked the answer).
+            for subcall in progress.subcalls.iter().filter(|subcall| {
+                matches!(
+                    subcall.state,
+                    crate::bus::BatchSubcallState::Succeeded
+                        | crate::bus::BatchSubcallState::Failed
+                )
+            }) {
+                if subcall.tool_call.name == "ask_user" {
+                    // ask_user request ids embed the subcall's full
+                    // ToolContext id (length-prefixed parent + subcall id);
+                    // compose the same id or this lookup never matches.
+                    app.retire_decision_by_request_id(&format!(
+                        "decision-{}:{}:{}",
+                        progress.tool_call_id.len(),
+                        progress.tool_call_id,
+                        subcall.tool_call.id
+                    ));
+                }
+            }
             app.batch_progress = Some(progress);
             false
         }
@@ -855,6 +878,13 @@ fn handle_server_event_inner(
             app.stream_buffer.clear();
             app.streaming_tool_calls.clear();
             app.batch_progress = None;
+            // A cancel/abort ends the turn that asked the question: the
+            // server-side response channel is gone with it, so drop any
+            // blocking chooser instead of leaving a dead card that would
+            // send answers nobody consumes. Queued questions from the same
+            // dead turn go too, and the published `blocked` OSC 9 status
+            // must flip back so stopped panes stop looking blocked.
+            app.clear_decisions_and_unblock();
             app.thought_line_inserted = false;
             app.thinking_prefix_emitted = false;
             app.thinking_buffer.clear();
@@ -1009,6 +1039,11 @@ fn handle_server_event_inner(
                 app.is_processing = false;
                 app.status = ProcessingStatus::Idle;
                 app.stream_message_ended = false;
+                // A finished turn cannot still be waiting on an ask_user
+                // chooser; drop a stale one so the input box frees up. Queued
+                // questions die with the turn as well, and the published
+                // `blocked` OSC 9 status resets so the pane reads working.
+                app.clear_decisions_and_unblock();
                 // Turn completed successfully; drop the saved prompt so a later
                 // unrelated failure cannot restore stale text into the input box.
                 app.last_submitted_input = None;
@@ -1209,6 +1244,11 @@ fn handle_server_event_inner(
             app.is_processing = false;
             app.status = ProcessingStatus::Idle;
             app.stream_message_ended = false;
+            // A fatal turn error ends the turn that asked the question;
+            // its server-side response channel is gone, so drop the chooser.
+            // Queued questions die with the turn, and the published
+            // `blocked` OSC 9 status resets so the pane reads working.
+            app.clear_decisions_and_unblock();
             let recovered_local = recover_local_interleave_to_queue(app, "request error");
             crate::tui::mermaid::clear_streaming_preview_diagram();
             app.thought_line_inserted = false;
@@ -3457,6 +3497,75 @@ fn handle_server_event_inner(
         }
         ServerEvent::PeerUserMessage { content } => {
             app.handle_peer_user_message(&content);
+            true
+        }
+        ServerEvent::DecisionRequest {
+            request_id,
+            question,
+            options,
+            tool_call_id: _,
+        } => {
+            if !app.is_processing {
+                // The turn that raised this question already ended on this
+                // client; decision forwarding lags the turn-end event, and
+                // the reply channel is gone, so showing the chooser would
+                // lock the input on a question whose answer goes nowhere.
+                crate::logging::warn(&format!(
+                    "Ignoring stale DecisionRequest {request_id}: the turn already stopped"
+                ));
+                return true;
+            }
+            let options: Vec<(String, Option<String>)> = options
+                .into_iter()
+                .map(|opt| (opt.label, opt.detail))
+                .collect();
+            if options.is_empty() {
+                crate::logging::warn("DecisionRequest with no options; ignoring");
+                return false;
+            }
+            app.push_display_message(DisplayMessage::system(format!("❓ {}", question)));
+            let new_decision = crate::tui::app::PendingDecision {
+                request_id,
+                question,
+                options,
+                selected: 0,
+                answer_draft: String::new(),
+            };
+            if app.pending_decision.is_some() {
+                // A second ask_user while the chooser is open: queue it
+                // instead of dropping the first reply channel; answered in
+                // order once the visible chooser resolves.
+                app.pending_decision_queue.push_back(new_decision);
+                app.set_status_notice("Another question is queued after the current one");
+                return true;
+            }
+            // The chooser owns the keyboard from here on; close any inline
+            // picker preview so it cannot sit atop the chooser. The draft is
+            // untouched, so editing the input after the answer reopens it.
+            if app
+                .inline_interactive_state
+                .as_ref()
+                .is_some_and(|picker| picker.preview)
+            {
+                app.inline_interactive_state = None;
+            }
+            // Scroll overlays and fullscreen pickers (/help, changelog, model
+            // status, commit log, image preview, session/login/account/usage)
+            // render instead of the chooser, hiding the question while it
+            // swallows Enter; close them all so it is visible and owns keys.
+            app.session_picker_overlay = None;
+            app.login_picker_overlay = None;
+            app.account_picker_overlay = None;
+            app.usage_overlay = None;
+            app.panel_image_preview = None;
+            app.commit_log_overlay = None;
+            app.changelog_scroll = None;
+            app.help_scroll = None;
+            app.model_status_scroll = None;
+            app.pending_decision = Some(new_decision);
+            // Turn blocked on the human: publish `blocked` via OSC 9 for herdr.
+            crate::tui::app::decision_osc9::emit_decision_osc9(true);
+            app.set_status_notice("Decision needed: pick a number, or type your own answer");
             true
         }
         _ => false,

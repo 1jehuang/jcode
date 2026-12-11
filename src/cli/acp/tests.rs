@@ -170,6 +170,8 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
             id: Some(json!(1)),
             method: Some("session/fork".into()),
             params: json!({"sessionId": parent_id}),
+            result: None,
+            error: None,
         })
         .await
         .expect("fork should attach");
@@ -189,6 +191,8 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
                 "sessionId": child_id,
                 "prompt": [{"type": "text", "text": "continue in the fork"}]
             }),
+            result: None,
+            error: None,
         })
         .await
         .expect("prompt should be accepted");

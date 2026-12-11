@@ -279,13 +279,13 @@ fn fork_of_local_session_stays_local() {
 /// `launch_client_executable()` resolves deterministically, independent of
 /// whether the developer machine has a published local build channel and of
 /// other tests mutating JCODE_HOME in parallel. Returns the guards that keep
-/// the environment pinned for the duration of the test. Restore the environment
-/// before releasing the lock (tuple fields drop in declaration order).
-fn pinned_resume_test_home() -> (
-    EnvVarGuard,
-    tempfile::TempDir,
-    std::sync::MutexGuard<'static, ()>,
-) {
+/// the environment pinned for the duration of the test.
+///
+/// Field order matters: tuple fields drop in field order, so the env guard
+/// must be field 0. If the lock were field 0 it would release before
+/// JCODE_HOME was restored, and whichever test acquired the lock next would
+/// run mid-restore with a foreign or missing home.
+fn pinned_resume_test_home() -> (EnvVarGuard, tempfile::TempDir, crate::storage::TestEnvGuard) {
     let env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let current = temp.path().join("builds").join("current");
