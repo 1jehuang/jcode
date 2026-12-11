@@ -816,6 +816,17 @@ impl Provider for OpenRouterProvider {
                 };
                 let raw_model_id = self.resolve_display_name_to_id(&model);
                 let raw_model_key = Self::normalized_model_key(&raw_model_id);
+                let route_detail = if raw_model_id != model {
+                    // Runtime routes carry raw IDs; keep the display name only
+                    // as a detail marker so the picker can still show it.
+                    if route_detail.trim().is_empty() {
+                        format!("display: {model}")
+                    } else {
+                        format!("{route_detail}; display: {model}")
+                    }
+                } else {
+                    route_detail
+                };
                 let route_detail =
                     if let Some(max_tokens) = self.max_output_tokens_for_key(&raw_model_key) {
                         if route_detail.trim().is_empty() {
@@ -827,7 +838,7 @@ impl Provider for OpenRouterProvider {
                         route_detail
                     };
                 jcode_provider_core::ModelRoute {
-                    model,
+                    model: raw_model_id,
                     provider: provider_label.clone(),
                     api_method: api_method.clone(),
                     available: true,
