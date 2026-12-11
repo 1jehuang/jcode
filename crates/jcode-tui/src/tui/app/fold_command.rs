@@ -87,4 +87,38 @@ mod tests {
         assert!(parse_fold_command("/folding").is_none());
         assert!(parse_fold_command("hello").is_none());
     }
+
+    #[test]
+    fn handler_round_trip_toggles_and_reports_status() {
+        // Config persistence goes through the shared env overlay; hold the
+        // test-env lock so parallel config-writers cannot adopt each other's
+        // JCODE_HOME.
+        let _env = crate::storage::lock_test_env();
+        let mut app = crate::tui::app::tests::create_test_app();
+        assert!(super::handle_fold_input(&mut app, "/fold on"));
+        assert!(crate::config::config().features.output_folding);
+        assert!(super::handle_fold_input(&mut app, "/fold off"));
+        assert!(!crate::config::config().features.output_folding);
+        assert!(super::handle_fold_input(&mut app, "/fold status"));
+        assert!(super::handle_fold_input(&mut app, "/fold bogus"));
+        assert!(!super::handle_fold_input(&mut app, "/not-fold"));
+        assert!(!super::handle_fold_input(&mut app, "plain text"));
+    }
+
+    #[test]
+    fn persist_failure_reports_error_not_panic() {
+        // A config.toml that is actually a directory makes save() fail; the
+        // handler must surface the error instead of panicking.
+        let _env = crate::storage::lock_test_env();
+        let mut app = crate::tui::app::tests::create_test_app();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("config.toml")).unwrap();
+        jcode_env::set_var("JCODE_HOME", tmp.path());
+        crate::config::invalidate_config_cache();
+        let handled = super::handle_fold_input(&mut app, "/fold on");
+        assert!(handled);
+        let _ = std::fs::remove_dir_all(tmp.path().join("config.toml"));
+        jcode_env::remove_var("JCODE_HOME");
+        crate::config::invalidate_config_cache();
+    }
 }
