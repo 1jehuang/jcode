@@ -68,7 +68,10 @@ const COST_COLOR: ratatui::style::Color = WARN;
 /// Separates model and provider inside the shared route cell.
 const ROUTE_SEP: char = '\u{1f}';
 
-struct Columns([usize; 15]);
+struct Columns([usize; 16]);
+
+/// Display order: the runtime kind sits right after session status.
+const ORDER: [usize; 16] = [0, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 impl Columns {
     fn new(width: usize) -> Self {
@@ -85,17 +88,24 @@ impl Columns {
         let exec = if width >= 150 { 16 } else { 0 };
         let hardware = if width >= 210 { 13 } else { 0 };
         let tokens = if width >= 110 { 11 } else { 13 };
+        let runtime = if width >= 200 { 10 } else { 0 };
         let fixed = [
-            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware,
+            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
         ];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
         // Make room for an error preview without crowding out accounting on small terminals.
+        // The runtime column borrows from the error preview, not the prompt.
+        let free = free + runtime + usize::from(runtime > 0);
         let error = if width >= 110 {
-            (free / 3).clamp(11, 46)
+            (free / 3)
+                .clamp(11, 46)
+                .saturating_sub(runtime + usize::from(runtime > 0))
+                .max(11)
         } else {
             0
         };
+        let free = free - runtime - usize::from(runtime > 0);
         let free = free.saturating_sub(error + usize::from(error > 0));
         let route = if width >= 110 && free >= 23 {
             (free * 2 / 3).max(14)
@@ -119,6 +129,7 @@ impl Columns {
             exec,
             hardware,
             error,
+            runtime,
         ])
     }
 
@@ -133,7 +144,7 @@ impl Columns {
             .saturating_sub(os + status + quota + sub + hardware + gaps)
             .min(45);
         Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0,
+            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0,
         ])
     }
     fn environments(width: usize) -> Self {
@@ -141,8 +152,13 @@ impl Columns {
         let versions = if width >= 82 { 20 } else { 0 };
         let dir = if width >= 105 { (width / 6).min(30) } else { 0 };
         let os = 7;
-        let gaps = 2 + usize::from(status > 0) + usize::from(versions > 0) + usize::from(dir > 0);
-        let free = width.saturating_sub(status + versions + dir + os + gaps);
+        let runtime = if width >= 82 { 10 } else { 0 };
+        let gaps = 2
+            + usize::from(status > 0)
+            + usize::from(versions > 0)
+            + usize::from(dir > 0)
+            + usize::from(runtime > 0);
+        let free = width.saturating_sub(status + versions + dir + os + runtime + gaps);
         let email = (free / 2).min(36);
         Self([
             status,
@@ -160,12 +176,13 @@ impl Columns {
             free - email,
             0,
             0,
+            runtime,
         ])
     }
     fn row(
         &self,
         age: &str,
-        cells: [&str; 15],
+        cells: [&str; 16],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -176,7 +193,8 @@ impl Columns {
     ) -> Line<'static> {
         let mut spans = Vec::new();
         let show_age = self.0[1] >= 19;
-        for (i, (&size, value)) in self.0.iter().zip(cells).enumerate() {
+        for i in ORDER {
+            let (size, value) = (self.0[i], cells[i]);
             if size == 0 {
                 continue;
             }
@@ -288,6 +306,8 @@ impl Columns {
                                 _ => ACCENT,
                             },
                             14 => BAD,
+                            15 if value == "local" => GOOD,
+                            15 => ACCENT,
                             _ => INK,
                         }
                     };
@@ -394,7 +414,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         Columns::new(120).row(
             "-",
             [
-                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "",
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "",
             ],
             120,
             false,
@@ -683,6 +703,7 @@ pub(super) fn render_session_rows(
             "EXEC ENV",
             "EC2 EST $/H",
             "LAST ERROR",
+            "RUNTIME",
         ],
         width,
         true,
@@ -827,6 +848,20 @@ pub(super) fn render_session_rows(
             (name, None) => name.unwrap_or("-").to_owned(),
             (None, Some(_)) => "-".to_owned(),
         };
+        // A connected execution worker means tools run on the user's own device;
+        // otherwise completed turns ran entirely on the serverless runtime host.
+        let has_worker = env_name.is_some()
+            || snap
+                .active_workers
+                .iter()
+                .any(|w| w.tenant_id == tenant && w.session_id == session);
+        let runtime_kind = if has_worker {
+            "local"
+        } else if usage.is_some_and(|u| u.model.is_some() || u.tokens.is_some()) {
+            "serverless"
+        } else {
+            "-"
+        };
         let error_cell = usage
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
@@ -851,6 +886,7 @@ pub(super) fn render_session_rows(
                 &env_label,
                 &hardware,
                 error_cell.as_deref().unwrap_or("-"),
+                runtime_kind,
             ],
             width,
             false,
