@@ -1,0 +1,10 @@
+{
+  "changelog_sha256": "b8539d328f3da268b4bcae2e48ba01b1b98236f3a91a2278cbb3a346e07ee89e",
+  "messages": [
+    "# jcode v1.6.1: Steadier serverless sessions and ACP fixes\n\n### Highlights\n- Messages you send mid-turn in a serverless session reach the agent right away instead of waiting for the turn to end\n- jcode falls back to the local runtime when the serverless gateway is unreachable\n- Long serverless turns no longer fail partway with an authorization error\n\n### Visual & UI\n- The queued prompt preview sits on its own row above the input\n- The header shows a location glyph for where the session runs instead of a status dot\n- The replay overscroll line shows the serverless machine, session cost, and reasoning effort\n- Serverless startup shows one steady phase and a single connected line",
+    "### Improvements\n- Gemini keeps a stable tool prefix so prompt caching works better with deferred tools\n- Onboarding explains that the serverless runtime is free to use\n\n### Fixes\n- Serverless sessions keep running on the same machine when the worker detaches mid-turn\n- ACP clients reattach sessions after the shared daemon restarts and get account failover on every connection\n- ACP sessions report subagent status, the effective reasoning effort, and tool-produced images natively\n- ACP notices show as plain text without repeating the title\n- Swarm explains why it is unavailable in hosted serverless sessions\n- OpenAI never defaults to internal-only models such as codex-auto-review\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.6.1>"
+  ],
+  "attachments": [
+    "v1.6.1-before-after.png"
+  ]
+}

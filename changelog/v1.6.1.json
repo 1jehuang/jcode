@@ -1,0 +1,28 @@
+{
+  "version": "1.6.1",
+  "date": "2026-12-11",
+  "title": "Steadier serverless sessions and ACP fixes",
+  "highlights": [
+    "Messages you send mid-turn in a serverless session reach the agent right away instead of waiting for the turn to end",
+    "jcode falls back to the local runtime when the serverless gateway is unreachable",
+    "Long serverless turns no longer fail partway with an authorization error"
+  ],
+  "visual_ui": [
+    "The queued prompt preview sits on its own row above the input",
+    "The header shows a location glyph for where the session runs instead of a status dot",
+    "The replay overscroll line shows the serverless machine, session cost, and reasoning effort",
+    "Serverless startup shows one steady phase and a single connected line"
+  ],
+  "improvements": [
+    "Gemini keeps a stable tool prefix so prompt caching works better with deferred tools",
+    "Onboarding explains that the serverless runtime is free to use"
+  ],
+  "fixes": [
+    "Serverless sessions keep running on the same machine when the worker detaches mid-turn",
+    "ACP clients reattach sessions after the shared daemon restarts and get account failover on every connection",
+    "ACP sessions report subagent status, the effective reasoning effort, and tool-produced images natively",
+    "ACP notices show as plain text without repeating the title",
+    "Swarm explains why it is unavailable in hosted serverless sessions",
+    "OpenAI never defaults to internal-only models such as codex-auto-review"
+  ]
+}
