@@ -2402,15 +2402,15 @@ pub(super) async fn handle_client(
                 }.await;
                 match result {
                     Ok((mut data, message)) if !data.is_null() => {
-                        // Only the server loop implementation can supply a
-                        // launch item. Never dispatch arbitrary response data
-                        // from an unrelated runtime command as a model prompt.
+                        // Only server loops may supply a launch prompt from response data.
                         let next_prompt = if super::runtime_ssh_loops::handles(&command) {
                             data.as_object_mut().and_then(|object| object.remove("next_prompt"))
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) {
+                            crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
