@@ -4,7 +4,7 @@
 
 import net from "node:net";
 import { EventEmitter } from "node:events";
-import { NdjsonDecoder, encodeFrame } from "./framing.js";
+import { NdjsonDecoder, NdjsonDecodeError, encodeFrame } from "./framing.js";
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
@@ -139,6 +139,13 @@ function connectError(socketPath: string, cause: NodeJS.ErrnoException): Harness
   const error = new HarnessError("connect_failed", hint);
   error.cause = cause;
   return error;
+}
+
+/** Name the JSON kind in a protocol error without echoing a whole payload. */
+function describeJsonValue(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return `a ${typeof value}`;
 }
 
 export interface ConnectOptions {
@@ -346,14 +353,37 @@ export class JcodeClient extends EventEmitter {
   }
 
   private ingest(chunk: Buffer | string): void {
+    if (this.closed) return;
     let frames: unknown[];
     try {
       frames = this.decoder.push(chunk);
     } catch (error) {
-      this.emitSafe("error", error);
+      // A malformed line desynchronizes the stream, so no later reply can be
+      // correlated. Frames decoded before the bad line in this chunk are still
+      // valid; deliver them first, then fail the connection. This runs from
+      // the socket data callback, where an escaping exception would be fatal
+      // to the host process.
+      if (error instanceof NdjsonDecodeError) this.dispatchFrames(error.frames);
+      this.failProtocol(error);
       return;
     }
+    this.dispatchFrames(frames);
+  }
+
+  private dispatchFrames(frames: unknown[]): void {
     for (const raw of frames) {
+      if (this.closed) return;
+      // JSON.parse accepts null, arrays, and primitives even though none can
+      // be a server frame. Reading `reply_to` off null used to throw from the
+      // data callback, which Node treats as a fatal, uncatchable exception.
+      // Match the Rust reader: a value that cannot be deserialized as a frame
+      // is a protocol error, not an event.
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        this.failProtocol(
+          new Error(`expected a JSON object frame, got ${describeJsonValue(raw)}`),
+        );
+        return;
+      }
       const frame = raw as ServerFrame;
       const replyTo = frame.reply_to;
       if (typeof replyTo === "number" && this.pending.has(replyTo)) {
@@ -382,8 +412,30 @@ export class JcodeClient extends EventEmitter {
       // with no listener as a fatal throw, so an unsolicited harness error
       // frame would crash the host process instead of being reported. Protocol
       // errors are delivered on "harness_error"; the plain "error" channel is
-      // reserved for transport faults and is emitted defensively.
+      // reserved for transport and framing faults and is emitted defensively.
       this.emitSafe(frame.ev === "error" ? "harness_error" : frame.ev, frame);
+    }
+  }
+
+  /**
+   * Fail the connection after a protocol violation.
+   *
+   * Reject every pending request instead of leaving it to time out, emit the
+   * protocol error defensively, and close the transport. A framing error means
+   * the stream is no longer synchronized: continuing could resolve a request
+   * with a frame that belongs to another one.
+   */
+  private failProtocol(cause: unknown): void {
+    if (this.closed) return;
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    const error = new HarnessError("protocol_error", detail);
+    error.cause = cause;
+    this.emitSafe("error", error);
+    this.handleClose(error);
+    try {
+      this.transport.close();
+    } catch {
+      // The client has already failed; a close error changes nothing.
     }
   }
 
@@ -394,6 +446,9 @@ export class JcodeClient extends EventEmitter {
   }
 
   private handleClose(error?: Error): void {
+    // A socket can report both "error" and "close"; failProtocol also shuts the
+    // client down directly. Only the first report owns the close event.
+    if (this.closed) return;
     this.closed = true;
     this.toolCallbacks.close();
     this.closeError = error ?? new Error("harness connection closed");
@@ -1074,7 +1129,10 @@ export class JcodeClient extends EventEmitter {
    * Async iterator over stream events, optionally filtered to one session.
    *
    * Buffers frames that arrive between `next()` calls, so a consumer that
-   * awaits slow work in the loop body does not silently drop deltas.
+   * awaits slow work in the loop body does not silently drop deltas. If the
+   * connection fails, already-buffered frames are yielded first and `next()`
+   * then rejects with the connection error. An intentional `close()` ends the
+   * iterator normally.
    */
   /**
    * Typed as the known event union so `switch (event.ev)` narrows each case.
@@ -1086,20 +1144,38 @@ export class JcodeClient extends EventEmitter {
   events(sessionId?: string): AsyncIterableIterator<ApiEvent> {
     const queue: ApiEvent[] = [];
     let resolveNext: ((result: IteratorResult<ApiEvent>) => void) | undefined;
+    let rejectNext: ((error: Error) => void) | undefined;
     let done = false;
+    let failure: Error | undefined;
 
     const onEvent = (frame: ServerFrame) => {
       if (sessionId && "session_id" in frame && frame.session_id !== sessionId) return;
       if (resolveNext) {
         const resolve = resolveNext;
         resolveNext = undefined;
+        rejectNext = undefined;
         resolve({ value: frame as ApiEvent, done: false });
       } else {
         queue.push(frame as ApiEvent);
       }
     };
-    const onClose = () => {
-      void stop();
+    const onClose = (error?: Error) => {
+      done = true;
+      this.off("event", onEvent);
+      this.off("close", onClose);
+      failure = error;
+      if (resolveNext) {
+        const resolve = resolveNext;
+        const reject = rejectNext!;
+        resolveNext = undefined;
+        rejectNext = undefined;
+        if (failure) reject(failure);
+        else resolve({ value: undefined as never, done: true });
+      } else if (!failure) {
+        // An intentional close ends the stream. A failure keeps queued frames
+        // so the consumer can drain what arrived before the connection died.
+        queue.length = 0;
+      }
     };
 
     const stop = (): Promise<IteratorResult<ApiEvent>> => {
@@ -1110,6 +1186,7 @@ export class JcodeClient extends EventEmitter {
       if (resolveNext) {
         const resolve = resolveNext;
         resolveNext = undefined;
+        rejectNext = undefined;
         resolve({ value: undefined as never, done: true });
       }
       return Promise.resolve({ value: undefined as never, done: true });
@@ -1126,9 +1203,11 @@ export class JcodeClient extends EventEmitter {
         if (queue.length > 0) {
           return Promise.resolve({ value: queue.shift()!, done: false });
         }
+        if (failure) return Promise.reject(failure);
         if (done) return stop();
-        return new Promise<IteratorResult<ApiEvent>>((resolve) => {
+        return new Promise<IteratorResult<ApiEvent>>((resolve, reject) => {
           resolveNext = resolve;
+          rejectNext = reject;
         });
       },
       return: stop,
@@ -1273,6 +1352,12 @@ export class JcodeClient extends EventEmitter {
         const pump = (async () => {
           try {
             for await (const event of stream) enqueue(event);
+          } catch (error) {
+            // A failed child must fail the aggregate iterator; otherwise its
+            // rejection would be unhandled and the stream would end silently.
+            if (!stopped) {
+              void finish(error instanceof Error ? error : new Error(String(error)));
+            }
           } finally {
             if (children.get(sessionId) === childState) children.delete(sessionId);
             await childState.client.close();
