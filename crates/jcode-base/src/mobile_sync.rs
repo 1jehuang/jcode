@@ -394,7 +394,11 @@ pub fn save_state(state: &MobileSyncState) -> Result<()> {
     } else {
         next.sessions.clear();
     }
-    storage::write_json_secret(&state_path()?, &next)
+    storage::write_json_secret(&state_path()?, &next)?;
+    if next.enabled {
+        PERSISTED.notify_one();
+    }
+    Ok(())
 }
 
 /// Allow or refuse messages from the phone to sessions running here.
