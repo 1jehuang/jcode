@@ -82,6 +82,8 @@ async fn catalog_request_headers_follow_provider_auth_rules() {
 
 #[tokio::test]
 async fn named_provider_constructor_wires_profile_headers_to_requests_and_catalog() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     let profile: jcode_base::config::NamedProviderConfig = toml::from_str(
         r#"
         base_url = "https://gateway.example/v1"
