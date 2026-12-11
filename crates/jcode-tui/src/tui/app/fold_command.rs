@@ -94,6 +94,14 @@ mod tests {
         // test-env lock so parallel config-writers cannot adopt each other's
         // JCODE_HOME.
         let _env = crate::storage::lock_test_env();
+        // Persisted config must not leak: point JCODE_HOME at a fresh temp
+        // dir and restore both vars afterwards, even if a parent exported
+        // JCODE_HOME or JCODE_OUTPUT_FOLDING into this test process.
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_folding = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
+        let home = tempfile::tempdir().unwrap();
+        jcode_env::set_var("JCODE_HOME", home.path());
+        crate::config::invalidate_config_cache();
         let mut app = crate::tui::app::tests::create_test_app();
         assert!(super::handle_fold_input(&mut app, "/fold on"));
         assert!(crate::config::config().features.output_folding);
@@ -103,6 +111,15 @@ mod tests {
         assert!(super::handle_fold_input(&mut app, "/fold bogus"));
         assert!(!super::handle_fold_input(&mut app, "/not-fold"));
         assert!(!super::handle_fold_input(&mut app, "plain text"));
+        match prev_home {
+            Some(v) => jcode_env::set_var("JCODE_HOME", v),
+            None => jcode_env::remove_var("JCODE_HOME"),
+        }
+        match prev_folding {
+            Some(v) => jcode_env::set_var("JCODE_OUTPUT_FOLDING", v),
+            None => jcode_env::remove_var("JCODE_OUTPUT_FOLDING"),
+        }
+        crate::config::invalidate_config_cache();
     }
 
     #[test]
@@ -110,15 +127,23 @@ mod tests {
         // A config.toml that is actually a directory makes save() fail; the
         // handler must surface the error instead of panicking.
         let _env = crate::storage::lock_test_env();
-        let mut app = crate::tui::app::tests::create_test_app();
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("config.toml")).unwrap();
-        jcode_env::set_var("JCODE_HOME", tmp.path());
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_folding = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
+        let home = tempfile::tempdir().unwrap();
+        jcode_env::set_var("JCODE_HOME", home.path());
         crate::config::invalidate_config_cache();
+        let mut app = crate::tui::app::tests::create_test_app();
         let handled = super::handle_fold_input(&mut app, "/fold on");
         assert!(handled);
-        let _ = std::fs::remove_dir_all(tmp.path().join("config.toml"));
-        jcode_env::remove_var("JCODE_HOME");
+        let _ = std::fs::remove_dir_all(home.path().join("config.toml"));
+        match prev_home {
+            Some(v) => jcode_env::set_var("JCODE_HOME", v),
+            None => jcode_env::remove_var("JCODE_HOME"),
+        }
+        match prev_folding {
+            Some(v) => jcode_env::set_var("JCODE_OUTPUT_FOLDING", v),
+            None => jcode_env::remove_var("JCODE_OUTPUT_FOLDING"),
+        }
         crate::config::invalidate_config_cache();
     }
 }

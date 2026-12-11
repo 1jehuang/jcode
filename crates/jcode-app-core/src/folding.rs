@@ -727,14 +727,18 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn fold_with_ledger_returns_original_on_write_failure() {
+        // Root ignores directory write bits, so the setup below cannot block.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         // A read-only ledger dir makes store_original fail; fold must pass the
         // original through untouched.
         let dir = tmp_ledger("write-fail");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::create_dir(&dir).unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -743,7 +747,6 @@ mod tests {
         let folded = fold_with_ledger(&dir, "bash", &text, false);
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -787,27 +790,31 @@ mod tests {
         std::fs::remove_file(&not_a_dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn prune_skips_entries_it_cannot_remove() {
         // remove_file can fail (e.g. read-only ledger dir); prune must skip
-        // the failed entry without panicking or miscounting.
+        // the failed entry without panicking or miscounting. Root ignores
+        // write bits, so the locking setup below cannot block there.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let dir = tmp_ledger("prune-locked");
         let text = rep_line(120);
         let _ref = store_original(&dir, &text).unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
         prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
         assert!(dir.join(&_ref).exists(), "unremovable entry must survive");
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn prune_skips_broken_symlinks_and_entries_without_mtime() {
         let dir = tmp_ledger("prune-symlink");
@@ -830,6 +837,7 @@ mod tests {
     #[test]
     fn fold_tool_output_without_usable_home_returns_original() {
         let _env = crate::storage::lock_test_env();
+        let previous = crate::env::var_os("JCODE_HOME");
         // Point JCODE_HOME at a path whose parent is a regular file, so
         // create_dir_all fails and ledger_dir() is None: fail-closed pass-through.
         let parent =
@@ -841,7 +849,11 @@ mod tests {
         assert!(!folded.folded);
         assert_eq!(folded.text, text);
         std::fs::remove_file(&parent).unwrap();
-        crate::env::remove_var("JCODE_HOME");
+        // Restore the inherited value instead of unconditionally removing it.
+        match previous {
+            Some(v) => crate::env::set_var("JCODE_HOME", v),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
     }
 
     #[test]
@@ -887,6 +899,9 @@ mod tests {
         }
         impl HomeGuard {
             fn new(path: &std::path::Path) -> Self {
+                // Capture the inherited value BEFORE the first assignment so
+                // the test restores the caller's environment instead of
+                // masking it.
                 let previous = crate::env::var_os("JCODE_HOME");
                 crate::env::set_var("JCODE_HOME", path);
                 Self { previous }

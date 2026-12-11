@@ -131,10 +131,22 @@ fn measure(sample: &Sample) -> FoldedOutput {
 
 #[test]
 fn fold_ratio_simulation_reports_compression() {
-    // Seed the overlay once so the first measure() exercises the guard's
-    // restore-previous branch; measure() cleans up after itself.
     let _env = crate::storage::lock_test_env();
+    // measure() seeds the overlay once so the first call exercises the
+    // guard's restore-previous branch; the guard restores the inherited
+    // JCODE_HOME on drop instead of masking it.
+    let _home = crate::env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", std::env::temp_dir());
+    struct HomeRestore(Option<std::ffi::OsString>);
+    impl Drop for HomeRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => crate::env::set_var("JCODE_HOME", v),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _restore = HomeRestore(_home);
     println!("\n=== tool-output folding compression simulation ===");
     println!(
         "{:<32} {:>10} {:>10} {:>9} {:>7}",
@@ -153,7 +165,6 @@ fn fold_ratio_simulation_reports_compression() {
             if folded.folded { "yes" } else { "no" }
         );
     }
-    crate::env::remove_var("JCODE_HOME");
 }
 
 #[test]
