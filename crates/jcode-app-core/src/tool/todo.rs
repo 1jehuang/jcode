@@ -611,7 +611,12 @@ fn flatten_phases(input: &mut Value) -> Result<()> {
     }
     let phases = phases
         .as_array()
-        .ok_or_else(|| anyhow::anyhow!("phases must be an array"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "phases must be an array, e.g. {}",
+                r#"{"phases":[{"phase":1,"lanes":[{"lane":"main","items":[{"id":"task-1","content":"Investigate","status":"pending","priority":"high"}]}]}]}"#
+            )
+        })?;
     let mut phase_ids = std::collections::HashSet::new();
     let mut item_ids = std::collections::HashSet::new();
     let mut todos = Vec::new();
