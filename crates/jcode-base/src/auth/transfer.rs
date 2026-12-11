@@ -18,6 +18,10 @@
 //! `exp` claim. This is an offline expiry check, not authentication validation.
 //! Opaque tokens without an explicit expiry remain supported.
 
+#[path = "transfer_cloud_state.rs"]
+mod cloud_state;
+use cloud_state::{cloud_expiry, identity_hints_match, identity_hints_present};
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::Read;
@@ -921,54 +925,6 @@ pub fn import_cloud_local(
     import_cloud_at(&home, provider, expected_label, bytes)
 }
 
-fn identity_hints_match(
-    provider: TransferProvider,
-    old: &serde_json::Value,
-    new: &serde_json::Value,
-) -> bool {
-    let fields: &[&str] = match provider {
-        TransferProvider::OpenAi => &["account_id", "email"],
-        TransferProvider::Claude => &["email"],
-    };
-    let present = |value: &serde_json::Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
-    // A hint missing on either side is not evidence of a different account:
-    // older refreshes dropped `email` when the grant omitted id_token. Any hint
-    // present on both sides must still match exactly, and at least one hint
-    // must be shared so an identity-less entry cannot absorb another account.
-    let mut shared = false;
-    for key in fields {
-        let (a, b) = (&old[*key], &new[*key]);
-        if present(a) && present(b) {
-            if a != b {
-                return false;
-            }
-            shared = true;
-        }
-    }
-    shared || fields.iter().all(|key| old[*key] == new[*key])
-}
-
-fn identity_hints_present(provider: TransferProvider, account: &serde_json::Value) -> bool {
-    let fields: &[&str] = match provider {
-        TransferProvider::OpenAi => &["account_id", "email"],
-        TransferProvider::Claude => &["email"],
-    };
-    fields
-        .iter()
-        .any(|key| account[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
-}
-
-fn cloud_expiry(provider: TransferProvider, account: &serde_json::Value) -> Option<i64> {
-    match provider {
-        TransferProvider::Claude => account["expires"].as_i64(),
-        TransferProvider::OpenAi => account["expires_at"].as_i64().or_else(|| {
-            account["access_token"]
-                .as_str()
-                .and_then(super::codex::expires_at_from_access_token)
-        }),
-    }
-}
-
 fn import_cloud_inner(
     home: &Path,
     provider: TransferProvider,
@@ -1019,11 +975,21 @@ fn import_cloud_inner(
             .or_insert_with(|| serde_json::json!([]))
             .as_array_mut()
             .ok_or(TransferError::InvalidStore)?;
+        let mut lineage_change = None;
         if let Some(existing) = entries
             .iter_mut()
             .find(|entry| entry["label"].as_str() == Some(label))
         {
             let old = cloud_account(provider, existing)?;
+            if provider == TransferProvider::Claude {
+                lineage_change = Some((
+                    old.clone(),
+                    envelope.credential["refresh"]
+                        .as_str()
+                        .ok_or(TransferError::InvalidPayload)?
+                        .to_owned(),
+                ));
+            }
             // Explicit handoff: a destination copy with no identity hints at all
             // (older stores) is stale data for this label, not a different account.
             let old_identityless = !identity_hints_present(provider, &old);
@@ -1087,6 +1053,10 @@ fn import_cloud_inner(
             if store[accounts].as_array().is_some_and(|a| a.len() == 1) {
                 store[active] = serde_json::Value::String(label.to_owned());
             }
+        }
+        if let Some((old, new)) = lineage_change {
+            super::claude::transfer_lineage(home, &mut store, &old, &new, baseline.is_some())
+                .map_err(|_| TransferError::InvalidStore)?;
         }
         let output = serde_json::to_vec(&store).map_err(|_| TransferError::InvalidStore)?;
         if output.len() > MAX_STORE_BYTES {
