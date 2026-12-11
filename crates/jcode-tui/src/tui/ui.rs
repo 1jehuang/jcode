@@ -3193,10 +3193,20 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         pinned_overview_band
     } else {
         // Packed: only reserve when the messages chunk can host the panel.
+        // Placement runs `pinned_overview_width` against the packed messages
+        // area, which needs `WidgetKind::Overview.min_height()` (8), not the
+        // generic `MIN_WIDGET_HEIGHT` floor (5): a 5-7 row conversation
+        // reserves the band yet fails placement, so the space would narrow
+        // rows around a panel that is never drawn. `content_height` below
+        // already depends on this decision, so the band-independent packed
+        // estimate (`packed_content_height`, floored by the cloud cards) is
+        // the height the reserved frame's messages area is guaranteed at
+        // least; when the band re-wraps rows taller, the real area is only
+        // larger, so reserve and render stay in agreement.
+        let packed_messages_height = packed_content_height.max(cloud_card_height);
         match pinned_overview_band {
             Some(band)
-                if packed_content_height.max(cloud_card_height)
-                    >= super::info_widget_layout::MIN_WIDGET_HEIGHT =>
+                if packed_messages_height >= info_widget::WidgetKind::Overview.min_height() =>
             {
                 Some(band)
             }
