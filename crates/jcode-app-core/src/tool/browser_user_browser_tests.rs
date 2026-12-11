@@ -64,6 +64,7 @@ struct Fixture {
     temp: tempfile::TempDir,
     previous_home: Option<std::ffi::OsString>,
     previous_session: Option<std::ffi::OsString>,
+    previous_handoff: Option<std::ffi::OsString>,
 }
 
 impl Fixture {
@@ -72,6 +73,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let previous_home = jcode_env::var_os("JCODE_HOME");
         let previous_session = jcode_env::var_os("BROWSER_SESSION");
+        let previous_handoff = jcode_env::var_os("JCODE_BROWSER_HANDOFF");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::env::remove_var("BROWSER_SESSION");
         let bin = temp.path().join("browser/browser");
@@ -83,6 +85,7 @@ impl Fixture {
             temp,
             previous_home,
             previous_session,
+            previous_handoff,
         }
     }
 
@@ -125,6 +128,10 @@ impl Drop for Fixture {
             Some(value) => crate::env::set_var("JCODE_HOME", value),
             None => crate::env::remove_var("JCODE_HOME"),
         }
+        match &self.previous_handoff {
+            Some(value) => crate::env::set_var("JCODE_BROWSER_HANDOFF", value),
+            None => crate::env::remove_var("JCODE_BROWSER_HANDOFF"),
+        }
         match &self.previous_session {
             Some(value) => crate::env::set_var("BROWSER_SESSION", value),
             None => crate::env::remove_var("BROWSER_SESSION"),
@@ -132,6 +139,7 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn closed_agent_window_restarts_the_session_and_retries_once() {
     let fixture = Fixture::new();
@@ -152,6 +160,7 @@ async fn closed_agent_window_restarts_the_session_and_retries_once() {
     assert_eq!(fixture.lines("starts").len(), 2);
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn explicit_tab_targets_are_not_retried_on_a_new_session() {
     let fixture = Fixture::new();
@@ -169,6 +178,7 @@ async fn explicit_tab_targets_are_not_retried_on_a_new_session() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn list_tabs_shows_every_window_without_opening_an_agent_window() {
     let fixture = Fixture::new();
@@ -249,4 +259,48 @@ fn bridge_errors_are_explained() {
         explain_bridge_error("click", "Element not found: #x"),
         "Element not found: #x"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_direct_calls_keep_explicit_tab_scope_and_ignore_inherited_sessions() {
+    let fixture = Fixture::new();
+    crate::env::set_var("BROWSER_SESSION", "foreign-daemon");
+    let ctx = fixture.context("macos-direct");
+    let result = firefox_run_bridge_command(
+        "click",
+        json!({"tabId":41,"selector":"#target"}),
+        Some("chrome"),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["direct"], true);
+    let calls = fixture.lines("calls");
+    assert_eq!(calls[0]["params"]["tabId"], 41);
+    assert!(calls[0]["session"].is_null());
+    let listing = firefox_run_bridge_command("listTabs", json!({}), Some("chrome"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(listing["direct"], true);
+    assert!(listing.get("agentWindowId").is_none());
+    assert!(
+        fixture.lines("starts").is_empty(),
+        "direct page scope must not start a managed window"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_fresh_handoff_passes_creation_scope_and_still_requires_readiness() {
+    let fixture = Fixture::new();
+    crate::env::set_var("JCODE_BROWSER_HANDOFF", "1");
+    let error = BrowserTool::new().execute(json!({"action":"handoff","goal":"fixture-only","browser":"chrome","url":"https://fixture.invalid/","new_tab":true,"tab_id":123,"window_id":44,"frame_id":99}), fixture.context("fresh-macos")).await.unwrap_err();
+    assert!(error.to_string().contains("not ready"), "{error}");
+    assert!(!error.to_string().contains("Refusing unscoped"));
+    assert!(
+        fixture.lines("calls").is_empty(),
+        "readiness refusal must precede page dispatch"
+    );
+    assert!(fixture.lines("starts").is_empty());
 }

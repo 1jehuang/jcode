@@ -29,3 +29,8 @@ pub use macos::*;
 pub mod macos_frameworks;
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(unix)]
+mod cargo_gate;
+#[cfg(unix)]
+pub use cargo_gate::prevent_inherited_cargo_gate;

@@ -10,6 +10,17 @@ const GITHUB_API_LATEST: &str =
 const NATIVE_HOST_NAME: &str = "firefox_agent_bridge";
 const EXTENSION_ID_LISTED: &str = "browser-agent-bridge@1jehuang.github.io";
 const EXTENSION_ID_LOCAL: &str = "firefox-agent-bridge@local";
+// Published bridge v0.10.1 checks Chrome before recognizing Opera's OPR token.
+// Only this known detector (or our exact repaired form) may be rewritten.
+const LEGACY_CHROMIUM_BROWSER_DETECTOR: &str = r#"function detectBrowserName() {
+  if (IS_GECKO) return "firefox";
+  const ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+  if (/Edg\//.test(ua)) return "edge";
+  if (navigator.brave) return "brave";
+  if (/Chrome\//.test(ua)) return "chrome";
+  if (/Safari\//.test(ua)) return "safari";
+  return "unknown";
+}"#;
 /// Stable ID of the unpacked Chromium extension (derived from the public key
 /// embedded in its manifest by the bridge's build-extensions.py).
 pub const CHROMIUM_EXTENSION_ID: &str = "ijifgeepmnbalajhfjnpbnobfobflfkk";
@@ -155,7 +166,7 @@ pub fn resolve_target_browser(requested: Option<&str>) -> Result<BrowserDetectio
         Some(name) => {
             let kind = BrowserKind::parse(name).with_context(|| {
                 format!(
-                    "Unknown browser '{}'. Supported: auto, firefox, chrome, chromium, edge, brave, safari.",
+                    "Unknown browser '{}'. Supported: auto, firefox, chrome, chromium, edge, brave, opera, safari.",
                     name
                 )
             })?;
@@ -193,15 +204,14 @@ pub use browser_update::{
 ///
 /// Every browser running the extension spawns its own host, and since bridge
 /// v0.10.1 each host takes its own port (#1720). The CLI picks the host by
-/// `FAB_BROWSER`. A user-set `FAB_BROWSER` (e.g. `helium` for a fork jcode does
-/// not know) is left alone.
+/// `FAB_BROWSER`. Explicit targets always override an inherited value on the
+/// child command only, so concurrent sessions cannot change each other's target.
+/// Untargeted invocations retain the user's environment.
 pub fn apply_bridge_browser_env<C: BridgeEnv>(command: &mut C, browser: Option<&str>) {
-    if jcode_env::var_os("FAB_BROWSER").is_some() {
-        return;
-    }
-    if let Some(browser) = browser.filter(|b| !b.is_empty() && *b != "auto") {
-        command.set_env("FAB_BROWSER", browser);
-    }
+    let endpoint = browser
+        .and_then(BrowserKind::parse)
+        .and_then(attested_native_host_endpoint);
+    apply_bridge_browser_env_with_endpoint(command, browser, endpoint.as_ref());
 }
 
 /// Both process builders jcode spawns the bridge CLI with.
@@ -268,6 +278,13 @@ pub async fn ensure_browser_setup() -> Result<String> {
 }
 
 pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String> {
+    if target.kind == BrowserKind::Safari {
+        let result = crate::browser_safari::setup().await?;
+        if result["ready"].as_bool() == Some(true) {
+            save_browser_preference(BrowserKind::Safari);
+        }
+        return Ok(serde_json::to_string_pretty(&result)?);
+    }
     let kind = target.kind;
     let name = kind.display_name();
     let mut log = String::new();
@@ -282,8 +299,15 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
         && target.source != browser_detect::DetectionSource::EnvOverride
     {
         log.push_str(
-            "Override with `jcode browser setup <firefox|chrome|edge|brave|chromium|safari>` or JCODE_BROWSER.\n",
+            "Override with `jcode browser setup <firefox|chrome|edge|brave|opera|chromium|safari>` or JCODE_BROWSER.\n",
         );
+    }
+
+    if kind.family() == BrowserFamily::Chromium
+        && extension_package_present(kind)
+        && repair_chromium_browser_identity(&chromium_extension_dir())?
+    {
+        log.push_str("Repaired Chromium bridge browser detection for Opera. Reload Browser Agent Bridge in each browser using this unpacked extension, then re-check status.\n");
     }
 
     match update_bridge_if_newer(kind, true).await {
@@ -299,14 +323,15 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
 
     let initial_status = inspect_browser_status_for(&target).await?;
     if initial_status.ready {
-        if connected_matches(&initial_status, kind) {
-            mark_setup_complete_for(kind).ok();
-            log.push_str("Browser bridge is already set up and responding.\n");
-            log.push_str("No setup action was needed.\n");
-            return Ok(log);
-        }
+        install_native_host_manifest_for(kind)?;
+        mark_setup_complete_for(kind).ok();
+        log.push_str("Browser bridge is already set up and responding.\n");
+        log.push_str("No setup action was needed.\n");
+        return Ok(log);
+    }
+    if initial_status.responding && !connected_matches(&initial_status, kind) {
         log.push_str(&format!(
-            "The bridge is currently answered by {}, not {}. Continuing setup for {} (only one browser can own the bridge at a time; close the other browser to switch).\n",
+            "The bridge replied as {}, not {}. It will not be used for this target. Continuing setup for {}.\n",
             initial_status.connected_browser.as_deref().unwrap_or("another browser"),
             name,
             name
@@ -336,7 +361,9 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
         None => initial_status,
     };
 
-    let outdated = initial_status.responding && !initial_status.compatible;
+    let outdated = initial_status.responding
+        && connected_matches(&initial_status, kind)
+        && !initial_status.compatible;
     if outdated {
         log.push_str(&format!(
             "Browser bridge is connected, but the live {} extension is out of date for this jcode build. Attempting repair steps...\n",
@@ -514,15 +541,12 @@ fn extension_package_present(kind: BrowserKind) -> bool {
     }
 }
 
-/// Whether a bridge ping came from the requested browser family. Chromium
-/// browsers are interchangeable here because they share one extension build.
+/// Whether a bridge ping identifies the exact requested browser.
 fn ping_matches(info: &serde_json::Value, kind: BrowserKind) -> bool {
     match info.get("browser").and_then(|b| b.as_str()) {
-        // Older extensions do not report a browser and are Firefox-only.
-        None => kind.family() == BrowserFamily::Gecko,
-        Some(reported) => {
-            BrowserKind::parse(reported).is_some_and(|r| r == kind || r.family() == kind.family())
-        }
+        // An identity-less reply cannot prove which browser owns the host.
+        None => false,
+        Some(reported) => BrowserKind::parse(reported).is_some_and(|r| r == kind),
     }
 }
 
@@ -530,16 +554,14 @@ fn connected_matches(status: &BrowserStatus, kind: BrowserKind) -> bool {
     status_answered_by(status, kind)
 }
 
-/// Whether the bridge that answered belongs to `kind` (or its family).
+/// Whether the bridge that answered belongs to `kind`.
 /// Each browser runs its own host, and the CLI falls back to another
 /// browser's host when `kind` has none, so a responding bridge alone does
 /// not mean `kind` is ready (#1743).
 pub fn status_answered_by(status: &BrowserStatus, kind: BrowserKind) -> bool {
     match status.connected_browser.as_deref() {
-        None => kind.family() == BrowserFamily::Gecko,
-        Some(reported) => {
-            BrowserKind::parse(reported).is_some_and(|r| r == kind || r.family() == kind.family())
-        }
+        None => false,
+        Some(reported) => BrowserKind::parse(reported).is_some_and(|r| r == kind),
     }
 }
 
@@ -655,7 +677,7 @@ async fn download_bridge_release(
                 .bytes()
                 .await
                 .context("Failed to download Chromium extension")?;
-            replace_dir_with_zip(&chromium_extension_dir(), &bytes)?;
+            replace_dir_with_zip(&chromium_extension_dir(), &bytes, true)?;
         }
         BrowserFamily::Safari => {
             let url = safari_url
@@ -668,7 +690,7 @@ async fn download_bridge_release(
                 .bytes()
                 .await
                 .context("Failed to download Safari extension")?;
-            replace_dir_with_zip(&safari_extension_dir(), &bytes)?;
+            replace_dir_with_zip(&safari_extension_dir(), &bytes, false)?;
         }
         BrowserFamily::Gecko => {}
     }
@@ -727,7 +749,7 @@ fn write_file_atomically(path: &PathBuf, bytes: &[u8], _executable: bool) -> Res
 /// Extract `bytes` (a zip archive) into `dir`, replacing its previous
 /// contents. The directory path stays stable so a browser that loaded the
 /// unpacked extension from it picks up the update on reload.
-fn replace_dir_with_zip(dir: &std::path::Path, bytes: &[u8]) -> Result<()> {
+fn replace_dir_with_zip(dir: &std::path::Path, bytes: &[u8], chromium: bool) -> Result<()> {
     let parent = dir.parent().context("extension dir has no parent")?;
     std::fs::create_dir_all(parent)?;
     let staging = parent.join(format!(
@@ -739,11 +761,60 @@ fn replace_dir_with_zip(dir: &std::path::Path, bytes: &[u8]) -> Result<()> {
         std::fs::remove_dir_all(&staging)?;
     }
     extract_zip(bytes, &staging)?;
+    if chromium {
+        repair_chromium_browser_identity(&staging)?;
+    }
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
     std::fs::rename(&staging, dir)?;
     Ok(())
+}
+
+fn opera_aware_chromium_browser_detector() -> String {
+    LEGACY_CHROMIUM_BROWSER_DETECTOR.replace(
+        "  if (/Chrome\\//.test(ua)) return \"chrome\";",
+        "  if (/OPR\\//.test(ua)) return \"opera\";\n  if (/Chrome\\//.test(ua)) return \"chrome\";",
+    )
+}
+
+fn patch_chromium_browser_identity_source(source: &str) -> Result<Option<String>> {
+    anyhow::ensure!(
+        source.matches("function detectBrowserName() {").count() == 1,
+        "Chromium bridge has an unknown or ambiguous browser identity detector; refusing to overwrite it. Install a supported Browser Agent Bridge release."
+    );
+    let repaired = opera_aware_chromium_browser_detector();
+    if source.contains(&repaired) {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        source.contains(LEGACY_CHROMIUM_BROWSER_DETECTOR),
+        "Chromium bridge browser identity detector does not match the supported v0.10.1 source; refusing an incompatible Opera compatibility patch."
+    );
+    Ok(Some(source.replacen(
+        LEGACY_CHROMIUM_BROWSER_DETECTOR,
+        &repaired,
+        1,
+    )))
+}
+
+fn repair_chromium_browser_identity(dir: &std::path::Path) -> Result<bool> {
+    let path = dir.join("background.js");
+    let source = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "Cannot inspect Chromium bridge browser identity at {}",
+            path.display()
+        )
+    })?;
+    match patch_chromium_browser_identity_source(&source)
+        .with_context(|| format!("Cannot safely repair Chromium bridge at {}", path.display()))?
+    {
+        Some(repaired) => {
+            write_file_atomically(&path, repaired.as_bytes(), false)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 /// Minimal zip reader (stored and deflate entries) using the central
@@ -866,6 +937,7 @@ fn get_host_asset_name() -> String {
 #[path = "browser_native_host.rs"]
 mod native_host;
 use native_host::*;
+pub use native_host::{apply_bridge_browser_env_async, native_host_identity_evidence};
 /// Whether the Safari relay host is running. The relay binds its extension
 /// port before the agent port, and other browsers' hosts never take the relay
 /// port, so this stays accurate when another browser's host owns 8766 (#1720).
@@ -896,157 +968,58 @@ pub fn ensure_relay_host_running() -> Result<bool> {
     Ok(true)
 }
 
-/// How long to wait for the browser CLI before declaring the bridge dead.
-///
-/// The CLI round-trips to the Firefox extension over `ws://127.0.0.1:8766`. If
-/// the extension is missing, disabled, or Firefox is closed, nothing ever
-/// answers and an unbounded `.output().await` hangs `browser status` and
-/// `browser setup` for minutes. See #602.
-const BRIDGE_PING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Run the browser CLI with a hard timeout, killing the child if it overruns.
-///
-/// `Ok(None)` means the call timed out, which callers treat as "not
-/// responding" so they fail fast instead of hanging.
-async fn run_browser_cli_capped(
-    bin: &std::path::Path,
-    args: &[&str],
-    timeout: std::time::Duration,
-    kind: Option<BrowserKind>,
-) -> Result<Option<std::process::Output>> {
-    let mut cmd = jcode_env::tokio_command(bin);
-    cmd.args(args).kill_on_drop(true);
-    apply_bridge_browser_env(&mut cmd, kind.map(bridge_browser_name));
-
-    match tokio::time::timeout(timeout, cmd.output()).await {
-        Ok(output) => Ok(Some(output?)),
-        Err(_) => {
-            crate::logging::warn(&format!(
-                "browser CLI '{}' timed out after {}s; treating the bridge as not responding",
-                args.first().copied().unwrap_or("(no action)"),
-                timeout.as_secs()
-            ));
-            Ok(None)
-        }
-    }
-}
-
-async fn check_browser_ping(kind: BrowserKind) -> Result<bool> {
-    Ok(bridge_ping_info(kind).await?.is_some())
-}
-
-/// Ping the bridge and return the extension's reply (which names the browser
-/// and transport on bridge v0.10+), or `None` if nothing answered.
-async fn bridge_ping_info(kind: BrowserKind) -> Result<Option<serde_json::Value>> {
-    let bin = browser_binary_path();
-    if !bin.exists() {
-        return Ok(None);
-    }
-
-    match run_browser_cli_capped(&bin, &["ping"], BRIDGE_PING_TIMEOUT, Some(kind)).await? {
-        Some(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if !stdout.contains("pong") {
-                return Ok(None);
-            }
-            Ok(Some(
-                serde_json::from_str(stdout.trim())
-                    .unwrap_or_else(|_| serde_json::json!({"pong": true})),
-            ))
-        }
-        _ => Ok(None),
-    }
-}
-
-async fn probe_bridge_action_support(
-    action: &str,
-    params_json: &str,
-    kind: BrowserKind,
-) -> Result<bool> {
-    let bin = browser_binary_path();
-    if !bin.exists() {
-        return Ok(false);
-    }
-
-    let Some(output) = run_browser_cli_capped(
-        &bin,
-        &[action, params_json],
-        BRIDGE_PING_TIMEOUT,
-        Some(kind),
-    )
-    .await?
-    else {
-        // A dead bridge cannot tell us whether the action exists; report it as
-        // unsupported rather than hanging the caller (#602).
-        return Ok(false);
-    };
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = if stderr.trim().is_empty() {
-        stdout.trim().to_string()
-    } else if stdout.trim().is_empty() {
-        stderr.trim().to_string()
-    } else {
-        format!("{}\n{}", stderr.trim(), stdout.trim())
-    };
-
-    Ok(!combined.contains(&format!("Unknown action: {}", action)))
-}
-
-/// Oldest extension release that implements every required action.
-const MIN_PROBE_FREE_EXTENSION: (u64, u64, u64) = (0, 10, 0);
-
-/// Whether the ping came from an extension new enough to support every
-/// required action. Extensions report `extensionVersion` since 0.10, so for
-/// them the per-action probes are skipped. Those probes ran inside the user's
-/// focused tab before every browser action and could each wait out the 10s
-/// bridge timeout on a page whose content script was still loading.
-fn ping_reports_current_extension(info: &serde_json::Value) -> bool {
-    info.get("extensionVersion")
-        .and_then(|v| v.as_str())
-        .and_then(browser_update::parse_version)
-        .is_some_and(|v| v >= MIN_PROBE_FREE_EXTENSION)
-}
-
-async fn probe_bridge_missing_actions(kind: BrowserKind) -> Result<Vec<String>> {
-    let mut missing = Vec::new();
-    for (action, params_json) in REQUIRED_BRIDGE_ACTION_PROBES {
-        if !probe_bridge_action_support(action, params_json, kind).await? {
-            missing.push((*action).to_string());
-        }
-    }
-    Ok(missing)
-}
-
 pub async fn inspect_browser_status() -> Result<BrowserStatus> {
     inspect_browser_status_for(&detect_target_browser()).await
 }
 
 pub async fn inspect_browser_status_for(target: &BrowserDetection) -> Result<BrowserStatus> {
+    if target.kind == BrowserKind::Safari {
+        let result = crate::browser_safari::status().await?;
+        let ready = result["ready"].as_bool() == Some(true);
+        return Ok(BrowserStatus {
+            backend: "safari_applescript",
+            browser: "safari",
+            detected_via: target.source.describe(),
+            connected_browser: ready.then(|| "safari".to_string()),
+            setup_complete: ready,
+            binary_installed: BrowserKind::Safari.is_installed(),
+            responding: ready,
+            compatible: ready,
+            missing_actions: Vec::new(),
+            ready,
+        });
+    }
     let binary_installed = browser_binary_path().exists();
     let setup_complete = is_setup_complete();
+    let endpoint = discover_native_endpoint(target.kind).await;
     let ping = if binary_installed {
-        bridge_ping_info(target.kind).await.unwrap_or(None)
+        bridge_ping_info_at_endpoint(target.kind, endpoint.as_ref())
+            .await
+            .unwrap_or(None)
     } else {
         None
     };
-    let responding = ping.is_some();
     let connected_browser = ping.as_ref().map(|info| {
         info.get("browser")
             .and_then(|b| b.as_str())
-            .unwrap_or("firefox")
+            .unwrap_or("unknown")
             .to_string()
     });
-    let missing_actions =
-        if responding && !ping.as_ref().is_some_and(ping_reports_current_extension) {
-            probe_bridge_missing_actions(target.kind)
+    let identity_matches = ping
+        .as_ref()
+        .is_some_and(|info| ping_matches(info, target.kind));
+    let capabilities =
+        if identity_matches && !ping.as_ref().is_some_and(ping_reports_current_extension) {
+            probe_bridge_missing_actions(target.kind, endpoint.as_ref())
                 .await
-                .unwrap_or_default()
+                .unwrap_or(None)
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
-    let compatible = responding && missing_actions.is_empty();
+    let responding = ping.is_some() && capabilities.is_some();
+    let capability_available = capabilities.is_some();
+    let missing_actions = capabilities.unwrap_or_default();
+    let compatible = identity_matches && capability_available && missing_actions.is_empty();
     let ready = responding && compatible;
 
     Ok(BrowserStatus {
@@ -1071,7 +1044,7 @@ pub async fn ensure_browser_ready_noninteractive_for(
     target: &BrowserDetection,
 ) -> Result<BrowserStatus> {
     let mut status = inspect_browser_status_for(target).await?;
-    if status.ready && !status.setup_complete {
+    if target.kind != BrowserKind::Safari && status.ready && !status.setup_complete {
         mark_setup_complete().ok();
         status.setup_complete = is_setup_complete();
     }
@@ -1529,10 +1502,14 @@ pub async fn run_setup_command_for(requested: Option<&str>) -> Result<()> {
     let target = resolve_target_browser(requested)?;
     println!("Browser Automation Setup");
     println!("========================\n");
-    println!("Backend: Browser Agent Bridge\n");
+    if target.kind == BrowserKind::Safari {
+        println!("Backend: safari_applescript\n");
+    } else {
+        println!("Backend: Browser Agent Bridge\n");
+    }
 
     let log = ensure_browser_setup_for(target).await?;
-    print!("{}", log);
+    println!("{}", log.trim_end());
     Ok(())
 }
 
