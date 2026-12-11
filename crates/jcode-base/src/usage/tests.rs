@@ -498,6 +498,68 @@ fn test_openai_snapshot_treats_hard_limit_flag_as_exhausted() {
 }
 
 #[test]
+fn test_openai_usage_percent_alone_never_blocks_a_request() {
+    for ratio in [0.989, 0.99, 0.999, 1.0] {
+        let usage = OpenAIUsageData {
+            five_hour: Some(OpenAIUsageWindow {
+                name: "5-hour window".into(),
+                usage_ratio: ratio,
+                resets_at: None,
+            }),
+            seven_day: Some(OpenAIUsageWindow {
+                name: "7-day window".into(),
+                usage_ratio: ratio,
+                resets_at: None,
+            }),
+            fetched_at: Some(Instant::now()),
+            ..Default::default()
+        };
+
+        assert!(
+            !usage.exhausted(),
+            "rounded {ratio:.1}% usage without an authoritative stop must not block"
+        );
+        let snapshot = openai_snapshot_from_usage("work".into(), None, &usage);
+        assert!(
+            !snapshot.exhausted,
+            "the account snapshot must preserve provider admission authority at {ratio:.1}%"
+        );
+    }
+}
+
+#[test]
+fn test_openai_usage_exhaustion_uses_explicit_provider_allowance_when_present() {
+    let saturated = OpenAIUsageWindow {
+        name: "7-day window".into(),
+        usage_ratio: 1.0,
+        resets_at: None,
+    };
+    let allowed = OpenAIUsageData {
+        seven_day: Some(saturated.clone()),
+        openai_reset_credits: Some(OpenAiResetCredits {
+            available_count: 0,
+            available_expirations: Vec::new(),
+            account_label: Some("work".into()),
+            ordinary_usage_allowed: Some(true),
+        }),
+        ..Default::default()
+    };
+    assert!(!allowed.exhausted(), "explicit provider allowance wins over a rounded 100%");
+
+    let denied = OpenAIUsageData {
+        seven_day: Some(saturated),
+        openai_reset_credits: Some(OpenAiResetCredits {
+            available_count: 0,
+            available_expirations: Vec::new(),
+            account_label: Some("work".into()),
+            ordinary_usage_allowed: Some(false),
+        }),
+        ..Default::default()
+    };
+    assert!(denied.exhausted(), "explicit provider denial is authoritative");
+}
+
+#[test]
 fn test_parse_openai_hard_limit_reached_detects_rate_limit_denials() {
     let json = serde_json::json!({
         "plan_type": "free",

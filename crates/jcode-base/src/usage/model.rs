@@ -262,20 +262,21 @@ impl OpenAIUsageData {
         }
     }
 
+    /// Whether the provider has authoritatively said ordinary requests are blocked.
+    ///
+    /// Usage percentages are rounded display values, not admission decisions. Even
+    /// a reported 100% can still allow a request, so local quota estimates must
+    /// never prevent the provider from evaluating it.
     pub fn exhausted(&self) -> bool {
-        if self.hard_limit_reached {
-            return true;
+        if let Some(allowed) = self
+            .openai_reset_credits
+            .as_ref()
+            .and_then(|credits| credits.ordinary_usage_allowed)
+        {
+            return !allowed;
         }
 
-        if !self.has_limits() {
-            return false;
-        }
-
-        let mut windows = [self.five_hour.as_ref(), self.seven_day.as_ref()]
-            .into_iter()
-            .flatten()
-            .peekable();
-        windows.peek().is_some() && windows.all(|window| window.usage_ratio >= 0.99)
+        self.hard_limit_reached
     }
 
     pub fn diagnostic_fields(&self) -> String {
