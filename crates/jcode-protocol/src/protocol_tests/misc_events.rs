@@ -780,6 +780,7 @@ fn test_message_request_skill_arguments_roundtrip_and_legacy_default() -> Result
 
     let json = serde_json::to_string(&Request::Message {
         id: 2,
+        jarvis_voice: false,
         content: "x".to_string(),
         images: vec![],
         system_reminder: None,
