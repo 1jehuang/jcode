@@ -126,15 +126,6 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
          )",
         [],
     )?;
-    let marker_pending = transaction
-        .query_row(
-            "SELECT pending FROM session_index_migration_state
-             WHERE key = 'is_debug_backfill'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap_or(0)
-        != 0;
     for (column, declaration) in [
         ("saved", "INTEGER NOT NULL DEFAULT 0"),
         ("save_label", "TEXT"),
@@ -158,6 +149,21 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
             }
         }
     }
+    // Read the marker AFTER the ALTER loop: a first upgrade that adds the
+    // column in this run inserts the pending row above, so this same open
+    // collects the ids and backfills; a previously interrupted run reads
+    // its own pending row the same way. The connection is cached by
+    // with_connection, so deferring to the next open would leave old debug
+    // sessions visible in the list until another process opened the db.
+    let marker_pending = transaction
+        .query_row(
+            "SELECT pending FROM session_index_migration_state
+             WHERE key = 'is_debug_backfill'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
     if backfill_debug_ids.is_none() && marker_pending {
         // A previous run added the column but did not finish the flag
         // writes: re-collect the ids and retry. The reads and UPDATEs are
