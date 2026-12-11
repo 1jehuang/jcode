@@ -730,7 +730,7 @@ fn run_auto_poke_followup_prioritizes_incomplete_todos() {
             assert_eq!(count, 1);
             assert_eq!(
                 message,
-                "You have 1 incomplete todo. Continue working, or update the todo tool."
+                "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 1 incomplete todo. Keep working on them.\n</system-reminder>"
             );
         }
         _ => panic!("expected incomplete-todo follow-up"),
