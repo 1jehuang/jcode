@@ -3005,9 +3005,16 @@ fn handle_server_event_inner(
                 // its own event in the conversation timeline.
                 let is_user = role == "user";
                 let title = (role == "system").then(|| "Context notification".to_string());
+                let shown = if role == "system" {
+                    crate::todo::auto_poke_display_summary(&content)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| content.clone())
+                } else {
+                    content.clone()
+                };
                 app.push_display_message(DisplayMessage {
                     role,
-                    content: content.clone(),
+                    content: shown,
                     tool_calls: vec![],
                     duration_secs: None,
                     title,

@@ -16,6 +16,7 @@ Hesitate for destructive or non-reversible actions. Examples: Completing a payme
 ## Coding
 
 Commit as you go.
+Use the todo tool very frequently.
 You can't interact with interactive commands. Use non-interactive instead.
 
 ## Dont
