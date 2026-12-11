@@ -16,8 +16,12 @@ fn swarm_status(members: Vec<Value>) -> ServerEvent {
 }
 
 fn subagent_mapper() -> EventMapper {
-    EventMapper::new("root".into(), AcpProfile::Standard)
-        .with_client_capabilities(AcpClientCapabilities { subagents: true })
+    EventMapper::new("root".into(), AcpProfile::Standard).with_client_capabilities(
+        AcpClientCapabilities {
+            subagents: true,
+            ..AcpClientCapabilities::default()
+        },
+    )
 }
 
 #[test]

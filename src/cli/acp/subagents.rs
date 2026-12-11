@@ -11,6 +11,9 @@ pub(super) struct AcpClientCapabilities {
     /// `clientCapabilities.subagents: {}`. ACP v1 agents MUST NOT send
     /// `subagent_update` unless the client advertised it.
     pub(super) subagents: bool,
+    /// `clientCapabilities.session.notices: {}`. Without it, notifications
+    /// fall back to plain agent message chunks.
+    pub(super) notices: bool,
 }
 
 impl AcpClientCapabilities {
@@ -18,6 +21,11 @@ impl AcpClientCapabilities {
         let capabilities = params.get("clientCapabilities");
         Self {
             subagents: capability_enabled(capabilities.and_then(|caps| caps.get("subagents"))),
+            notices: capability_enabled(
+                capabilities
+                    .and_then(|caps| caps.get("session"))
+                    .and_then(|session| session.get("notices")),
+            ),
         }
     }
 }
@@ -32,6 +40,8 @@ fn capability_enabled(value: Option<&Value>) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct SessionActivity {
     subagents: HashMap<String, AnnouncedSubagent>,
+    /// Last daemon notification mapped, to drop identical repeats.
+    pub(super) last_notification: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

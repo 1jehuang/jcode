@@ -137,6 +137,17 @@ impl EventMapper {
                 payload,
                 ..
             } if session_id == self.session_id => plan_update(&payload).into_iter().collect(),
+            ServerEvent::Notification {
+                from_session,
+                from_name,
+                notification_type,
+                message,
+            } => self.map_notification(
+                &from_session,
+                from_name.as_deref(),
+                &notification_type,
+                &message,
+            ),
             _ => Vec::new(),
         }
     }

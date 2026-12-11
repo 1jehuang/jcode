@@ -1913,6 +1913,7 @@ struct EventMapper {
 mod event_mapper;
 mod idle_drain;
 use idle_drain::*;
+mod notices;
 mod subagents;
 use subagents::*;
 
@@ -2133,3 +2134,6 @@ mod tests;
 
 #[cfg(test)]
 mod subagent_tests;
+
+#[cfg(test)]
+mod notice_tests;
