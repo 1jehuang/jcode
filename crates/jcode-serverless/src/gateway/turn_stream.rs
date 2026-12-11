@@ -88,11 +88,7 @@ impl Emitter {
                 return false;
             }
             self.seq = p.seq;
-            let delta = p
-                .text
-                .get(self.sent_text..)
-                .unwrap_or_default()
-                .to_string();
+            let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
             self.sent_text = p.text.len().max(self.sent_text);
             (delta, (p.input_tokens, p.output_tokens))
         };
