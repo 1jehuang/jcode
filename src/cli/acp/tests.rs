@@ -1144,4 +1144,44 @@ mod reconnect {
         let response = timed(harness.next_output()).await;
         assert_eq!(response["result"]["stopReason"], "end_turn");
     }
+
+    /// The daemon keeps `supports_server_failover` per connection, so a
+    /// session reattached after a daemon restart must advertise it again or a
+    /// rate-limited account stops falling back to the pool (#2009).
+    #[tokio::test]
+    async fn reattached_session_keeps_server_account_failover() {
+        let mut harness = Harness::new();
+        let (session, first) = harness.session().await;
+        drop(first);
+
+        let daemon = async {
+            let mut conn = FakeConn::accept(&harness.listener).await;
+            let Request::Subscribe {
+                id,
+                supports_server_failover,
+                target_session_id,
+                ..
+            } = conn.read().await
+            else {
+                panic!("expected a reattach subscription");
+            };
+            assert_eq!(target_session_id.as_deref(), Some(SESSION));
+            conn.write(json!({
+                "type": "history", "id": id, "session_id": SESSION,
+                "messages": [], "provider_model": "reattached-model",
+            }))
+            .await;
+            conn.write(json!({"type": "done", "id": id})).await;
+            conn.complete_prompt().await;
+            supports_server_failover
+        };
+        let (result, supports_server_failover) =
+            timed(async { tokio::join!(harness.prompt(&session), daemon) }).await;
+        result.expect("prompt after a daemon restart should reattach and succeed");
+        assert!(
+            supports_server_failover,
+            "reattached ACP sessions must keep delegating account failover to the daemon"
+        );
+        harness.expect_reattach_update().await;
+    }
 }
