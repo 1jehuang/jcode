@@ -589,13 +589,21 @@ pub(super) fn cached_anthropic_usage(cache_key: &str) -> Option<UsageData> {
 /// attempting any network operation with an expired credential.
 pub(super) fn cached_or_shared_anthropic_usage(cache_key: &str) -> Option<UsageData> {
     let cached = cached_anthropic_usage(cache_key);
-    if let Some(error) = cached.as_ref().and_then(|data| data.last_error.as_deref()) {
-        // Another process may have observed fresh model-response quotas or
-        // repaired the login while this daemon still holds an old failure.
-        if let Some(data) = super::disk_cache::fresh(cache_key) {
-            store_anthropic_usage(cache_key.to_string(), data.clone());
-            return Some(data);
+    if let Some(shared) = super::disk_cache::fresh(cache_key) {
+        // Model-response telemetry can advance in another process while our
+        // own success is still within its polling TTL. Disk timestamps have
+        // millisecond resolution; prefer the shared record on a tie.
+        let newest = |data: &UsageData| data.fetched_at.max(data.last_success_at);
+        if let Some(local) = &cached
+            && let (Some(local_at), Some(shared_at)) = (newest(local), newest(&shared))
+            && local_at.saturating_duration_since(shared_at) > std::time::Duration::from_millis(1)
+        {
+            return cached;
         }
+        store_anthropic_usage(cache_key.to_string(), shared.clone());
+        return Some(shared);
+    }
+    if let Some(error) = cached.as_ref().and_then(|data| data.last_error.as_deref()) {
         // Only a removed auth failure signifies a relogin. A missing file
         // must not cancel the RAM copy of a provider's throttle deadline.
         if super::anthropic_response::is_auth_failure(error) {
@@ -604,13 +612,8 @@ pub(super) fn cached_or_shared_anthropic_usage(cache_key: &str) -> Option<UsageD
             }
             return None;
         }
-        return cached;
     }
-    cached.or_else(|| {
-        let data = super::disk_cache::fresh(cache_key)?;
-        store_anthropic_usage(cache_key.to_string(), data.clone());
-        Some(data)
-    })
+    cached
 }
 
 pub(super) fn store_anthropic_usage(cache_key: String, data: UsageData) {
@@ -697,10 +700,10 @@ pub(super) fn provider_report_from_usage_data(
     display_name: String,
     data: &UsageData,
 ) -> ProviderUsage {
-    if let Some(error) = &data.last_error {
+    if let Some(error) = data.display_error() {
         return ProviderUsage {
             provider_name: display_name,
-            error: Some(error.clone()),
+            error: Some(error.into()),
             ..Default::default()
         };
     }
@@ -809,10 +812,10 @@ pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageDa
         seven_day_opus: seven_day_opus.map(|limit| usage_percent_to_ratio(limit.usage_percent)),
         model_scoped,
         extra_usage_enabled: extra_usage_enabled.unwrap_or(false),
-        fetched_at: Some(Instant::now()),
-        // Reports do not carry the original probe timestamp or retry deadline.
-        // Only a successful report with actual limits proves last-good quota.
-        last_success_at: (report.error.is_none() && !report.limits.is_empty()).then(Instant::now),
+        // A formatted /usage report has no observation time. Converting it
+        // back into an active snapshot must not restart its freshness period.
+        fetched_at: None,
+        last_success_at: None,
         refresh_after: None,
         last_error: report.error.clone(),
     }
@@ -930,6 +933,7 @@ pub(super) fn anthropic_snapshot_from_usage(
     email: Option<String>,
     usage: &UsageData,
 ) -> AccountUsageSnapshot {
+    let error = usage.display_error();
     // Error timestamps alone are not evidence of known quota: failed first
     // probes contain default zeroes. Only a real last-good sample with a
     // still-open, explicitly dated window is safe to show as stale.
@@ -940,7 +944,7 @@ pub(super) fn anthropic_snapshot_from_usage(
         let future_reset = reset
             .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
             .is_some_and(|reset| reset > chrono::Utc::now());
-        if usage.last_error.is_none() {
+        if error.is_none() {
             // A success can remain cached across a reset while polling backs
             // off. Never route or display the rolled-over window as current.
             return (reset.is_none() || future_reset).then_some(value);
@@ -981,7 +985,7 @@ pub(super) fn anthropic_snapshot_from_usage(
             .collect(),
         label,
         email,
-        exhausted: usage.last_error.is_none()
+        exhausted: error.is_none()
             && [five_hour_ratio, seven_day_ratio]
                 .into_iter()
                 .flatten()
@@ -993,7 +997,8 @@ pub(super) fn anthropic_snapshot_from_usage(
         resets_at: five_hour_ratio
             .and(usage.five_hour_resets_at.clone())
             .or_else(|| seven_day_ratio.and(usage.seven_day_resets_at.clone())),
-        error: super::usage_error_with_retry(usage.last_error.clone(), usage.refresh_after),
+        error: super::usage_error_with_retry(usage.last_error.clone(), usage.refresh_after)
+            .or_else(|| error.map(str::to_owned)),
     }
 }
 
@@ -1004,6 +1009,7 @@ mod stale_account_snapshot_tests {
     #[test]
     fn account_snapshot_preserves_all_model_and_future_provider_windows() {
         let data = UsageData {
+            fetched_at: Some(Instant::now()),
             model_scoped: vec![
                 super::super::ModelScopedUsageWindow {
                     model_name: "Fable".into(),
@@ -1083,6 +1089,25 @@ mod stale_account_snapshot_tests {
         assert_eq!(snapshot.seven_day_ratio, Some(0.42));
         assert_eq!(snapshot.error.as_deref(), Some("HTTP 429"));
         assert!(!snapshot.exhausted);
+    }
+
+    #[test]
+    fn polling_backoff_does_not_make_old_anthropic_percentages_live() {
+        let mut data = last_good();
+        data.last_error = None;
+        data.refresh_after = Some(Instant::now() + std::time::Duration::from_secs(1800));
+        data.last_success_at = Some(Instant::now() - super::super::ANTHROPIC_CACHE_DURATION);
+        assert!(!data.is_stale(), "do not bypass the polling deadline");
+        let snapshot = anthropic_snapshot_from_usage("old".into(), None, &data);
+        assert_eq!(snapshot.five_hour_ratio, Some(1.0));
+        assert!(snapshot.error.unwrap().contains("stale"));
+        assert!(!snapshot.exhausted);
+        let report = provider_report_from_usage_data("Anthropic".into(), &data);
+        assert!(report.limits.is_empty());
+        assert!(report.error.unwrap().contains("stale"));
+        data.last_success_at = Some(Instant::now());
+        assert!(data.display_error().is_none());
+        assert!(UsageData::default().display_error().is_some());
     }
 
     #[test]
