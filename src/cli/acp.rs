@@ -1906,6 +1906,8 @@ struct EventMapper {
     activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Last content sent per tool call, so later images keep its text.
+    tool_contents: HashMap<String, Vec<Value>>,
 }
 
 mod event_mapper;
