@@ -910,6 +910,10 @@ pub async fn start_agent_gateway(
                 .context
                 .as_ref()
                 .and_then(|context| context.route.as_ref())
+                // Older clients (<=1.5.0) could default to internal Codex
+                // catalog models such as `codex-auto-review`. Serve those
+                // turns with the account's normal default model instead.
+                .filter(|route| !is_internal_codex_model(&route.model))
             {
                 let selection = jcode_provider_core::RouteSelection::from_model_route(
                     &jcode_provider_core::ModelRoute {
@@ -1040,3 +1044,15 @@ pub async fn start_agent_gateway(
 #[cfg(test)]
 #[path = "serverless_runtime_tests.rs"]
 mod tests;
+
+/// Internal Codex catalog entries that are not general agent models.
+fn is_internal_codex_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.starts_with("codex-auto-review")
+}
+
+#[test]
+fn internal_codex_models_are_not_served_as_routes() {
+    assert!(is_internal_codex_model("codex-auto-review"));
+    assert!(!is_internal_codex_model("gpt-6.2-astra"));
+}

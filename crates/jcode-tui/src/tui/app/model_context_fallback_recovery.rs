@@ -40,18 +40,11 @@ impl App {
                 || failover_decision.should_mark_provider_unavailable()
                 || crate::provider::parse_failover_prompt_message(error).is_some(),
         };
-        // Antigravity reports its official ACP transport as "acp", but its
-        // account pool identity is shared with the "https" routes on the same
-        // login. Without this, a quota-exhausted Antigravity source treated its
-        // own sibling models as a different account and failed over to them.
-        let source_identity = if current_api_method == "acp"
-            && jcode_provider_core::parse_provider_hint(&current_provider)
-                == Some(jcode_provider_core::ActiveProvider::Antigravity)
-        {
-            Self::fallback_pool_identity("https")
-        } else {
-            Self::fallback_pool_identity(&current_api_method)
-        };
+        // Antigravity reports its official ACP transport as "acp"; the
+        // provider-aware identity keeps it on the `antigravity` pool member so
+        // a quota-exhausted source never treats its own sibling models as a
+        // different account and fails over to them.
+        let source_identity = Self::fallback_pool_identity(&current_api_method, &current_provider);
         if !self.is_remote
             && failover_decision.should_mark_provider_unavailable()
             && let Some((key, _)) = source_identity.as_ref()
@@ -140,7 +133,8 @@ impl App {
                     ..eligibility
                 }
                 .allowed()
-                    && Self::fallback_pool_identity(&route.api_method) != source_identity
+                    && Self::fallback_pool_identity(&route.api_method, &route.provider)
+                        != source_identity
             });
             if let Some(route) = approved {
                 let target_route =

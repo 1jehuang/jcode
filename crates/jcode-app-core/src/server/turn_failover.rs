@@ -84,7 +84,10 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
 
     // Otherwise use the same shared ranking the TUI uses.
     let current_api_method = agent.session_route_api_method().unwrap_or_default();
-    let source_key = jcode_provider_core::route_pool_key(&current_api_method);
+    let source_key = jcode_provider_core::route_pool_key_for_provider(
+        &current_api_method,
+        &agent.provider_name(),
+    );
     let pool = crate::auth::account_pool::AccountPool::load();
     let ranked = jcode_provider_core::rank_fallback_routes(
         &routes,
@@ -102,7 +105,10 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         .find(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
             crate::provider::MultiProvider::is_failover_route_pool_approved(&spec)
-                && jcode_provider_core::route_pool_key(&route.api_method) != source_key
+                && jcode_provider_core::route_pool_key_for_provider(
+                    &route.api_method,
+                    &route.provider,
+                ) != source_key
         })
         .map(|route| {
             let selection = RouteSelection::from_model_route(route);

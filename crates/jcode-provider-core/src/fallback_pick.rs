@@ -20,7 +20,7 @@ fn api_method_is_oauth(api_method: &ModelRouteApiMethod) -> bool {
         ModelRouteApiMethod::ClaudeOAuth
             | ModelRouteApiMethod::OpenAIOAuth
             | ModelRouteApiMethod::CodeAssistOAuth
-            | ModelRouteApiMethod::AntigravityHttps
+            | ModelRouteApiMethod::Antigravity
             | ModelRouteApiMethod::GrokBuild
     )
 }
@@ -86,8 +86,9 @@ fn models_match(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-fn api_methods_match(a: &str, b: &str) -> bool {
-    ModelRouteApiMethod::parse(a) == ModelRouteApiMethod::parse(b)
+fn api_methods_match(a: &str, a_provider: &str, b: &str, b_provider: &str) -> bool {
+    ModelRouteApiMethod::parse_for_provider(a, a_provider)
+        == ModelRouteApiMethod::parse_for_provider(b, b_provider)
 }
 
 /// Extra context about the failure that triggered the fallback search.
@@ -185,7 +186,12 @@ pub fn pick_next_fallback_route_with_options(
         .filter(|(_, route)| route.available)
         .filter_map(|(index, route)| {
             let same_model = models_match(&route.model, current_model);
-            let same_method = api_methods_match(&route.api_method, current_api_method);
+            let same_method = api_methods_match(
+                &route.api_method,
+                &route.provider,
+                current_api_method,
+                current_provider,
+            );
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
@@ -217,9 +223,7 @@ pub fn pick_next_fallback_route_with_options(
 
             // Within a tier, prefer subscription (OAuth) logins, then preserve
             // the catalog's original ordering for determinism.
-            let prefers_oauth = u8::from(!api_method_is_oauth(&ModelRouteApiMethod::parse(
-                &route.api_method,
-            )));
+            let prefers_oauth = u8::from(!api_method_is_oauth(&route.api_method_kind()));
 
             Some((
                 tier,
@@ -507,6 +511,16 @@ pub fn route_pool_key(api_method: &str) -> Option<String> {
     }
 }
 
+/// [`route_pool_key`] for a route whose emitting provider is known. Antigravity's
+/// official ACP transport reports the generic `acp` api_method, but its billing
+/// identity is the same `antigravity` pool member as its legacy `https` routes.
+pub fn route_pool_key_for_provider(api_method: &str, provider_label: &str) -> Option<String> {
+    match ModelRouteApiMethod::parse_for_provider(api_method, provider_label) {
+        ModelRouteApiMethod::Antigravity => Some("antigravity".into()),
+        _ => route_pool_key(api_method),
+    }
+}
+
 /// The single account-router ranking shared by every fallback path
 /// (automatic countdown, manual Ctrl+Y offer, and server-side failover):
 /// the user's pool order first, then the newest-generation model, then the
@@ -531,10 +545,14 @@ pub fn rank_fallback_routes(
             let same_model = models_match(&route.model, current_model);
             // Different saved accounts are different credentials: a spent
             // `claude-oauth@fox` must not exclude `claude-oauth@otter`.
-            let same_method = api_methods_match(&route.api_method, current_api_method)
-                && crate::oauth_account_label(&route.api_method)
-                    .zip(crate::oauth_account_label(current_api_method))
-                    .is_none_or(|(a, b)| a == b);
+            let same_method = api_methods_match(
+                &route.api_method,
+                &route.provider,
+                current_api_method,
+                current_provider,
+            ) && crate::oauth_account_label(&route.api_method)
+                .zip(crate::oauth_account_label(current_api_method))
+                .is_none_or(|(a, b)| a == b);
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
@@ -553,7 +571,7 @@ pub fn rank_fallback_routes(
             if options.credential_failure && same_provider && (same_method || unknown_method) {
                 return None;
             }
-            let pool_position = route_pool_key(&route.api_method)
+            let pool_position = route_pool_key_for_provider(&route.api_method, &route.provider)
                 .and_then(|key| pool_members.iter().position(|member| *member == key))
                 .unwrap_or(usize::MAX);
             let tier = if same_model && !same_method {
@@ -563,9 +581,7 @@ pub fn rank_fallback_routes(
             } else {
                 2
             };
-            let prefers_oauth = u8::from(!api_method_is_oauth(&ModelRouteApiMethod::parse(
-                &route.api_method,
-            )));
+            let prefers_oauth = u8::from(!api_method_is_oauth(&route.api_method_kind()));
             Some((
                 (
                     pool_position,
@@ -767,55 +783,70 @@ mod unified_rank_account_tests {
             Some("zai")
         );
         assert_eq!(route_pool_key("remote-catalog"), None);
+        // #2543: Antigravity's official ACP transport shares the pool member
+        // of its legacy `https` routes; a generic ACP agent does not.
+        for method in ["acp", "cli", "https"] {
+            assert_eq!(
+                route_pool_key_for_provider(method, "Antigravity").as_deref(),
+                Some("antigravity")
+            );
+        }
+        assert_eq!(
+            route_pool_key_for_provider("acp", "Other Agent").as_deref(),
+            Some("acp")
+        );
     }
 
     #[test]
-    fn antigravity_https_route_respects_pool_priority_and_excludes_sibling_on_quota() {
-        let routes = vec![
-            ModelRoute {
-                model: "gemini-4-neon-high".into(),
-                provider: "Antigravity".into(),
-                api_method: "https".into(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-            },
-            ModelRoute {
-                model: "claude-opus-5-5".into(),
-                provider: "Anthropic".into(),
-                api_method: "claude-oauth@claude-otter".into(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-            },
-        ];
-        // Failing on Antigravity quota excludes sibling Antigravity models and picks next pool member.
-        let ranked = rank_fallback_routes(
-            &routes,
-            "gemini-4-neon-low",
-            "Antigravity",
-            "https",
-            FallbackPickOptions {
-                credential_failure: true,
-            },
-            &["antigravity".into(), "claude:claude-otter".into()],
-        );
-        assert_eq!(ranked, vec![1]);
+    fn antigravity_route_respects_pool_priority_and_excludes_sibling_on_quota() {
+        // `https` is the legacy transport, `acp` the official agy runtime (#2543).
+        for method in ["https", "acp"] {
+            let routes = vec![
+                ModelRoute {
+                    model: "gemini-4-neon-high".into(),
+                    provider: "Antigravity".into(),
+                    api_method: method.into(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                },
+                ModelRoute {
+                    model: "claude-opus-5-5".into(),
+                    provider: "Anthropic".into(),
+                    api_method: "claude-oauth@claude-otter".into(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                },
+            ];
+            // Failing on Antigravity quota excludes sibling Antigravity models and picks next pool member.
+            let ranked = rank_fallback_routes(
+                &routes,
+                "gemini-4-neon-low",
+                "Antigravity",
+                method,
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["antigravity".into(), "claude:claude-otter".into()],
+            );
+            assert_eq!(ranked, vec![1], "{method}");
 
-        // Failing on OpenAI picks priority-0 Antigravity ("https") before priority-1 Claude.
-        let ranked_from_openai = rank_fallback_routes(
-            &routes,
-            "gpt-5.4",
-            "OpenAI",
-            "openai-oauth@openai-otter",
-            FallbackPickOptions {
-                credential_failure: true,
-            },
-            &["antigravity".into(), "claude:claude-otter".into()],
-        );
-        assert_eq!(ranked_from_openai, vec![0, 1]);
+            // Failing on OpenAI picks priority-0 Antigravity before priority-1 Claude.
+            let ranked_from_openai = rank_fallback_routes(
+                &routes,
+                "gpt-5.4",
+                "OpenAI",
+                "openai-oauth@openai-otter",
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["antigravity".into(), "claude:claude-otter".into()],
+            );
+            assert_eq!(ranked_from_openai, vec![0, 1], "{method}");
+        }
     }
 }
 

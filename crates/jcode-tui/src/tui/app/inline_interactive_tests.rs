@@ -121,14 +121,26 @@ fn saved_account_model_picker_current_and_default_are_account_specific() {
         Some("openai-oauth")
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "openai-oauth@work"
+        "openai-oauth@work",
+        "OpenAI"
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "claude-oauth@personal"
+        "claude-oauth@personal",
+        "Anthropic"
     ));
     assert!(!super::remote_catalog_api_method_is_safe(
-        "claude-oauth@work:bad"
+        "claude-oauth@work:bad",
+        "Anthropic"
     ));
+    // #2543: Antigravity's official ACP transport is a known method only in
+    // Antigravity's context.
+    for method in ["acp", "cli", "https"] {
+        assert!(super::remote_catalog_api_method_is_safe(
+            method,
+            "Antigravity"
+        ));
+    }
+    assert!(!super::remote_catalog_api_method_is_safe("acp", "Unknown"));
 }
 
 #[test]

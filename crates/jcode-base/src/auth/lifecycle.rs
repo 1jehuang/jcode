@@ -991,7 +991,7 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             // native credential routes above.
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::AntigravityHttps
+                crate::provider::ModelRouteApiMethod::Antigravity
             ) || route.provider.eq_ignore_ascii_case("Antigravity");
         }
         "jcode" => {

@@ -46,7 +46,7 @@ pub use failover::{
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
     pick_next_fallback_route, pick_next_fallback_route_with_options, rank_fallback_routes,
-    route_pool_key,
+    route_pool_key, route_pool_key_for_provider,
 };
 pub use fingerprint::{log_provider_canonical_input, stable_hash_json, stable_hash_str};
 pub use models::{
@@ -957,19 +957,18 @@ impl RuntimeKey {
             ModelRouteApiMethod::Cursor => Self::Cursor,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
-            ModelRouteApiMethod::AntigravityHttps => Self::Antigravity,
+            ModelRouteApiMethod::Antigravity => Self::Antigravity,
             ModelRouteApiMethod::RemoteCatalog => Self::RemoteCatalog,
             ModelRouteApiMethod::Current => Self::Current,
             ModelRouteApiMethod::GrokBuild => Self::GrokBuild,
-            ModelRouteApiMethod::Other(method)
-                if matches!(method.as_str(), "acp" | "cli")
-                    && provider_label.eq_ignore_ascii_case("Antigravity") =>
-            {
-                Self::Antigravity
+            ModelRouteApiMethod::Other(method) => {
+                match ModelRouteApiMethod::parse_for_provider(method, provider_label) {
+                    ModelRouteApiMethod::Antigravity => Self::Antigravity,
+                    _ => Self::Other {
+                        method: method.clone(),
+                    },
+                }
             }
-            ModelRouteApiMethod::Other(method) => Self::Other {
-                method: method.clone(),
-            },
         }
     }
 
@@ -1122,12 +1121,18 @@ pub enum ModelRouteApiMethod {
     OpenAIOAuth,
     OpenAIApiKey,
     OpenRouter,
-    OpenAiCompatible { profile_id: Option<String> },
+    OpenAiCompatible {
+        profile_id: Option<String>,
+    },
     Copilot,
     Cursor,
     Bedrock,
     CodeAssistOAuth,
-    AntigravityHttps,
+    /// Antigravity's own transport. Legacy catalogs spell it `https`; the
+    /// official agy runtime reports `acp` (and older builds `cli`). The latter
+    /// two are generic words, so they only resolve here through
+    /// [`ModelRouteApiMethod::parse_for_provider`] with an Antigravity label.
+    Antigravity,
     RemoteCatalog,
     Current,
     GrokBuild,
@@ -1181,7 +1186,7 @@ impl ModelRouteApiMethod {
             "cursor" => Self::Cursor,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
-            "https" => Self::AntigravityHttps,
+            "https" => Self::Antigravity,
             "remote-catalog" => Self::RemoteCatalog,
             "current" => Self::Current,
             _ => {
@@ -1194,6 +1199,24 @@ impl ModelRouteApiMethod {
                     Self::Other(trimmed.to_string())
                 }
             }
+        }
+    }
+
+    /// Parse a route's api_method in the context of the provider that emitted
+    /// it. Antigravity's official ACP transport reports the generic `acp`
+    /// (older agy builds: `cli`), which must keep Antigravity's runtime, pool
+    /// and catalog identity instead of degrading to [`Self::Other`]. Without
+    /// the provider label those words stay generic so another ACP agent is
+    /// never mistaken for Antigravity.
+    pub fn parse_for_provider(value: &str, provider_label: &str) -> Self {
+        match Self::parse(value) {
+            Self::Other(method)
+                if matches!(method.to_ascii_lowercase().as_str(), "acp" | "cli")
+                    && parse_provider_hint(provider_label) == Some(ActiveProvider::Antigravity) =>
+            {
+                Self::Antigravity
+            }
+            parsed => parsed,
         }
     }
 
@@ -1250,7 +1273,7 @@ impl ModelRouteApiMethod {
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
             Self::Bedrock => "bedrock".to_string(),
-            Self::AntigravityHttps => "https".to_string(),
+            Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),
             Self::Current => "current".to_string(),
             Self::GrokBuild => "grok-build-acp".to_string(),
@@ -1382,7 +1405,7 @@ pub fn model_route_metadata_is_recommended(
 
 impl ModelRoute {
     pub fn api_method_kind(&self) -> ModelRouteApiMethod {
-        ModelRouteApiMethod::parse(&self.api_method)
+        ModelRouteApiMethod::parse_for_provider(&self.api_method, &self.provider)
     }
 
     pub fn estimated_reference_cost_micros(&self) -> Option<u64> {
