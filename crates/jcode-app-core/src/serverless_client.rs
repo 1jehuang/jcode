@@ -1385,6 +1385,7 @@ async fn reupload_local_vault(gateway_url: &str, provider: &str) -> Result<()> {
 
 /// Like [`send_turn_with_context`], also returning the vault account key the
 /// gateway reports as having served the turn.
+#[allow(clippy::too_many_arguments)]
 async fn send_turn_detailed(
     gateway_url: &str,
     session_id: &str,

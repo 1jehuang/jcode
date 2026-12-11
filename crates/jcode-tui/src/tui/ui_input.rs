@@ -384,6 +384,7 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
     previews
 }
 
+#[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
     draw_queued_aligned(frame, app, area, start_num, Alignment::Right);
 }

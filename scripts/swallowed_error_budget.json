@@ -1,9 +1,9 @@
 {
-  "total": 3871,
+  "total": 3887,
   "totals_by_pattern": {
-    "dot_ok": 1581,
-    "let_underscore": 1351,
-    "unwrap_or_default": 939
+    "dot_ok": 1592,
+    "let_underscore": 1353,
+    "unwrap_or_default": 942
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -63,12 +63,12 @@
     },
     "crates/jcode-app-core/src/agent/turn_loops.rs": {
       "dot_ok": 0,
-      "let_underscore": 2,
+      "let_underscore": 3,
       "unwrap_or_default": 2
     },
     "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": {
       "dot_ok": 0,
-      "let_underscore": 60,
+      "let_underscore": 61,
       "unwrap_or_default": 1
     },
     "crates/jcode-app-core/src/agent/utils.rs": {
@@ -427,7 +427,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/serverless_client.rs": {
-      "dot_ok": 5,
+      "dot_ok": 6,
       "let_underscore": 5,
       "unwrap_or_default": 2
     },
@@ -1957,9 +1957,9 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-serverless-tui/src/session_columns.rs": {
-      "dot_ok": 4,
+      "dot_ok": 8,
       "let_underscore": 0,
-      "unwrap_or_default": 0
+      "unwrap_or_default": 1
     },
     "crates/jcode-serverless-tui/src/transcript.rs": {
       "dot_ok": 0,
@@ -1972,14 +1972,14 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-serverless/src/gateway/cancellation.rs": {
-      "dot_ok": 3,
+      "dot_ok": 4,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway/hardware.rs": {
-      "dot_ok": 5,
+      "dot_ok": 6,
       "let_underscore": 1,
-      "unwrap_or_default": 2
+      "unwrap_or_default": 4
     },
     "crates/jcode-serverless/src/gateway/inventory.rs": {
       "dot_ok": 5,
@@ -2837,7 +2837,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-tui/src/tui/session_picker/loading.rs": {
-      "dot_ok": 28,
+      "dot_ok": 29,
       "let_underscore": 4,
       "unwrap_or_default": 14
     },
@@ -3041,6 +3041,11 @@
       "let_underscore": 3,
       "unwrap_or_default": 6
     },
+    "src/cli/acp/subagents.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "src/cli/cloud_managed.rs": {
       "dot_ok": 5,
       "let_underscore": 1,
@@ -3147,7 +3152,7 @@
       "unwrap_or_default": 0
     },
     "src/cli/tui_launch.rs": {
-      "dot_ok": 0,
+      "dot_ok": 2,
       "let_underscore": 5,
       "unwrap_or_default": 1
     },

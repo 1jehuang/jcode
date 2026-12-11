@@ -59,7 +59,10 @@ fn queued_preview_renders_directly_above_the_input_row() {
         .chunks(100)
         .map(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>())
         .collect();
-    let idx = rows.iter().position(|row| row.contains("draft")).expect("draft input");
+    let idx = rows
+        .iter()
+        .position(|row| row.contains("draft"))
+        .expect("draft input");
     assert!(!rows[idx].contains("next task"), "{}", rows[idx]);
     assert!(rows[idx - 1].contains("next task +1"), "{}", rows[idx - 1]);
 }

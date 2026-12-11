@@ -602,7 +602,8 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
         Columns::new(120).row(
             "-",
             [
-                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+                "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+                "",
             ],
             120,
             false,
@@ -1194,10 +1195,20 @@ mod model_color_tests {
 
     #[test]
     fn latest_big_three_models_are_green() {
-        for m in ["claude-opus-5-5", "gpt-6.1-sol", "gemini-4-neon-low", "openai/gpt-6.1-sol"] {
+        for m in [
+            "claude-opus-5-5",
+            "gpt-6.1-sol",
+            "gemini-4-neon-low",
+            "openai/gpt-6.1-sol",
+        ] {
             assert_eq!(model_color(m), GOOD, "{m}");
         }
-        for m in ["claude-opus-4-8", "claude-sonnet-4-20250514", "gpt-5.6-luna", "gemini-3.1-pro"] {
+        for m in [
+            "claude-opus-4-8",
+            "claude-sonnet-4-20250514",
+            "gpt-5.6-luna",
+            "gemini-3.1-pro",
+        ] {
             assert_eq!(model_color(m), WARN, "{m}");
         }
         for m in ["llama3.2", "-", "sonnet"] {
