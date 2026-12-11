@@ -398,6 +398,10 @@ fn client_flag(client_version: Option<&str>, flag: &str) -> &'static str {
         return "-";
     };
     let parts: Vec<&str> = meta.split('.').collect();
+    if flag == "main" && parts.contains(&"dirty") {
+        // Uncommitted changes: not an unmodified main build.
+        return "no";
+    }
     let negative = FLAGS
         .iter()
         .find(|(y, _)| *y == flag)
@@ -448,6 +452,10 @@ fn build_labels_classify_self_reported_provenance() {
     assert_eq!(client_flag(Some("1.6.0+93e856519.main.au"), "main"), "yes");
     assert_eq!(client_flag(Some("1.6.0+93e856519.main.noau"), "au"), "no");
     assert_eq!(client_flag(Some("1.6.0+93e856519.branch.au"), "main"), "no");
+    assert_eq!(
+        client_flag(Some("1.6.0+93e856519.dirty.main.au"), "main"),
+        "no"
+    );
     assert_eq!(client_flag(Some("1.6.0+release.93e8565.au"), "main"), "yes");
     assert_eq!(client_flag(Some("1.6.0+93e856519"), "au"), "?");
     assert_eq!(client_flag(None, "au"), "-");
@@ -474,21 +482,41 @@ fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color
     if !stable.pre.is_empty() {
         return MUTED;
     }
-    match version.cmp_precedence(&stable) {
-        std::cmp::Ordering::Equal => GOOD,
-        std::cmp::Ordering::Greater => ACCENT,
-        std::cmp::Ordering::Less if version.major < stable.major => BAD,
-        std::cmp::Ordering::Less => WARN,
+    // Green when at or ahead of the latest release at the time, then yellow,
+    // orange, red as the client falls further behind.
+    if version.cmp_precedence(&stable) != std::cmp::Ordering::Less {
+        return GOOD;
     }
+    let minors_behind = if version.major < stable.major {
+        u64::MAX
+    } else {
+        stable.minor.saturating_sub(version.minor)
+    };
+    match minors_behind {
+        0 => WARN,
+        1 => ratatui::style::Color::Rgb(255, 150, 90),
+        _ => BAD,
+    }
+}
+
+/// Newest stable release any session observed, used when a session's own
+/// baseline is unknown (gateway had no fresh release info at the time).
+fn newest_baseline(snap: &GatewayStatusSnapshot) -> Option<&str> {
+    snap.session_usage
+        .iter()
+        .filter_map(|u| u.stable_version_at_use.as_deref())
+        .max_by_key(|v| semver_label(v).and_then(|v| semver::Version::parse(v).ok()))
 }
 
 #[test]
 fn freshness_uses_release_at_acceptance_not_lexical_order_or_build_metadata() {
     for (version, color) in [
         ("1.10.0+build", GOOD),
-        ("1.9.3", WARN),
+        ("1.10.1", GOOD),
+        ("1.9.3", ratatui::style::Color::Rgb(255, 150, 90)),
+        ("1.8.0", BAD),
         ("0.99.0", BAD),
-        ("1.11.0-dev", ACCENT),
+        ("1.11.0-dev", GOOD),
         ("1.10.0-rc.1", WARN),
         ("012345abc", MUTED),
     ] {
@@ -935,7 +963,9 @@ pub(super) fn render_session_rows(
             .max_by_key(|w| w.connected_at_unix_s)
             .and_then(|w| w.workdir.as_deref())
             .unwrap_or("-");
-        let baseline = usage.and_then(|u| u.stable_version_at_use.as_deref());
+        let baseline = usage
+            .and_then(|u| u.stable_version_at_use.as_deref())
+            .or_else(|| newest_baseline(snap));
         let versions = version_pair(
             usage.and_then(|u| u.runtime_version.as_deref()),
             usage.and_then(|u| u.client_version.as_deref()),
