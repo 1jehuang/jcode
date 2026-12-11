@@ -152,7 +152,24 @@ pub(super) async fn execute(
                     "Usage: /cache [stats|status|extend|1h|5m]. Cache eviction/prewarming is not available through this runtime API."
                 ),
             }
+            let warmer_status = crate::cache_warmer::session_status(agent.session_id()).map(|s| {
+                json!({
+                    "active": s.active,
+                    "phase": s.phase.as_str(),
+                    "model": s.model,
+                    "cached_tokens": s.cached_tokens,
+                    "ttl_secs": s.ttl_secs,
+                    "warm_count": s.warm_count,
+                    "total_warm_cost_usd": s.total_warm_cost_usd,
+                    "next_warm_in_secs": s.next_warm_in_secs,
+                    "last_warm_age_secs": s.last_warm_age_secs,
+                    "last_outcome": s.last_outcome,
+                    "stop_reason": s.stop_reason,
+                })
+            });
             json!({"anthropic_cache_ttl": if crate::provider::anthropic::is_cache_ttl_1h() { "1h" } else { "5m" },
+                "anthropic_cache_warming_mode": config.provider.anthropic_cache_warming_mode.as_str(),
+                "cache_warmer": warmer_status,
                 "setting_scope": "Anthropic, subsequent requests only", "provider": agent.provider_name(),
                 "last_usage": agent.last_usage(), "token_usage_totals": agent.token_usage_totals(),
                 "expiry": null, "expiry_available": false})

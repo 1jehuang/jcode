@@ -1555,7 +1555,7 @@ fn format_cache_stats(app: &App) -> String {
         lines.push("- pending_request: None".to_string());
     }
     lines.push(String::new());
-
+    app.append_cache_warmer_stats(&mut lines);
     lines.push("Persisted transcript token usage".to_string());
     lines.push(format!(
         "- persisted_token_usage_source: {}",

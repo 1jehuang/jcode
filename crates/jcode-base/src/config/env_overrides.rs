@@ -867,6 +867,21 @@ impl Config {
                 self.provider.anthropic_reasoning_effort = Some(trimmed);
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_ANTHROPIC_CACHE_WARMING_MODE")
+            && let Some(mode) = jcode_config_types::AnthropicCacheWarmingMode::parse(&v)
+        {
+            self.provider.anthropic_cache_warming_mode = mode;
+        }
+        if let Ok(v) = jcode_env::var("JCODE_ANTHROPIC_CACHE_WARMING_IDLE_MAX_MINUTES")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.provider.anthropic_cache_warming_idle_max_minutes = parsed;
+        }
+        if let Ok(v) = jcode_env::var("JCODE_ANTHROPIC_CACHE_WARMING_MIN_TOKENS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.provider.anthropic_cache_warming_min_tokens = parsed;
+        }
         if let Ok(v) = jcode_env::var("JCODE_OPENAI_TRANSPORT") {
             let trimmed = v.trim().to_string();
             if !trimmed.is_empty() {

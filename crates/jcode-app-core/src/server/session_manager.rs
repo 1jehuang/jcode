@@ -41,6 +41,10 @@ impl SessionManager {
             .cloned()
     }
 
+    pub(crate) async fn get_agent(&self, session_id: &str) -> Option<Arc<Mutex<Agent>>> {
+        self.agents.read().await.get(session_id).cloned()
+    }
+
     pub(super) async fn read(&self) -> RwLockReadGuard<'_, AgentMap> {
         self.agents.read().await
     }

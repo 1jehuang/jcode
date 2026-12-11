@@ -2,7 +2,98 @@
 //! that we can inspect or distinguish eviction and routing inside a provider.
 use super::*;
 
+/// KV cache baseline tracking and per-turn cache-miss attribution.
+///
+/// Grouped out of [`App`]. The baseline and pending-request fields drive cache
+/// telemetry recording; the turn/call indices and miss samples feed the cache
+/// hit/miss attribution surfaced in the info widget.
+#[derive(Clone, Debug, Default)]
+pub(super) struct KvCacheState {
+    pub(super) kv_cache_baseline: Option<KvCacheBaseline>,
+    pub(super) pending_kv_cache_request: Option<PendingKvCacheRequest>,
+    /// Incremented whenever compaction replaces the provider-facing history.
+    /// Pending requests retain the generation they started in so an older
+    /// in-flight request cannot restore a stale baseline after compaction.
+    pub(super) cache_generation: u64,
+    pub(super) current_api_usage_recorded: bool,
+    pub(super) kv_cache_turn_number: Option<usize>,
+    pub(super) kv_cache_turn_call_index: u16,
+    pub(super) kv_cache_miss_samples: Vec<KvCacheMissSample>,
+    /// Learned normal tail gap for implicit-cache providers.
+    pub(super) kv_cache_tail: crate::kv_cache_monitor::TailGapModel,
+    /// Baseline completion time the cold-cache warning was last pushed for.
+    ///
+    /// The warning fires at most once per cache write: the idle tick warns as
+    /// soon as the TTL expires, and the request-start fallback is suppressed
+    /// for the same cold period. A newly completed call refreshes the
+    /// baseline's `completed_at`, which re-arms the warning automatically.
+    pub(super) cold_cache_warned_baseline_completed_at: Option<Instant>,
+    /// Number of successful prompt-cache warms observed in this session.
+    pub(super) cache_warm_count: u32,
+    /// Cumulative dollar cost of prompt-cache warms observed in this session.
+    pub(super) cache_warm_total_cost_usd: f64,
+    /// Timestamp of the most recent successful prompt-cache warm.
+    pub(super) last_cache_warmed_at: Option<Instant>,
+    /// Last warm phase reported by the daemon ("streaming" or "idle").
+    pub(super) last_cache_warm_phase: Option<String>,
+}
+
 impl App {
+    pub(super) fn apply_kv_cache_warmed(
+        &mut self,
+        cache_read_tokens: u64,
+        ttl_secs: u64,
+        warm_count: u32,
+        total_warm_cost_usd: f64,
+        phase: String,
+    ) -> bool {
+        let now = Instant::now();
+        if let Some(baseline) = self.kv_cache.kv_cache_baseline.as_mut() {
+            baseline.completed_at = now;
+            baseline.cache_ttl_secs = Some(ttl_secs);
+            if cache_read_tokens > 0 {
+                baseline.input_tokens = baseline.input_tokens.max(cache_read_tokens);
+            }
+        }
+        self.kv_cache.cold_cache_warned_baseline_completed_at = None;
+        self.kv_cache.cache_warm_count = warm_count;
+        self.kv_cache.cache_warm_total_cost_usd = total_warm_cost_usd;
+        self.kv_cache.last_cache_warmed_at = Some(now);
+        self.kv_cache.last_cache_warm_phase = Some(phase);
+        self.last_api_completed = Some(now);
+        true
+    }
+
+    pub(super) fn append_cache_warmer_stats(&self, lines: &mut Vec<String>) {
+        lines.push("KV cache warmer".to_string());
+        let warmer_cfg = &crate::config::config().provider;
+        lines.push(format!(
+            "- configured_mode: {} (idle_max={}m, min_tokens={}, min_savings=${:.2}, quiet_hours={})",
+            warmer_cfg.anthropic_cache_warming_mode.as_str(),
+            warmer_cfg.anthropic_cache_warming_idle_max_minutes,
+            warmer_cfg.anthropic_cache_warming_min_tokens,
+            warmer_cfg.anthropic_cache_warming_min_savings_usd,
+            warmer_cfg
+                .anthropic_cache_warming_quiet_hours
+                .as_deref()
+                .unwrap_or("off")
+        ));
+        lines.push(format!(
+            "- session_warms_observed: {} (total_cost=${:.4}, last_phase={}, last_warm_age_secs={})",
+            self.kv_cache.cache_warm_count,
+            self.kv_cache.cache_warm_total_cost_usd,
+            self.kv_cache
+                .last_cache_warm_phase
+                .as_deref()
+                .unwrap_or("None"),
+            self.kv_cache
+                .last_cache_warmed_at
+                .map(|t| t.elapsed().as_secs().to_string())
+                .unwrap_or_else(|| "None".to_string())
+        ));
+        lines.push(String::new());
+    }
+
     pub(super) fn kv_cache_diagnostic_fields(
         &self,
         request: &PendingKvCacheRequest,

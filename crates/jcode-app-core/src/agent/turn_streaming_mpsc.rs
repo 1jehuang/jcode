@@ -182,28 +182,15 @@ impl Agent {
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
             // Hash the whole system prompt, not only the static block.
-            // Providers place the dynamic block ahead of the transcript (in
-            // the system param or right after the latest user prompt), so a
-            // change there is a harness-caused miss and must be attributed.
-            let system_signature_text = if split_prompt.dynamic_part.is_empty() {
-                std::borrow::Cow::Borrowed(split_prompt.static_part.as_str())
-            } else {
-                std::borrow::Cow::Owned(format!(
-                    "{}\n\n{}",
-                    split_prompt.static_part, split_prompt.dynamic_part
-                ))
-            };
-            let kv_request = kv_cache_request_event(
+            let warm_capture = self.begin_request_cache_tracking(
                 &cache_signature_messages,
-                &tools,
-                &system_signature_text,
                 &ephemeral_signature_messages,
+                send_messages,
+                &tools,
+                &split_prompt,
+                &model_at_request_start,
+                &event_tx,
             );
-            drop(system_signature_text);
-            self.begin_kv_cache_monitor_request(&kv_request, &model_at_request_start);
-            if let Err(error) = event_tx.send(kv_request) {
-                logging::debug(&format!("KV request event receiver disconnected: {error}"));
-            }
             // These vectors are only needed to build the cache telemetry event.
             // Explicitly release their deeply cloned transcript strings before
             // waiting for the provider stream.
@@ -1348,6 +1335,13 @@ impl Agent {
                 cache_read_input_tokens: usage_cache_read,
                 cache_creation_input_tokens: usage_cache_creation,
             };
+
+            self.record_cache_warm_completion(
+                warm_capture,
+                usage_input,
+                usage_cache_read,
+                usage_cache_creation,
+            );
 
             // Detect a transparent mid-request model switch (e.g. Anthropic's
             // retired `claude-fable-5` falling back to `claude-opus-4-8`). The

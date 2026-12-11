@@ -1210,13 +1210,13 @@ async fn remove_detached_source_if_unclaimed(
 
     let owns_source = sessions.remove_if_same(old_session_id, source_agent).await;
     if owns_source {
+        crate::cache_warmer::remove_session(old_session_id);
         crate::session_env::remove_session_env(old_session_id);
     }
     owns_source
 }
 
 /// Atomically reserves an existing live target for this connection.
-///
 /// Reserving under the connection write lock prevents another connection's
 /// detached-source cleanup from observing no users after we have selected the
 /// target but before our connection record is updated.

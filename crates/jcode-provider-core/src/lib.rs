@@ -12,6 +12,7 @@ pub mod model_names;
 pub mod models;
 pub mod openai_schema;
 pub mod pricing;
+pub mod prompt_cache_warm;
 pub mod reasoning;
 pub mod request_compression;
 pub mod retry_after;
@@ -58,6 +59,7 @@ pub use models::{
     provider_for_model as core_provider_for_model,
     provider_for_model_with_hint as core_provider_for_model_with_hint, provider_key_from_hint,
 };
+pub use prompt_cache_warm::{PromptCacheWarmOutcome, PromptCacheWarmUsage};
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
     OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
@@ -120,6 +122,20 @@ pub trait Provider: Send + Sync {
     /// The default is intentionally a no-op. Implementations must not send user
     /// input through this hook or wait for a network warmup to finish.
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {}
+
+    /// Send a zero-output (`max_tokens: 0, stream: false`) request using the exact
+    /// prompt prefix to refresh the provider's prompt cache TTL without generating
+    /// assistant text. Providers without validated zero-output warming return
+    /// `PromptCacheWarmOutcome::Unsupported`.
+    async fn warm_prompt_cache(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system_static: &str,
+        _system_dynamic: &str,
+    ) -> PromptCacheWarmOutcome {
+        PromptCacheWarmOutcome::Unsupported("provider does not support prompt cache warming")
+    }
 
     /// Send messages and get a streaming response.
     /// resume_session_id: Optional session ID to resume a previous conversation (provider-specific).
@@ -1465,35 +1481,7 @@ impl ModelCatalogSnapshot {
 pub const CHEAPNESS_REFERENCE_INPUT_TOKENS: u64 = 25_000;
 pub const CHEAPNESS_REFERENCE_OUTPUT_TOKENS: u64 = 5_000;
 
-/// The credential a dual-auth provider (Anthropic / OpenAI) will actually use
-/// for the next request. This is the authoritative billing identity: `Oauth`
-/// means subscription usage, `ApiKey` means cost-based usage. It is resolved
-/// once, server-side, from the provider's live credential mode and shipped to
-/// remote clients so they never have to re-derive it from a provider name.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ResolvedCredential {
-    /// OAuth / subscription login (Claude subscription, Codex login, ...).
-    Oauth,
-    /// Direct provider API key (cost-based billing).
-    ApiKey,
-}
-
-impl ResolvedCredential {
-    /// Human-readable label used by header/auth surfaces.
-    pub fn auth_method_label(self) -> &'static str {
-        match self {
-            Self::Oauth => "OAuth",
-            Self::ApiKey => "API key",
-        }
-    }
-
-    /// True when requests bill against a subscription (OAuth) rather than a
-    /// metered API key.
-    pub fn is_subscription(self) -> bool {
-        matches!(self, Self::Oauth)
-    }
-}
+pub use prompt_cache_warm::ResolvedCredential;
 
 #[path = "route_pricing.rs"]
 mod route_pricing;

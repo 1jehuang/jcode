@@ -823,33 +823,7 @@ struct TokenAccounting {
     cache_next_optimal_input_tokens: Option<u64>,
 }
 
-/// KV cache baseline tracking and per-turn cache-miss attribution.
-///
-/// Grouped out of [`App`]. The baseline and pending-request fields drive cache
-/// telemetry recording; the turn/call indices and miss samples feed the cache
-/// hit/miss attribution surfaced in the info widget.
-#[derive(Clone, Debug, Default)]
-struct KvCacheState {
-    kv_cache_baseline: Option<KvCacheBaseline>,
-    pending_kv_cache_request: Option<PendingKvCacheRequest>,
-    /// Incremented whenever compaction replaces the provider-facing history.
-    /// Pending requests retain the generation they started in so an older
-    /// in-flight request cannot restore a stale baseline after compaction.
-    cache_generation: u64,
-    current_api_usage_recorded: bool,
-    kv_cache_turn_number: Option<usize>,
-    kv_cache_turn_call_index: u16,
-    kv_cache_miss_samples: Vec<KvCacheMissSample>,
-    /// Learned normal tail gap for implicit-cache providers.
-    kv_cache_tail: crate::kv_cache_monitor::TailGapModel,
-    /// Baseline completion time the cold-cache warning was last pushed for.
-    ///
-    /// The warning fires at most once per cache write: the idle tick warns as
-    /// soon as the TTL expires, and the request-start fallback is suppressed
-    /// for the same cold period. A newly completed call refreshes the
-    /// baseline's `completed_at`, which re-arms the warning automatically.
-    cold_cache_warned_baseline_completed_at: Option<Instant>,
-}
+use self::cache_diagnostics::KvCacheState;
 
 /// Where a cold-cache warning is being surfaced from, so the copy can say
 /// "will be resent with your next message" while idle vs "may be resent on

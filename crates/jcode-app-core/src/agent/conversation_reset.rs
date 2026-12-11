@@ -40,6 +40,7 @@ impl Agent {
         self.reconcile_explicit_provider_pin_route();
         self.reset_runtime_state_for_session_change();
         self.provider_session_id = None;
+        crate::cache_warmer::stop_session(&self.session.id, "session cleared");
         self.seed_compaction_from_session();
     }
 
@@ -85,6 +86,7 @@ impl Agent {
         self.session.provider_session_id = None;
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
+        crate::cache_warmer::stop_session(&self.session.id, "conversation rewound");
         self.locked_tools = None;
         self.reset_tool_output_tracking();
         self.persist_session_best_effort("conversation rewind");
@@ -104,6 +106,7 @@ impl Agent {
         self.session.updated_at = chrono::Utc::now();
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
+        crate::cache_warmer::stop_session(&self.session.id, "conversation rewind undone");
         self.locked_tools = None;
         self.reset_tool_output_tracking();
         self.persist_session_best_effort("conversation rewind undo");

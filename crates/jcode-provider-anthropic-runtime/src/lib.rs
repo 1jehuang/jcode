@@ -25,6 +25,7 @@ mod usage_recording;
 #[cfg(test)]
 mod tenant_native_tests;
 
+mod cache_warm;
 mod catalog;
 
 use jcode_base::auth;
@@ -1884,6 +1885,17 @@ impl Provider for AnthropicProvider {
         None // Direct API doesn't use native tool bridge
     }
 
+    async fn warm_prompt_cache(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system_static: &str,
+        system_dynamic: &str,
+    ) -> jcode_provider_core::PromptCacheWarmOutcome {
+        self.warm_prompt_cache_split(messages, tools, system_static, system_dynamic)
+            .await
+    }
+
     /// Split system prompt completion for better cache efficiency
     /// Static content is cached, dynamic content is not
     async fn complete_split(
@@ -2405,27 +2417,4 @@ mod account_failover_tests;
 mod account_binding_tests;
 
 #[cfg(test)]
-mod sse_utf8_chunk_tests {
-    use super::parse_sse_event;
-
-    /// Regression for #2087: a multibyte character split across transport
-    /// chunks must not decode to U+FFFD.
-    #[test]
-    fn multibyte_char_split_across_chunks_decodes_cleanly() {
-        let payload = "event: content_block_delta\ndata: {\"text\":\"你好世界\"}\n\n";
-        let bytes = payload.as_bytes();
-        let split = payload.find('你').unwrap() + 1; // inside the 3-byte char
-        let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
-        let mut buffer = String::new();
-        for chunk in [
-            &bytes[..split],
-            &bytes[split..split + 3],
-            &bytes[split + 3..],
-        ] {
-            buffer.push_str(&utf8.decode(chunk));
-        }
-        let event = parse_sse_event(&mut buffer).expect("complete event");
-        assert!(!event.data.contains('\u{FFFD}'));
-        assert!(event.data.contains("你好世界"));
-    }
-}
+mod sse_utf8_chunk_tests;
