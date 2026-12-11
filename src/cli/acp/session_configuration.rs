@@ -63,6 +63,39 @@ pub(super) fn available_efforts(state: &SessionUiState) -> Vec<&'static str> {
     .collect()
 }
 
+/// The effort the session actually runs with, restricted to `efforts`.
+///
+/// An explicitly recorded effort wins. Otherwise report the provider's
+/// documented default (DeepSeek runs at `high`, not `medium`). ACP selects need
+/// a concrete `currentValue`, so only an unknown default falls back to a
+/// presentation rung. `None` when the model has no effort ladder.
+pub(super) fn effective_effort<'a>(
+    state: &'a SessionUiState,
+    efforts: &[&'a str],
+) -> Option<&'a str> {
+    if efforts.is_empty() {
+        return None;
+    }
+    let recorded = state
+        .reasoning_effort
+        .as_deref()
+        .filter(|effort| efforts.contains(effort));
+    let provider_default = || {
+        crate::provider::default_reasoning_effort(
+            state.provider_name.as_deref(),
+            state.model.as_deref(),
+        )
+        .filter(|effort| efforts.contains(effort))
+    };
+    Some(recorded.or_else(provider_default).unwrap_or_else(|| {
+        if efforts.contains(&"medium") {
+            "medium"
+        } else {
+            efforts[0]
+        }
+    }))
+}
+
 /// Build the ACP `configOptions` array (model selector plus reasoning effort)
 /// from the current session provider state. Empty when the daemon reported no
 /// usable model state.
@@ -89,18 +122,7 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
     }
 
     let efforts = available_efforts(state);
-    if !efforts.is_empty() {
-        let current = state
-            .reasoning_effort
-            .as_deref()
-            .filter(|effort| efforts.contains(effort))
-            .unwrap_or_else(|| {
-                if efforts.contains(&"medium") {
-                    "medium"
-                } else {
-                    efforts[0]
-                }
-            });
+    if let Some(current) = effective_effort(state, &efforts) {
         let select_options: Vec<Value> = efforts
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
@@ -117,3 +139,26 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
 
     options
 }
+
+impl SessionUiState {
+    /// Apply a successful daemon `model_changed` event. The event's
+    /// `reasoning_effort` is authoritative: a switch can clear an effort the
+    /// new model does not advertise, and `null` means "no explicit effort", so
+    /// the previous model's effort must not linger in `configOptions`.
+    pub(super) fn apply_model_changed(
+        &mut self,
+        model: String,
+        provider_name: Option<String>,
+        reasoning_effort: Option<String>,
+    ) {
+        self.model = Some(model);
+        if provider_name.is_some() {
+            self.provider_name = provider_name;
+        }
+        self.reasoning_effort = reasoning_effort;
+    }
+}
+
+#[cfg(test)]
+#[path = "effort_tests.rs"]
+mod effort_tests;

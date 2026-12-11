@@ -19,6 +19,49 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
 pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
 
+/// Effort a provider runs with when the caller has not selected one.
+///
+/// Clients that must display a concrete effort (for example the ACP
+/// `reasoning_effort` select, which requires a `currentValue`) use this instead
+/// of inventing a middle rung. Only documented defaults are covered; `None`
+/// means the default is unknown.
+pub fn default_reasoning_effort(
+    provider_name: Option<&str>,
+    model_name: Option<&str>,
+) -> Option<&'static str> {
+    let provider = provider_name.unwrap_or("").to_ascii_lowercase();
+    let model = model_name.unwrap_or("").to_ascii_lowercase();
+    // `rsplit` always yields at least one piece.
+    let bare_model = model.rsplit([':', '/']).next().unwrap_or(model.as_str());
+
+    // OpenRouter routes each model to an upstream whose own default applies.
+    if provider.contains("openrouter") {
+        return None;
+    }
+
+    // DeepSeek thinking mode is enabled by default at effort `high`
+    // (https://api-docs.deepseek.com/guides/thinking_mode).
+    if provider.contains("deepseek") || model.contains("deepseek") {
+        return Some("high");
+    }
+
+    // Platform-API-only GPT Pro models only accept `high`.
+    if crate::is_openai_api_only_pro_model(bare_model) {
+        return Some("high");
+    }
+
+    // OpenAI reasoning models default to `medium` when no effort is sent.
+    let is_openai_model = bare_model.starts_with("gpt-")
+        || ["o1", "o3", "o4", "o5"]
+            .iter()
+            .any(|prefix| bare_model.starts_with(prefix));
+    if provider.contains("openai") || provider.contains("codex") || is_openai_model {
+        return Some("medium");
+    }
+
+    None
+}
+
 /// Ordered Antigravity effort suffixes encoded on sibling model IDs
 /// (for example `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`,
 /// `gemini-4-neon-xhigh`).
@@ -227,6 +270,37 @@ mod tests {
             OPENAI_SELECTABLE_EFFORTS,
             "direct OpenAI-compatible runtimes use the OpenAI reasoning_effort vocabulary"
         );
+    }
+
+    #[test]
+    fn default_effort_reports_documented_provider_defaults() {
+        assert_eq!(
+            default_reasoning_effort(Some("OpenCode Go"), Some("opencode-go:deepseek-v4.1-flash")),
+            Some("high"),
+            "DeepSeek thinking mode defaults to high, not medium (#2127)"
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("deepseek"), Some("deepseek-v4-pro")),
+            Some("high")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openai"), Some("gpt-5.4")),
+            Some("medium")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openai"), Some("gpt-5-pro")),
+            Some("high")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openrouter"), Some("deepseek/deepseek-v4-pro")),
+            None,
+            "OpenRouter upstream defaults are unknown"
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("anthropic"), Some("claude-sonnet-4-6")),
+            None
+        );
+        assert_eq!(default_reasoning_effort(None, None), None);
     }
 
     #[test]

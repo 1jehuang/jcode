@@ -1513,6 +1513,7 @@ impl AcpRuntime {
                     model,
                     provider_name,
                     error,
+                    reasoning_effort,
                     ..
                 } => {
                     // Mid-prompt model changes happen on provider failover;
@@ -1520,10 +1521,7 @@ impl AcpRuntime {
                     if error.is_none() {
                         let config_options = {
                             let mut state = session.ui_state.lock().await;
-                            state.model = Some(model);
-                            if provider_name.is_some() {
-                                state.provider_name = provider_name;
-                            }
+                            state.apply_model_changed(model, provider_name, reasoning_effort);
                             session_config_options(&state)
                         };
                         if !config_options.is_empty() {
@@ -1609,11 +1607,10 @@ impl AcpRuntime {
             }
             AcpSlashCommand::Effort(None) => {
                 let state = session.ui_state.lock().await;
-                let current = state
-                    .reasoning_effort
-                    .as_deref()
-                    .unwrap_or("provider default");
                 let available = available_efforts(&state);
+                let current = effective_effort(&state, &available)
+                    .or(state.reasoning_effort.as_deref())
+                    .unwrap_or("provider default");
                 if available.is_empty() {
                     Ok(format!("Current reasoning effort: `{current}`."))
                 } else {
@@ -1852,16 +1849,17 @@ async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Res
                 model,
                 provider_name,
                 error,
+                reasoning_effort,
                 ..
             } if id == request_id => {
                 if let Some(error) = error {
                     anyhow::bail!(error);
                 }
-                let mut state = session.ui_state.lock().await;
-                state.model = Some(model);
-                if provider_name.is_some() {
-                    state.provider_name = provider_name;
-                }
+                session.ui_state.lock().await.apply_model_changed(
+                    model,
+                    provider_name,
+                    reasoning_effort,
+                );
                 return Ok(());
             }
             ServerEvent::Error { id, message, .. } if id == request_id => {
