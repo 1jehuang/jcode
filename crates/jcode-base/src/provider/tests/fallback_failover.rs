@@ -321,6 +321,126 @@ fn test_no_provider_error_mentions_tokens_and_details() {
     assert!(text.contains("GitHub Copilot: not configured"));
 }
 
+/// A MultiProvider with no runtime installed on any slot, for exercising the
+/// slot-agnostic reporting paths.
+fn bare_multi_provider(active: ActiveProvider) -> MultiProvider {
+    MultiProvider {
+        anthropic: RwLock::new(None),
+        openai: RwLock::new(None),
+        copilot_api: RwLock::new(None),
+        antigravity: RwLock::new(None),
+        gemini: RwLock::new(None),
+        cursor: RwLock::new(None),
+        bedrock: RwLock::new(None),
+        openrouter: RwLock::new(None),
+        openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+        active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
+        active: RwLock::new(active),
+        startup_notices: RwLock::new(Vec::new()),
+        initial_provider: None,
+        catalog_scope: next_catalog_scope(),
+        routes_memo: std::sync::Mutex::new(None),
+        post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    }
+}
+
+/// The OpenRouter slot is shared by the aggregator and every direct
+/// OpenAI-compatible profile, so notes that name the slot describe a provider
+/// the user never selected. The profile behind the slot must be named instead.
+#[test]
+fn test_failover_note_label_names_profile_behind_openrouter_slot() {
+    with_clean_provider_test_env(|| {
+        let provider = bare_multi_provider(ActiveProvider::OpenRouter);
+        assert_eq!(
+            provider.failover_note_label(ActiveProvider::OpenRouter),
+            "OpenRouter",
+            "an empty slot keeps the aggregator label"
+        );
+        assert_eq!(
+            provider.failover_note_label(ActiveProvider::Copilot),
+            "GitHub Copilot",
+            "other providers keep their own label"
+        );
+    });
+
+    with_clean_provider_test_env(|| {
+        with_env_var("DEEPSEEK_API_KEY", "test-deepseek-key", || {
+            let provider = bare_multi_provider(ActiveProvider::OpenAI);
+            provider
+                .set_model("deepseek:deepseek-v4-flash")
+                .expect("compat profile switch should succeed with profile key set");
+            assert_eq!(
+                provider.active_provider(),
+                ActiveProvider::OpenRouter,
+                "the profile must be reached through the OpenRouter slot"
+            );
+            assert_eq!(
+                provider.failover_note_label(ActiveProvider::OpenRouter),
+                "DeepSeek",
+                "the profile behind the slot must be named, not the slot"
+            );
+        })
+    });
+}
+
+/// A dead profile is not an Anthropic/OpenAI/Copilot story. The failover order
+/// never visits another profile, so saying subscription usage "may be exhausted"
+/// sends the user off to check accounts they are not using, while the actual
+/// action (switch off the broken profile) goes unmentioned.
+#[test]
+fn test_no_provider_error_names_active_compat_profile() {
+    with_clean_provider_test_env(|| {
+        with_env_var("DEEPSEEK_API_KEY", "test-deepseek-key", || {
+            let provider = bare_multi_provider(ActiveProvider::OpenAI);
+            provider
+                .set_model("deepseek:deepseek-v4-flash")
+                .expect("compat profile switch should succeed with profile key set");
+            let text = provider
+                .no_provider_available_error(&[
+                    "DeepSeek: OpenAI-compatible chat request failed".to_string()
+                ])
+                .to_string();
+            assert!(
+                text.contains("DeepSeek: OpenAI-compatible chat request failed"),
+                "the failing note must survive: {text}"
+            );
+            assert!(
+                text.contains(
+                    "Automatic failover never switches between OpenAI-compatible endpoints"
+                ),
+                "the message must say why no other endpoint was tried: {text}"
+            );
+            assert!(
+                text.contains("Switch to another provider or model with `/model`"),
+                "the message must give the action that unstucks the turn: {text}"
+            );
+            assert!(
+                !text.contains("GitHub Copilot is not authenticated"),
+                "unconfigured subscription providers must not be blamed: {text}"
+            );
+        })
+    });
+}
+
+/// The subscription-provider wording stays as-is: there the Anthropic/OpenAI/
+/// Copilot story is the right one, and existing scripts match on it.
+#[test]
+fn test_no_provider_error_keeps_subscription_wording_without_compat_profile() {
+    let provider = bare_multi_provider(ActiveProvider::OpenAI);
+    let text = provider
+        .no_provider_available_error(&["OpenAI: rate limited".to_string()])
+        .to_string();
+    assert!(
+        text.contains("No tokens/providers left"),
+        "generic wording preserved: {text}"
+    );
+    assert!(
+        !text.contains("Automatic failover never switches between OpenAI-compatible endpoints"),
+        "profile-specific wording must not leak here: {text}"
+    );
+}
+
 /// Regression for issue #358: after switching to a direct OpenAI-compatible
 /// profile (e.g. `minimax:MiniMax-M3`), the OpenRouter slot's configured check
 /// must see the *active profile runtime*, not just the real-OpenRouter slot.
@@ -371,6 +491,145 @@ fn test_active_compat_profile_counts_as_configured_openrouter_slot() {
             assert!(
                 provider.provider_slot_available(ActiveProvider::OpenRouter),
                 "active OpenAI-compatible profile must count as a configured OpenRouter slot"
+            );
+        })
+    });
+}
+
+/// Selecting a profile through `default_provider` at startup installs its
+/// runtime directly in the OpenRouter slot and leaves the registry slot empty,
+/// so a label lookup that only reads the registry still calls the profile
+/// "OpenRouter" and blames subscription providers the user never connected.
+#[test]
+fn test_failover_note_label_names_startup_selected_compat_profile() {
+    with_clean_provider_test_env(|| {
+        with_env_var("DEEPSEEK_API_KEY", "test-deepseek-key", || {
+            crate::config::Config::set_default_model(None, Some("deepseek"))
+                .expect("save startup default provider");
+            crate::config::invalidate_config_cache();
+            let provider =
+                MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
+            assert_eq!(
+                provider.active_provider(),
+                ActiveProvider::OpenRouter,
+                "startup must route the catalog profile through the OpenRouter slot"
+            );
+            assert_eq!(
+                ProviderRegistry::new(&provider).active_compatible_profile_id(),
+                None,
+                "startup binds the runtime directly, not through the registry slot"
+            );
+            assert_eq!(
+                provider.failover_note_label(ActiveProvider::OpenRouter),
+                "DeepSeek",
+                "the startup-selected profile must be named, not the shared slot"
+            );
+            let text = provider
+                .no_provider_available_error(&[
+                    "DeepSeek: OpenAI-compatible chat request failed".to_string()
+                ])
+                .to_string();
+            assert!(
+                text.contains("DeepSeek: OpenAI-compatible chat request failed"),
+                "the failing note must survive: {text}"
+            );
+            assert!(
+                !text.contains("GitHub Copilot is not authenticated"),
+                "unconnected subscription providers must not be blamed: {text}"
+            );
+            assert!(
+                text.contains("Switch to another provider or model with `/model`"),
+                "the message must give the action that unstucks the turn: {text}"
+            );
+        })
+    });
+}
+
+/// A named `[providers.<name>]` block selected as the startup default is also
+/// bound directly in the slot, and the profile id is the only display name it
+/// has.
+#[test]
+fn test_failover_note_label_names_startup_named_provider_profile() {
+    with_clean_provider_test_env(|| {
+        let path = std::path::PathBuf::from(jcode_env::var_os("JCODE_HOME").unwrap())
+            .join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[providers.gateway]
+type = "openai-compatible"
+base_url = "https://gateway.example.com/v1"
+auth = "none"
+[[providers.gateway.models]]
+id = "gpt-5.5"
+"#,
+        )
+        .unwrap();
+        crate::config::invalidate_config_cache();
+        crate::config::Config::set_default_model(None, Some("gateway"))
+            .expect("save startup default provider");
+        crate::config::invalidate_config_cache();
+        let provider = MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
+        assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+        assert_eq!(
+            ProviderRegistry::new(&provider).active_compatible_profile_id(),
+            None,
+            "startup binds the runtime directly, not through the registry slot"
+        );
+        assert_eq!(
+            provider.failover_note_label(ActiveProvider::OpenRouter),
+            "gateway",
+            "a named profile has no catalog display name; its id is the label"
+        );
+    });
+}
+
+/// The public aggregator also lives in the shared slot. Its runtime reports no
+/// direct-endpoint route parts, so the fallback must keep the `OpenRouter`
+/// label instead of inventing an OpenAI-compatible endpoint.
+#[test]
+fn test_failover_note_label_keeps_aggregator_label_at_startup() {
+    with_clean_provider_test_env(|| {
+        with_env_var("OPENROUTER_API_KEY", "test-openrouter-key", || {
+            crate::config::invalidate_config_cache();
+            let provider =
+                MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
+            assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+            assert_eq!(
+                ProviderRegistry::new(&provider).active_compatible_profile_id(),
+                None
+            );
+            assert_eq!(
+                provider.failover_note_label(ActiveProvider::OpenRouter),
+                "OpenRouter",
+                "the aggregator must keep its own label"
+            );
+        })
+    });
+}
+
+/// The jcode subscription runtime shares the slot but is not an
+/// OpenAI-compatible profile: its failure must keep the subscription wording
+/// rather than be reported as a dead direct endpoint.
+#[test]
+fn test_failover_note_label_keeps_aggregator_label_for_subscription_runtime() {
+    with_clean_provider_test_env(|| {
+        with_env_var("JCODE_API_KEY", "test-subscription-key", || {
+            crate::subscription_catalog::apply_runtime_env();
+            let provider =
+                MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
+            assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+            assert_eq!(
+                provider.failover_note_label(ActiveProvider::OpenRouter),
+                "OpenRouter",
+                "the subscription runtime must not be named as a direct endpoint"
+            );
+            let text = provider
+                .no_provider_available_error(&["OpenRouter: request failed".to_string()])
+                .to_string();
+            assert!(
+                text.contains("No tokens/providers left"),
+                "subscription wording preserved: {text}"
             );
         })
     });

@@ -613,7 +613,7 @@ impl MultiProvider {
             Self::estimate_request_input(messages, tools, mode);
 
         for candidate in sequence {
-            let label = Self::provider_label(candidate);
+            let label = self.failover_note_label(candidate);
             let key = self.provider_runtime_cooldown_key(candidate);
 
             if candidate != active {
