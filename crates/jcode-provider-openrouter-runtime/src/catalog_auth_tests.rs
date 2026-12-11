@@ -81,24 +81,21 @@ async fn catalog_request_headers_follow_provider_auth_rules() {
 }
 
 #[tokio::test]
-async fn configured_headers_apply_to_both_requests_and_catalog() {
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("user-agent"),
-        reqwest::header::HeaderValue::from_static("custom-client/1.0"),
-    );
-    headers.insert(
-        HeaderName::from_static("x-custom-gateway"),
-        reqwest::header::HeaderValue::from_static("enabled"),
-    );
-    let auth = ProviderAuth::ConfiguredHeaders {
-        auth: Box::new(ProviderAuth::AuthorizationBearer {
-            token: "test-key".into(),
-            label: "GW_KEY".into(),
-        }),
-        headers,
-    };
-    assert_eq!(auth.label(), "GW_KEY");
+async fn named_provider_constructor_wires_profile_headers_to_requests_and_catalog() {
+    let profile: jcode_base::config::NamedProviderConfig = toml::from_str(
+        r#"
+        base_url = "https://gateway.example/v1"
+        api_key = "test-key"
+        [headers]
+        user-agent = "custom-client/1.0"
+        x-custom-gateway = "enabled"
+        "#,
+    )
+    .expect("valid named provider profile");
+
+    let provider = OpenRouterProvider::new_named_openai_compatible("custom-gw", &profile)
+        .expect("named provider should construct");
+    let auth = (provider.auth)().expect("named provider auth should resolve");
 
     let req = auth
         .apply(Client::new().post("https://gateway.example/v1/responses"))
