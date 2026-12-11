@@ -55,3 +55,14 @@ fn saved_actionable_reminders_remain_synthetic_with_legacy_guidance() {
         );
     }
 }
+
+#[test]
+fn todo_adoption_nudge_fires_after_three_tool_calls_without_todos() {
+    assert!(!todo_adoption_nudge_due(["bash", "read", "edit"], false, false));
+    assert!(todo_adoption_nudge_due(["bash", "read", "edit", "bash"], false, false));
+    assert!(!todo_adoption_nudge_due(["bash", "todo", "edit", "bash"], false, false));
+    assert!(!todo_adoption_nudge_due(["bash", "read", "edit", "bash"], true, false));
+    assert!(!todo_adoption_nudge_due(["bash", "read", "edit", "bash"], false, true));
+    assert!(is_auto_poke_message(TODO_ADOPTION_NUDGE_MESSAGE));
+    assert!(auto_poke_display_summary(TODO_ADOPTION_NUDGE_MESSAGE).is_some());
+}

@@ -27,6 +27,34 @@ pub const TODO_LONG_SESSION_REVIEW_MESSAGE: &str = "[auto] Re-read the request. 
 const PRE_COMPACT_TODO_LONG_SESSION_REVIEW_MESSAGE: &str = "[automated todo assessment review - not a user message] Re-read the request. Update the todo plan and goal assessments from the evidence gathered so far. Correct anything stale or overstated, then continue the work. Do not reply or wait for the user.";
 const PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE: &str = "[automated todo assessment review - not a user message] Re-read the original request and reconsider the current todo plan and every goal assessment using the evidence gathered during the work so far. Correct anything stale or overstated, including intent understanding, feedback-loop relevance and coverage, autonomy, difficulty, delivery, confidence, iteration maturity, and stopping evidence. Do not reply conversationally or wait for the user. Continue the work after saving an honest updated assessment.";
 
+/// Mid-turn nudge for sessions that keep working without ever opening a todo
+/// plan. Some models (notably Claude) rarely reach for the todo tool unprompted.
+pub const TODO_ADOPTION_NUDGE_MESSAGE: &str = "[auto] This session has no todo plan yet. Use the todo tool now to record the user's intent and a plan, then keep it current as you continue the work. Do not reply or wait for the user.";
+
+/// Tool calls a session may make before the todo adoption nudge fires.
+pub const TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS: usize = 3;
+
+/// Whether to nudge the model to start a todo plan: the session has more than
+/// [`TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS`] tool calls, has never called the
+/// todo tool, has no stored todos, and has not been nudged already.
+pub fn todo_adoption_nudge_due<'a>(
+    tool_call_names: impl IntoIterator<Item = &'a str>,
+    has_todos: bool,
+    already_nudged: bool,
+) -> bool {
+    if has_todos || already_nudged {
+        return false;
+    }
+    let mut count = 0usize;
+    for name in tool_call_names {
+        if name == "todo" {
+            return false;
+        }
+        count += 1;
+    }
+    count > TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS
+}
+
 /// Static quality-gate instructions should stay short enough to be read as a
 /// nudge, not a replacement system prompt. Dynamic todo/goal details are added
 /// separately and have their own list-size limits.
@@ -949,6 +977,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
         || trimmed.starts_with(TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE)
+        || trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE)
 }
 
 /// Short, user-facing stand-in for a synthetic auto-poke/gate continuation.
@@ -997,6 +1026,9 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
         || trimmed.starts_with(PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE)
     {
         return Some("🔍 Rechecking the plan and assessments after extended work...");
+    }
+    if trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE) {
+        return Some("📝 Nudging the model to start a todo plan...");
     }
     if trimmed.starts_with(TODO_OWNERSHIP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_OWNERSHIP_CONTINUATION_MESSAGE)

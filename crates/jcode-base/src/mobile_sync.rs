@@ -323,19 +323,28 @@ struct UploadBody<'a> {
     /// Cumulative built-in edit counters from `sessions/edit-stats/<id>.json`.
     #[serde(skip_serializing_if = "Option::is_none")]
     edit_stats: Option<serde_json::Value>,
+    /// Session todo list, so the phone can render todo dots for synced rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    todos: Option<&'a [crate::todo::TodoItem]>,
     messages: &'a [WireMessage],
 }
 
 /// Read the edit counter sidecar written by the harness. Bounded and lenient.
 fn local_edit_stats(session_path: &Path, id: &str) -> Option<serde_json::Value> {
-    let path = session_path.parent()?.join("edit-stats").join(format!("{id}.json"));
+    let path = session_path
+        .parent()?
+        .join("edit-stats")
+        .join(format!("{id}.json"));
     if std::fs::metadata(&path).ok()?.len() > 4096 {
         return None;
     }
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let added = value.get("added")?.as_u64()?;
     let removed = value.get("removed")?.as_u64()?;
-    let approximate = value.get("approximate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let approximate = value
+        .get("approximate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Some(serde_json::json!({ "added": added, "removed": removed, "approximate": approximate }))
 }
 
@@ -1038,8 +1047,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         let (messages, fingerprint) = incremental_messages(&session, &progress);
         let todo_title = crate::todo::load_session_title(&session.id);
         let title = synced_session_title(&session, todo_title.as_deref());
-        let transcript_bytes = std::fs::metadata(&path).ok().map(|m| m.len()).filter(|b| *b > 0);
+        let transcript_bytes = std::fs::metadata(&path)
+            .ok()
+            .map(|m| m.len())
+            .filter(|b| *b > 0);
         let edit_stats = local_edit_stats(&path, &id);
+        let todos = crate::todo::load_todos(&session.id).ok();
         let mut ok = true;
         // Always send at least one request so metadata (title, updated_at) refreshes.
         let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
@@ -1063,6 +1076,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 updated_at: session.updated_at.to_rfc3339(),
                 transcript_bytes,
                 edit_stats: edit_stats.clone(),
+                todos: todos.as_deref(),
                 messages: chunk,
             };
             if upload(client, &api_base, &api_key, &id, &body)

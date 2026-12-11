@@ -123,6 +123,7 @@ fn run_demo() {
                     ApiEvent::Attached {
                         session: jcode_harness_api::SessionInfo {
                             edit_stats: None,
+        todos: None,
                             user_connected: false,
                             parent_session_id: None,
                             agent_label: None,

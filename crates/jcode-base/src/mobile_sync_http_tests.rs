@@ -87,6 +87,7 @@ fn body() -> UploadBody<'static> {
         updated_at: String::new(),
         transcript_bytes: None,
         edit_stats: None,
+        todos: None,
         messages: &[],
     }
 }

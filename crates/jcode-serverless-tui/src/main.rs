@@ -8,6 +8,7 @@ mod billing;
 mod cost;
 mod idle;
 mod onboarding;
+mod onboarding_dash;
 use onboarding::onboarding_lines;
 mod runtime;
 mod session_columns;

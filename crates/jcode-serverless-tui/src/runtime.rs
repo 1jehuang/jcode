@@ -8,8 +8,16 @@ mod replacement;
 
 pub(super) fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let onboarding = onboarding_dash::requested(&args);
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{HELP}");
+        println!(
+            "{}",
+            if onboarding {
+                onboarding_dash::HELP
+            } else {
+                HELP
+            }
+        );
         return Ok(());
     }
     let value = |flag: &str| {
@@ -58,12 +66,19 @@ pub(super) fn run() -> Result<()> {
 
     if dump_mode {
         let mut dump_state = state;
-        dump_state.aws_host = Some(fetch_aws_host());
+        if !onboarding {
+            dump_state.aws_host = Some(fetch_aws_host());
+        }
         let (w, h) = match value("--dump").filter(|value| !value.starts_with('-')) {
             Some(size) => parse_dump_size(&size)?,
             None => (120, 34),
         };
-        print!("{}", dump(&view, &dump_state, w, h)?);
+        let frame = if onboarding {
+            onboarding_dash::dump(&view, &dump_state, w, h)?
+        } else {
+            dump(&view, &dump_state, w, h)?
+        };
+        print!("{frame}");
         return Ok(());
     }
 
@@ -80,7 +95,7 @@ pub(super) fn run() -> Result<()> {
     let mut view = view;
 
     let shared = Arc::new(Mutex::new(state));
-    if !demo {
+    if !demo && !onboarding {
         billing::start(Arc::clone(&shared));
         history::start(gateway_url.clone(), admin_token.clone());
     }
@@ -111,7 +126,7 @@ pub(super) fn run() -> Result<()> {
                         }
                     }
                 }
-                if last_aws.elapsed() >= Duration::from_secs(15) {
+                if !onboarding && last_aws.elapsed() >= Duration::from_secs(15) {
                     let host = fetch_aws_host();
                     dashboard_lock(&shared).aws_host = Some(host);
                     last_aws = Instant::now();
@@ -145,7 +160,13 @@ pub(super) fn run() -> Result<()> {
             dashboard_lock(&shared).last_error = Some(format!("Dashboard reload failed: {error}"));
         }
         let snap = dashboard_lock(&shared).clone();
-        terminal.draw(|f| draw(f, &view, &snap))?;
+        terminal.draw(|f| {
+            if onboarding {
+                onboarding_dash::draw(f, &view, &snap)
+            } else {
+                draw(f, &view, &snap)
+            }
+        })?;
         let mut do_refresh = false;
         if event::poll(Duration::from_millis(150))?
             && let Event::Key(k) = event::read()?
@@ -153,12 +174,17 @@ pub(super) fn run() -> Result<()> {
         {
             dashboard_lock(&shared).notice = None;
             if k.code == KeyCode::Enter
-                && view.focus == Panel::Workers
-                && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5)
+                && (onboarding
+                    || (view.focus == Panel::Workers
+                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5)))
             {
                 let target = snap.snapshot.as_ref().and_then(|s| {
-                    session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
-                        .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
+                    if onboarding {
+                        onboarding_dash::selected_session(s, &view)
+                    } else {
+                        session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
+                    }
+                    .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
                 });
                 if let Some((email, tenant, session)) = target {
                     let result =
@@ -189,6 +215,10 @@ pub(super) fn run() -> Result<()> {
                         dashboard_lock(&shared).notice =
                             Some(format!("View session {session}: {error:#}"));
                     }
+                }
+            } else if onboarding {
+                if !onboarding_dash::on_key(&mut view, k.code, k.modifiers, &mut do_refresh) {
+                    break;
                 }
             } else if !view.on_key(k.code, k.modifiers, &mut do_refresh) {
                 break;

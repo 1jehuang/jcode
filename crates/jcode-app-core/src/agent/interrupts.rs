@@ -555,7 +555,49 @@ impl Agent {
         }
     }
 
+    /// Queue a one-shot todo adoption nudge when the session keeps calling
+    /// tools without ever starting a todo plan.
+    fn maybe_queue_todo_adoption_nudge(&self) {
+        let mut already_nudged = false;
+        let mut names = Vec::new();
+        for message in &self.session.messages {
+            for block in &message.content {
+                match block {
+                    ContentBlock::ToolUse { name, .. } => names.push(name.as_str()),
+                    ContentBlock::Text { text, .. }
+                        if message.role == Role::User
+                            && text.contains(crate::todo::TODO_ADOPTION_NUDGE_MESSAGE) =>
+                    {
+                        already_nudged = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !crate::todo::todo_adoption_nudge_due(names.iter().copied(), false, already_nudged) {
+            return;
+        }
+        let has_todos = crate::todo::load_todos(self.session_id())
+            .map(|todos| !todos.is_empty())
+            .unwrap_or(false);
+        if has_todos {
+            return;
+        }
+        logging::info(&format!(
+            "AGENT_TODO_ADOPTION_NUDGE session={} tool_calls={}",
+            self.session_id(),
+            names.len()
+        ));
+        self.queue_soft_interrupt(
+            crate::todo::TODO_ADOPTION_NUDGE_MESSAGE.to_string(),
+            Vec::new(),
+            false,
+            SoftInterruptSource::System,
+        );
+    }
+
     pub(super) fn take_post_tool_soft_interrupt(&mut self) -> PostToolInterruptOutcome {
+        self.maybe_queue_todo_adoption_nudge();
         let injected = self.inject_soft_interrupts();
         if !injected.is_empty() {
             PostToolInterruptOutcome::SoftInterrupt {
