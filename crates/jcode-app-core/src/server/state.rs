@@ -46,7 +46,7 @@ pub(crate) fn register_background_tool_signal(session_id: &str, signal: Interrup
 }
 
 /// Look up the registered background-tool signal for a session, if any.
-pub(super) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
+pub(crate) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
     BACKGROUND_TOOL_SIGNALS
         .lock()
         .ok()
