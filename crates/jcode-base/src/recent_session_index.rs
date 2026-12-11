@@ -217,9 +217,13 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
     Ok(connection)
 }
 
-/// Read a session's is_debug flag from its snapshot without building the
-/// full Session. There is no cheaper header-only reader in session.rs: the
-/// startup-stub loader's whole-file read is the lightest existing path.
+/// Read a session's is_debug flag from its snapshot (and journal, which
+/// holds the newest metadata for large sessions whose saves are
+/// journal-only) without building the full Session. There is no cheaper
+/// header-only reader in session.rs: the startup-stub loader's whole-file
+/// read is the lightest existing path. The journal's latest meta entry
+/// overrides the snapshot flag, matching `apply_journal_meta` semantics; a
+/// missing or malformed journal keeps the snapshot value.
 fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
     #[derive(serde::Deserialize)]
     struct DebugFlagStub {
@@ -228,8 +232,34 @@ fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
     }
     let bytes = std::fs::read(path).ok()?;
     let stub: DebugFlagStub = serde_json::from_slice(&bytes).ok()?;
-    Some(stub.is_debug)
+    let mut flag = stub.is_debug;
+    let journal_path = crate::session::session_journal_path_from_snapshot(path);
+    #[derive(serde::Deserialize)]
+    struct JournalMetaStub {
+        #[serde(default)]
+        is_debug: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct JournalEntryStub {
+        meta: JournalMetaStub,
+    }
+    // Apply every entry's metadata in order, like `apply_latest_journal_meta`:
+    // later entries can carry compatibility fields from earlier ones.
+    if let Ok(file) = std::fs::File::open(&journal_path) {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = serde_json::from_str::<JournalEntryStub>(trimmed) {
+                flag = entry.meta.is_debug;
+            }
+        }
+    }
+    Some(flag)
 }
+
 pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     with_connection(|connection| recent_with(connection, limit))
 }
