@@ -124,6 +124,31 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
                 &format!("ALTER TABLE recent_sessions ADD COLUMN {column} {declaration}"),
                 [],
             )?;
+            // The DEFAULT 0 backfill marks every pre-migration row non-debug,
+            // so closed debug sessions from before the upgrade resurface as
+            // normal conversations in `recent()` consumers. The index has no
+            // snapshot data, but the session id is enough to read the real
+            // flag from the session file's startup stub (journal included).
+            // Only one row per id ever backfills: a later ALTER run skips
+            // this because the column already exists.
+            if column == "is_debug" {
+                let ids: Vec<String> = {
+                    let mut statement =
+                        transaction.prepare("SELECT session_id FROM recent_sessions")?;
+                    statement
+                        .query_map([], |row| row.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                for id in ids {
+                    let Some(session) = crate::session::Session::load_startup_stub(&id).ok() else {
+                        continue;
+                    };
+                    transaction.execute(
+                        "UPDATE recent_sessions SET is_debug = ?2 WHERE session_id = ?1",
+                        params![id, session.is_debug],
+                    )?;
+                }
+            }
         }
     }
     transaction.commit()?;
