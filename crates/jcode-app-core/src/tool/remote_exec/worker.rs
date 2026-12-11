@@ -28,6 +28,69 @@ where
     run_worker_bound(reader, writer, set_global_worker_mode, None, None).await
 }
 
+/// Run a routed call so Alt+B/Ctrl+B can hand it off to the background.
+///
+/// For hosted (serverless) sessions the agent loop lives in the gateway, so
+/// the local agent never registers the call it is "awaiting". Without this,
+/// the server answered every background request with "No running tool to
+/// move to background" while e.g. a long `bg wait` blocked the turn.
+async fn execute_backgroundable(
+    registry: &Registry,
+    name: String,
+    input: serde_json::Value,
+    ctx: ToolContext,
+) -> Result<ToolOutput> {
+    let session_id = ctx.session_id.clone();
+    let Some(signal) = crate::server::background_tool_signal_for_session(&session_id) else {
+        return registry.execute_local(&name, input, ctx).await;
+    };
+    let display_name = input
+        .get("intent")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| crate::util::truncate_str(&s, 28).to_string());
+    let call_id = ctx.tool_call_id.clone();
+    let registry = registry.clone();
+    let tool_name = name.clone();
+    let work = tokio::spawn(async move { registry.execute_local(&tool_name, input, ctx).await });
+    // Aborting the outer call (gateway Cancel, disconnect) must still stop
+    // foreground work. Disarmed once the work is adopted by the background.
+    struct AbortGuard(Option<tokio::task::AbortHandle>);
+    impl Drop for AbortGuard {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+    let mut guard = AbortGuard(Some(work.abort_handle()));
+    let mut work = work;
+    signal.reset();
+    let running = crate::running_tool_registry::register(&session_id, &call_id, &name);
+    let result = tokio::select! {
+        biased;
+        res = &mut work => res.map_err(|e| anyhow::anyhow!("Tool task panicked: {e}"))?,
+        _ = signal.notified() => {
+            drop(running);
+            guard.0 = None;
+            signal.reset();
+            let info = crate::background::global()
+                .adopt_with_options(&name, display_name, &session_id, true, false, work)
+                .await;
+            return Ok(ToolOutput::new(format!(
+                "Tool '{}' was moved to background by user request (task_id: {}).\n\n{}",
+                name,
+                info.task_id,
+                crate::tool::BACKGROUND_WAIT_GUIDANCE
+            )));
+        }
+    };
+    drop(running);
+    guard.0 = None;
+    result
+}
+
 // Abort all child work even when the owner is dropped or a read fails.
 #[derive(Default)]
 struct WorkerTasks(Vec<tokio::task::AbortHandle>);
@@ -112,7 +175,7 @@ where
                             graceful_shutdown_signal: None,
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
-                        registry.execute_local(&name, input, ctx).await
+                        execute_backgroundable(&registry, name.clone(), input, ctx).await
                     } else {
                         Err(anyhow::anyhow!(
                             "tool `{name}` does not run in the execution environment"

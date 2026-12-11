@@ -447,6 +447,9 @@ mod state;
 mod subscribe_working_dir;
 
 use self::state::latest_peer_touches;
+pub(crate) use self::state::background_tool_signal_for_session;
+#[cfg(test)]
+pub(crate) use self::state::register_background_tool_signal as register_background_tool_signal_for_tests;
 pub use self::state::{
     FileAccess, SessionControlHandle, SharedContext, SwarmEvent, SwarmEventType, SwarmMember,
     SwarmState,

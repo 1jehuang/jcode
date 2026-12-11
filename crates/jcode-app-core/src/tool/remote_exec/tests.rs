@@ -299,3 +299,49 @@ async fn required_worker_session_never_falls_back_to_runtime_host() {
     };
     assert!(error.contains("offline"), "{error}");
 }
+
+/// Hosted sessions run tools here while the agent loop lives in the gateway.
+/// Alt+B must still find and background the running call.
+#[tokio::test]
+async fn worker_call_can_be_moved_to_background_by_session_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = "exec-bg-test";
+    let signal = jcode_agent_runtime::InterruptSignal::new();
+    crate::server::register_background_tool_signal_for_tests(session, signal.clone());
+    let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
+    let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
+    let _worker = tokio::spawn(run_worker(worker_in, worker_out));
+    let mut from_worker = BufReader::new(from_worker).lines();
+    let frame = Frame::Call {
+        id: 1,
+        name: "bash".into(),
+        input: serde_json::json!({"command": "sleep 30", "timeout": 60000}),
+        session_id: session.into(),
+        message_id: "m".into(),
+        tool_call_id: "call-bg".into(),
+        working_dir: Some(dir.path().to_path_buf()),
+    };
+    let line = serde_json::to_string(&frame).unwrap() + "\n";
+    to_worker.write_all(line.as_bytes()).await.unwrap();
+    let mut registered = false;
+    for _ in 0..200 {
+        if crate::running_tool_registry::current(session).is_some() {
+            registered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(registered, "running call must be visible to background_tool");
+    signal.fire();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), from_worker.next_line())
+        .await
+        .expect("backgrounded call must answer promptly")
+        .unwrap()
+        .unwrap();
+    let Frame::Result { output, error, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("expected result");
+    };
+    assert_eq!(error, None);
+    assert!(output.contains("moved to background"), "{output}");
+    assert!(crate::running_tool_registry::current(session).is_none());
+}
