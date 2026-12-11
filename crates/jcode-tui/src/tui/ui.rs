@@ -2929,12 +2929,14 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     } else {
         None
     };
-    let queue_width = if pending_count > 0 && queue_hint.is_none() {
-        (chat_area.width / 3).min(42)
+    // Without a hint row, the queue preview gets its own row directly above
+    // the input line.
+    let queue_row_height: u16 = if pending_count > 0 && queue_hint.is_none() {
+        1
     } else {
         0
     };
-    let input_width = chat_area.width - queue_width;
+    let input_width = chat_area.width;
 
     // Count user messages to show next prompt number
     let next_prompt = input_ui::next_input_prompt_number(app);
@@ -2953,7 +2955,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
     let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
-    let input_height = base_input_height + hint_line_height;
+    let input_height = base_input_height + hint_line_height + queue_row_height;
 
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("prepare_messages".to_string());
@@ -3204,6 +3206,8 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         })
         .split(chat_area);
     let input_area = Rect {
+        y: chunks[7].y + queue_row_height,
+        height: chunks[7].height.saturating_sub(queue_row_height),
         width: input_width,
         ..chunks[7]
     };
@@ -3214,12 +3218,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             input_area.width.saturating_sub(hint_width),
             input_area.height.min(1),
         ),
-        None => Rect::new(
-            input_area.right(),
-            input_area.y,
-            queue_width,
-            input_area.height.min(1),
-        ),
+        None => Rect::new(chunks[7].x, chunks[7].y, input_width, queue_row_height),
     };
     record_status_area(chunks[3]);
 
@@ -3228,7 +3227,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         capture.layout.use_packed = use_packed;
         capture.layout.estimated_content_height = content_height as usize;
         capture.layout.messages_area = Some(chunks[0].into());
-        if queue_width > 0 || queue_hint.is_some() {
+        if queue_row_height > 0 || queue_hint.is_some() {
             capture.layout.queued_area = Some(queue_area.into());
         }
         capture.layout.status_area = Some(chunks[3].into());
@@ -3437,11 +3436,11 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         });
     }
     let chrome_start = Instant::now();
-    if queue_width > 0 && queue_hint.is_none() {
+    if queue_row_height > 0 {
         if let Some(ref mut capture) = debug_capture {
             capture.render_order.push("draw_queued".to_string());
         }
-        input_ui::draw_queued(frame, app, queue_area, user_count + 1);
+        input_ui::draw_queued_aligned(frame, app, queue_area, user_count + 1, Alignment::Left);
     }
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("draw_status".to_string());
