@@ -19,6 +19,7 @@
   ],
   "fixes": [
     "Serverless sessions keep running on the same machine when the worker detaches mid-turn",
+    "Alt+B can send tools running in hosted serverless sessions to the background",
     "ACP clients reattach sessions after the shared daemon restarts and get account failover on every connection",
     "ACP sessions report subagent status, the effective reasoning effort, and tool-produced images natively",
     "ACP notices show as plain text without repeating the title",
