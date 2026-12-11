@@ -1,19 +1,21 @@
 use super::*;
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<(), OpenAIStreamFailure> {
+    emit_status_detail(&tx, initial_status_detail).await;
     stream_response_explicit(
+        credential_mode,
         client,
         credentials,
         account_label,
         request,
-        initial_status_detail,
         tx,
         None,
     )
@@ -23,11 +25,11 @@ pub(crate) async fn stream_response(
 /// The tenant variant shares the complete native HTTP parser but does not read
 /// saved credentials, account quota state, or persist model/usage caches.
 pub(crate) async fn stream_response_explicit(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
-    initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
     tenant_endpoint: Option<&str>,
 ) -> Result<(), OpenAIStreamFailure> {
@@ -55,7 +57,6 @@ pub(crate) async fn stream_response_explicit(
     jcode_base::logging::info(&format!(
         "OpenAI limit diag: starting fresh HTTPS request usage=({usage_diag})"
     ));
-    emit_status_detail(&tx, initial_status_detail).await;
     emit_connection_phase(&tx, ConnectionPhase::Authenticating).await;
     if tx.is_closed() {
         return Ok(());
@@ -63,7 +64,7 @@ pub(crate) async fn stream_response_explicit(
     let access_token = if tenant {
         credentials.read().await.access_token.clone()
     } else {
-        openai_access_token(account_label.clone(), &credentials).await?
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?
     };
     if tx.is_closed() {
         return Ok(());
@@ -234,8 +235,13 @@ pub(crate) async fn stream_response_explicit(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(

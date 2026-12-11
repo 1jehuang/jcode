@@ -72,6 +72,42 @@ fn setup_test_env() -> TestEnvGuard {
     TestEnvGuard::new().expect("failed to setup isolated test environment")
 }
 
+#[tokio::test]
+async fn fresh_selfdev_account_target_is_saved_before_connecting() {
+    use clap::Parser;
+    let _env = setup_test_env();
+    let _vars = EnvVarGuard::capture(&["JCODE_REPO_DIR", super::CLIENT_SELFDEV_ENV, "TMPDIR"]);
+    let repo = tempfile::tempdir().unwrap();
+    crate::env::set_var("TMPDIR", repo.path());
+    std::fs::write(repo.path().join("Cargo.toml"), "name = \"jcode\"\n").unwrap();
+    std::fs::create_dir(repo.path().join(".git")).unwrap();
+    crate::env::set_var("JCODE_REPO_DIR", repo.path());
+    let args = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            super::Args::try_parse_from(["jcode", "--account", "host-only", "self-dev"]).unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    // The incomplete repository stops the real caller before any server or TUI work.
+    let error = super::run_self_dev(false, args).await.unwrap_err();
+    assert!(error.to_string().contains("git"), "{error:#}");
+    let sessions = std::fs::read_dir(storage::jcode_dir().unwrap().join("sessions"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .collect::<Vec<_>>();
+    assert_eq!(sessions.len(), 1);
+    let session: session::Session =
+        serde_json::from_slice(&std::fs::read(sessions[0].path()).unwrap()).unwrap();
+    assert!(session.is_canary);
+    assert_eq!(
+        session::Session::load_startup_stub(&session.id).unwrap().id,
+        session.id
+    );
+}
+
 struct TestProvider;
 
 #[async_trait::async_trait]

@@ -64,7 +64,15 @@ async fn tenant_native_wire_preserves_images_tools_stream_and_token_isolation() 
         tasks.push(tokio::spawn(async move {
             let provider =
                 AnthropicProvider::new_tenant(spec(token, oauth, Some(endpoint))).unwrap();
-            assert_eq!(provider.oauth_refresh_label(), None);
+            assert!(provider.bind_account_pin(None).is_err());
+            assert!(
+                provider
+                    .restore_account_binding(&jcode_provider_core::AccountPin::new(
+                        "tenant-host-record",
+                        None
+                    ))
+                    .is_err()
+            );
             assert_eq!(provider.active_oauth_account_email(), None);
             provider.prefetch_models().await.unwrap();
             let messages = [Message::user_with_images(

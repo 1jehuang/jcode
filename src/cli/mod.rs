@@ -28,6 +28,7 @@ pub mod ssh;
 #[cfg(unix)]
 pub mod ssh_transport;
 pub mod startup;
+mod startup_accounts;
 pub mod telemetry;
 pub mod terminal;
 pub mod tui_launch;

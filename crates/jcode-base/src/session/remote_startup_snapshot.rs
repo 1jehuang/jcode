@@ -28,6 +28,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
     #[serde(default)]
+    pub(super) account_pins: BTreeMap<String, jcode_provider_core::AccountPin>,
+    #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
     #[serde(default)]
     pub(super) context_cap: Option<usize>,

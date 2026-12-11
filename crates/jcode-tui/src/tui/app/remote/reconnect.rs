@@ -24,8 +24,7 @@ pub(in crate::tui::app) struct RemoteRunState {
     pub server_reload_in_progress: bool,
     pub reload_recovery_attempted: bool,
     pub last_reload_pid: Option<u32>,
-    /// When this client last tried to start a replacement for a server that
-    /// vanished outside a reload. Throttles respawns (issue #1887).
+    /// Last non-reload replacement attempt, to throttle respawns (#1887).
     pub last_dead_server_respawn: Option<Instant>,
 }
 
@@ -33,9 +32,7 @@ pub(in crate::tui::app) struct RemoteRunState {
 const DEAD_SERVER_RESPAWN_MIN_ATTEMPTS: u32 = 3;
 /// Minimum spacing between replacement-server spawns from one client.
 const DEAD_SERVER_RESPAWN_INTERVAL: Duration = Duration::from_secs(60);
-/// After this long disconnected, redraw much less often. Nothing on screen
-/// changes between attempts except spinners, and a large transcript makes each
-/// full redraw expensive enough to hold a core when it runs forever (#1887).
+/// After a long disconnect, limit expensive transcript redraws to spinner updates (#1887).
 const LONG_DISCONNECT_THRESHOLD: Duration = Duration::from_secs(30);
 const LONG_DISCONNECT_REDRAW: Duration = Duration::from_secs(5);
 
@@ -496,13 +493,14 @@ pub(in crate::tui::app) async fn connect_with_retry(
         session_to_resume.and_then(|session_id| app.take_history_base_for_subscribe(session_id));
     let client_instance_id = app.remote_client_instance_id.clone();
     let allow_session_takeover = should_allow_reconnect_takeover(app, state, session_to_resume);
-    let connect = RemoteConnection::connect_with_session(
+    let connect = RemoteConnection::connect_with_startup(
         session_to_resume,
         Some(client_instance_id.as_str()),
         client_has_local_history,
         history_base,
         allow_session_takeover,
         remote_working_dir,
+        app.pending_startup_accounts.clone(),
     );
     crate::logging::info(&format!(
         "Remote reconnect attempt: resume={:?}, reconnect_attempts={}, client_instance_id={}, local_history={}, allow_takeover={}",
@@ -529,6 +527,14 @@ pub(in crate::tui::app) async fn connect_with_retry(
         }
     } {
         Ok(remote) => {
+            if app.pending_startup_accounts.take().is_some() {
+                let session = remote
+                    .session_id()
+                    .ok_or_else(|| anyhow::anyhow!("Startup account connection has no session"))?
+                    .to_string();
+                app.remote_session_id = Some(session.clone());
+                app.resume_session_id = Some(session);
+            }
             // Request IDs are scoped to a connection. Old acknowledgements cannot
             // arrive on this new socket and must not swallow a new turn's Done.
             app.usage_reset.invalidate_requests.clear();
@@ -549,6 +555,9 @@ pub(in crate::tui::app) async fn connect_with_retry(
             Ok(ConnectOutcome::Connected(remote))
         }
         Err(e) => {
+            if crate::tui::backend::StartupAccounts::is_rejected(&e) {
+                return Err(e);
+            }
             if state.reconnect_attempts == 0 && !app.server_spawning {
                 if let Some(host) = crate::tui::ssh_remote_host() {
                     return Err(anyhow::anyhow!(

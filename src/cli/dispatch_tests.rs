@@ -1,6 +1,142 @@
 use super::*;
 use crate::transport::Listener;
 
+#[tokio::test]
+async fn repl_resume_accounts_preserve_explicit_billing_and_model_choices() {
+    use clap::Parser;
+    let sandbox = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::env::set_var("JCODE_HOME", sandbox.root().canonicalize().unwrap());
+    crate::env::set_var("OPENAI_API_KEY", "fixture-openai-api");
+    crate::env::set_var("ANTHROPIC_API_KEY", "fixture-claude-api");
+    for label in ["otter", "fox"] {
+        let stored = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            record_id: None,
+            label: format!("claude-{label}"),
+            access: format!("claude-access-{label}"),
+            refresh: String::new(),
+            expires: i64::MAX,
+            email: None,
+            subscription_type: None,
+            scopes: vec!["user:inference".into()],
+        })
+        .unwrap();
+        auth::account_pins::rename_saved_account("claude", &stored, &format!("claude-{label}"))
+            .unwrap();
+        let stored = auth::codex::upsert_account(auth::codex::OpenAiAccount {
+            record_id: None,
+            label: format!("openai-{label}"),
+            access_token: format!("openai-access-{label}"),
+            refresh_token: String::new(),
+            expires_at: Some(i64::MAX),
+            id_token: None,
+            account_id: None,
+            email: None,
+        })
+        .unwrap();
+        auth::account_pins::rename_saved_account("openai", &stored, &format!("openai-{label}"))
+            .unwrap();
+    }
+    for (choice, family, model, resume) in [
+        (ProviderChoice::OpenaiApi, "openai", "gpt-5.4", true),
+        (
+            ProviderChoice::AnthropicApi,
+            "claude",
+            "claude-sonnet-4-6",
+            true,
+        ),
+        (ProviderChoice::Auto, "openai", "gpt-5.4", true),
+        (ProviderChoice::Auto, "claude", "claude-sonnet-4-6", true),
+        (ProviderChoice::Google, "openai", "gpt-5.4", true),
+        (ProviderChoice::Google, "claude", "claude-sonnet-4-6", true),
+        (ProviderChoice::Google, "claude", "claude-sonnet-4-6", false),
+    ] {
+        let explicit_oauth = format!("{family}-oauth@{family}-fox:{model}");
+        let models = if choice == ProviderChoice::Google {
+            vec![None, Some(model)]
+        } else if choice == ProviderChoice::Auto {
+            vec![None]
+        } else {
+            vec![None, Some(model), Some(explicit_oauth.as_str())]
+        };
+        for requested_model in models {
+            let old = auth::account_selectors::resolve(&[format!("{family}-otter")]).unwrap();
+            let mut saved = session::Session::create(None, None);
+            saved.provider_key = Some(family.into());
+            saved.model = Some(format!("{family}-oauth@{family}-otter:{model}"));
+            saved.route_api_method = Some(format!("{family}-oauth@{family}-otter"));
+            saved.account_pins = old;
+            saved.save_prepared().unwrap();
+            let mut argv = vec![
+                "jcode".to_string(),
+                "--provider".into(),
+                choice.as_arg_value().into(),
+                "--account".into(),
+                format!("{family}-fox"),
+            ];
+            if resume {
+                argv.extend(["--resume".into(), saved.id.clone()]);
+            }
+            if let Some(model) = requested_model {
+                argv.extend(["--model".into(), model.into()]);
+            }
+            argv.push("repl".into());
+            let mut args = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(|| Args::try_parse_from(argv).unwrap())
+                .unwrap()
+                .join()
+                .unwrap();
+            let pins = super::super::startup_accounts::prepare(&mut args).unwrap();
+            let runtime = provider_init::init_provider_for_run(
+                &args.provider,
+                args.model.as_deref(),
+                false,
+                &pins,
+            )
+            .await
+            .unwrap();
+            let initial_provider = runtime.name().to_owned();
+            let registry = crate::tool::Registry::new(runtime.clone()).await;
+            let mut agent = agent::Agent::new(runtime.clone(), registry);
+            prepare_repl_session(&mut agent, &args, &pins).unwrap();
+            let expected = if matches!(choice, ProviderChoice::Auto | ProviderChoice::Google)
+                || requested_model == Some(explicit_oauth.as_str())
+            {
+                provider::CredentialMode::OAuth
+            } else {
+                provider::CredentialMode::ApiKey
+            };
+            assert_eq!(
+                provider::AccountProviderKind::from_key(runtime.name())
+                    .unwrap()
+                    .key(),
+                if resume {
+                    family
+                } else {
+                    provider::AccountProviderKind::from_key(&initial_provider)
+                        .unwrap()
+                        .key()
+                }
+            );
+            assert_eq!(
+                runtime.credential_mode(),
+                expected,
+                "{choice:?} {requested_model:?}"
+            );
+            assert_eq!(agent.session_id() == saved.id, resume);
+            let restored = session::Session::load_startup_stub(agent.session_id()).unwrap();
+            assert_eq!(restored.account_pins, pins);
+            assert_eq!(restored.route_api_method, agent.session_route_api_method());
+            if requested_model.is_some()
+                || (resume && matches!(choice, ProviderChoice::Auto | ProviderChoice::Google))
+            {
+                assert_eq!(runtime.model(), model);
+            }
+            agent.mark_closed();
+        }
+    }
+}
+
 #[test]
 fn optional_configuration_env_distinguishes_absence_and_values() {
     let _lock = crate::storage::lock_test_env();
@@ -517,6 +653,78 @@ fn no_serverless_overrides_serverless_default() {
 }
 
 #[cfg(unix)]
+#[test]
+fn serverless_repl_awaits_grant_exchange_and_propagates_denial() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use clap::Parser;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let sandbox = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+            let _homes: Vec<_> = ["HOME", "JCODE_GLOBAL_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "CODEX_HOME"]
+                .into_iter()
+                .map(|key| jcode_env::EnvVarGuard::set(key, sandbox.root().join(key)))
+                .collect();
+            let _token = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-account-token");
+            let _test_session = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+            let _keychain = jcode_env::EnvVarGuard::set("JCODE_TEST_NO_KEYCHAIN", "1");
+            let _runtime = jcode_env::EnvVarGuard::remove(crate::serverless_client::SERVERLESS_RUNTIME_ENV);
+            let _grant = jcode_env::EnvVarGuard::remove(crate::serverless_client::SERVERLESS_GRANT_ENV);
+            let _socket = jcode_env::EnvVarGuard::capture("JCODE_SOCKET");
+            let previous_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                        let url = format!("http://{}", listener.local_addr().unwrap());
+                        let args = Args::try_parse_from([
+                            "jcode", "--serverless", "--serverless-url", &url,
+                            "--model", "openai-oauth@WORK:gpt-future", "repl",
+                        ]).unwrap();
+                        let startup = run_main(args);
+                        tokio::pin!(startup);
+                        for (path, status, body) in [
+                            ("GET /health ", "200 OK", r#"{"capabilities":["account_routing.v1"]}"#),
+                            ("POST /v1/auth/exchange ", "401 Unauthorized", "fixture-grant-denied"),
+                        ] {
+                            let (mut socket, _) = tokio::select! {
+                                biased;
+                                result = &mut startup => panic!("REPL finished before {path}: {result:?}"),
+                                accepted = listener.accept() => accepted.unwrap(),
+                            };
+                            let mut request = Vec::new();
+                            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                                let mut buffer = [0; 4096];
+                                let n = tokio::select! {
+                                    biased;
+                                    result = &mut startup => panic!("REPL finished before {path}: {result:?}"),
+                                    received = socket.read(&mut buffer) => received.unwrap(),
+                                };
+                                assert!(n > 0);
+                                request.extend_from_slice(&buffer[..n]);
+                            }
+                            assert!(std::str::from_utf8(&request).unwrap().starts_with(path));
+                            socket.write_all(format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len(),
+                            ).as_bytes()).await.unwrap();
+                        }
+                        let error = startup.await.unwrap_err();
+                        let message = format!("{error:#}");
+                        assert!(message.contains("serverless grant exchange failed"), "{message}");
+                        assert!(message.contains("fixture-grant-denied"), "{message}");
+                        assert!(!message.contains("refusing local provider initialization"), "{message}");
+                    }).await.unwrap();
+                });
+            SERVERLESS_SERVER_PENDING.store(previous_pending, std::sync::atomic::Ordering::SeqCst);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn serverless_api_startup_waits_for_owned_daemon() {
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

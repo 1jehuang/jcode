@@ -1876,11 +1876,8 @@ fn current_release_server_history_is_not_deferred_by_client_check() {
 }
 
 include!("tests/clear_runtime_state.rs");
-
 include!("tests/kv_cache_provider_identity.rs");
-
 include!("tests/cache_retention_routes.rs");
-
 include!("tests/cache_prompt_accounting.rs");
 
 #[path = "tests_additional_tests.rs"]
@@ -1888,3 +1885,6 @@ mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
 
 #[path = "tests_turn_finalization.rs"]
 mod turn_finalization;
+
+#[path = "tests/window_source_failover.rs"]
+mod window_source_failover;

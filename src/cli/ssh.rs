@@ -199,6 +199,7 @@ async fn run_unix(args: Args) -> Result<()> {
         result = super::tui_launch::run_tui_client(super::tui_launch::TuiLaunchOptions {
             resume_session: args.resume.clone(),
             fresh_spawn: true,
+            startup_accounts: args.startup_accounts.clone(),
             remote_working_dir: Some(working_dir.clone()),
             ..Default::default()
         }) => result,
@@ -286,6 +287,8 @@ mod tests {
             "/run/remote.sock",
             "--resume",
             "session_old",
+            "--account",
+            "host-only-account",
             "self-dev",
         ])
         .unwrap();
@@ -301,6 +304,11 @@ mod tests {
             .collect::<Vec<_>>();
         let parsed = Args::try_parse_from(std::iter::once("jcode".to_owned()).chain(argv)).unwrap();
         validate(&parsed).unwrap();
+        assert_eq!(args.startup_accounts, ["host-only-account"]);
+        assert!(
+            parsed.startup_accounts.is_empty(),
+            "consumed startup choices must not replay on reload"
+        );
         assert_eq!(command.get_program(), "/local/new-jcode");
         assert_eq!(parsed.ssh.as_deref(), Some("dev"));
         assert_eq!(parsed.ssh_binary.as_deref(), Some("/opt/jcode"));

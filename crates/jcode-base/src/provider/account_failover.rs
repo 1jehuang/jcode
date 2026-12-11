@@ -19,9 +19,15 @@ impl super::MultiProvider {
         match runtime.credential_mode() {
             super::CredentialMode::OAuth => true,
             super::CredentialMode::ApiKey => false,
-            super::CredentialMode::Auto => match provider {
-                ActiveProvider::Claude => crate::auth::claude::load_credentials().is_ok(),
-                ActiveProvider::OpenAI => crate::auth::codex::load_oauth_credentials().is_ok(),
+            super::CredentialMode::Auto => match (provider, runtime.oauth_account_scope()) {
+                (ActiveProvider::Claude, jcode_provider_core::AccountScope::Default) => {
+                    crate::auth::claude::load_default_credentials().is_ok()
+                }
+                (ActiveProvider::OpenAI, jcode_provider_core::AccountScope::Default) => {
+                    crate::auth::codex::load_default_oauth_credentials().is_ok()
+                }
+                (ActiveProvider::Claude, _) => crate::auth::claude::load_credentials().is_ok(),
+                (ActiveProvider::OpenAI, _) => crate::auth::codex::load_oauth_credentials().is_ok(),
                 _ => false,
             },
         }
@@ -70,12 +76,19 @@ pub(super) fn active_account_label_for_provider(provider: ActiveProvider) -> Opt
 }
 
 fn same_provider_account_rotation(provider: ActiveProvider) -> Vec<String> {
+    let current = active_account_label_for_provider(provider);
+    same_provider_account_rotation_from(provider, current.as_deref())
+}
+
+fn same_provider_account_rotation_from(
+    provider: ActiveProvider,
+    current_label: Option<&str>,
+) -> Vec<String> {
     let prefix = match provider {
         ActiveProvider::Claude => "claude",
         ActiveProvider::OpenAI => "openai",
         _ => return Vec::new(),
     };
-    let current_label = active_account_label_for_provider(provider);
     // Routing must not synchronously query every login's usage endpoint. The
     // live request is the authoritative probe and failures establish a scoped
     // cooldown, which we can inspect without network IO or switching accounts.
@@ -94,16 +107,20 @@ fn same_provider_account_rotation(provider: ActiveProvider) -> Vec<String> {
     };
     // Only auto-switch pool members rotate, cycling in the user's order from
     // the account after the current one.
-    crate::auth::account_pool::AccountPool::load().rotation(
-        prefix,
-        current_label.as_deref(),
-        &labels,
-    )
+    crate::auth::account_pool::AccountPool::load().rotation(prefix, current_label, &labels)
 }
 
 pub(super) fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<String> {
+    let current = active_account_label_for_provider(provider);
+    same_provider_account_candidates_from(provider, current.as_deref())
+}
+
+pub(super) fn same_provider_account_candidates_from(
+    provider: ActiveProvider,
+    current: Option<&str>,
+) -> Vec<String> {
     // Never clear a known cooldown just to try the same spent login again.
-    same_provider_account_rotation(provider)
+    same_provider_account_rotation_from(provider, current)
         .into_iter()
         .filter(|label| {
             super::models::provider_unavailability_detail_for_account_label(
