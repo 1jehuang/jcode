@@ -307,6 +307,65 @@ fn resume_timestamp_roundtrip_preserves_nanoseconds() -> Result<()> {
     Ok(())
 }
 
+/// A database created before the `is_debug` column existed carries rows the
+/// ALTER TABLE would default to non-debug. The migration must re-read each
+/// row's session file so closed debug sessions keep their flag instead of
+/// resurfacing as normal conversations.
+#[test]
+fn is_debug_migration_backfills_existing_rows_from_snapshots() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_backfill", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let mut normal_session = session("session_sqlite_normal_backfill", "Normal session");
+    normal_session.save()?;
+    // Rewrite the index without is_debug, simulating a database written by
+    // an older build. The shared in-process connection already has the new
+    // schema (save() opened it), so exercise the migration through open_at
+    // like the old-schema test does.
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;",
+        )?;
+    }
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "pre-migration debug session must stay flagged as debug"
+    );
+    let normal_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == normal_session.id)
+        .unwrap();
+    assert!(
+        !normal_entry.is_debug,
+        "pre-migration normal session must stay non-debug"
+    );
+    Ok(())
+}
+
 #[test]
 fn stale_backfill_cannot_overwrite_a_newer_save() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
