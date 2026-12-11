@@ -3281,7 +3281,6 @@ fn history_image_boundaries_survive_loss_of_tool_data() {
 
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
-use attachment_recovery_tests::recovery_attach;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
