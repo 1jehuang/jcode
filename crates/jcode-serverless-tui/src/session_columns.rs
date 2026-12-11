@@ -17,6 +17,46 @@ pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
 
 /// Color for a tenant email/age label: red for brand-new accounts, warming
 /// through orange and yellow to green as the account matures.
+/// Newest flagship generation per big-three vendor as (prefix, major, minor).
+/// Bump these when a new generation ships.
+const LATEST_MODEL_VERSIONS: [(&str, u32, u32); 3] =
+    [("claude-", 5, 5), ("gpt-", 6, 1), ("gemini-", 4, 0)];
+
+/// Extracts the vendor prefix and (major, minor) version from a model id such
+/// as `claude-opus-5-5`, `gpt-6.1-sol`, or `gemini-4-neon-low`.
+fn model_version(model: &str) -> Option<(&'static str, u32, u32)> {
+    let lower = model.trim().to_ascii_lowercase();
+    let lower = lower.rsplit('/').next().unwrap_or(&lower);
+    let (prefix, rest) = LATEST_MODEL_VERSIONS
+        .iter()
+        .find_map(|(p, ..)| lower.strip_prefix(p).map(|r| (*p, r)))?;
+    let mut parts = rest.split(['-', '.']);
+    // Claude ids put the family first (`opus-5-5`); skip non-numeric words.
+    let major = parts.by_ref().find_map(|t| t.parse::<u32>().ok())?;
+    let minor = parts
+        .next()
+        .and_then(|t| t.parse::<u32>().ok().filter(|n| *n < 100))
+        .unwrap_or(0);
+    Some((prefix, major, minor))
+}
+
+/// Green for the newest generation from Anthropic, OpenAI, or Google, amber
+/// for an older generation from those vendors, plain ink otherwise.
+pub(super) fn model_color(model: &str) -> ratatui::style::Color {
+    let Some((prefix, major, minor)) = model_version(model) else {
+        return INK;
+    };
+    let latest = LATEST_MODEL_VERSIONS
+        .iter()
+        .find(|(p, ..)| *p == prefix)
+        .map(|(_, a, b)| (*a, *b));
+    if latest.is_some_and(|l| (major, minor) >= l) {
+        GOOD
+    } else {
+        WARN
+    }
+}
+
 pub(super) fn age_color(age: &str) -> ratatui::style::Color {
     use ratatui::style::Color;
     let days = match age.trim() {
@@ -275,7 +315,7 @@ impl Columns {
                     let fg = match (heading, j) {
                         (true, _) => HEADER,
                         _ if text == "-" => MUTED,
-                        (false, 0) => INK,
+                        (false, 0) => model_color(model),
                         _ => route_color,
                     };
                     spans.push(if heading { bold(text, fg) } else { s(text, fg) });
@@ -1089,5 +1129,23 @@ fn error_age(now: u64, at: u64) -> String {
         60..3600 => format!("{}m", seconds / 60),
         3600..86400 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
+    }
+}
+
+#[cfg(test)]
+mod model_color_tests {
+    use super::*;
+
+    #[test]
+    fn latest_big_three_models_are_green() {
+        for m in ["claude-opus-5-5", "gpt-6.1-sol", "gemini-4-neon-low", "openai/gpt-6.1-sol"] {
+            assert_eq!(model_color(m), GOOD, "{m}");
+        }
+        for m in ["claude-opus-4-8", "claude-sonnet-4-20250514", "gpt-5.6-luna", "gemini-3.1-pro"] {
+            assert_eq!(model_color(m), WARN, "{m}");
+        }
+        for m in ["llama3.2", "-", "sonnet"] {
+            assert_eq!(model_color(m), INK, "{m}");
+        }
     }
 }
