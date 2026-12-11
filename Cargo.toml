@@ -104,6 +104,7 @@ members = [
     "crates/jcode-render-core",
     "vendor/ratatui-jcode/ratatui-core",
     "vendor/ratatui-jcode/ratatui-widgets",
+    "vendor/crossterm",
 ]
 
 [lib]
@@ -660,6 +661,7 @@ jcode-tui = { path = "crates/jcode-tui", default-features = false, features = ["
 # ratatui-jcode: in-tree fork of ratatui-core / ratatui-widgets tuned for
 # jcode's per-frame hot paths. See vendor/ratatui-jcode/README.md.
 [patch.crates-io]
+crossterm = { path = "vendor/crossterm" }
 ratatui-core = { path = "vendor/ratatui-jcode/ratatui-core" }
 ratatui-widgets = { path = "vendor/ratatui-jcode/ratatui-widgets" }
 
