@@ -39,6 +39,16 @@
   test, and integrate that contribution regardless of author status. Do not pull
   in unrelated branches or merge a PR without user authorization.
 
+## Deploy to make changes live
+
+- When a change only takes effect once deployed (for example the serverless
+  gateway at `runtime.jcode.sh`, the auth proxy, workers, or other hosted
+  services), deploy it yourself after it is tested and pushed. Do not ask the
+  user for permission and do not stop at "needs a redeploy". Verify the live
+  service afterwards (health check, version, or the actual behavior).
+- Still never interrupt in-flight production turns or destroy durable data to
+  deploy. Prefer the service's graceful reload path.
+
 ## Provider model discovery
 
 - Model arrays are offline fallbacks, not release allowlists. Providers with a
