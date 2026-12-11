@@ -122,6 +122,8 @@ struct DaemonSession {
     /// Sticky skill selection, resent with every prompt. The daemon treats a
     /// missing `active_skill` as "clear the selection", mirroring the TUI.
     active_skill: Mutex<Option<String>>,
+    /// Drains daemon events between requests and keeps cross-prompt state.
+    idle: IdleDrain,
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
@@ -352,6 +354,7 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            idle: IdleDrain::default(),
         }
     }
 
@@ -449,6 +452,8 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// Optional capabilities the client advertised in `initialize`.
+    client_capabilities: Arc<std::sync::Mutex<AcpClientCapabilities>>,
     /// Dial this socket instead of the shared daemon, without spawning one.
     /// Lets tests stand in a daemon that restarts.
     socket_override: Option<PathBuf>,
@@ -468,6 +473,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            client_capabilities: Arc::default(),
             socket_override: None,
         }
     }
@@ -519,6 +525,11 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
+                *self
+                    .client_capabilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    AcpClientCapabilities::from_initialize_params(&message.params);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -597,10 +608,7 @@ impl AcpRuntime {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session_id.clone(), Arc::new(session));
+                self.register_session(session).await;
                 let mut result = json!({ "sessionId": session_id });
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
@@ -654,10 +662,7 @@ impl AcpRuntime {
         {
             Ok(session) => {
                 let state = session.ui_state.lock().await.clone();
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session.session_id.clone(), Arc::new(session));
+                self.register_session(session).await;
                 let mut result = json!({});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
@@ -726,9 +731,12 @@ impl AcpRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
+            let foreground_session = session.clone();
+            let foreground = foreground_session.foreground().await;
             let result = runtime
                 .run_prompt(id.clone(), session, text, images, explicit_skill)
                 .await;
+            drop(foreground);
             if let Err(err) = result
                 && let Err(error) = runtime
                     .write_error_value(
@@ -786,6 +794,7 @@ impl AcpRuntime {
             }
         };
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
+            session.idle.close();
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
@@ -857,10 +866,7 @@ impl AcpRuntime {
                             return Ok(());
                         }
                         let state = session.ui_state.lock().await.clone();
-                        self.sessions
-                            .lock()
-                            .await
-                            .insert(child_id.clone(), Arc::new(session));
+                        self.register_session(session).await;
                         let mut result = json!({ "sessionId": child_id });
                         insert_session_configuration(&mut result, &state);
                         self.write_result(id, result).await?;
@@ -942,6 +948,7 @@ impl AcpRuntime {
             .await?;
             return Ok(());
         }
+        let _foreground = session.foreground().await;
 
         // Model and effort changes are idempotent, so a dead connection is
         // reattached and the change retried. Any failure becomes a JSON-RPC
@@ -1407,7 +1414,7 @@ impl AcpRuntime {
             }
         }
 
-        let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
+        let mut mapper = self.event_mapper(&session);
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
@@ -1535,16 +1542,9 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({
-                                "sessionId": session.session_id,
-                                "update": update,
-                            }),
-                        )
+                    let updates = mapper.map_event_routed(other);
+                    self.write_routed_updates(&session.session_id, updates)
                         .await?;
-                    }
                 }
             }
         }
@@ -1901,13 +1901,20 @@ async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Re
 }
 
 struct EventMapper {
-    _session_id: String,
+    session_id: String,
     profile: AcpProfile,
+    client: AcpClientCapabilities,
+    /// Cross-prompt session state, shared with the idle drain.
+    activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
 }
 
 mod event_mapper;
+mod idle_drain;
+use idle_drain::*;
+mod subagents;
+use subagents::*;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -2123,3 +2130,6 @@ mod turn_envelope_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod subagent_tests;

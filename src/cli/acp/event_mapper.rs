@@ -3,8 +3,10 @@ use super::*;
 impl EventMapper {
     pub(super) fn new(session_id: String, profile: AcpProfile) -> Self {
         Self {
-            _session_id: session_id,
+            session_id,
             profile,
+            client: AcpClientCapabilities::default(),
+            activity: Arc::default(),
             current_tool_id: None,
             tool_inputs: HashMap::new(),
         }
@@ -123,6 +125,18 @@ impl EventMapper {
                     "text": format!("\n[Jcode MCP status: {}]\n", servers.join(", ")),
                 }
             })],
+            ServerEvent::ReasoningDelta { text } => vec![json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {
+                    "type": "text",
+                    "text": text,
+                }
+            })],
+            ServerEvent::Todos {
+                session_id,
+                payload,
+                ..
+            } if session_id == self.session_id => plan_update(&payload).into_iter().collect(),
             _ => Vec::new(),
         }
     }
