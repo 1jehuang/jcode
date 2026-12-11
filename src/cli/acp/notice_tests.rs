@@ -1,4 +1,4 @@
-use super::notices::{notification_title, strip_repeated_heading};
+use super::notices::{markdown_to_plain_text, notification_title, strip_repeated_heading};
 use super::*;
 use crate::protocol::NotificationType;
 
@@ -114,4 +114,39 @@ fn notice_titles_follow_scope_or_sender() {
     assert_eq!(title(Some("broadcast"), None), "Broadcast from fox");
     assert_eq!(title(Some("catalog_activity"), None), "Catalog activity");
     assert_eq!(title(Some("background_activity"), None), "Background task");
+}
+
+#[test]
+fn notice_descriptions_are_plain_text() {
+    let updates = notice_mapper().map_event(background_notification(BACKGROUND_DONE));
+    assert_eq!(
+        updates[0]["description"],
+        "abc123 · bash · ✓ completed · 754.2s · exit 0\n\n\
+         Compiling...\n\
+         test result: ok. 42 passed\n\n\
+         Full output: bg action=\"output\" task_id=\"abc123\""
+    );
+}
+
+#[test]
+fn markdown_to_plain_text_keeps_words_and_drops_markup() {
+    assert_eq!(
+        markdown_to_plain_text(
+            "**Background task stalled** `build_7` · see [the log](https://example.com/log)"
+        ),
+        "Background task stalled build_7 · see the log"
+    );
+    // Intraword underscores, globs, and lone asterisks are text, not emphasis.
+    assert_eq!(
+        markdown_to_plain_text("edit my_file_name.rs and src/**/*.rs * 2*3"),
+        "edit my_file_name.rs and src/**/*.rs * 2*3"
+    );
+    assert_eq!(
+        markdown_to_plain_text("_No output captured._\n\n~~~\n**raw** `kept`\n~~~"),
+        "No output captured.\n\n**raw** `kept`"
+    );
+    assert_eq!(
+        markdown_to_plain_text("## Status\n\\*literal\\*"),
+        "Status\n*literal*"
+    );
 }

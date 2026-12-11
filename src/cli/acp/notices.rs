@@ -40,8 +40,10 @@ impl EventMapper {
             "severity": "info",
             "title": title,
         });
-        if !body.is_empty() {
-            notice["description"] = json!(body);
+        // Notice text is plain text; markdown markers would show verbatim.
+        let description = markdown_to_plain_text(body);
+        if !description.is_empty() {
+            notice["description"] = json!(description);
         }
         vec![notice]
     }
@@ -101,4 +103,174 @@ pub(super) fn strip_repeated_heading<'a>(message: &'a str, title: &str) -> &'a s
         Some(' ' | '\t') => rest.trim_start_matches([' ', '\t']),
         Some(_) => message,
     }
+}
+
+/// Render notification markdown as the plain text ACP notice descriptions
+/// require. Fence lines are dropped but the fenced lines are kept verbatim;
+/// inline code, emphasis and link markup are removed while their text stays.
+pub(super) fn markdown_to_plain_text(markdown: &str) -> String {
+    let mut lines = Vec::new();
+    let mut fence: Option<String> = None;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = fence.as_deref() {
+            if trimmed.starts_with(marker) && trimmed.trim_start_matches(marker).trim().is_empty() {
+                fence = None;
+            } else {
+                lines.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(marker) = fence_marker(trimmed) {
+            fence = Some(marker);
+            continue;
+        }
+        lines.push(inline_plain_text(strip_heading_marker(line)));
+    }
+    let mut text = lines.join("\n");
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text.trim().to_string()
+}
+
+/// The opening run of a code fence (three or more backticks or tildes).
+fn fence_marker(line: &str) -> Option<String> {
+    let first = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = line.chars().take_while(|&c| c == first).count();
+    (run >= 3).then(|| first.to_string().repeat(run))
+}
+
+fn strip_heading_marker(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+    match trimmed[hashes..].strip_prefix(' ') {
+        Some(rest) if (1..=6).contains(&hashes) => rest,
+        _ => line,
+    }
+}
+
+fn inline_plain_text(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if chars.get(i + 1).is_some_and(char::is_ascii_punctuation) => {
+                out.push(chars[i + 1]);
+                i += 2;
+            }
+            '`' => {
+                let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+                match find_closing_backticks(&chars, i + run, run) {
+                    Some(end) => {
+                        let code: String = chars[i + run..end].iter().collect();
+                        out.push_str(code.trim());
+                        i = end + run;
+                    }
+                    None => {
+                        out.extend(&chars[i..i + run]);
+                        i += run;
+                    }
+                }
+            }
+            '[' => match parse_link(&chars, i) {
+                Some((label, next)) => {
+                    out.push_str(&inline_plain_text(&label));
+                    i = next;
+                }
+                None => {
+                    out.push(c);
+                    i += 1;
+                }
+            },
+            '*' | '_' => {
+                let run = chars[i..].iter().take_while(|&&d| d == c).count();
+                let before = i.checked_sub(1).map(|j| chars[j]);
+                let after = chars.get(i + run).copied();
+                match (can_open(c, before, after))
+                    .then(|| find_closing_emphasis(&chars, i + run, c, run))
+                    .flatten()
+                {
+                    Some(end) => {
+                        let inner: String = chars[i + run..end].iter().collect();
+                        out.push_str(&inline_plain_text(&inner));
+                        i = end + run;
+                    }
+                    None => {
+                        out.extend(&chars[i..i + run]);
+                        i += run;
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn find_closing_backticks(chars: &[char], from: usize, run: usize) -> Option<usize> {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let len = chars[j..].iter().take_while(|&&c| c == '`').count();
+            if len == run {
+                return Some(j);
+            }
+            j += len;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
+/// `[label](target)` starting at `start`; returns the label and the index
+/// just past the closing parenthesis.
+fn parse_link(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let close = start + 1 + chars[start + 1..].iter().position(|&c| c == ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = close + 2 + chars[close + 2..].iter().position(|&c| c == ')')?;
+    Some((chars[start + 1..close].iter().collect(), end + 1))
+}
+
+/// The matching closing run for emphasis opened just before `from`.
+fn find_closing_emphasis(chars: &[char], from: usize, marker: char, run: usize) -> Option<usize> {
+    let mut j = from + 1;
+    while j < chars.len() {
+        if chars[j] != marker {
+            j += 1;
+            continue;
+        }
+        let len = chars[j..].iter().take_while(|&&c| c == marker).count();
+        if len == run && can_close(marker, Some(chars[j - 1]), chars.get(j + len).copied()) {
+            return Some(j);
+        }
+        j += len;
+    }
+    None
+}
+
+fn is_space(c: Option<char>) -> bool {
+    c.is_none_or(char::is_whitespace)
+}
+
+fn is_word(c: Option<char>) -> bool {
+    c.is_some_and(char::is_alphanumeric)
+}
+
+/// A `*`/`_` run opens emphasis when text follows it and it does not sit
+/// inside a word. Underscores inside words, as in `task_id`, never do.
+fn can_open(marker: char, before: Option<char>, after: Option<char>) -> bool {
+    !is_space(after) && !(is_word(before) && (marker == '_' || is_word(after)))
+}
+
+fn can_close(marker: char, before: Option<char>, after: Option<char>) -> bool {
+    !is_space(before) && !(is_word(after) && (marker == '_' || is_word(before)))
 }
