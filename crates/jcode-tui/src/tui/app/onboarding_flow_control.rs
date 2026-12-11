@@ -67,6 +67,13 @@ impl App {
                 to.label()
             ));
         }
+        if self.onboarding_sim {
+            crate::logging::info(&format!(
+                "onboarding rehearsal: {} -> {}",
+                from.label(),
+                to.label()
+            ));
+        }
         flow.phase = next;
     }
 
