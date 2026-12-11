@@ -2,6 +2,7 @@
 //!
 //! Wire format, one `data:` line per event:
 //! - `{"type":"progress","text":"<delta>","input_tokens":N,"output_tokens":N}`
+//!   plus `"events":[...]`, the new [`super::LiveTurnEvent`]s since the last frame
 //! - `{"type":"end","status":"200 OK","body":"<the non-streaming response body>"}`
 //!
 //! The terminal `end` event carries exactly what a non-streaming turn would
@@ -21,6 +22,7 @@ pub(super) struct Emitter {
     progress: Arc<StdMutex<LiveTurnProgress>>,
     seq: u64,
     sent_text: usize,
+    sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
     /// The client went away. The turn still runs to completion and persists.
     dead: bool,
@@ -32,6 +34,7 @@ impl Emitter {
             progress,
             seq: 0,
             sent_text: 0,
+            sent_events: 0,
             tokens: (None, None),
             dead: false,
         }
@@ -82,7 +85,7 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, tokens) = {
+        let (delta, events, tokens) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -90,16 +93,25 @@ impl Emitter {
             self.seq = p.seq;
             let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
             self.sent_text = p.text.len().max(self.sent_text);
-            (delta, (p.input_tokens, p.output_tokens))
+            let events = p
+                .events
+                .get(self.sent_events..)
+                .unwrap_or_default()
+                .to_vec();
+            self.sent_events = p.events.len().max(self.sent_events);
+            (delta, events, (p.input_tokens, p.output_tokens))
         };
         let tokens_changed = tokens != self.tokens;
-        if delta.is_empty() && !tokens_changed {
+        if delta.is_empty() && events.is_empty() && !tokens_changed {
             return false;
         }
         self.tokens = tokens;
         let mut event = serde_json::json!({ "type": "progress" });
         if !delta.is_empty() {
             event["text"] = delta.into();
+        }
+        if !events.is_empty() {
+            event["events"] = serde_json::to_value(events).unwrap_or_default();
         }
         if let Some(input) = tokens.0 {
             event["input_tokens"] = input.into();

@@ -25,17 +25,18 @@ pub use hardware::TenantHardwareSnapshot;
 mod idle;
 mod inventory;
 mod metrics;
-mod onboarding;
 pub mod oplog;
+mod onboarding;
 pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
 pub mod session_index;
 mod session_usage;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
-mod turn_stream;
 mod turns;
+mod turn_stream;
 mod usage;
 pub use cancellation::{
-    LiveTurnProgress, live_text_reporter, live_usage_reporter, report_live_usage,
+    LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_text_reporter, live_usage_reporter,
+    report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -482,9 +483,7 @@ impl ServerlessGateway {
                     let tid = match TenantId::remote(&cp.tenant_id) {
                         Ok(tid) => tid,
                         Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint tenant invalid: {error:#}"
-                            ));
+                            crate::gateway::oplog::log(format!("gateway checkpoint tenant invalid: {error:#}"));
                             continue;
                         }
                     };
@@ -497,9 +496,7 @@ impl ServerlessGateway {
                     ) {
                         Ok(ctx) => ctx,
                         Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint store unavailable: {error:#}"
-                            ));
+                            crate::gateway::oplog::log(format!("gateway checkpoint store unavailable: {error:#}"));
                             continue;
                         }
                     };
@@ -510,9 +507,7 @@ impl ServerlessGateway {
                             .unwrap_or_else(|e| e.into_inner())
                             .session_usage
                             .record(turn),
-                        Err(error) => crate::gateway::oplog::log(format!(
-                            "gateway checkpoint recovery failed: {error:#}"
-                        )),
+                        Err(error) => crate::gateway::oplog::log(format!("gateway checkpoint recovery failed: {error:#}")),
                     }
                 }
             });
@@ -1114,9 +1109,7 @@ async fn handle_request(
             if let Err(err) = std::fs::create_dir_all(&dir)
                 .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
             {
-                crate::gateway::oplog::log(format!(
-                    "gateway could not persist account metadata: {err}"
-                ));
+                crate::gateway::oplog::log(format!("gateway could not persist account metadata: {err}"));
             }
         }
         if let TenantId::Remote(ref id) = tenant_id {

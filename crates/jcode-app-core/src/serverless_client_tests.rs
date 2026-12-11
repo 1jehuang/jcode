@@ -322,3 +322,66 @@ fn missing_vault_account_errors_trigger_reupload_only_for_that_failure() {
         &anyhow::anyhow!("x").context("The selected serverless account is unavailable.")
     ));
 }
+
+#[test]
+fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
+    use crate::message::StreamEvent as S;
+    use jcode_serverless::gateway::{LiveTurnEvent as L, LiveTurnProgress};
+    let mut relay = LiveRelay::default();
+    // An older-style text snapshot arrives before the first event.
+    let mut p = LiveTurnProgress {
+        text: "Let me ".into(),
+        ..Default::default()
+    };
+    assert!(matches!(&relay.advance(&p)[..], [S::TextDelta(t)] if t == "Let me "));
+    p.text.push_str("look.");
+    p.events = vec![
+        L::Reasoning { text: "hmm".into() },
+        L::ReasoningDone {
+            duration_secs: Some(1.5),
+        },
+        L::Text {
+            text: "Let me look.".into(),
+        },
+        L::ToolStart {
+            id: "t1".into(),
+            name: "read".into(),
+        },
+        L::ToolInput {
+            id: Some("t1".into()),
+            delta: "{\"path\":\"a\"}".into(),
+        },
+        L::ToolExec { id: "t1".into() },
+        L::ToolDone {
+            id: "t1".into(),
+            output: "contents".into(),
+            is_error: false,
+        },
+        L::Text {
+            text: "Done".into(),
+        },
+    ];
+    let out = relay.advance(&p);
+    assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
+    assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
+    // Only the not-yet-shown part of the text event is emitted.
+    assert!(matches!(&out[2], S::TextDelta(t) if t == "look."));
+    assert!(matches!(&out[3], S::ToolUseStart { id, name } if id == "t1" && name == "read"));
+    assert!(matches!(&out[4], S::ToolInputDeltaFor { id, .. } if id == "t1"));
+    assert!(matches!(&out[5], S::ToolUseEndFor { id } if id == "t1"));
+    assert!(
+        matches!(&out[6], S::ToolResult { tool_use_id, content, is_error: false } if tool_use_id == "t1" && content == "contents")
+    );
+    assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
+    assert_eq!(out.len(), 8);
+    // Replayed snapshots are not re-rendered.
+    assert!(relay.advance(&p).is_empty());
+    // The final reply is the last assistant message: no duplicate append.
+    assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
+}
+
+#[test]
+fn live_relay_final_rest_without_live_text_returns_whole_reply() {
+    assert!(!LiveRelay::default().shown_any);
+    assert_eq!(LiveRelay::default().final_rest("hi".into()), "hi");
+}

@@ -31,10 +31,54 @@ pub struct LiveTurnProgress {
     /// live before the turn POST returns the final reply.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// Ordered display activity (text, reasoning, tool calls and results) so
+    /// clients can render the remote agent loop like a local turn. `text`
+    /// stays for older clients; clients that see `events` render from them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<LiveTurnEvent>,
     /// Bumped on every update so clients can skip unchanged snapshots.
     #[serde(default)]
     pub seq: u64,
 }
+
+/// One display event of a remote turn, mirroring the agent's client events.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiveTurnEvent {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ReasoningDone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_secs: Option<f64>,
+    },
+    ToolStart {
+        id: String,
+        name: String,
+    },
+    ToolInput {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        delta: String,
+    },
+    ToolExec {
+        id: String,
+    },
+    ToolDone {
+        id: String,
+        output: String,
+        #[serde(default)]
+        is_error: bool,
+    },
+}
+
+impl Eq for LiveTurnEvent {}
+
+/// Largest tool output relayed live. The model still sees the full output.
+const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
 
 tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
 
@@ -83,6 +127,27 @@ pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
         p.seq += 1;
     })
 }
+/// Capture a sink that appends display events to the current turn's live
+/// progress. `None` outside a gateway turn.
+pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 'static> {
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move |mut event: LiveTurnEvent| {
+        if let LiveTurnEvent::ToolDone { output, .. } = &mut event
+            && output.len() > MAX_LIVE_TOOL_OUTPUT
+        {
+            let mut end = MAX_LIVE_TOOL_OUTPUT;
+            while !output.is_char_boundary(end) {
+                end -= 1;
+            }
+            output.truncate(end);
+            output.push_str("\n… [output truncated for live display]");
+        }
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        p.events.push(event);
+        p.seq += 1;
+    })
+}
+
 impl TurnCancellations {
     /// Only identities leave the registry, never turn/cancellation tokens.
     pub(super) fn working_sessions(&self) -> Vec<(String, String)> {

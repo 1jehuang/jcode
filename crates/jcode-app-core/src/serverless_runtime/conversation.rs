@@ -172,6 +172,33 @@ pub(super) fn restore(
     Ok(())
 }
 
+/// Map an agent client event to a live display event for the relay client.
+fn live_event(
+    event: crate::protocol::ServerEvent,
+) -> Option<jcode_serverless::gateway::LiveTurnEvent> {
+    use crate::protocol::ServerEvent as E;
+    use jcode_serverless::gateway::LiveTurnEvent as L;
+    Some(match event {
+        E::TextDelta { text } if !text.is_empty() => L::Text { text },
+        E::ReasoningDelta { text } if !text.is_empty() => L::Reasoning { text },
+        E::ReasoningDone { duration_secs } => L::ReasoningDone { duration_secs },
+        E::ToolStart { id, name } => L::ToolStart { id, name },
+        E::ToolInput { id, delta } => L::ToolInput { id, delta },
+        E::ToolExec { id, .. } => L::ToolExec { id },
+        E::ToolDone {
+            id, output, error, ..
+        } => L::ToolDone {
+            id,
+            is_error: error.is_some(),
+            output: match error {
+                Some(error) if output.is_empty() => error,
+                _ => output,
+            },
+        },
+        _ => return None,
+    })
+}
+
 pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
     // Run the turn already assembled above. The ordinary capture API appends a
     // text-only user message and would duplicate/drop the native current input.
@@ -183,9 +210,25 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         .collect();
     let lease = agent.claim_server_turn()?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    // Relay display events (text, reasoning, tools) to the live progress so the
+    // submitting client renders the remote loop like a local turn.
+    let report = jcode_serverless::gateway::live_event_reporter();
+    let mut drain = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let (Some(report), Some(event)) = (&report, live_event(event)) {
+                report(event);
+            }
+        }
+    });
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
-    drain.abort();
+    // Deliver queued events. The sender drops with the turn; the timeout only
+    // guards against a stray clone keeping the channel open.
+    if tokio::time::timeout(std::time::Duration::from_secs(1), &mut drain)
+        .await
+        .is_err()
+    {
+        drain.abort();
+    }
     result?;
     let session = agent.session_for_history();
     let messages = session.messages_for_provider_uncached();

@@ -429,22 +429,18 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         tokio::spawn(async move {
             let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
             let forward_tx = tx.clone();
-            let streamed = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
                     let p: jcode_serverless::gateway::LiveTurnProgress = p;
-                    {
-                        let mut shown = streamed_fwd.lock().unwrap_or_else(|e| e.into_inner());
-                        if p.text.len() > shown.len()
-                            && p.text.starts_with(shown.as_str())
-                            && p.text.is_char_boundary(shown.len())
-                        {
-                            let delta = p.text[shown.len()..].to_string();
-                            shown.push_str(&delta);
-                            if forward_tx.send(Ok(StreamEvent::TextDelta(delta))).is_err() {
-                                return;
-                            }
+                    let events = streamed_fwd
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .advance(&p);
+                    for event in events {
+                        if forward_tx.send(Ok(event)).is_err() {
+                            return;
                         }
                     }
                     if p.input_tokens.is_none() && p.output_tokens.is_none() {
@@ -517,17 +513,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     *served_account_slot
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = served_account;
-                    let shown =
-                        std::mem::take(&mut *streamed.lock().unwrap_or_else(|e| e.into_inner()));
-                    let rest = if !shown.is_empty() && reply.starts_with(&shown) {
-                        reply[shown.len()..].to_string()
-                    } else if shown.is_empty() {
-                        reply
-                    } else {
-                        // The final reply diverged from the live text (e.g. a
-                        // retry); append it rather than lose content.
-                        format!("\n\n{reply}")
-                    };
+                    let rest = streamed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .final_rest(reply);
                     if !rest.is_empty() {
                         let _ = tx.send(Ok(StreamEvent::TextDelta(rest)));
                     }
@@ -554,6 +543,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn owns_agent_loop(&self) -> bool {
+        true
+    }
+
+    fn relays_remote_agent_activity(&self) -> bool {
         true
     }
 
@@ -718,6 +711,108 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             served_account: Default::default(),
             execution: self.execution.fork(),
         })
+    }
+}
+
+/// Turns gateway live progress into local stream events, rendering the remote
+/// agent loop (text, reasoning, tool calls, tool results) like a local turn.
+#[derive(Default)]
+struct LiveRelay {
+    /// Text forwarded from the legacy `text` field, before any event arrived.
+    legacy_text: String,
+    /// Live events already handled.
+    events_seen: usize,
+    /// Text received through events, including text already shown via `legacy_text`.
+    event_text_len: usize,
+    /// Assistant text shown since the last tool call. The gateway's final
+    /// reply is the last assistant message, so it must extend this segment.
+    segment: String,
+    /// Whether any text was shown at all.
+    shown_any: bool,
+}
+
+impl LiveRelay {
+    fn advance(
+        &mut self,
+        p: &jcode_serverless::gateway::LiveTurnProgress,
+    ) -> Vec<crate::message::StreamEvent> {
+        use crate::message::StreamEvent;
+        use jcode_serverless::gateway::LiveTurnEvent as L;
+        let mut out = Vec::new();
+        if self.events_seen == 0 && p.events.is_empty() {
+            // Older gateway: only cumulative text is available.
+            if p.text.len() > self.legacy_text.len()
+                && p.text.starts_with(self.legacy_text.as_str())
+                && p.text.is_char_boundary(self.legacy_text.len())
+            {
+                let delta = p.text[self.legacy_text.len()..].to_string();
+                self.legacy_text.push_str(&delta);
+                self.push_text(delta, &mut out);
+            }
+            return out;
+        }
+        for event in p.events.iter().skip(self.events_seen) {
+            self.events_seen += 1;
+            match event.clone() {
+                L::Text { text } => {
+                    // Drop the part already shown through the legacy field.
+                    let start = self.event_text_len;
+                    self.event_text_len += text.len();
+                    let skip = self.legacy_text.len().saturating_sub(start).min(text.len());
+                    if let Some(delta) = text.get(skip..)
+                        && !delta.is_empty()
+                    {
+                        self.push_text(delta.to_string(), &mut out);
+                    }
+                }
+                L::Reasoning { text } => out.push(StreamEvent::ThinkingDelta(text)),
+                L::ReasoningDone { duration_secs } => out.push(StreamEvent::ThinkingDone {
+                    duration_secs: duration_secs.unwrap_or_default(),
+                }),
+                L::ToolStart { id, name } => {
+                    self.segment.clear();
+                    out.push(StreamEvent::ToolUseStart { id, name });
+                }
+                L::ToolInput {
+                    id: Some(id),
+                    delta,
+                } => out.push(StreamEvent::ToolInputDeltaFor { id, delta }),
+                L::ToolInput { id: None, delta } => out.push(StreamEvent::ToolInputDelta(delta)),
+                L::ToolExec { id } => out.push(StreamEvent::ToolUseEndFor { id }),
+                L::ToolDone {
+                    id,
+                    output,
+                    is_error,
+                } => out.push(StreamEvent::ToolResult {
+                    tool_use_id: id,
+                    content: output,
+                    is_error,
+                }),
+            }
+        }
+        out
+    }
+
+    fn push_text(&mut self, delta: String, out: &mut Vec<crate::message::StreamEvent>) {
+        self.segment.push_str(&delta);
+        self.shown_any = true;
+        out.push(crate::message::StreamEvent::TextDelta(delta));
+    }
+
+    /// The part of the final reply not yet shown live.
+    fn final_rest(&mut self, reply: String) -> String {
+        if !self.shown_any {
+            return reply;
+        }
+        if let Some(rest) = reply.strip_prefix(self.segment.as_str()) {
+            return rest.to_string();
+        }
+        if self.segment.trim() == reply.trim() {
+            return String::new();
+        }
+        // The final reply diverged from the live text (e.g. a retry); append
+        // it rather than lose content.
+        format!("\n\n{reply}")
     }
 }
 
@@ -1381,6 +1476,14 @@ async fn read_turn_events(
                     Some("progress") => {
                         if let Some(text) = event["text"].as_str() {
                             live.text.push_str(text);
+                        }
+                        if let Some(events) = event.get("events") {
+                            // Skip unknown kinds from newer gateways, keep the rest.
+                            for item in events.as_array().into_iter().flatten() {
+                                if let Ok(item) = serde_json::from_value(item.clone()) {
+                                    live.events.push(item);
+                                }
+                            }
                         }
                         if let Some(n) = event["input_tokens"].as_u64() {
                             live.input_tokens = Some(n);

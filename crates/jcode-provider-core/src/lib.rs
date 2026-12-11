@@ -103,6 +103,13 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether streamed reasoning and tool events only mirror a remote agent
+    /// loop for display. The remote side keeps the authoritative transcript,
+    /// so Jcode must render them but persist only the final assistant text.
+    fn relays_remote_agent_activity(&self) -> bool {
+        false
+    }
+
     /// Prepare provider-specific request state before the foreground completion.
     ///
     /// The default is intentionally a no-op. Implementations must not send user
