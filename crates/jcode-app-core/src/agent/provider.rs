@@ -17,6 +17,137 @@ impl Agent {
         Arc::clone(&self.provider)
     }
 
+    pub(crate) fn inherit_account_pins(
+        &mut self,
+        pins: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+    ) -> Result<()> {
+        for kind in jcode_provider_core::AccountProviderKind::ALL {
+            if !pins.contains_key(kind.key()) && self.provider.account_pin(kind).is_some() {
+                self.provider.set_account_pin(kind, None)?;
+            }
+        }
+        self.session.account_pins = pins.clone();
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Validate every startup choice before changing the active window account.
+    pub fn apply_startup_account_pins(
+        &mut self,
+        requested: &std::collections::BTreeMap<String, jcode_provider_core::AccountPin>,
+        model: Option<&str>,
+    ) -> Result<()> {
+        use jcode_provider_core::AccountProviderKind as Kind;
+        let mut selected = crate::auth::account_selectors::normalize(requested)?;
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let previous_model = self.provider.model();
+        let previous_api =
+            self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
+        let previous_pins: std::collections::BTreeMap<_, _> = Kind::ALL
+            .into_iter()
+            .map(|kind| (kind.key(), self.provider.account_pin(kind)))
+            .collect();
+        let mut route = if let Some(model) = model {
+            let model = crate::auth::account_selectors::capture_model(model, &selected)?;
+            match crate::provider::account_routes::startup_model_route(
+                self.provider.as_ref(),
+                &model,
+                &selected,
+            )? {
+                Some((route, pin)) => {
+                    selected.insert(route.provider_label.clone(), pin);
+                    Some(route)
+                }
+                None => {
+                    self.set_model(&model)?;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let active = route
+            .as_ref()
+            .and_then(|route| {
+                crate::provider::account_routes::oauth_account_family(&route.api_method)
+            })
+            .or_else(|| Kind::from_key(self.provider.name()));
+        let chosen = active.and_then(|kind| selected.get(kind.key()));
+        let same = chosen.is_none_or(|pin| {
+            active
+                .and_then(|kind| previous_pins[kind.key()].as_ref())
+                .is_some_and(|current| {
+                    current == pin
+                        || (pin.record_id.is_some() && current.record_id == pin.record_id)
+                })
+        });
+        let api = route.is_none()
+            && self.provider.credential_mode() == jcode_provider_core::CredentialMode::ApiKey;
+        if route.is_none()
+            && model.is_none()
+            && !api
+            && let (Some(kind), Some(pin)) = (active, chosen)
+        {
+            let method = format!("{}-oauth@{}", kind.key(), pin.label);
+            if !same || self.session.route_api_method.as_deref() != Some(method.as_str()) {
+                route = Some(crate::provider::RouteSelection {
+                    model: self.provider.model(),
+                    api_method: method,
+                    runtime_key: match kind {
+                        Kind::Claude => jcode_provider_core::RuntimeKey::ClaudeOAuth,
+                        Kind::OpenAi => jcode_provider_core::RuntimeKey::OpenAIOAuth,
+                    },
+                    provider_label: self.provider.name().into(),
+                    detail: String::new(),
+                });
+            }
+        }
+        if let (Some(route), Some(pin)) = (&route, chosen) {
+            self.provider.set_account_route(route, pin)?;
+        } else if let (Some(kind), Some(pin)) = (active, chosen)
+            && self.provider.account_pin(kind).as_ref() != Some(pin)
+        {
+            self.provider.set_account_pin(kind, Some(pin.clone()))?;
+        }
+        let mut merged = self.session.account_pins.clone();
+        merged.extend(selected);
+        let changed = merged != self.session.account_pins || !same;
+        self.session.account_pins = merged;
+        // Inactive runtimes may be unavailable; their saved proof is checked before use.
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            active,
+        );
+        if (!same && !api)
+            || (route.is_some() && (previous_api || previous_model != self.provider.model()))
+        {
+            self.reset_provider_session();
+        }
+        if let Some(route) = &route {
+            self.record_route_selection(
+                route,
+                crate::provider::ProviderModelSelectionSource::User,
+            )?;
+        } else if changed {
+            self.provider_runtime_state
+                .apply(crate::provider::ProviderStateEvent::selected_model(
+                    crate::provider::ProviderModelSelectionSource::User,
+                    self.provider.model(),
+                ));
+            self.refresh_compaction_budget();
+        }
+        self.session
+            .save_prepared()
+            .map_err(|error| anyhow::anyhow!("Cannot save startup account selection: {error:#}"))
+    }
+
     pub fn available_models(&self) -> Vec<&'static str> {
         self.provider.available_models()
     }
@@ -65,33 +196,57 @@ impl Agent {
     }
 
     pub(super) fn sync_bound_account_route(&mut self) {
-        let Some(label) = self.provider.oauth_account_label() else {
+        let Some((method, label)) =
+            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
+        else {
+            if self.provider.active_resolved_credential()
+                == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+                && self
+                    .session
+                    .route_api_method
+                    .as_deref()
+                    .is_some_and(|method| {
+                        method.starts_with("claude-oauth") || method.starts_with("openai-oauth")
+                    })
+            {
+                self.session.route_api_method = None;
+                self.persist_session_best_effort("observed API credential route");
+            }
             return;
         };
-        if self
-            .session
-            .route_api_method
-            .as_deref()
-            .and_then(jcode_provider_core::oauth_account_label)
-            .is_some_and(|selected| selected != label)
+        let identity = crate::provider::account_routes::ensure_account_identity(
+            self.provider.as_ref(),
+            &self.session,
+        );
+        if identity.is_err()
+            || (self
+                .session
+                .route_api_method
+                .as_deref()
+                .and_then(jcode_provider_core::oauth_account_label)
+                .is_some_and(|selected| selected != label)
+                && !matches!(identity, Ok(true)))
         {
             logging::warn(
                 "Refusing to replace an explicit saved-account route with a different observed account",
             );
             return;
         }
-        let method = match self.provider.name().to_ascii_lowercase().as_str() {
-            "openai" => "openai-oauth",
-            "claude" | "anthropic" => "claude-oauth",
-            _ => return,
-        };
         let route = format!("{method}@{label}");
         if self.session.route_api_method.as_deref() == Some(route.as_str()) {
+            crate::provider::account_routes::record_account_pin(
+                self.provider.as_ref(),
+                &mut self.session,
+            );
             return;
         }
         self.session.route_api_method = Some(route);
         self.session.provider_key = Some(method.to_string());
         self.session.model = Some(self.provider_model());
+        crate::provider::account_routes::record_account_pin(
+            self.provider.as_ref(),
+            &mut self.session,
+        );
         self.persist_session_best_effort("observed saved account route");
     }
 
@@ -253,6 +408,51 @@ impl Agent {
         )
     }
 
+    pub(crate) fn set_account_route(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        pin: &jcode_provider_core::AccountPin,
+    ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            &selection.api_method,
+        );
+        self.provider.set_account_route(selection, pin)?;
+        self.record_route_selection(
+            selection,
+            crate::provider::ProviderModelSelectionSource::User,
+        )
+    }
+
+    pub(crate) fn unpin_saved_account(
+        &mut self,
+        kind: jcode_provider_core::AccountProviderKind,
+    ) -> Result<(bool, Option<String>)> {
+        let changed = crate::provider::account_routes::unpin_account(
+            self.provider.as_ref(),
+            &mut self.session,
+            kind,
+        )?;
+        if changed {
+            self.provider_session_id = None;
+            self.session.provider_session_id = None;
+            self.provider_runtime_state
+                .apply(crate::provider::ProviderStateEvent::selected_model(
+                    crate::provider::ProviderModelSelectionSource::User,
+                    self.provider.model(),
+                ));
+            self.refresh_compaction_budget();
+        }
+        let warning = match self.session.save() {
+            Ok(()) => None,
+            Err(error) => Some(format!(
+                "Account unpinned, but this session could not be saved: {error:#}"
+            )),
+        };
+        Ok((changed, warning))
+    }
+
     pub(crate) fn set_route_selection_from_auth(
         &mut self,
         selection: &crate::provider::RouteSelection,
@@ -268,11 +468,56 @@ impl Agent {
         selection: &crate::provider::RouteSelection,
         source: crate::provider::ProviderModelSelectionSource,
     ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            &selection.api_method,
+        );
         self.provider.set_route_selection(selection)?;
+        self.record_route_selection(selection, source)
+    }
+
+    pub(crate) fn set_route_selection_verified(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        fingerprint: &str,
+    ) -> Result<()> {
+        let family = crate::provider::account_routes::oauth_account_family(&selection.api_method);
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            family,
+        );
+        self.provider
+            .set_route_selection_verified(selection, fingerprint)?;
+        if selection.account_label().is_none()
+            && let Some(family) = family
+        {
+            self.session.account_pins.remove(family.key());
+        }
+        self.record_route_selection(
+            selection,
+            crate::provider::ProviderModelSelectionSource::Auth,
+        )
+    }
+
+    fn record_route_selection(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        source: crate::provider::ProviderModelSelectionSource,
+    ) -> Result<()> {
         let resolved_model = self.provider.model();
         self.session.provider_key = Some(selection.runtime_key.stable_id());
-        self.session.route_api_method = Some(selection.api_method.clone());
+        self.session.route_api_method = Some(
+            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
+                .map(|(method, label)| format!("{method}@{label}"))
+                .unwrap_or_else(|| selection.api_method.clone()),
+        );
         self.session.model = Some(self.provider_model());
+        crate::provider::account_routes::record_account_pin(
+            self.provider.as_ref(),
+            &mut self.session,
+        );
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();
@@ -293,6 +538,11 @@ impl Agent {
         model: &str,
         source: crate::provider::ProviderModelSelectionSource,
     ) -> Result<()> {
+        crate::provider::account_routes::prepare_account_selection(
+            self.provider.as_ref(),
+            &self.session,
+            model,
+        );
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
         let resolved_model = self.provider.model();
         self.session.provider_key =
@@ -305,22 +555,30 @@ impl Agent {
             self.session.route_api_method = Some("acp".into());
         } else if let Some(method) = self.provider.active_route_api_method() {
             self.session.route_api_method = Some(method);
-        } else if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.session.route_api_method = Some(format!("{method}@{label}"));
+        } else if let Some(route) =
+            crate::provider::account_routes::selected_native_credential_route(
+                self.provider.as_ref(),
+            )
+        {
+            self.session.route_api_method = Some(route);
         } else if self
             .session
             .route_api_method
             .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
+            .is_some_and(|method| {
+                jcode_provider_core::oauth_account_label(method).is_some()
+                    || (self.provider.active_resolved_credential()
+                        == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+                        && matches!(method, "claude-oauth" | "openai-oauth"))
+            })
         {
             self.session.route_api_method = None;
         }
         self.session.model = Some(self.provider_model());
+        crate::provider::account_routes::record_account_pin(
+            self.provider.as_ref(),
+            &mut self.session,
+        );
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();
@@ -444,12 +702,9 @@ impl Agent {
         if let Some(method) = self.provider.active_route_api_method() {
             return Some(method);
         }
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
+        if let Some((method, label)) =
+            crate::provider::account_routes::observed_oauth_account_route(self.provider.as_ref())
+        {
             return Some(format!("{method}@{label}"));
         }
         self.session.route_api_method.clone()

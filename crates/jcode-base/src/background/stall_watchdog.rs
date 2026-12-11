@@ -13,7 +13,7 @@ impl BackgroundTaskManager {
     /// Returns the effective (clamped) window, or `None` when the task does
     /// not exist or is no longer running.
     pub async fn arm_stall_watchdog(&self, task_id: &str, stall_wake_seconds: u64) -> Option<u64> {
-        let status_guard = self.progress_updates.lock().await;
+        let status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let stall_wake_seconds = stall_wake_seconds.max(Self::MIN_STALL_WAKE_SECONDS);
         let status_path = self.status_path_for(task_id);
         let mut status = self.read_status_file(&status_path).await?;
@@ -21,7 +21,7 @@ impl BackgroundTaskManager {
             return None;
         }
         status.stall_wake_seconds = Some(stall_wake_seconds);
-        self.write_status_file(&status_path, &status).await;
+        Self::write_status_file(&status_path, &status, Some(Arc::clone(&status_guard))).await;
         drop(status_guard);
 
         let task_id_owned = task_id.to_string();
@@ -145,13 +145,13 @@ impl BackgroundTaskManager {
         if let Some(handle) = removed {
             handle.abort();
         }
-        let _status_guard = self.progress_updates.lock().await;
+        let _status_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let status_path = self.status_path_for(task_id);
         if let Some(mut status) = self.read_status_file(&status_path).await
             && status.stall_wake_seconds.is_some()
         {
             status.stall_wake_seconds = None;
-            self.write_status_file(&status_path, &status).await;
+            Self::write_status_file(&status_path, &status, Some(Arc::clone(&_status_guard))).await;
             return true;
         }
         disarmed

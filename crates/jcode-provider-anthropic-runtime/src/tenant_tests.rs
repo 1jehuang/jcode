@@ -64,7 +64,7 @@ async fn tenant_native_wire_preserves_images_tools_stream_and_token_isolation() 
         tasks.push(tokio::spawn(async move {
             let provider =
                 AnthropicProvider::new_tenant(spec(token, oauth, Some(endpoint))).unwrap();
-            assert_eq!(provider.oauth_refresh_label(), None);
+            assert!(provider.oauth_account_scope().pin().is_none());
             assert_eq!(provider.active_oauth_account_email(), None);
             provider.prefetch_models().await.unwrap();
             let messages = [Message::user_with_images(
@@ -167,4 +167,26 @@ fn tenant_native_rejects_empty_credentials_and_non_http_endpoints() {
         AnthropicProvider::new_tenant(spec("secret", true, Some("file:///etc/passwd".into())))
             .is_err()
     );
+}
+
+#[test]
+fn tenant_native_scope_cannot_bind_or_restore_local_accounts() {
+    let provider = AnthropicProvider::new_tenant(spec("tenant-only", true, None)).unwrap();
+    let pin = jcode_provider_core::AccountPin::new("host-account", None);
+    assert!(provider.set_oauth_account(None).is_err());
+    assert!(
+        provider
+            .set_oauth_account_pin(&pin)
+            .unwrap_err()
+            .to_string()
+            .contains("vault-managed")
+    );
+    assert!(
+        provider
+            .restore_account_pin(jcode_provider_core::AccountProviderKind::Claude, &pin)
+            .unwrap_err()
+            .to_string()
+            .contains("vault-managed")
+    );
+    assert!(provider.oauth_account_scope().pin().is_none());
 }

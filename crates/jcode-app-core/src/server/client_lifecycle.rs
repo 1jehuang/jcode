@@ -42,7 +42,7 @@ use super::provider_control::{
     handle_cycle_model, handle_invalidate_anthropic_usage, handle_invalidate_openai_usage,
     handle_notify_auth_changed, handle_refresh_models, handle_set_compaction_mode,
     handle_set_context_cap, handle_set_model, handle_set_premium_mode, handle_set_reasoning_effort,
-    handle_set_route, handle_set_service_tier, handle_set_transport,
+    handle_set_route_verified, handle_set_service_tier, handle_set_transport,
     handle_switch_anthropic_account, handle_switch_openai_account,
     try_available_models_catalog_offloaded,
 };
@@ -1980,8 +1980,8 @@ pub(super) async fn handle_client(
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
-            Request::SetRoute { id, selection, automatic_failover } => {
-                handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
+            Request::SetRoute { id, selection, automatic_failover, verification } => {
+                handle_set_route_verified(id, selection, automatic_failover, verification, &agent, &client_event_tx).await;
             }
 
             Request::SetAgentModel { id, target, model, global } => {
@@ -2410,7 +2410,9 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) {
+                            crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
@@ -3446,101 +3448,11 @@ use client_processing::{
     try_available_models_snapshot,
 };
 
-/// Process a message and stream events (mpsc channel - per-client)
 #[cfg(test)]
-pub(super) async fn process_message_streaming_mpsc(
-    agent: Arc<Mutex<Agent>>,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let mut agent = agent.lock().await;
-    process_locked_message_streaming_mpsc(&mut agent, content, images, system_reminder, event_tx)
-        .await
-}
-
-/// Same as [`process_message_streaming_mpsc`] for a caller that already holds
-/// the agent lock (e.g. a wake turn that reserved the idle agent up front, see
-/// #1152).
-#[cfg(test)]
-pub(super) async fn process_locked_message_streaming_mpsc(
-    agent: &mut Agent,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    let lease = agent.claim_server_turn()?;
-    process_reserved_message_streaming_mpsc(
-        agent,
-        &lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-    )
-    .await
-}
-
-/// Execute only with this runtime's non-cloneable turn reservation.
-pub(super) async fn process_reserved_message_streaming_mpsc(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
-    process_reserved_message_with_role(
-        agent,
-        lease,
-        content,
-        images,
-        system_reminder,
-        event_tx,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn process_reserved_message_with_role(
-    agent: &mut Agent,
-    lease: &crate::agent::TurnLease,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: mpsc::UnboundedSender<ServerEvent>,
-    display_role: Option<crate::session::StoredDisplayRole>,
-) -> Result<()> {
-    agent.validate_server_turn(lease)?;
-    let session_id = agent.session_id().to_string();
-    let result = agent
-        .run_reserved_streaming_mpsc(
-            lease,
-            content,
-            images,
-            system_reminder,
-            event_tx,
-            display_role,
-        )
-        .await;
-    if result.is_ok() {
-        crate::runtime_memory_log::emit_event(
-            crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
-                "turn_completed",
-                "message_turn_finished",
-            )
-            .with_session_id(session_id)
-            .force_attribution(),
-        );
-        crate::process_memory::release_retained_heap_debounced(
-            "server_turn_completed",
-            std::time::Duration::from_secs(30),
-        );
-    }
-    result
-}
+pub(super) use client_processing::process_message_streaming_mpsc;
+pub(super) use client_processing::{
+    process_reserved_message_streaming_mpsc, process_reserved_message_with_role,
+};
 
 #[cfg(test)]
 #[path = "client_lifecycle_tests.rs"]

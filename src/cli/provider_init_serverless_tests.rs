@@ -9,6 +9,7 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_GRANT_ENV,
             crate::serverless_client::SERVERLESS_URL_ENV,
             crate::serverless_client::SERVERLESS_PROVIDER_ENV,
+            crate::serverless_client::SERVERLESS_TENANT_ENV,
         ];
         let saved = keys
             .into_iter()
@@ -49,18 +50,24 @@ async fn serverless_run_and_serve_use_gateway_without_local_initialization() {
         crate::serverless_client::SERVERLESS_URL_ENV,
         "http://127.0.0.1:1",
     );
+    crate::env::set_var(
+        crate::serverless_client::SERVERLESS_TENANT_ENV,
+        "test-tenant",
+    );
     crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai");
     for choice in [
         ProviderChoice::Openai,
         ProviderChoice::Claude,
         ProviderChoice::Auto,
     ] {
-        let run = init_provider_for_run(&choice, None, false).await.unwrap();
+        let run = init_provider_for_run(&choice, None, false, &std::collections::BTreeMap::new())
+            .await
+            .unwrap();
         let serve = init_provider_for_serve(&choice, None).await.unwrap();
         for provider in [run, serve] {
             assert_eq!(provider.name(), "serverless");
             assert!(provider.owns_agent_loop());
-            assert!(provider.set_model("openai:gpt-future").is_err());
+            assert!(provider.set_model("unsupported:gpt-future").is_err());
             assert_eq!(provider.name(), "serverless");
         }
     }
@@ -80,7 +87,13 @@ async fn serverless_run_and_serve_fail_closed_without_grant() {
         } else {
             crate::env::remove_var(crate::serverless_client::SERVERLESS_GRANT_ENV);
         }
-        let run = init_provider_for_run(&ProviderChoice::Auto, None, false).await;
+        let run = init_provider_for_run(
+            &ProviderChoice::Auto,
+            None,
+            false,
+            &std::collections::BTreeMap::new(),
+        )
+        .await;
         let serve = init_provider_for_serve(&ProviderChoice::Auto, None).await;
         for result in [run, serve] {
             let error = result
@@ -111,12 +124,22 @@ async fn serverless_run_and_serve_reject_model_overrides_instead_of_changing_def
         crate::serverless_client::SERVERLESS_URL_ENV,
         "http://127.0.0.1:1",
     );
+    crate::env::set_var(
+        crate::serverless_client::SERVERLESS_TENANT_ENV,
+        "test-tenant",
+    );
     for model in [
-        "openai:gpt-future",
-        "openai-oauth@work:gpt-future",
-        "claude-opus-future",
+        "unsupported:gpt-future",
+        "openai-oauth@:gpt-future",
+        "claude-api:",
     ] {
-        let run = init_provider_for_run(&ProviderChoice::Auto, Some(model), false).await;
+        let run = init_provider_for_run(
+            &ProviderChoice::Auto,
+            Some(model),
+            false,
+            &std::collections::BTreeMap::new(),
+        )
+        .await;
         let serve = init_provider_for_serve(&ProviderChoice::Auto, Some(model)).await;
         for result in [run, serve] {
             let error = result
@@ -125,12 +148,12 @@ async fn serverless_run_and_serve_reject_model_overrides_instead_of_changing_def
             assert!(
                 error
                     .to_string()
-                    .contains("cannot preserve requested model")
+                    .contains("could not select requested model/account route")
             );
             assert!(
                 error
                     .to_string()
-                    .contains("No local provider was initialized")
+                    .contains("no local provider was initialized")
             );
         }
     }

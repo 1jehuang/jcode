@@ -16,6 +16,28 @@ through dimming only, without numeric badges. Accounts in the same tier keep the
 cycles within a tier before considering lower-priority accounts. Exhausted or
 unavailable accounts are skipped while a ready account exists.
 
+## Saved accounts for one run
+
+Place `--account` after `run` to select a saved Claude or OpenAI account for
+that local run:
+
+```sh
+jcode --provider claude run --account claude-work "Review this change"
+jcode --provider openai run --account user@example.com "Review this change"
+```
+
+Labels match exactly; email matching ignores case and rejects ambiguous
+workspaces or accounts. Repeat the flag once per provider to retain both
+families. The account choice follows the saved identity through a rename and
+refuses a removed or replaced record. It does not change saved defaults or
+other windows.
+
+With `--resume <session-id>`, explicit account choices replace those families'
+saved pins and preserve the others. A requested model is validated against the
+selected account. Explicit API billing, such as `--provider openai-api`, keeps
+using the configured API key while retaining the saved OAuth pin for later.
+Serverless runs reject this local-account option.
+
 ## Automatic defaults
 
 ### Manual account hot-swapping

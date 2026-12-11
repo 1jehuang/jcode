@@ -1,9 +1,10 @@
 use super::*;
 
 pub(crate) async fn stream_response(
+    credential_mode: OpenAICredentialMode,
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    account_label: jcode_provider_core::AccountScope,
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -11,7 +12,7 @@ pub(crate) async fn stream_response(
     stream_response_explicit(
         client,
         credentials,
-        account_label,
+        (credential_mode, account_label),
         request,
         initial_status_detail,
         tx,
@@ -24,8 +25,8 @@ pub(crate) async fn stream_response(
 /// saved credentials, account quota state, or persist model/usage caches.
 pub(crate) async fn stream_response_explicit(
     client: Client,
-    credentials: Arc<RwLock<CodexCredentials>>,
-    account_label: Option<String>,
+    credentials: Arc<RwLock<CachedCredentials>>,
+    (credential_mode, account_label): (OpenAICredentialMode, jcode_provider_core::AccountScope),
     request: &Value,
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -63,7 +64,7 @@ pub(crate) async fn stream_response_explicit(
     let access_token = if tenant {
         credentials.read().await.access_token.clone()
     } else {
-        openai_access_token(account_label.clone(), &credentials).await?
+        openai_access_token(credential_mode, account_label.clone(), &credentials).await?
     };
     if tx.is_closed() {
         return Ok(());
@@ -234,8 +235,13 @@ pub(crate) async fn stream_response_explicit(
                 )));
             }
 
-            match force_refresh_openai_token(&credentials, &refresh_token, account_label.clone())
-                .await
+            match force_refresh_openai_token(
+                credential_mode,
+                &credentials,
+                &refresh_token,
+                account_label.clone(),
+            )
+            .await
             {
                 Ok(_) => {
                     jcode_base::logging::info(

@@ -35,56 +35,6 @@ impl App {
         crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
     }
 
-    /// Shared post-switch bookkeeping for every local model/provider switch
-    /// path (/model, model cycling, failover, post-login activation).
-    ///
-    /// Centralized so all paths agree on what a switch means: reset provider
-    /// session ids, drop upstream/status details, invalidate the model picker
-    /// cache, update the context limit, recompute the session provider key,
-    /// and persist the session. Returns the active model after the switch.
-    ///
-    /// `model_request` is the original request string (it may carry an
-    /// explicit provider prefix like `openrouter:`); for provider-level
-    /// switches without a model request, pass the active model name.
-    pub(super) fn finalize_model_switch(&mut self, model_request: &str) -> String {
-        self.usage_reset.openai_quota_rejected = false;
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
-        self.upstream_provider = None;
-        self.status_detail = None;
-        self.invalidate_model_picker_cache();
-        let active_model = self.provider.model();
-        self.update_context_limit_for_model(&active_model, None);
-        self.session.provider_key =
-            crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model_request,
-                self.provider.name(),
-                self.session.provider_key.as_deref(),
-            );
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.session.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .session
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            self.session.route_api_method = None;
-        }
-        self.session.model = Some(active_model.clone());
-        if let Err(error) = self.session.save() {
-            self.push_display_message(DisplayMessage::error(format!(
-                "Model switched for this session, but the saved route could not be persisted: {error}"
-            )));
-        }
-        active_model
-    }
-
     fn apply_provider_switch_for_failover(
         &mut self,
         prompt: &crate::provider::ProviderFailoverPrompt,
@@ -103,7 +53,10 @@ impl App {
         let credential = self.provider.active_resolved_credential();
         let source_key = match (provider, credential) {
             ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-                let label = self.provider.oauth_account_label().ok_or_else(|| {
+                let label = crate::provider::account_routes::resolve_serving_oauth_account(
+                    self.provider.as_ref(),
+                )?
+                .ok_or_else(|| {
                     anyhow::anyhow!(
                         "Source account identity is unknown. Use /model to switch manually."
                     )
@@ -162,7 +115,7 @@ impl App {
             crate::provider::MultiProvider::is_failover_route_pool_approved(route),
             "Target is no longer in the auto-switch pool. Use /model to switch manually."
         );
-        self.provider.set_model(route)?;
+        self.apply_window_account_selection(route, |provider| provider.set_model(route))?;
         Ok(self.finalize_model_switch(route))
     }
 
@@ -871,8 +824,11 @@ impl App {
             return true;
         }
 
-        match self.provider.set_route_selection(&offer.selection) {
+        match self.apply_window_account_selection(&offer.selection.api_method, |provider| {
+            provider.set_route_selection(&offer.selection)
+        }) {
             Ok(()) => {
+                self.cancel_pending_provider_failover("Model or account selection changed");
                 let spec = offer.selection.routed_model_spec();
                 self.provider_session_id = None;
                 self.session.provider_session_id = None;
@@ -935,7 +891,9 @@ impl App {
         };
         let next_model = models[next_index].clone();
 
-        match self.provider.set_model(&next_model) {
+        match self
+            .apply_window_account_selection(&next_model, |provider| provider.set_model(&next_model))
+        {
             Ok(()) => {
                 self.finalize_model_switch(&next_model);
                 let auth_suffix = switched_model_account_suffix(

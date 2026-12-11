@@ -159,6 +159,7 @@ fn http_retry_decision_with_policy(
     } {
         let stored_label =
             jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+                record_id: None,
                 label: label.into(),
                 access: format!("access-{label}"),
                 refresh: format!("refresh-{label}"),
@@ -225,8 +226,8 @@ fn http_retry_decision_with_policy(
         )
         .unwrap();
     }
-    jcode_base::auth::claude::set_active_account(&account_labels[0]).unwrap();
     let previous_override = jcode_base::auth::claude::get_active_account_override();
+    jcode_base::auth::claude::set_active_account(&account_labels[0]).unwrap();
     jcode_base::auth::claude::set_active_account_override(Some(account_labels[0].clone()));
     struct RestoreOverride(Option<String>);
     impl Drop for RestoreOverride {
@@ -276,6 +277,7 @@ fn http_retry_decision_with_policy(
                     Err(error) => panic!("local HTTP accept failed: {error}"),
                 }
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(3)))
                 .unwrap();
@@ -388,7 +390,12 @@ fn http_retry_decision_with_policy(
                 .set_model("openai-api:gpt-5.4")
                 .expect("construct configured exhaustion target runtime");
         }
-        router.set_model("claude:claude-sonnet-4-6").unwrap();
+        router
+            .set_model(&format!(
+                "claude-oauth@{}:claude-sonnet-4-6",
+                account_labels[0]
+            ))
+            .unwrap();
         if router_case.is_some_and(|case| case.exhaust_alternate) {
             assert!(
                 router.model_routes().iter().any(|route| route.available
@@ -580,7 +587,7 @@ fn http_retry_decision_with_policy(
                 },
                 tx,
                 Arc::new(RwLock::new(None)),
-                Some(account_labels[0].clone()),
+                jcode_provider_core::AccountScope::Pinned(jcode_base::auth::account_pins::claude_pin(&account_labels[0]).unwrap()),
                 "claude-sonnet-4-6".into(),
                 "test-session".into(),
                 Arc::new(std::sync::RwLock::new("claude-sonnet-4-6".into())),

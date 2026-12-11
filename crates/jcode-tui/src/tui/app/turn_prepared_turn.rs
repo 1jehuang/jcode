@@ -26,3 +26,18 @@ impl PendingStreamingTools {
         }
     }
 }
+
+impl App {
+    pub(super) fn ensure_turn_account_identity(&self) -> Result<()> {
+        crate::provider::account_routes::retain_session_account_pins(
+            self.provider.as_ref(),
+            &self.session,
+            None,
+        );
+        crate::provider::account_routes::ensure_account_identity(
+            self.provider.as_ref(),
+            &self.session,
+        )
+        .map(drop)
+    }
+}

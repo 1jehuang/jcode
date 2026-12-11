@@ -967,7 +967,7 @@ id = "llama3.1:8b"
 )]
 async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_blocking() {
     let _guard = lock_env();
-    let _env_guard = crate::storage::lock_test_env();
+    let _env_guard = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let dir = TempDir::new().expect("temp dir");
     let saved: Vec<(String, Option<String>)> = [
         "JCODE_HOME",

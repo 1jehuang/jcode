@@ -2,6 +2,10 @@ use super::*;
 
 #[test]
 fn api_bridge_socket_flags_do_not_collide() {
+    on_cli_parser_stack(check_api_bridge_socket_flags_do_not_collide);
+}
+
+fn check_api_bridge_socket_flags_do_not_collide() {
     let args = Args::try_parse_from([
         "jcode",
         "--socket",

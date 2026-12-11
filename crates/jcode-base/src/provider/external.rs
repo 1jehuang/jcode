@@ -236,6 +236,15 @@ pub fn instantiate_external_provider(key: &str) -> Option<Arc<dyn Provider>> {
 /// runtime was never registered by the composition root.
 pub(crate) fn instantiate_expected_external_provider(key: &str) -> Option<Arc<dyn Provider>> {
     let provider = instantiate_external_provider(key);
+    if matches!(key, ANTHROPIC_RUNTIME | OPENAI_RUNTIME)
+        && let Some(provider) = &provider
+        && let Err(error) = provider.set_oauth_account(None)
+    {
+        crate::logging::warn(&format!(
+            "Cannot initialize {key} with its saved default: {error:#}"
+        ));
+        return None;
+    }
     if provider.is_none() {
         crate::logging::warn(&format!(
             "{key} credentials are available but no {key} provider runtime is registered; \

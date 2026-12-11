@@ -58,7 +58,9 @@ pub(super) fn credential_error(error: anyhow::Error) -> anyhow::Error {
 /// A newly saved credential can repair authentication immediately, but must
 /// never bypass a usage lookup's 429/Retry-After deadline.
 pub(crate) fn invalidate_auth_failure(label: &str) {
-    let key = format!("label:{label}");
+    let Some(key) = super::credential_keys::current_key_for_label(label) else {
+        return;
+    };
     disk_cache::clear_auth_failure(&key);
     if let Ok(mut cache) = cache::anthropic_usage_cache().lock()
         && cache
@@ -119,7 +121,12 @@ mod tests {
     fn response_limits_recover_bars_without_bypassing_endpoint_backoff() {
         with_home(|runtime| {
             runtime.block_on(async {
-                let key = "label:passive-recovery";
+                super::super::update_anthropic_usage_credentials(
+                    [("passive-recovery", "fixture")].into_iter(),
+                    None,
+                );
+                let binding = anthropic_usage_cache_key("fixture", Some("passive-recovery"));
+                let key = binding.as_str();
                 let before =
                     disk_cache::store_error_with_hint(key, "Usage API error (429)", Some("3600"));
                 let deadline = before.refresh_after.unwrap();
@@ -238,7 +245,6 @@ mod tests {
         with_home(|runtime| {
             runtime.block_on(async {
                 let label = auth::claude::primary_account_label();
-                store_anthropic_usage(format!("label:{label}"), UsageData::default());
                 let tokens = auth::oauth::OAuthTokens {
                     access_token: "fixture-rejected-access".into(),
                     refresh_token: "fixture-rejected-refresh".into(),
@@ -266,7 +272,7 @@ mod tests {
                     assert!(accounts[0].error.as_deref().unwrap().contains("401"));
                     assert!(accounts[0].five_hour_ratio.is_none());
                 }
-                let key = format!("label:{label}");
+                let key = anthropic_usage_cache_key(&tokens.access_token, Some(&label));
                 disk_cache::store_error(&key, "Usage API error (401 Unauthorized)");
                 assert!(cached_anthropic_usage(&key).is_some());
                 let new_tokens = auth::oauth::OAuthTokens {
@@ -276,10 +282,13 @@ mod tests {
                     ..tokens
                 };
                 auth::oauth::save_claude_tokens_for_account(&new_tokens, &label).unwrap();
-                assert!(cached_anthropic_usage(&key).is_none());
-                assert!(disk_cache::fresh(&key).is_none());
-                // A separate login process cannot clear the daemon's RAM. The
-                // next read must notice that the shared auth failure was removed.
+                let current_key = anthropic_usage_cache_key(&new_tokens.access_token, Some(&label));
+                assert_ne!(key, current_key);
+                assert!(cached_anthropic_usage(&current_key).is_none());
+                assert!(disk_cache::fresh(&current_key).is_none());
+                // A separate process can repair this credential's auth failure;
+                // the next read must notice the shared error was removed.
+                disk_cache::clear_auth_failure(&key);
                 store_anthropic_usage(
                     key.clone(),
                     UsageData {

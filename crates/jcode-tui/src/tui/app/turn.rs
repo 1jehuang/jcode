@@ -11,7 +11,6 @@ mod streaming_tools;
 use streaming_tools::PendingStreamingTools;
 
 impl App {
-    /// Run turn with interactive input handling (redraws UI, accepts input during streaming)
     pub(super) async fn run_turn_interactive(
         &mut self,
         terminal: &mut DefaultTerminal,
@@ -25,6 +24,7 @@ impl App {
         let mut status_spinner_renderer = super::run_shell::StatusSpinnerRenderer::default();
 
         'turn_loop: loop {
+            self.ensure_turn_account_identity()?;
             self.streaming.response_output.reset();
             // Mark the turn as in-flight work: from here until the turn ends,
             // missing progress beats mean a real hang, not an idle client.
