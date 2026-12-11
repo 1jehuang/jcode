@@ -191,12 +191,38 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider_profile = args.provider_profile.clone();
             let startup = async move {
                 let started = std::time::Instant::now();
-                crate::serverless_client::bootstrap_serverless_tui_env(
-                    &gateway_url,
-                    provider.as_arg_value(),
+                let exchange = tokio::time::timeout(
+                    SERVERLESS_EXCHANGE_TIMEOUT,
+                    crate::serverless_client::bootstrap_serverless_tui_env(
+                        &gateway_url,
+                        provider.as_arg_value(),
+                    ),
                 )
                 .await
-                .context("serverless grant exchange failed")?;
+                .map_err(|_| anyhow::anyhow!("timed out reaching {gateway_url}"))
+                .and_then(|result| result)
+                .context("serverless grant exchange failed");
+                if let Err(error) = exchange {
+                    if !interactive_background_boot {
+                        return Err(error);
+                    }
+                    // Offline or gateway unreachable: keep the session usable
+                    // by falling back to a plain local runtime on the same
+                    // per-run socket instead of leaving the TUI with no server.
+                    crate::logging::warn(&format!(
+                        "serverless unavailable, falling back to local runtime: {error:#}"
+                    ));
+                    crate::serverless_client::clear_serverless_env();
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        provider_profile.as_deref(),
+                        false,
+                    )
+                    .await
+                    .context("local fallback server failed to start")?;
+                    return Ok(());
+                }
                 crate::logging::info(&format!(
                     "[TIMING] serverless grant ready: {}ms",
                     started.elapsed().as_millis()
@@ -1299,6 +1325,10 @@ pub(crate) fn should_default_to_serverless(
         default_enabled,
     )
 }
+
+/// How long an interactive launch waits on the gateway before falling back to
+/// a local runtime. Kept well under the overall startup timeout.
+const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Set when a `--serverless` launch is starting its owned server in the
 /// background, so client startup neither waits for nor spawns a daemon.
