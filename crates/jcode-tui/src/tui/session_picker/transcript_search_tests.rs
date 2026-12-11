@@ -395,6 +395,7 @@ fn candidate_priority_prefers_opening_then_intent_and_preserves_ties() {
         entry: Arc::new(Entry {
             id: id.into(),
             paths: Vec::new(),
+            opencode_db: None,
             search_index: query.into(),
             title: String::new(),
             short_name: String::new(),

@@ -741,3 +741,5 @@ fn onboarding_import_happy_path_images() {
 
     println!("wrote onboarding images to {}", output_dir.display());
 }
+
+include!("opencode_sqlite_onboarding.rs");

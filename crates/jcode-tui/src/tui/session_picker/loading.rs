@@ -1,7 +1,8 @@
 use crate::id::{extract_session_name, session_icon};
 #[path = "loading_opencode.rs"]
 mod opencode;
-use opencode::load_opencode_session_info;
+use opencode::load_external_opencode_sessions;
+pub(super) use opencode::load_opencode_external_preview;
 
 use crate::message::Role;
 use crate::registry::{self, ServerInfo};
@@ -2536,124 +2537,6 @@ use pi_sessions::load_external_pi_sessions;
 pub(super) use pi_sessions::load_pi_external_preview;
 #[cfg(test)]
 pub(super) use pi_sessions::load_pi_preview_from_path;
-fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
-    let Ok(root) = crate::storage::user_home_path(".local/share/opencode/storage/session") else {
-        return Vec::new();
-    };
-    if !root.exists() {
-        return Vec::new();
-    }
-
-    let paths = collect_recent_files_recursive(&root, "json", scan_limit);
-    parallel_map(paths, |path| {
-        load_opencode_session_stub(&path).ok().flatten()
-    })
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-#[cfg(test)]
-pub(super) fn load_opencode_preview_from_path(path: &Path) -> Option<Vec<PreviewMessage>> {
-    load_opencode_external_preview(path).map(|preview| preview.messages)
-}
-
-pub(super) fn load_opencode_external_preview(path: &Path) -> Option<ExternalPreview> {
-    let (session, search) = load_opencode_session_info(path).ok().flatten()?;
-    Some(ExternalPreview {
-        messages: session.messages_preview,
-        search,
-    })
-}
-
-fn load_opencode_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
-    let value: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
-    let session_id = value
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    if session_id.is_empty() {
-        return Ok(None);
-    }
-
-    let created_at = value
-        .get("time")
-        .and_then(|time| time.get("created"))
-        .and_then(|v| v.as_i64())
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-        .unwrap_or_else(chrono::Utc::now);
-    let last_message_time = value
-        .get("time")
-        .and_then(|time| time.get("updated"))
-        .and_then(|v| v.as_i64())
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-        .unwrap_or(created_at);
-    let working_dir = value
-        .get("directory")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let short_name = format!(
-        "opencode {}",
-        jcode_core::util::truncate_str(&session_id, 8)
-    );
-    let title = value
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(|s| truncate_title_text(s, 72))
-        .unwrap_or_else(|| {
-            format!(
-                "OpenCode session {}",
-                jcode_core::util::truncate_str(&session_id, 8)
-            )
-        });
-    let search_index = build_search_index(
-        &format!("opencode:{session_id}"),
-        &short_name,
-        &title,
-        working_dir.as_deref(),
-        None,
-        &[],
-    );
-
-    Ok(Some(SessionInfo {
-        id: format!("opencode:{session_id}"),
-        parent_id: None,
-        short_name,
-        icon: "◌".to_string(),
-        title,
-        message_count: 0,
-        user_message_count: 0,
-        assistant_message_count: 0,
-        created_at,
-        last_message_time,
-        last_active_at: Some(last_message_time),
-        working_dir,
-        model: None,
-        provider_key: Some("opencode".to_string()),
-        is_canary: false,
-        is_debug: false,
-        saved: false,
-        save_label: None,
-        status: SessionStatus::Closed,
-        needs_catchup: false,
-        estimated_tokens: 0,
-        first_user_prompt: None,
-        messages_preview: Vec::new(),
-        search_index,
-        server_name: None,
-        server_icon: None,
-        source: SessionSource::OpenCode,
-        resume_target: ResumeTarget::OpenCodeSession {
-            session_id,
-            session_path: path.to_string_lossy().to_string(),
-        },
-        external_path: Some(path.to_string_lossy().to_string()),
-        user_intention: None,
-        todo_statuses: Vec::new(),
-    }))
-}
-
 fn load_external_cursor_sessions(scan_limit: usize) -> Vec<SessionInfo> {
     let Ok(root) = crate::storage::user_home_path(".cursor/projects") else {
         return Vec::new();
