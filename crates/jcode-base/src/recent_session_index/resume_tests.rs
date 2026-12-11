@@ -366,6 +366,71 @@ fn is_debug_migration_backfills_existing_rows_from_snapshots() -> Result<()> {
     Ok(())
 }
 
+/// An interrupted backfill (crash after the schema transaction committed but
+/// before the flag UPDATEs landed) must retry on the next open: the pending
+/// marker row keeps the backfill armed, and a completed backfill clears it.
+#[test]
+fn interrupted_is_debug_backfill_retries_on_next_open() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = HomeGuard::set(home.path());
+    let mut debug_session = session("session_sqlite_debug_retry", "Debug session");
+    debug_session.is_debug = true;
+    debug_session.save()?;
+    let index_path = crate::storage::jcode_dir()?.join("session-metadata-v1.sqlite3");
+    {
+        // Simulate the crash: the is_debug column was added by an interrupted
+        // previous run (every row still carries the DEFAULT 0 value) and the
+        // marker says pending. Rewrite the table without is_debug first,
+        // because save()'s connection already migrated the shared schema.
+        let connection = Connection::open(&index_path)?;
+        connection.execute_batch(
+            "CREATE TABLE recent_sessions_old AS SELECT * FROM recent_sessions;
+             DROP TABLE recent_sessions;
+             CREATE TABLE recent_sessions (
+                 session_id TEXT PRIMARY KEY NOT NULL,
+                 working_dir TEXT,
+                 generated_title TEXT,
+                 custom_title TEXT,
+                 todo_title TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 last_active_at_ms INTEGER
+             );
+             INSERT INTO recent_sessions (session_id, generated_title, updated_at_ms)
+             SELECT session_id, generated_title, updated_at_ms FROM recent_sessions_old;
+             DROP TABLE recent_sessions_old;
+             ALTER TABLE recent_sessions ADD COLUMN is_debug INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE IF NOT EXISTS session_index_migration_state (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 pending INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO session_index_migration_state (key, pending)
+             VALUES ('is_debug_backfill', 1)
+             ON CONFLICT(key) DO UPDATE SET pending = 1;",
+        )?;
+    }
+    let connection = open_at(&index_path)?;
+    let entries = recent_with(&connection, 10)?;
+    let debug_entry = entries
+        .iter()
+        .find(|entry| entry.session_id == debug_session.id)
+        .unwrap();
+    assert!(
+        debug_entry.is_debug,
+        "the pending marker must make the next open retry the backfill"
+    );
+    let pending: i64 = connection.query_row(
+        "SELECT pending FROM session_index_migration_state
+         WHERE key = 'is_debug_backfill'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 0, "a finished retry must clear the marker");
+    // Reopening after completion must not re-read or break anything.
+    drop(open_at(&index_path)?);
+    Ok(())
+}
+
 #[test]
 fn stale_backfill_cannot_overwrite_a_newer_save() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
