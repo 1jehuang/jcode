@@ -877,7 +877,7 @@ fn handle_server_event_inner(
             app.status = ProcessingStatus::Idle;
             app.stream_message_ended = false;
             app.processing_started = None;
-            app.current_message_id = None;
+            app.hold_current_remote_request();
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             let auto_poked = app.schedule_turn_end_followups();
@@ -1012,6 +1012,7 @@ fn handle_server_event_inner(
                 // Turn completed successfully; drop the saved prompt so a later
                 // unrelated failure cannot restore stale text into the input box.
                 app.last_submitted_input = None;
+                app.last_submitted_draft = None;
                 app.processing_started = None;
                 app.replay_processing_started_ms = None;
                 app.replay_elapsed_override = None;
@@ -1180,7 +1181,7 @@ fn handle_server_event_inner(
                 app.stream_message_ended = false;
                 app.processing_started = None;
                 app.clear_visible_turn_started();
-                app.current_message_id = None;
+                app.hold_current_remote_request();
                 remote.clear_pending();
                 remote.reset_call_output_tokens_seen();
                 return false;
@@ -1776,6 +1777,7 @@ fn handle_server_event_inner(
             if session_changed {
                 if !preserve_startup_send {
                     app.rate_limit_pending_message = None;
+                    app.last_submitted_draft = None;
                 }
                 app.rate_limit_reset = None;
                 app.connection_type = None;
