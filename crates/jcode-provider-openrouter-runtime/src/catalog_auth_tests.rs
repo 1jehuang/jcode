@@ -79,3 +79,47 @@ async fn catalog_request_headers_follow_provider_auth_rules() {
         }
     }
 }
+
+#[tokio::test]
+async fn configured_headers_apply_to_both_requests_and_catalog() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static("user-agent"),
+        reqwest::header::HeaderValue::from_static("custom-client/1.0"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-custom-gateway"),
+        reqwest::header::HeaderValue::from_static("enabled"),
+    );
+    let auth = ProviderAuth::ConfiguredHeaders {
+        auth: Box::new(ProviderAuth::AuthorizationBearer {
+            token: "test-key".into(),
+            label: "GW_KEY".into(),
+        }),
+        headers,
+    };
+    assert_eq!(auth.label(), "GW_KEY");
+
+    let req = auth
+        .apply(Client::new().post("https://gateway.example/v1/responses"))
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(req.headers()["authorization"], "Bearer test-key");
+    assert_eq!(req.headers()["user-agent"], "custom-client/1.0");
+    assert_eq!(req.headers()["x-custom-gateway"], "enabled");
+
+    let cat_req = auth
+        .apply_catalog(
+            Client::new().get("https://gateway.example/v1/models"),
+            "https://gateway.example/v1",
+        )
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(cat_req.headers()["authorization"], "Bearer test-key");
+    assert_eq!(cat_req.headers()["user-agent"], "custom-client/1.0");
+    assert_eq!(cat_req.headers()["x-custom-gateway"], "enabled");
+}

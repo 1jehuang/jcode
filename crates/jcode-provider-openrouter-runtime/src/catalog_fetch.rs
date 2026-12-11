@@ -8,6 +8,9 @@ impl ProviderAuth {
         req: reqwest::RequestBuilder,
         api_base: &str,
     ) -> Result<reqwest::RequestBuilder> {
+        if let Self::ConfiguredHeaders { auth, headers } = self {
+            return Box::pin(auth.apply_catalog(req.headers(headers.clone()), api_base)).await;
+        }
         // Reuse key-probe rules without changing other providers' auth modes.
         if jcode_base::provider_catalog::api_base_is_anthropic(api_base) {
             match self {

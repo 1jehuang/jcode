@@ -430,64 +430,8 @@ fn apply_grok_cli_turn_headers(
     req
 }
 
-#[derive(Debug, Clone)]
-enum ProviderAuth {
-    AuthorizationBearer {
-        token: String,
-        label: String,
-    },
-    HeaderValue {
-        header_name: HeaderName,
-        value: String,
-        label: String,
-    },
-    AzureEntra {
-        label: String,
-    },
-    /// Grok Build subscription: the Grok CLI OIDC session from
-    /// `~/.grok/auth.json`, resolved (and refreshed when expired) per request,
-    /// plus the Grok CLI identity headers the chat proxy requires.
-    GrokCli {
-        label: String,
-    },
-    None {
-        label: String,
-    },
-}
-
-impl ProviderAuth {
-    async fn apply(&self, req: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
-        match self {
-            Self::AuthorizationBearer { token, .. } => Ok(req.bearer_auth(token)),
-            Self::HeaderValue {
-                header_name, value, ..
-            } => Ok(req.header(header_name, value)),
-            Self::AzureEntra { .. } => {
-                let token = jcode_base::auth::azure::get_bearer_token().await?;
-                Ok(req.bearer_auth(token))
-            }
-            Self::GrokCli { .. } => {
-                let token = jcode_base::auth::grok_build::bearer_token(false).await?;
-                let mut req = req.bearer_auth(token);
-                for (name, value) in jcode_base::auth::grok_build::chat_proxy_identity_headers() {
-                    req = req.header(name, value);
-                }
-                Ok(req)
-            }
-            Self::None { .. } => Ok(req),
-        }
-    }
-
-    fn label(&self) -> &str {
-        match self {
-            Self::AuthorizationBearer { label, .. } => label,
-            Self::HeaderValue { label, .. } => label,
-            Self::AzureEntra { label } => label,
-            Self::GrokCli { label } => label,
-            Self::None { label } => label,
-        }
-    }
-}
+mod provider_auth;
+use provider_auth::ProviderAuth;
 
 #[path = "lib_cache_breakpoints.rs"]
 mod cache_breakpoints;
@@ -1308,6 +1252,16 @@ impl OpenRouterProvider {
         let api_base = normalize_api_base(&profile.base_url).ok_or_else(|| {
             anyhow::anyhow!("Provider profile '{}' has invalid base_url", profile_name)
         })?;
+        let headers: reqwest::header::HeaderMap = profile
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                Ok((
+                    name.parse::<HeaderName>()?,
+                    value.parse::<reqwest::header::HeaderValue>()?,
+                ))
+            })
+            .collect::<Result<_>>()?;
         let auth_profile = profile.clone();
         let auth: AuthResolver = Arc::new(move || {
             let key_env = auth_profile
@@ -1319,7 +1273,7 @@ impl OpenRouterProvider {
             let key = key_env
                 .and_then(|name| load_named_profile_api_key(name, &auth_profile))
                 .or_else(|| auth_profile.api_key.clone());
-            Ok(match auth_profile.auth {
+            let auth = match auth_profile.auth {
                 jcode_base::config::NamedProviderAuth::None => ProviderAuth::None {
                     label: "local endpoint (no auth)".to_string(),
                 },
@@ -1343,6 +1297,14 @@ impl OpenRouterProvider {
                         .ok_or_else(|| anyhow::anyhow!("{} not found in environment", key_label))?,
                     label: key_label,
                 },
+            };
+            Ok(if headers.is_empty() {
+                auth
+            } else {
+                ProviderAuth::ConfiguredHeaders {
+                    auth: Box::new(auth),
+                    headers: headers.clone(),
+                }
             })
         });
         auth()?;
