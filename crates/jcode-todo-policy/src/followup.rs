@@ -433,8 +433,19 @@ impl FollowUpPolicy {
                 .sync_wait
                 .as_ref()
                 .and_then(|sample| crate::sync_wait::sync_wait_nudge(sample, balance.is_some()));
+            let sync_pct = sync
+                .as_ref()
+                .and(snapshot.sync_wait.as_ref())
+                .and_then(|sample| sample.percent());
             let notes: Vec<String> = balance.into_iter().chain(sync).collect();
-            return self.poke_incomplete(&actionable, &notes);
+            let mut decision = self.poke_incomplete(&actionable, &notes);
+            // Surface the sync-wait injection in the transcript, not just the prompt.
+            if let (Some(pct), Some(follow_up)) = (sync_pct, decision.follow_up.as_mut()) {
+                follow_up
+                    .notice
+                    .push_str(&format!("\n⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."));
+            }
+            return decision;
         }
 
         // Completing or removing the list ends the prior poke cycle.
