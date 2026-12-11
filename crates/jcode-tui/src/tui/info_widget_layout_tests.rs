@@ -843,14 +843,17 @@ mod pinned_overview {
         );
     }
 
-    /// Other right-side widgets must dock left of the pin column, never under
-    /// it, even when the margin profile reports free space at the right edge.
+    /// Other right-side widgets beside the pin rows must dock left of the pin
+    /// column, never under it. Widgets fully below the pin's bounded height see
+    /// the transcript back at full width and may dock right-flush there, as
+    /// long as they never overlap the pin itself.
     #[test]
     fn pinned_overview_keeps_other_right_widgets_left_of_the_reserve() {
         let data = pinned_data();
         let area = Rect::new(0, 0, 120, 60);
         // Wide-free margins everywhere would classically dock a big widget
-        // right-flush; with the pin, everything must stay left of the pin column.
+        // right-flush; beside the pin rows everything must stay left of the
+        // pin column.
         let margins = margins_for(60, 60, false);
         let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
         assert_placements_sane("pinned with peers", area, &outcome.visible);
@@ -866,11 +869,21 @@ mod pinned_overview {
         {
             if peer.side == Side::Right {
                 assert!(
-                    peer.rect.x + peer.rect.width <= pin.rect.x,
-                    "right-side peer must stay left of the pin: {:?} vs pin {:?}",
+                    !rects_overlap(&peer.rect, &pin.rect),
+                    "right-side peer must never overlap the pin: {:?} vs pin {:?}",
                     peer,
                     pin.rect
                 );
+                let beside_pin_rows = peer.rect.y < pin.rect.y + pin.rect.height
+                    && peer.rect.y + peer.rect.height > pin.rect.y;
+                if beside_pin_rows {
+                    assert!(
+                        peer.rect.x + peer.rect.width <= pin.rect.x,
+                        "right-side peer beside the pin must stay left of its column: {:?} vs pin {:?}",
+                        peer,
+                        pin.rect
+                    );
+                }
             }
         }
     }
@@ -908,6 +921,57 @@ mod pinned_overview {
         unpinned.overview_pinned = true;
         unpinned.overview_disabled = true;
         assert_eq!(pinned_overview_reserve(area, &unpinned), None);
+    }
+
+    /// Rows below the pin's bounded height see the transcript at full width:
+    /// free space there must yield a full-width dock (raw widths, right edge
+    /// at the messages area), not reserve-starved widths. Before the split the
+    /// loop subtracted the pin rail from every row, so detail widgets could
+    /// never dock under a short Overview even with plenty of free space.
+    #[test]
+    fn pinned_overview_frees_full_width_below_the_band() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 60);
+        let pin_height = crate::tui::info_widget::calculate_widget_height(
+            WidgetKind::Overview,
+            &data,
+            pinned_overview_width(area).unwrap(),
+            area.height,
+        ) as usize;
+        assert!(
+            pin_height < 60,
+            "test needs a pin that ends above the viewport bottom"
+        );
+        let below_rows = 60 - pin_height;
+        assert!(below_rows >= 5, "test needs free rows below the pin");
+        // Free right margin everywhere, but the rows beside the pin only offer
+        // a narrow strip after the rail subtraction while the rows below it
+        // keep their raw width.
+        let mut right_widths = vec![30u16; pin_height];
+        right_widths.extend(vec![70u16; below_rows]);
+        let margins = Margins {
+            right_widths,
+            left_widths: Vec::new(),
+            centered: false,
+            scroll_top: 10,
+            ..Default::default()
+        };
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned below band", area, &outcome.visible);
+        let pin = outcome
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pin must place");
+        let docked_below = outcome.visible.iter().any(|p| {
+            p.kind != WidgetKind::Overview
+                && p.side == Side::Right
+                && p.rect.y >= pin.rect.y + pin.rect.height
+        });
+        assert!(
+            docked_below,
+            "a right-side peer must dock below the pin using the full-width free rows"
+        );
     }
 
     /// Unpinned (legacy) mode must keep floating behavior: the Overview places
