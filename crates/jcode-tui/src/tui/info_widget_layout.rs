@@ -353,26 +353,53 @@ fn calculate_placements_anchored_inner(
         // area (caller bug or stale data) must not let a widget escape the
         // viewport and draw over the input/status rows beneath it.
         dock.truncate(messages_area.height as usize);
-        // The pinned Overview owns the rightmost columns as a rail: every other
-        // right-side widget docks left of the HUD, never underneath it. The
-        // profile's free widths are measured from the viewport's right edge,
-        // so subtracting the rail here is what keeps the docked rect inside
-        // the text-free strip left of the pin. Without it a wide-but-free row
-        // yields an oversized rect that, placed flush against the pin's left
-        // edge, lands on transcript text (e.g. an inline usage card).
+        // The pinned Overview owns the rightmost columns only for the rows it
+        // actually covers (its bounded height at the viewport top). Rows below
+        // the pin's bottom edge see the transcript back at full width, so they
+        // keep their raw free widths measured from the viewport's right edge;
+        // subtracting the rail from every row would starve docks below a short
+        // panel (24-63 free columns minus up-to-40 reserve) and detail widgets
+        // could never dock under the pin even with plenty of free space there.
+        // `MarginSpace` carries one `x_offset` for all its rows, so the pinned
+        // case pushes two entries: the rows beside the pin (reserve-subtracted
+        // widths, right edge shifted left of the rail) and the rows below it
+        // (raw widths, right edge at the messages area). `find_all_empty_rects`
+        // indexes rows from the profile's top, and both profiles cover the same
+        // truncated range, so the second space's row indices line up with the
+        // same y as the first.
         if pinned_reserve > 0 {
-            for width in &mut dock {
+            let pin_height = pinned_overview_rect
+                .as_ref()
+                .map(|p| p.rect.height as usize)
+                .unwrap_or(0)
+                .min(dock.len());
+            let mut beside = dock.clone();
+            for width in beside.iter_mut().take(pin_height) {
                 *width = width.saturating_sub(pinned_reserve);
             }
+            let right_edge = messages_area.x.saturating_add(messages_area.width);
+            margin_spaces.push(MarginSpace {
+                side: Side::Right,
+                widths: beside,
+                x_offset: right_edge.saturating_sub(pinned_reserve),
+            });
+            if pin_height < dock.len() {
+                margin_spaces.push(MarginSpace {
+                    side: Side::Right,
+                    widths: dock.split_off(pin_height),
+                    x_offset: right_edge,
+                });
+            }
+        } else {
+            margin_spaces.push(MarginSpace {
+                side: Side::Right,
+                widths: dock,
+                x_offset: messages_area
+                    .x
+                    .saturating_add(messages_area.width)
+                    .saturating_sub(pinned_reserve),
+            });
         }
-        margin_spaces.push(MarginSpace {
-            side: Side::Right,
-            widths: dock,
-            x_offset: messages_area
-                .x
-                .saturating_add(messages_area.width)
-                .saturating_sub(pinned_reserve),
-        });
     }
     if margins.centered && !margins.left_widths.is_empty() {
         let mut dock = dock_widths_with_fallback(margins.left_dock_widths(), &margins.left_widths);
@@ -772,6 +799,17 @@ fn calculate_placements_anchored_inner(
             let mut score = -((height as i32 * width as i32) / 10);
             if side == preferred {
                 score += 1000;
+            }
+            // Prefer a pocket that can render the widget's full content:
+            // a too-short pocket truncates the widget ("+N more" footers),
+            // so it only wins when no pocket hosts the whole thing. The
+            // below-pin margin space adds small pockets next to tall ones,
+            // and the plain smallest-area preference would truncate there
+            // even with a full-height pocket free. `calculate_widget_height`
+            // clamps to the pocket, so probe the unclamped content height.
+            let needed = calculate_widget_height(kind, data, width, u16::MAX);
+            if needed <= height {
+                score += 1_000_000;
             }
             if score > best_score {
                 best_score = score;
