@@ -49,6 +49,7 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
             system_prompt: None,
             tool_allowlist: None,
             read_only: false,
+            mode: None,
         })
         .expect("create session");
     let session_id = loop {

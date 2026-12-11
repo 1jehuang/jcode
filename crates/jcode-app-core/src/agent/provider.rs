@@ -157,6 +157,56 @@ impl Agent {
             }
             Err(error) => logging::warn(&format!("Could not record model turn usage: {error}")),
         }
+        self.append_efficiency_log_entry();
+    }
+
+    /// Append a lightweight per-turn JSONL record to `~/.jcode/efficiency.jsonl`
+    /// so users can measure token usage, KV-cache hit rate, latency, and tool
+    /// fan-out across agentic modes (`coding`, `research`, `daily`) over time.
+    fn append_efficiency_log_entry(&self) {
+        let Ok(jcode_dir) = crate::storage::jcode_dir() else {
+            return;
+        };
+        let (tool_calls, elapsed_ms) = self
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role, Role::Assistant))
+            .map(|m| {
+                let calls = m
+                    .content
+                    .iter()
+                    .filter(|b| matches!(b, crate::message::ContentBlock::ToolUse { .. }))
+                    .count();
+                let ms = m.token_usage.as_ref().and_then(|u| u.request_elapsed_ms);
+                (calls, ms)
+            })
+            .unwrap_or((0, None));
+
+        let entry = serde_json::json!({
+            "ts": chrono::Utc::now().to_rfc3339(),
+            "session_id": self.session.id,
+            "mode": crate::config::active_agent_mode_name(),
+            "provider": self.provider_name(),
+            "model": self.provider_model(),
+            "input_tokens": self.last_usage.input_tokens,
+            "output_tokens": self.last_usage.output_tokens,
+            "cache_read_tokens": self.last_usage.cache_read_input_tokens.unwrap_or(0),
+            "cache_creation_tokens": self.last_usage.cache_creation_input_tokens.unwrap_or(0),
+            "elapsed_ms": elapsed_ms,
+            "tool_calls": tool_calls,
+            "parallel_tools": tool_calls >= 2,
+        });
+        let path = jcode_dir.join("efficiency.jsonl");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{entry}");
+        }
     }
 
     pub fn model_catalog_snapshot(&self) -> jcode_provider_core::ModelCatalogSnapshot {

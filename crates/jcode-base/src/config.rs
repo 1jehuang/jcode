@@ -4,7 +4,7 @@
 //! Environment variables override config file settings.
 
 pub use jcode_config_types::{
-    AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
+    AgentModeConfig, AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
     CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, DisplayConfig, FeatureConfig,
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
@@ -655,11 +655,101 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "SelfDevConfig::is_default")]
     pub selfdev: SelfDevConfig,
 
+    /// Optional default agentic mode name (e.g. `coding`, `research`, `daily`,
+    /// or a custom key under `[modes.<name>]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+
+    /// Declarative agentic modes (`[modes.<name>]`) bundling system prompt
+    /// overlays, tool policies, MCP exposure, approval gates, and budgets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modes: BTreeMap<String, AgentModeConfig>,
+
     /// `[desktop.*]` tables owned by Jcode Desktop (voice, workspace,
     /// appearance, ...). The CLI never interprets them, but it must round-trip
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+}
+
+impl Config {
+    /// Resolve an explicit `--mode` (or `default_mode`) against built-in presets
+    /// (`coding`, `research`, `daily`) and user-defined `[modes.<name>]`.
+    pub fn resolve_mode(&self, requested: Option<&str>) -> Option<(String, AgentModeConfig)> {
+        let name = requested
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.default_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+        jcode_config_types::resolve_mode(name, &self.modes)
+    }
+
+    /// Return all available agentic modes (built-in presets merged with `[modes.<name>]`).
+    pub fn list_modes(&self) -> BTreeMap<String, AgentModeConfig> {
+        jcode_config_types::list_available_modes(&self.modes)
+    }
+}
+
+/// Active agentic mode name from `JCODE_AGENT_MODE` (or `default_mode` / `"coding"`).
+pub fn active_agent_mode_name() -> String {
+    if let Ok(mode) = jcode_env::var("JCODE_AGENT_MODE") {
+        let trimmed = mode.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_ascii_lowercase();
+        }
+    }
+    Config::load()
+        .default_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "coding".to_string())
+}
+
+/// Apply an `AgentModeConfig` to the process's `JCODE_MODE_*` environment variables,
+/// clearing any stale prompt/policy overrides left over from a previous mode.
+pub fn apply_agent_mode_env(mode_name: &str, cfg: &AgentModeConfig) {
+    crate::env::set_var("JCODE_AGENT_MODE", mode_name);
+    let set_or_clear = |key: &str, value: Option<&str>| match value.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => crate::env::set_var(key, v),
+        None => crate::env::remove_var(key),
+    };
+    set_or_clear("JCODE_MODE_SYSTEM_PROMPT_REPLACE", cfg.system_prompt_replace.as_deref());
+    set_or_clear("JCODE_MODE_SYSTEM_PROMPT_APPEND", cfg.system_prompt_append.as_deref());
+    set_or_clear("JCODE_MODE_SWARM_PROMPT", cfg.swarm_prompt_override.as_deref());
+    if cfg.require_approval_tools.is_empty() {
+        crate::env::remove_var("JCODE_MODE_REQUIRE_APPROVAL_TOOLS");
+    } else {
+        crate::env::set_var(
+            "JCODE_MODE_REQUIRE_APPROVAL_TOOLS",
+            cfg.require_approval_tools.join(","),
+        );
+    }
+    match cfg.max_tokens {
+        Some(v) => crate::env::set_var("JCODE_MODE_MAX_TOKENS", v.to_string()),
+        None => crate::env::remove_var("JCODE_MODE_MAX_TOKENS"),
+    }
+    match cfg.max_cost_usd {
+        Some(v) => crate::env::set_var("JCODE_MODE_MAX_COST_USD", v.to_string()),
+        None => crate::env::remove_var("JCODE_MODE_MAX_COST_USD"),
+    }
+    if let Some(tp) = cfg.tool_profile.as_deref() {
+        crate::env::set_var("JCODE_TOOL_PROFILE", tp);
+    } else {
+        crate::env::remove_var("JCODE_TOOL_PROFILE");
+    }
+    if let Some(allowlist) = cfg.effective_tool_allowlist() {
+        crate::env::set_var("JCODE_TOOLS", allowlist.join(","));
+    } else {
+        crate::env::remove_var("JCODE_TOOLS");
+    }
+    if let Some(mcp) = cfg.mcp_tools.as_deref() {
+        crate::env::set_var("JCODE_MCP_TOOLS", mcp);
+    }
+    if let Some(effort) = cfg.reasoning_effort.as_deref() {
+        crate::env::set_var("JCODE_OPENAI_REASONING_EFFORT", effort);
+        crate::env::set_var("JCODE_ANTHROPIC_REASONING_EFFORT", effort);
+    }
 }
 
 /// Self-development mode configuration (`[selfdev]`).

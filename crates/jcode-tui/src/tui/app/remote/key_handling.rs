@@ -646,6 +646,18 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
+        if trimmed == "/mode" || trimmed.starts_with("/mode ") {
+            let _ = app_mod::commands_dispatch::handle_mode_command(app, trimmed);
+            if let Some(requested) = trimmed.strip_prefix("/mode ").map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some((_, mode_cfg)) = crate::config::Config::load().resolve_mode(Some(requested)) {
+                    if let Some(effort) = mode_cfg.reasoning_effort.as_deref() {
+                        let _ = remote.set_reasoning_effort(effort).await;
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         if trimmed == "/effort" {
             let current = app.remote_reasoning_effort_hint();
             let current = current.as_deref();

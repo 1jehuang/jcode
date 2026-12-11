@@ -79,6 +79,10 @@ pub enum ApiRequest {
         tool_allowlist: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         read_only: bool,
+        /// Optional named agentic mode (`coding`, `research`, `daily`, or a
+        /// custom `[modes.<name>]` entry from `config.toml`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
     },
 
     /// Attach to an existing session and subscribe to its event stream.
