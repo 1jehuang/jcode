@@ -19,6 +19,7 @@ jcode-provider-core = { path = "../jcode-provider-core" }
 jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runtime" }
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
