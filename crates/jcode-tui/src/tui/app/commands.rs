@@ -3238,8 +3238,8 @@ fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
                 _ => crate::tui::theme_detect::refresh_theme_mode_now(),
             };
             // Runtime choice: a forced mode must survive background reports.
-            // /theme system re-enables auto detection above, so only light/dark
-            // pin the mode; auto must keep following terminal reports.
+            // Only light/dark pin the mode; auto keeps following terminal reports
+            // (detection re-runs through the terminal event reader, not inline).
             if matches!(theme_value.as_str(), "light" | "dark") {
                 crate::tui::theme_detect::set_runtime_theme_mode(mode);
             }
@@ -3251,9 +3251,9 @@ fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
             jcode_tui_messages::clear_message_cache();
             crate::tui::clear_side_panel_render_caches();
 
-            app.push_display_message(DisplayMessage::system(format!(
-                "Theme set to {theme_value}. Applied immediately."
-            )));
+            app.push_display_message(DisplayMessage::system(
+                crate::tui::theme_detect::theme_set_note(&theme_value),
+            ));
             app.set_status_notice(format!("Theme: {theme_value}"));
         }
         Err(error) => {
