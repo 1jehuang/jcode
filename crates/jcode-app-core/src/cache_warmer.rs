@@ -35,7 +35,9 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(10);
 /// Backoffs for transient 408/429/5xx/network warm failures.
 const TRANSIENT_RETRY_BACKOFFS_SECS: [u64; 3] = [30, 60, 90];
 /// Minimum remaining cache TTL required to retry a transient failure.
-const TRANSIENT_RETRY_MIN_REMAINING: Duration = Duration::from_secs(90);
+/// Uses 15s (rather than 90s) so 5-minute TTL tiers (scheduled at 270s, leaving 30s)
+/// still get a transient retry window before cache expiry.
+const TRANSIENT_RETRY_MIN_REMAINING: Duration = Duration::from_secs(15);
 /// Fixed continuation probability used for idle expected-savings check.
 const IDLE_CONTINUATION_PROBABILITY: f64 = 0.25;
 /// Stop warming if a single refresh reports cache_write exceeding this fraction of expected
@@ -348,8 +350,17 @@ struct SessionEntry {
     cache_expires_at: Instant,
     next_warm_at: Option<Instant>,
     last_warm_at: Option<Instant>,
+    /// Cumulative warms across the lifetime of this session (never reset on new turns).
     warm_count: u32,
+    /// Cumulative warm spend across the lifetime of this session (for UI/diagnostics).
     total_warm_cost_usd: f64,
+    /// Warm spend against the current cached prefix (resets on each foreground request
+    /// for ski-rental economics against this prefix's cold-write cost).
+    prefix_warm_cost_usd: f64,
+    /// Most recent successful warm `(warmed_at, cache_read_tokens)` not yet applied to
+    /// the agent's `KvCacheMonitor` (covers warms completed while the agent lock is held
+    /// during long tool execution).
+    pending_kv_refresh: Option<(Instant, u64)>,
     last_outcome: String,
     stop_reason: Option<String>,
     active: bool,
@@ -415,6 +426,16 @@ pub fn session_status(session_id: &str) -> Option<SessionWarmStatus> {
     })
 }
 
+/// Take any pending successful warm refresh recorded for this session so the
+/// agent's `KvCacheMonitor` updates its cache clock even if the warm completed
+/// while the agent mutex was held during a long tool wait.
+pub fn take_pending_warm_refresh(session_id: &str) -> Option<(Instant, u64)> {
+    let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    reg.entries
+        .get_mut(session_id)
+        .and_then(|entry| entry.pending_kv_refresh.take())
+}
+
 /// Record a newly completed Anthropic request and arm/update the session's cache warmer.
 ///
 /// Only arms for Anthropic (`claude`) sessions with a valid TTL and cached tokens above
@@ -454,11 +475,20 @@ pub fn record_request_completed(snapshot: WarmSnapshot) {
 
     let session_id = snapshot.session_id.clone();
     let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = reg.entries.remove(&session_id) {
-        if let Some(handle) = prev.task {
-            handle.abort();
-        }
-    }
+    let (prev_warm_count, prev_total_cost, prev_last_warm_at, prev_pending_refresh) =
+        if let Some(prev) = reg.entries.remove(&session_id) {
+            if let Some(handle) = prev.task {
+                handle.abort();
+            }
+            (
+                prev.warm_count,
+                prev.total_warm_cost_usd,
+                prev.last_warm_at,
+                prev.pending_kv_refresh,
+            )
+        } else {
+            (0, 0.0, None, None)
+        };
 
     if let WarmDecision::Stop(reason) = decision {
         reg.entries.insert(
@@ -469,9 +499,11 @@ pub fn record_request_completed(snapshot: WarmSnapshot) {
                 idle_started_at: None,
                 cache_expires_at: now,
                 next_warm_at: None,
-                last_warm_at: None,
-                warm_count: 0,
-                total_warm_cost_usd: 0.0,
+                last_warm_at: prev_last_warm_at,
+                warm_count: prev_warm_count,
+                total_warm_cost_usd: prev_total_cost,
+                prefix_warm_cost_usd: 0.0,
+                pending_kv_refresh: prev_pending_refresh,
                 last_outcome: "skipped".to_string(),
                 stop_reason: Some(reason),
                 active: false,
@@ -498,9 +530,11 @@ pub fn record_request_completed(snapshot: WarmSnapshot) {
             idle_started_at,
             cache_expires_at,
             next_warm_at: Some(next_warm_at),
-            last_warm_at: None,
-            warm_count: 0,
-            total_warm_cost_usd: 0.0,
+            last_warm_at: prev_last_warm_at,
+            warm_count: prev_warm_count,
+            total_warm_cost_usd: prev_total_cost,
+            prefix_warm_cost_usd: 0.0,
+            pending_kv_refresh: prev_pending_refresh,
             last_outcome: "armed".to_string(),
             stop_reason: None,
             active: true,
@@ -528,7 +562,7 @@ pub fn transition_to_idle(session_id: &str) {
     if let WarmDecision::Stop(reason) = evaluate_warm_decision(
         &entry.snapshot,
         &policy,
-        entry.total_warm_cost_usd,
+        entry.prefix_warm_cost_usd,
         entry.idle_started_at,
         now,
         currently_in_quiet_hours(policy.quiet_hours.as_deref()),
@@ -653,7 +687,7 @@ fn spawn_warmer_task(session_id: String, generation: u64, notify: Arc<Notify>) -
                 if let WarmDecision::Stop(reason) = evaluate_warm_decision(
                     &entry.snapshot,
                     &policy,
-                    entry.total_warm_cost_usd,
+                    entry.prefix_warm_cost_usd,
                     entry.idle_started_at,
                     now,
                     currently_in_quiet_hours(policy.quiet_hours.as_deref()),
@@ -671,7 +705,7 @@ fn spawn_warmer_task(session_id: String, generation: u64, notify: Arc<Notify>) -
                 (
                     entry.snapshot.clone(),
                     policy,
-                    entry.total_warm_cost_usd,
+                    entry.prefix_warm_cost_usd,
                     entry.idle_started_at,
                     entry.cache_expires_at,
                 )
@@ -713,7 +747,9 @@ fn spawn_warmer_task(session_id: String, generation: u64, notify: Arc<Notify>) -
                         );
                         entry.warm_count = entry.warm_count.saturating_add(1);
                         entry.total_warm_cost_usd += warm_cost;
+                        entry.prefix_warm_cost_usd += warm_cost;
                         entry.last_warm_at = Some(now);
+                        entry.pending_kv_refresh = Some((now, usage.cache_read_input_tokens));
 
                         // Adopt observed TTL tier if provider wrote a specific tier.
                         if usage.cache_creation_1h_tokens.unwrap_or(0) > 0 {
@@ -877,7 +913,11 @@ pub(crate) fn install_server_hooks(
         tokio::spawn(async move {
             if let Some(agent_arc) = sessions.get_agent(&session_id).await {
                 if let Ok(mut agent) = agent_arc.try_lock() {
-                    agent.note_cache_warmed(cache_read_tokens);
+                    if let Some((warmed_at, tokens)) = take_pending_warm_refresh(&session_id) {
+                        agent.note_cache_warmed_at(warmed_at, tokens);
+                    } else {
+                        agent.note_cache_warmed(cache_read_tokens);
+                    }
                 }
             }
             crate::server::fanout_live_client_event(&swarm_members, &session_id, event).await;
@@ -886,272 +926,5 @@ pub(crate) fn install_server_hooks(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Mutex as AsyncMutex;
-
-    struct MockWarmProvider {
-        calls: AtomicUsize,
-        outcome: AsyncMutex<PromptCacheWarmOutcome>,
-    }
-
-    impl MockWarmProvider {
-        fn new(outcome: PromptCacheWarmOutcome) -> Self {
-            Self {
-                calls: AtomicUsize::new(0),
-                outcome: AsyncMutex::new(outcome),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for MockWarmProvider {
-        async fn complete(
-            &self,
-            _: &[Message],
-            _: &[ToolDefinition],
-            _: &str,
-            _: Option<&str>,
-        ) -> anyhow::Result<crate::provider::EventStream> {
-            unreachable!()
-        }
-        async fn warm_prompt_cache(
-            &self,
-            _: &[Message],
-            _: &[ToolDefinition],
-            _: &str,
-            _: &str,
-        ) -> PromptCacheWarmOutcome {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.outcome.lock().await.clone()
-        }
-        fn name(&self) -> &str {
-            "claude"
-        }
-        fn model(&self) -> String {
-            "claude-opus-5-5".to_string()
-        }
-        fn fork(&self) -> Arc<dyn Provider> {
-            unreachable!()
-        }
-    }
-
-    fn make_snapshot(cached_tokens: u64, phase: WarmPhase, is_child_worker: bool) -> WarmSnapshot {
-        WarmSnapshot {
-            session_id: "test-session".into(),
-            provider: Arc::new(MockWarmProvider::new(PromptCacheWarmOutcome::Unsupported(
-                "unused",
-            ))),
-            provider_name: "claude".into(),
-            model: "claude-opus-5-5".into(),
-            service_tier: None,
-            account_label: Some("claude-fox".into()),
-            is_child_worker,
-            messages: vec![Message::user("hi")],
-            tools: vec![],
-            system_static: "sys".into(),
-            system_dynamic: String::new(),
-            ttl: Duration::from_secs(3600),
-            cached_tokens,
-            last_activity_at: Instant::now(),
-            phase,
-        }
-    }
-
-    #[test]
-    fn delay_uses_ninety_percent_with_ten_second_floor() {
-        assert_eq!(
-            warm_delay_for_ttl(Duration::from_secs(3600)),
-            Some(Duration::from_secs(3240))
-        );
-        assert_eq!(
-            warm_delay_for_ttl(Duration::from_secs(300)),
-            Some(Duration::from_secs(270))
-        );
-        assert_eq!(
-            warm_delay_for_ttl(Duration::from_secs(20)),
-            Some(Duration::from_secs(10))
-        );
-        assert_eq!(warm_delay_for_ttl(Duration::from_secs(10)), None);
-    }
-
-    #[test]
-    fn quiet_hours_handles_normal_and_overnight_windows() {
-        assert_eq!(parse_quiet_hours("01:30-08:00"), Some((90, 480)));
-        assert!(minute_in_quiet_hours(120, 90, 480));
-        assert!(!minute_in_quiet_hours(480, 90, 480));
-
-        assert_eq!(parse_quiet_hours("23:00-07:00"), Some((1380, 420)));
-        assert!(minute_in_quiet_hours(1400, 1380, 420));
-        assert!(minute_in_quiet_hours(60, 1380, 420));
-        assert!(!minute_in_quiet_hours(720, 1380, 420));
-    }
-
-    #[test]
-    fn policy_enforces_min_tokens_worker_cap_quiet_hours_and_ski_rental() {
-        let policy = WarmPolicyConfig {
-            mode: AnthropicCacheWarmingMode::Idle,
-            idle_max_age: Duration::from_secs(240 * 60),
-            min_tokens: 40_000,
-            min_savings_usd: 0.05,
-            quiet_hours: Some("01:30-08:00".into()),
-        };
-        let now = Instant::now();
-
-        // 1. Small prompt rejected
-        let small = make_snapshot(20_000, WarmPhase::Idle, false);
-        assert!(matches!(
-            evaluate_warm_decision(&small, &policy, 0.0, Some(now), now, false),
-            WarmDecision::Stop(_)
-        ));
-
-        // 2. Large Opus 5.5 prompt (200k): avoided=$1.56, warm=$0.04, expected idle savings=$0.35 > $0.05
-        let large = make_snapshot(200_000, WarmPhase::Idle, false);
-        assert_eq!(
-            evaluate_warm_decision(&large, &policy, 0.0, Some(now), now, false),
-            WarmDecision::Proceed
-        );
-
-        // 3. Quiet hours blocks idle warming, but allows streaming tool waits
-        assert!(matches!(
-            evaluate_warm_decision(&large, &policy, 0.0, Some(now), now, true),
-            WarmDecision::Stop(_)
-        ));
-        let large_streaming = make_snapshot(200_000, WarmPhase::Streaming, false);
-        assert_eq!(
-            evaluate_warm_decision(&large_streaming, &policy, 0.0, None, now, true),
-            WarmDecision::Proceed
-        );
-
-        // 4. Child workers warm while streaming, stop immediately on idle
-        let worker_stream = make_snapshot(200_000, WarmPhase::Streaming, true);
-        assert_eq!(
-            evaluate_warm_decision(&worker_stream, &policy, 0.0, None, now, false),
-            WarmDecision::Proceed
-        );
-        let worker_idle = make_snapshot(200_000, WarmPhase::Idle, true);
-        assert!(matches!(
-            evaluate_warm_decision(&worker_idle, &policy, 0.0, Some(now), now, false),
-            WarmDecision::Stop(_)
-        ));
-
-        // 5. Ski-rental cap stops once cumulative spend approaches avoided cold-write cost
-        assert!(matches!(
-            evaluate_warm_decision(&large, &policy, 1.53, Some(now), now, false),
-            WarmDecision::Stop(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn unexpected_cache_write_stops_warmer_immediately() {
-        let provider = Arc::new(MockWarmProvider::new(PromptCacheWarmOutcome::Warmed(
-            jcode_provider_core::PromptCacheWarmUsage {
-                model: "claude-opus-5-5".into(),
-                input_tokens: 2,
-                output_tokens: 0,
-                cache_read_input_tokens: 18_000,
-                cache_creation_input_tokens: 212_000,
-                cache_creation_5m_tokens: None,
-                cache_creation_1h_tokens: Some(212_000),
-                service_tier: None,
-                account_label: Some("claude-fox".into()),
-            },
-        )));
-        let sid = format!("test-evict-{}", uuid::Uuid::new_v4());
-        let mut snap = make_snapshot(250_000, WarmPhase::Streaming, false);
-        snap.session_id = sid.clone();
-        snap.provider = provider.clone();
-        // Use a tiny TTL just above 10s margin so the timer fires quickly in test (1s).
-        snap.ttl = Duration::from_secs(11);
-
-        record_request_completed(snap);
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        let status = session_status(&sid).expect("status present");
-        assert!(!status.active);
-        assert_eq!(status.last_outcome, "miss");
-        assert!(status.stop_reason.unwrap_or_default().contains("eviction"));
-        remove_session(&sid);
-    }
-
-    #[tokio::test]
-    async fn successful_warm_extends_ttl_reschedules_and_broadcasts_kv_cache_warmed() {
-        let provider = Arc::new(MockWarmProvider::new(PromptCacheWarmOutcome::Warmed(
-            jcode_provider_core::PromptCacheWarmUsage {
-                model: "claude-opus-5-5".into(),
-                input_tokens: 2,
-                output_tokens: 0,
-                cache_read_input_tokens: 200_000,
-                cache_creation_input_tokens: 0,
-                cache_creation_5m_tokens: Some(0),
-                cache_creation_1h_tokens: Some(0),
-                service_tier: None,
-                account_label: Some("claude-fox".into()),
-            },
-        )));
-        let sid = format!("test-warm-ok-{}", uuid::Uuid::new_v4());
-        let events = Arc::new(StdMutex::new(Vec::<(String, u64, ServerEvent)>::new()));
-        let events_cb = Arc::clone(&events);
-        install_broadcast_callback(Arc::new(move |session_id, cache_read, event| {
-            events_cb
-                .lock()
-                .unwrap()
-                .push((session_id, cache_read, event));
-        }));
-
-        let mut snap = make_snapshot(200_000, WarmPhase::Streaming, false);
-        snap.session_id = sid.clone();
-        snap.provider = provider.clone();
-        snap.ttl = Duration::from_secs(11); // fires in 1s
-
-        record_request_completed(snap);
-        assert!(has_active_warmers());
-        transition_to_idle(&sid);
-        tokio::time::sleep(Duration::from_millis(1250)).await;
-
-        assert!(provider.calls.load(Ordering::SeqCst) >= 1);
-        let status = session_status(&sid).expect("status present");
-        assert!(status.active, "warmer should stay armed after a clean warm");
-        assert!(status.warm_count >= 1);
-        assert_eq!(status.last_outcome, "hit");
-        assert!(status.total_warm_cost_usd > 0.0);
-
-        let captured = events.lock().unwrap();
-        let matched = captured.iter().find(|(s, _, _)| s == &sid);
-        assert!(matched.is_some(), "expected KvCacheWarmed broadcast");
-        if let Some((
-            _,
-            read_tok,
-            ServerEvent::KvCacheWarmed {
-                cache_read_tokens,
-                cache_creation_tokens,
-                ttl_secs,
-                warm_count,
-                phase,
-                ..
-            },
-        )) = matched
-        {
-            assert_eq!(*read_tok, 200_000);
-            assert_eq!(*cache_read_tokens, 200_000);
-            assert_eq!(*cache_creation_tokens, 0);
-            assert_eq!(*ttl_secs, 11);
-            assert_eq!(*warm_count, 1);
-            assert_eq!(phase, "idle");
-        } else {
-            panic!("unexpected broadcast event variant");
-        }
-
-        // Foreground pause cancels scheduled warm immediately while preserving last_outcome
-        pause_for_foreground_request(&sid);
-        let paused = session_status(&sid).expect("paused status present");
-        assert!(!paused.active);
-        assert!(paused.next_warm_in_secs.is_none());
-        assert_eq!(paused.last_outcome, "hit");
-
-        remove_session(&sid);
-        assert!(session_status(&sid).is_none());
-    }
-}
+#[path = "cache_warmer_tests.rs"]
+mod tests;

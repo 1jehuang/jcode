@@ -193,6 +193,7 @@ pub(super) async fn remove_session_entry(
 ) -> Option<Arc<Mutex<Agent>>> {
     let removed = sessions.remove(session_id).await;
     if removed.is_some() {
+        crate::cache_warmer::remove_session(session_id);
         crate::storage::unregister_active_pid(session_id);
         crate::session_env::remove_session_env(session_id);
     }

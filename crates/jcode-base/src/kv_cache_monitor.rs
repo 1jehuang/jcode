@@ -570,9 +570,17 @@ impl KvCacheMonitor {
     /// Refresh the baseline's completion timestamp after a successful zero-output
     /// cache warm so the next real request does not misclassify the idle gap as expired.
     pub fn note_cache_warmed(&mut self, cache_read_tokens: u64) {
+        self.note_cache_warmed_at(Instant::now(), cache_read_tokens);
+    }
+
+    /// Refresh the baseline using an explicit warm completion timestamp (for warms
+    /// that completed while the agent lock was held across a long tool wait).
+    pub fn note_cache_warmed_at(&mut self, warmed_at: Instant, cache_read_tokens: u64) {
         if let Some(baseline) = self.baseline.as_mut() {
-            baseline.completed_at = Instant::now();
-            baseline.utc_day = utc_day_now();
+            if warmed_at >= baseline.completed_at {
+                baseline.completed_at = warmed_at;
+                baseline.utc_day = utc_day_now();
+            }
             if cache_read_tokens > 0 {
                 baseline.reusable_cache_tokens =
                     baseline.reusable_cache_tokens.max(cache_read_tokens);

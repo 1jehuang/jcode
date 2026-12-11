@@ -42,6 +42,11 @@ impl Agent {
         self.kv_cache_monitor.note_cache_warmed(cache_read_tokens);
     }
 
+    pub(crate) fn note_cache_warmed_at(&mut self, warmed_at: Instant, cache_read_tokens: u64) {
+        self.kv_cache_monitor
+            .note_cache_warmed_at(warmed_at, cache_read_tokens);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_request_cache_tracking(
         &mut self,
@@ -149,6 +154,14 @@ impl Agent {
     }
 
     pub(super) fn begin_kv_cache_monitor_request(&mut self, event: &ServerEvent, model: &str) {
+        // Apply any cache warm that completed while the agent mutex was held
+        // (e.g. during a long tool wait) before evaluating TTL expiry.
+        if let Some((warmed_at, cache_read_tokens)) =
+            crate::cache_warmer::take_pending_warm_refresh(&self.session.id)
+        {
+            self.kv_cache_monitor
+                .note_cache_warmed_at(warmed_at, cache_read_tokens);
+        }
         let ServerEvent::KvCacheRequest {
             system_static_hash,
             tools_hash,

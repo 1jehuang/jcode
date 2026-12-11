@@ -9,6 +9,7 @@ impl Agent {
         let preserve_working_dir = self.session.working_dir.clone();
 
         self.session.mark_closed();
+        crate::cache_warmer::remove_session(&self.session.id);
         self.finish_concurrency_tracking();
         self.persist_session_best_effort("pre-clear session close state");
 
@@ -40,7 +41,6 @@ impl Agent {
         self.reconcile_explicit_provider_pin_route();
         self.reset_runtime_state_for_session_change();
         self.provider_session_id = None;
-        crate::cache_warmer::stop_session(&self.session.id, "session cleared");
         self.seed_compaction_from_session();
     }
 
