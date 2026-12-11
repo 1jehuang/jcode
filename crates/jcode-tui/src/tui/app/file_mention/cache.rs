@@ -32,6 +32,11 @@ pub(in crate::tui::app) struct FileMentionCache {
     /// Frecency tracking (frequency + recency decay) with on-disk persistence.
     /// Replaces the old fixed-cap `recent_files` list with opencode-style scoring.
     frecency: Frecency,
+    /// Filesystem-completion cache keyed by the last `@~`/`@/` query: the
+    /// suggestion popover redraws every frame, so an unchanged query must not
+    /// rescan the directory on each draw.
+    fs_cache_query: String,
+    fs_cache_results: Vec<FileMatch>,
 }
 
 impl FileMentionCache {
@@ -47,6 +52,8 @@ impl FileMentionCache {
             history: SearchHistory::new(),
             history_paused: false,
             frecency: Frecency::new(cwd),
+            fs_cache_query: String::new(),
+            fs_cache_results: Vec::new(),
         }
     }
 
@@ -67,6 +74,8 @@ impl FileMentionCache {
             history: SearchHistory::new(),
             history_paused: false,
             frecency: Frecency::new(cwd),
+            fs_cache_query: String::new(),
+            fs_cache_results: Vec::new(),
         }
     }
 
@@ -193,7 +202,13 @@ impl FileMentionCache {
     pub fn candidates(&mut self, query: &str) -> Vec<FileMatch> {
         let limits = SearchLimits::from_config();
         if query.starts_with('~') || query.starts_with('/') {
-            return Self::filesystem_candidates(query, &limits);
+            if self.fs_cache_query == query {
+                return self.fs_cache_results.clone();
+            }
+            let matches = Self::filesystem_candidates(query, &limits);
+            self.fs_cache_query = query.to_string();
+            self.fs_cache_results = matches.clone();
+            return matches;
         }
 
         // 1. Check search history — but not while an invalidated index is
