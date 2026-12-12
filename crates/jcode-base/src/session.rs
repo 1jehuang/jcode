@@ -188,12 +188,18 @@ pub struct Session {
     provider_message_prefix_hashes_cache: Vec<u64>,
     #[serde(skip)]
     provider_messages_cache_len: usize,
-    #[serde(skip)]
+    // Handoffs can request inference immediately, before any append invalidates
+    // the empty, non-serialized message and prefix-hash caches.
+    #[serde(skip, default = "uncached_provider_messages")]
     provider_messages_cache_mode: PersistVectorMode,
     #[serde(skip)]
     memory_profile_cache: SessionMemoryProfileCache,
     #[serde(skip)]
     memory_profile_dirty: bool,
+}
+
+fn uncached_provider_messages() -> PersistVectorMode {
+    PersistVectorMode::Full
 }
 
 #[derive(Debug, Deserialize)]
