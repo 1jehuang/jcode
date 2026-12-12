@@ -660,25 +660,22 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let normalized = effort.trim().to_ascii_lowercase();
-        let effort = if normalized == "swarm" {
-            "swarm"
-        } else {
-            jcode_provider_core::canonical_reasoning_effort(&normalized)
-                .ok_or_else(|| anyhow::anyhow!("Invalid reasoning effort '{effort}'"))?
-        };
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reasoning_effort = Some(effort.to_owned());
+        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let levels = selection.available_efforts();
+        anyhow::ensure!(
+            levels.contains(&normalized.as_str()),
+            "Invalid reasoning effort '{effort}'. Available: {}",
+            levels.join(", ")
+        );
+        selection.reasoning_effort = Some(normalized);
         Ok(())
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
-        jcode_provider_core::inferred_reasoning_efforts(
-            Some(&selection.provider),
-            selection.route.as_ref().map(|route| route.model.as_str()),
-        )
+        self.selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .available_efforts()
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {

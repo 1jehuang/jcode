@@ -13,6 +13,13 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    pub(super) fn available_efforts(&self) -> Vec<&'static str> {
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&self.provider),
+            self.route.as_ref().map(|route| route.model.as_str()),
+        )
+    }
+
     pub fn new(provider: String) -> Self {
         Self {
             provider,
@@ -84,7 +91,7 @@ impl Selection {
             !model.chars().any(char::is_control),
             "Invalid serverless model"
         );
-        Ok(Self {
+        let mut next = Self {
             provider,
             route: Some(TurnRoute {
                 model,
@@ -93,8 +100,14 @@ impl Selection {
             // A model-only change retains the current account policy as well
             // as its credential. Only an explicit route selection pins it.
             allow_account_failover: model_only && self.allow_account_failover,
-            reasoning_effort: self.reasoning_effort.clone(),
-        })
+            reasoning_effort: None,
+        };
+        next.reasoning_effort = self.reasoning_effort.clone().filter(|effort| {
+            let levels = next.available_efforts();
+            // Preserve ordinary effort on unknown aliases, never carry Astra mode across routes.
+            levels.contains(&effort.as_str()) || (levels.is_empty() && effort != "persistent")
+        });
+        Ok(next)
     }
 
     pub fn account_label(&self) -> Option<String> {
@@ -171,6 +184,22 @@ mod tests {
                 .to_string()
                 .contains("Saved account 'claude-otter'")
         );
+    }
+
+    #[test]
+    fn serverless_persistent_effort_is_model_scoped() {
+        let provider = gateway();
+        provider
+            .set_model("openai-oauth@personal:gpt-6.3-astra")
+            .unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        assert!(provider.set_reasoning_effort("minimal").is_err());
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+        provider
+            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
+            .unwrap();
+        assert_eq!(provider.reasoning_effort(), None);
+        assert!(provider.set_reasoning_effort("persistent").is_err());
     }
 
     #[test]
