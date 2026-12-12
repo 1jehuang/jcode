@@ -410,6 +410,11 @@ pub(super) fn handle_ui_activity(app: &mut App, activity: UiActivity) -> bool {
 /// did not connect.
 pub(super) fn handle_mcp_toggle_completed(app: &mut App, toggle: McpToggleCompleted) {
     app.refresh_mcp_server_names_blocking();
+    // The command reported "disabling…" while the background disconnect ran;
+    // confirm the final state now that it has actually finished.
+    if !toggle.enable && toggle.connect_error.is_none() {
+        app.set_status_notice(format!("MCP {}: disabled", toggle.server));
+    }
     if let Some(error) = toggle.connect_error {
         app.push_display_message(DisplayMessage::error(format!(
             "MCP server '{}' enabled but failed to connect: {}.\nRun '/mcp enable {}' to retry.",

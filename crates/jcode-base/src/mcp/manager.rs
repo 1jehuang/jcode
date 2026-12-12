@@ -13,6 +13,25 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock, watch};
 
+/// Read guard for the interior config lock, recovering from poisoning: a
+/// panicking holder leaves a still-readable config behind and no code path
+/// holds the guard across an await, so a stale-but-valid snapshot beats
+/// poisoning every later config read in the session.
+fn config_read(config: &std::sync::RwLock<McpConfig>) -> std::sync::RwLockReadGuard<'_, McpConfig> {
+    config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Write guard twin of [`config_read`].
+fn config_write(
+    config: &std::sync::RwLock<McpConfig>,
+) -> std::sync::RwLockWriteGuard<'_, McpConfig> {
+    config
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Bound on how long a tool call will wait for a not-yet-connected MCP server
 /// to come up before failing with a clean tool error. Keeps a slow/hanging
 /// server from blocking a single tool call forever (and never blocks spawn).
@@ -51,7 +70,13 @@ pub struct McpManager {
     /// the same session server at the same time.
     connecting: OwnedConnecting,
     lazy_catalog_observer: Option<LazyCatalogObserver>,
-    config: McpConfig,
+    /// Behind an interior lock so config refreshes (`reload`,
+    /// `reload_config`) only need `&self`. With no `&mut` methods left, the
+    /// outer `Arc<RwLock<McpManager>>` wrapper has no writers and a read guard
+    /// held across a connect no longer serializes unrelated work. Reads are
+    /// short (clone-and-drop); writes are rare (explicit reload/toggle), so
+    /// a blocking std lock is fine.
+    config: std::sync::RwLock<McpConfig>,
     session_id: String,
     /// Project directory used to resolve project-local MCP config. `None`
     /// loads only global config and never consults the process working directory.
@@ -119,7 +144,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             lazy_catalog_observer: None,
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            config: std::sync::RwLock::new(McpConfig::load_for_dir(project_dir.as_deref())),
             session_id: "owned".to_string(),
             project_dir,
         }
@@ -144,7 +169,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             lazy_catalog_observer: None,
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
+            config: std::sync::RwLock::new(McpConfig::load_for_dir(project_dir.as_deref())),
             session_id,
             project_dir,
         }
@@ -158,7 +183,7 @@ impl McpManager {
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
             lazy_catalog_observer: None,
-            config,
+            config: std::sync::RwLock::new(config),
             session_id: "owned".to_string(),
             project_dir: None,
         }
@@ -187,12 +212,17 @@ impl McpManager {
         // Disabled servers stay in config (so they can be connected on demand
         // by name) but are never auto-spawned (issue #436).
         // Split the rest into shared vs owned.
-        let (shared_servers, owned_servers): (Vec<_>, Vec<_>) = self
-            .config
-            .servers
-            .iter()
-            .filter(|(_, config)| config.is_enabled())
-            .partition(|(_, config)| config.shared && self.pool.is_some());
+        let (shared_servers, owned_servers): (Vec<_>, Vec<_>) = {
+            let config = config_read(&self.config);
+            config
+                .servers
+                .iter()
+                .filter(|(_, config)| config.is_enabled())
+                .map(|(name, config)| (name.clone(), config.clone()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .partition(|(_, config)| config.shared && self.pool.is_some())
+        };
 
         // Connect shared servers via pool
         if let Some(pool) = &self.pool {
@@ -204,7 +234,7 @@ impl McpManager {
                 // Acquire handles for shared servers only
                 let all_handles = pool.acquire_handles(&self.session_id).await;
                 let shared_names: std::collections::HashSet<&String> =
-                    shared_servers.iter().map(|(name, _)| *name).collect();
+                    shared_servers.iter().map(|(name, _)| name).collect();
                 let mut pool_handles = self.pool_handles.write().await;
                 for (name, handle) in all_handles {
                     if shared_names.contains(&name) {
@@ -510,7 +540,7 @@ impl McpManager {
         let schema_cache = super::McpSchemaCache::load();
         let connected = self.connected_servers().await;
 
-        for (server, config) in &self.config.servers {
+        for (server, config) in &config_read(&self.config).servers {
             // A live list replaces the entire cached catalog, including when
             // the server has removed every tool since last discovery.
             if !config.is_enabled() || connected.contains(server) {
@@ -582,7 +612,10 @@ impl McpManager {
         }
 
         // Not connected yet. If the server is configured, connect-on-first-call.
-        if let Some(config) = self.config.servers.get(server).cloned() {
+        // Clone out of the interior lock before awaiting: the std read guard
+        // is not Send and must not live across the connect below.
+        let config = config_read(&self.config).servers.get(server).cloned();
+        if let Some(config) = config {
             crate::logging::info(&format!(
                 "MCP: connecting to '{server}' on first tool call (connect-on-first-call)"
             ));
@@ -644,7 +677,7 @@ impl McpManager {
         if self.connected_servers().await.iter().any(|s| s == server) {
             return Ok(());
         }
-        let Some(config) = self.config.servers.get(server).cloned() else {
+        let Some(config) = config_read(&self.config).servers.get(server).cloned() else {
             anyhow::bail!("MCP server '{server}' is not configured");
         };
         match tokio::time::timeout(timeout, self.connect(server, &config)).await {
@@ -657,12 +690,12 @@ impl McpManager {
     }
 
     /// Reload config and reconnect to servers
-    pub async fn reload(&mut self) -> Result<(usize, Vec<(String, String)>)> {
+    pub async fn reload(&self) -> Result<(usize, Vec<(String, String)>)> {
         // Disconnect all (releases pool handles, shuts down owned)
         self.disconnect_all().await;
 
         // Reload config
-        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
+        *config_write(&self.config) = McpConfig::load_for_dir(self.project_dir.as_deref());
 
         // If we have a pool, reload it too (reconnects shared servers)
         if let Some(pool) = &self.pool {
@@ -677,13 +710,17 @@ impl McpManager {
     /// or reconnecting any servers. Use after a config file change (e.g.
     /// enabling/disabling a server via the management tool) so the cached
     /// config stays consistent with what was written.
-    pub fn reload_config(&mut self) {
-        self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
+    pub fn reload_config(&self) {
+        *config_write(&self.config) = McpConfig::load_for_dir(self.project_dir.as_deref());
     }
 
     /// Get config
-    pub fn config(&self) -> &McpConfig {
-        &self.config
+    ///
+    /// Returns a clone so the interior lock is never handed out; callers only
+    /// read short-lived snapshots. Kept sync (std lock) so the TUI's sync
+    /// command handler can call it without an async context.
+    pub fn config(&self) -> McpConfig {
+        config_read(&self.config).clone()
     }
 
     /// Load a fresh copy of the config from disk, resolved against this
@@ -727,12 +764,15 @@ impl McpManager {
 
         McpManagerMemoryProfile {
             shared_pool_enabled: self.pool.is_some(),
-            configured_servers: self.config.servers.len(),
+            configured_servers: config_read(&self.config).servers.len(),
             connected_servers: pooled_handles + owned_clients,
             pooled_handles,
             owned_clients,
             available_tools,
-            configured_json_bytes: crate::process_memory::estimate_json_bytes(&self.config),
+            configured_json_bytes: {
+                let config = config_read(&self.config);
+                crate::process_memory::estimate_json_bytes(&*config)
+            },
             tool_schema_estimate_bytes,
         }
     }

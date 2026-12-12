@@ -1157,7 +1157,7 @@ impl McpManagementTool {
             registry.unregister_prefix("mcp__").await;
         }
 
-        let mut manager = self.manager.write().await;
+        let manager = self.manager.read().await;
         let (successes, failures) = manager.reload().await?;
 
         let servers = manager.connected_servers().await;
@@ -1283,10 +1283,10 @@ impl McpManagementTool {
             )));
         }
 
-        // Refresh the manager's in-memory config so subsequent operations
-        // (connect, list, connect_all) see the new enabled/disabled state
-        // instead of the stale cached copy from process start.
-        self.manager.write().await.reload_config();
+        // Refresh the manager's in-memory config so subsequent operations see
+        // the new enabled/disabled state. Reads only: reload_config takes
+        // &self, so this never blocks a concurrent connect.
+        self.manager.read().await.reload_config();
 
         let registry = self
             .registry

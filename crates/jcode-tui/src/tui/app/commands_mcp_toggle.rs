@@ -48,7 +48,9 @@ pub(crate) fn toggle_mcp_server_from_tui(app: &mut App, server_name: &str, enabl
     );
     app.command_suggestions_cache.replace(None);
 
-    if let Ok(mut manager) = app.mcp_manager.try_write() {
+    // `reload_config` only needs `&self` (config sits behind an interior
+    // lock), so a read guard suffices even while a connect is in flight.
+    if let Ok(manager) = app.mcp_manager.try_read() {
         manager.reload_config();
     } else {
         // A busy manager must still see the flip: defer the reload to the
@@ -65,7 +67,7 @@ pub(crate) fn toggle_mcp_server_from_tui(app: &mut App, server_name: &str, enabl
     let server_name_owned = server_name.to_string();
     tokio::spawn(async move {
         if pending_reload {
-            manager.write().await.reload_config();
+            manager.read().await.reload_config();
         }
         let connect_error = if enable {
             // Connect the server and register its tools.
@@ -99,10 +101,14 @@ pub(crate) fn toggle_mcp_server_from_tui(app: &mut App, server_name: &str, enabl
         ));
     });
 
-    let state = if enable { "enabled" } else { "disabled" };
-    app.set_status_notice(format!("MCP {server_name}: {state}"));
+    // The flag flip is already saved and applied to the manager's config; the
+    // connect/disconnect is still running in the background. Report the
+    // pending state now and let `McpToggleCompleted` refresh the cache once
+    // the background work finishes.
+    let pending_state = if enable { "enabled" } else { "disabling…" };
+    app.set_status_notice(format!("MCP {server_name}: {pending_state}"));
     app.push_display_message(DisplayMessage::system(format!(
-        "MCP server '{server_name}' {state}. Saved to {}.",
+        "MCP server '{server_name}' {pending_state}. Saved to {}.",
         config_path.display()
     )));
 }
