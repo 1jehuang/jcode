@@ -25,7 +25,7 @@ use crossterm::event::{
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
 
-mod input_dispatch;
+pub(super) mod input_dispatch;
 mod key_handling;
 mod latency;
 mod queue_recovery;
@@ -397,6 +397,10 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     {
         let mut queued_messages = std::mem::take(&mut app.queued_messages);
         super::commands::drop_stale_incomplete_todo_pokes(app, &mut queued_messages);
+        let mut images = std::mem::take(&mut app.queued_images);
+        if queued_messages.is_empty() {
+            images.clear();
+        }
         let hidden_reminders = std::mem::take(&mut app.hidden_queued_system_messages);
         let (messages, reminder, display_system_messages) =
             super::helpers::partition_queued_messages(queued_messages, hidden_reminders);
@@ -424,7 +428,6 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         if messages.is_empty() && reminder.is_none() {
             return true;
         }
-        let images = std::mem::take(&mut app.queued_images);
         if begin_remote_send(
             app,
             remote,
@@ -448,9 +451,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             if let Some(reminder) = reminder {
                 app.hidden_queued_system_messages.insert(0, reminder);
             }
-            if !combined.is_empty() {
-                app.queued_messages.insert(0, combined);
-                app.queued_images = images;
+            if !combined.is_empty() || !images.is_empty() {
+                queue_recovery::prepend_queued_payload(app, combined, images);
             }
         }
         needs_redraw = true;
@@ -540,6 +542,9 @@ pub(super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if !app.restore_remote_replay_skill() {
+        return true;
+    }
     app.rate_limit_reset = None;
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
         && !crate::network_retry::is_probably_online().await
@@ -780,7 +785,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -1078,7 +1083,7 @@ where
         Some(Ok(Event::Mouse(mouse))) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
             }
         }
@@ -1231,15 +1236,7 @@ fn restore_unconfirmed_model_switch_prompts(app: &mut App) {
         app.restore_failover_payload(payload);
     }
     if let Some(prepared) = app.pending_prompt_after_model_switch.take() {
-        app.restore_failover_payload(super::FallbackResendPayload {
-            content: prepared.expanded,
-            images: prepared.images,
-            is_system: false,
-            system_reminder: None,
-            auto_retry: false,
-            retry_attempts: 0,
-            raw_input: Some(prepared.raw_input),
-        });
+        input_dispatch::restore_undelivered_prepared_input(app, prepared);
     }
 }
 
@@ -1321,7 +1318,7 @@ pub(super) fn handle_disconnect(
         }
     }
     let recovered_local = recover_local_interleave_to_queue(app, "disconnect");
-    app.current_message_id = None;
+    app.hold_current_remote_request();
     app.last_stream_activity = None;
     app.remote_resume_activity = None;
     let ops = app.stream_buffer.flush();
@@ -1712,7 +1709,7 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
             app.is_processing = false;
             app.clear_visible_turn_started();
             app.status = ProcessingStatus::Idle;
-            app.current_message_id = None;
+            app.hold_current_remote_request();
             app.processing_started = None;
             app.last_stream_activity = None;
             if !app.streaming.streaming_text.is_empty() {
@@ -1749,10 +1746,6 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
             }
         }
     }
-}
-
-fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
-    app.handle_mouse_event(mouse);
 }
 
 async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
@@ -2056,8 +2049,7 @@ fn handle_disconnected_key_internal(
             if app.cursor_pos > 0 {
                 let prev = super::super::core::prev_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
+                app.remove_input_range(prev, app.cursor_pos);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -2066,7 +2058,7 @@ fn handle_disconnected_key_internal(
             if app.cursor_pos < app.input.len() {
                 let next = super::super::core::next_char_boundary(&app.input, app.cursor_pos);
                 app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
+                app.remove_input_range(app.cursor_pos, next);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
